@@ -102,6 +102,8 @@ pub struct Show {
     output_enabled: bool,
     /// Changes each time a presentation is added or replaced; see [`Show::version`].
     version: u64,
+    /// Changes each time anything of the media list does; see [`Show::media_version`].
+    media_version: u64,
 }
 
 /// The next number a show's presentations are given when they change, shared by every show so
@@ -128,6 +130,7 @@ impl Show {
             live_media: None,
             output_enabled: true,
             version: next_version(),
+            media_version: next_version(),
         }
     }
 
@@ -210,6 +213,7 @@ impl Show {
             live_media: None,
             output_enabled: self.output_enabled,
             version: self.version,
+            media_version: self.media_version,
         };
         after.apply(command);
         after
@@ -342,6 +346,12 @@ impl Show {
         &self.media
     }
 
+    /// A number that changes whenever the media list does (an item added, taken out, moved or
+    /// changed in any way), and only then: what [`Show::version`] is for the presentations.
+    pub fn media_version(&self) -> u64 {
+        self.media_version
+    }
+
     /// The index of the media item on screen, if any.
     pub fn live_media(&self) -> Option<usize> {
         self.live_media
@@ -357,6 +367,7 @@ impl Show {
     /// Adds a media item to the end of the list and returns its index. It is not shown.
     pub fn add_media(&mut self, item: MediaItem) -> usize {
         self.media.push(item);
+        self.media_version = next_version();
         self.media.len() - 1
     }
 
@@ -371,6 +382,7 @@ impl Show {
             item.video.end_action = Some(sp_model::VideoEnd::from_looping(looping));
             item.looping = looping;
         }
+        self.media_version = next_version();
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
@@ -383,6 +395,7 @@ impl Show {
         }
         ndi.source = Some(source);
         item.name = name;
+        self.media_version = next_version();
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
@@ -393,6 +406,7 @@ impl Show {
             return false;
         }
         item.name = name;
+        self.media_version = next_version();
         true
     }
 
@@ -405,6 +419,7 @@ impl Show {
             return false;
         }
         ndi.muted = muted;
+        self.media_version = next_version();
         true
     }
 
@@ -418,6 +433,7 @@ impl Show {
         if let Some(end) = video.end_action {
             item.looping = end == sp_model::VideoEnd::Loop;
         }
+        self.media_version = next_version();
         true
     }
 
@@ -428,6 +444,7 @@ impl Show {
         if let Some(item) = self.media.get_mut(index) {
             item.name = name;
             item.path = path;
+            self.media_version = next_version();
         }
     }
 
@@ -443,6 +460,7 @@ impl Show {
         }
         let mut items: Vec<Option<MediaItem>> = std::mem::take(&mut self.media).into_iter().map(Some).collect();
         self.media = order.iter().filter_map(|was| items[*was].take()).collect();
+        self.media_version = next_version();
         self.live_media = self.live_media.and_then(|live| order.iter().position(|was| *was == live));
         true
     }
@@ -453,6 +471,7 @@ impl Show {
             return Changes::default();
         }
         self.media.remove(index);
+        self.media_version = next_version();
         let was = self.live_media;
         self.live_media = match self.live_media {
             Some(live) if live == index => None,

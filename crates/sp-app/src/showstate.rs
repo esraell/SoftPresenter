@@ -24,7 +24,9 @@
 //!
 //! **Publishing runs only while something reads.** Every reader holds a [`Subscription`] while it
 //! is there (a page connected, an output switched on); while none is held, the app publishes no
-//! parts and the engine costs nothing. A reader that asks once (a page saying hello) asks the
+//! parts and the engine costs nothing. A reader says which parts it reads
+//! ([`Subscription::read_only`]): those that grow with the library are made only while something
+//! reads them ([`Engine::reads`]). A reader that asks once (a page saying hello) asks the
 //! app for a fresh publish first. The pace is the app's `remote::state::Cadence`: a change at most
 //! every 50 ms, the seldom-changing parts each second, a command's change at once.
 //!
@@ -54,7 +56,7 @@ pub mod hub;
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -70,6 +72,9 @@ pub const API: u32 = 1;
 /// How many events are kept for readers coming back.
 pub const KEPT_EVENTS: usize = 1024;
 
+/// Readers, each by its number, with the parts it reads (`None`: all of them).
+type Readers = Vec<(u64, Option<Vec<String>>)>;
+
 /// The show's state as published, the events as said, and who reads them.
 pub struct Engine {
     hub: Mutex<Hub>,
@@ -83,7 +88,8 @@ pub struct Engine {
     stirred: Mutex<u64>,
     stir: Condvar,
     /// The readers there are now, of every kind.
-    subscribers: AtomicUsize,
+    readers: Mutex<Readers>,
+    next_reader: AtomicU64,
 }
 
 #[derive(Default)]
@@ -163,7 +169,8 @@ impl Engine {
             seqs: watch::channel(0).0,
             stirred: Mutex::new(0),
             stir: Condvar::new(),
-            subscribers: AtomicUsize::new(0),
+            readers: Mutex::default(),
+            next_reader: AtomicU64::new(0),
         })
     }
 
@@ -256,24 +263,38 @@ impl Engine {
         self.seqs.subscribe()
     }
 
-    /// Counts a reader in for as long as the subscription lives.
+    /// Counts a reader in for as long as the subscription lives. It reads every part, until it
+    /// says which ([`Subscription::read_only`]).
     pub fn subscribe(self: &Arc<Self>) -> Subscription {
-        self.subscribers.fetch_add(1, Ordering::AcqRel);
-        Subscription { engine: self.clone() }
+        let reader = self.next_reader.fetch_add(1, Ordering::Relaxed);
+        self.readers().push((reader, None));
+        Subscription { engine: self.clone(), reader }
     }
 
     /// How many readers there are now: the app publishes only while there is one.
     pub fn subscribers(&self) -> usize {
-        self.subscribers.load(Ordering::Acquire)
+        self.readers().len()
+    }
+
+    /// Whether a reader there is now reads this part.
+    pub fn reads(&self, part: &str) -> bool {
+        self.readers().iter().any(|(_, parts)| parts.as_ref().is_none_or(|parts| parts.iter().any(|name| name == part)))
+    }
+
+    fn readers(&self) -> MutexGuard<'_, Readers> {
+        self.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A reader for an output's own thread: the parts named (all of them with none) and the
     /// events matching `events` (none with none; see [`Patterns`]), from now on. It counts as a
     /// subscriber while it lives.
     pub fn listen(self: &Arc<Self>, parts: &[&str], events: &[&str]) -> Listener {
+        let subscription = self.subscribe();
+        let parts: Vec<String> = parts.iter().map(|name| (*name).to_owned()).collect();
+        subscription.read_only((!parts.is_empty()).then_some(parts.as_slice()));
         Listener {
-            subscription: self.subscribe(),
-            parts: parts.iter().map(|name| (*name).to_owned()).collect(),
+            subscription,
+            parts,
             events: Patterns(events.iter().map(|pattern| (*pattern).to_owned()).collect()),
             epoch: String::new(),
             version: 0,
@@ -306,11 +327,22 @@ impl Engine {
 /// A reader counted in: the app publishes while any is held. Dropped, it counts out.
 pub struct Subscription {
     engine: Arc<Engine>,
+    reader: u64,
+}
+
+impl Subscription {
+    /// Says which parts it reads from now on (`None`: all of them). One that nothing read until
+    /// now may be from long ago: the app is asked for a fresh publish before it is taken.
+    pub fn read_only(&self, parts: Option<&[String]>) {
+        if let Some((_, reads)) = self.engine.readers().iter_mut().find(|(reader, _)| *reader == self.reader) {
+            *reads = parts.map(<[String]>::to_vec);
+        }
+    }
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.engine.subscribers.fetch_sub(1, Ordering::AcqRel);
+        self.engine.readers().retain(|(reader, _)| *reader != self.reader);
     }
 }
 
@@ -597,6 +629,29 @@ mod tests {
         drop(page);
         assert_eq!(engine.subscribers(), 1);
         drop(output);
+        assert_eq!(engine.subscribers(), 0);
+    }
+
+    #[test]
+    fn a_part_is_read_only_while_a_reader_that_reads_it_is_there() {
+        let engine = Engine::with_epoch("e".to_owned());
+        assert!(!engine.reads("bin") && !engine.reads("now"), "nobody reads");
+        // An output, as `App` has it: `now` alone, however long it stays.
+        let output = engine.listen(&["now"], &["*"]);
+        assert!(engine.reads("now") && !engine.reads("bin"));
+        // A page that names no parts reads them all; one that names some, those.
+        let page = engine.subscribe();
+        assert!(engine.reads("bin") && engine.reads("library"));
+        page.read_only(Some(&["bin".to_owned()]));
+        assert!(engine.reads("bin") && !engine.reads("library"));
+        page.read_only(None);
+        assert!(engine.reads("library"));
+        drop(page);
+        assert!(engine.reads("now") && !engine.reads("bin"));
+        // A listener that names none reads them all.
+        let all = engine.listen(&[], &[]);
+        assert!(engine.reads("bin"));
+        drop((output, all));
         assert_eq!(engine.subscribers(), 0);
     }
 

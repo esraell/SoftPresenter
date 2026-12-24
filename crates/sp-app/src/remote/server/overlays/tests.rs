@@ -395,6 +395,7 @@ fn the_listeners_stream_gives_what_the_pages_draw_and_nothing_more() {
         assert!(first.get("you").is_none() && first.get("epoch").is_none(), "{first}");
         assert_eq!(test.local.as_ref().expect("running").streams(), 1);
         assert_eq!(test.engine.subscribers(), 1, "the app publishes while a page reads");
+        assert!(test.engine.reads("now") && !test.engine.reads("bin"), "and only what the pages draw from");
         assert!(test.fake.refreshed.load(Ordering::Acquire) >= 1, "asked to publish as the page connected");
         // A change in what the pages draw comes; one in anything else doesn't.
         test.publish(now("I have already come", "Wrap up"), 2);

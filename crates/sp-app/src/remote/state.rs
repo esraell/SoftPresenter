@@ -6,12 +6,14 @@
 //! video or a track would have been at its start, when the slide on screen goes on by itself.
 //! Nothing that ticks is ever sent: the page works the time shown out for itself.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use sp_model::{Slide, Theme, Uuid};
+use sp_model::{MediaItem, Slide, Theme, Uuid};
 
 use super::server::{Drawn, Rgba, Thumbed};
 use crate::i18n::Language;
@@ -22,6 +24,69 @@ pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
 /// The parts that change seldom (the library, the playlists, the media bin, the theme
 /// versions) at most this often.
 pub const SLOW_EVERY: Duration = Duration::from_secs(1);
+
+/// Those parts, by name. The library and the bin grow with what a church has, so each is made only
+/// for something that reads it, and only when something it is made of has changed since
+/// ([`LibraryFrom`], [`BinFrom`]). The other two are a few lines, and are made each time they are
+/// due.
+pub const SLOW_PARTS: [&str; 4] = ["playlists", "library", "bin", "versions"];
+
+/// The seldom-changing parts to make for a publish on this `pass` when they are due (`slow`): those
+/// something reads (`reads`), or, asked for now ([`Pass::Connected`]), all of them.
+fn slow_parts(slow: bool, pass: Pass, reads: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    SLOW_PARTS.into_iter().filter(|part| slow && (pass == Pass::Connected || reads(part))).collect()
+}
+
+/// Everything the `library` part is made of: while it is the same, so is the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryFrom<'a> {
+    /// The songs ([`sp_engine::Show::version`]).
+    songs: u64,
+    /// The places that hold no song of the library, and the songs deleted.
+    hidden: [usize; 7],
+    removed: Cow<'a, [usize]>,
+    /// What the libraries know the songs by.
+    keys: Cow<'a, [String]>,
+    libraries: Cow<'a, [crate::libraries::Library]>,
+}
+
+impl LibraryFrom<'_> {
+    fn kept(self) -> LibraryFrom<'static> {
+        LibraryFrom {
+            songs: self.songs,
+            hidden: self.hidden,
+            removed: Cow::Owned(self.removed.into_owned()),
+            keys: Cow::Owned(self.keys.into_owned()),
+            libraries: Cow::Owned(self.libraries.into_owned()),
+        }
+    }
+}
+
+/// Everything the `bin` part is made of: while it is the same, so is the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinFrom<'a> {
+    /// The items ([`sp_engine::Show::media_version`]).
+    items: u64,
+    /// Which of them have a small copy ([`crate::bin_pictures::BinPictures::small_changes`]).
+    pictures: u64,
+    /// What stands in the way of showing the files ([`crate::file_facts::FileFacts::changes`]), and
+    /// the language it is said in.
+    files: u64,
+    language: Language,
+    playlists: Cow<'a, [crate::media::Playlist]>,
+}
+
+impl BinFrom<'_> {
+    fn kept(self) -> BinFrom<'static> {
+        BinFrom {
+            items: self.items,
+            pictures: self.pictures,
+            files: self.files,
+            language: self.language,
+            playlists: Cow::Owned(self.playlists.into_owned()),
+        }
+    }
+}
 
 /// The app's own part: the language its words are in now (the one chosen, or the computer's
 /// when the setting follows it: never "auto"), and how that language writes numbers and
@@ -115,10 +180,61 @@ pub fn put_main_theme(theme: Option<&Theme>, live: &mut Map<String, Value>) {
     }
 }
 
-/// The `bin` part: the media bin's items and the media playlists. `by_id` says that `media show`,
-/// `media delete`, `media move` and the other commands that name a bin item take its `id` (a
-/// page should send that, not the number, which changes when the bin is put in another order).
-fn bin_part(items: Vec<Value>, playlists: Vec<Value>) -> Value {
+/// A media bin item's picture's look: its id, how it fills, and whether it has been read.
+fn media_look(item: &MediaItem, read: bool) -> String {
+    format!("{:016x}", hash_of(&format!("media|{}|{:?}|{read}", item.id, item.fit)))
+}
+
+/// The `bin` part: the media bin's items, each with its poster's address, and the media playlists.
+/// `by_id` says that `media show`, `media delete`, `media move` and the other commands that name a
+/// bin item take its `id` (a page should send that, not the number, which changes when the bin is
+/// put in another order). A video input (an NDI source, or a camera or capture card on this
+/// computer) has `input` (its page id, short name and computer) and no poster: it has no picture
+/// of its own to draw.
+///
+/// `read` says whether an item's picture has been read, and `refused` why it can't be shown now, as
+/// a tap on it is told (an input says how it stands itself). The items are gone through once,
+/// however many there are.
+fn bin_part<'a>(
+    media: impl IntoIterator<Item = &'a MediaItem>,
+    read: impl Fn(&MediaItem) -> bool,
+    refused: impl Fn(&MediaItem) -> Option<String>,
+    uploads: Option<&Path>,
+    playlists: &[crate::media::Playlist],
+) -> Value {
+    let mut ids: HashMap<&Path, Uuid> = HashMap::new();
+    let mut items = Vec::new();
+    for item in media {
+        ids.entry(&item.path).or_insert(item.id);
+        let id = item.id;
+        let source = item.ndi_source();
+        let poster = source.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", media_look(item, read(item))));
+        let input = source.map(|source| {
+            json!({"id": crate::ndi_in::page_id(source), "name": sp_model::ndi_short_name(source),
+                   "computer": sp_model::ndi_computer(source)})
+        });
+        // A picture or video sent from a page is deleted with its item: the page says so first.
+        let sent = uploads.is_some_and(|folder| crate::media::is_sent(&item.path, folder));
+        items.push(json!({"number": items.len() + 1, "id": id, "name": item.name,
+                   "kind": if crate::media::is_video(&item.path) { "video" } else { "picture" },
+                   "fit": format!("{:?}", item.fit).to_lowercase(), "loop": item.looping, "poster": poster,
+                   "input": input, "sent": sent, "refused": refused(item)}));
+    }
+    // Membership comes from files. The per-file settings only hold exceptions, such as items
+    // switched off or given a time of their own.
+    let id_of = |file: &Path| ids.get(file).copied();
+    let playlist = |p: &crate::media::Playlist| {
+        let items: Vec<Uuid> = p.files.iter().filter_map(|file| id_of(file)).collect();
+        let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
+        let times: Map<String, Value> = p
+            .own
+            .iter()
+            .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
+            .collect();
+        json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
+               "items": items, "off": off, "times": times})
+    };
+    let playlists: Vec<Value> = playlists.iter().map(playlist).collect();
     json!({"items": items, "playlists": playlists, "by_id": true})
 }
 
@@ -292,12 +408,6 @@ impl crate::App {
         format!("/thumb/{}/{version}/{look}.jpg", slide.id)
     }
 
-    /// A media bin item's picture's look: its id, how it fills, and whether it has been read.
-    fn media_look(&self, id: Uuid) -> String {
-        let fit = self.show.media().iter().find(|item| item.id == id).map(|item| format!("{:?}", item.fit));
-        format!("{:016x}", hash_of(&format!("media|{id}|{fit:?}|{}", self.bin_pictures.small(id).is_some())))
-    }
-
     /// Draws a slide (or a media bin item's picture), by id, as the window's thumbnails are drawn,
     /// with the window's own painter, into a texture of its own; how to read it back goes to the
     /// server, which does so on its own thread. Only when `asked` is the look it has now: any
@@ -309,8 +419,10 @@ impl crate::App {
         });
         let look = match &found {
             Some((at, slide)) => self.slide_look(*at, slide, version),
-            None if self.show.media().iter().any(|item| item.id == id) => self.media_look(id),
-            None => return Ok(Thumbed::Missing),
+            None => match self.show.media().iter().find(|item| item.id == id) {
+                Some(item) => media_look(item, self.bin_pictures.small(id).is_some()),
+                None => return Ok(Thumbed::Missing),
+            },
         };
         if look != asked {
             return Ok(Thumbed::Moved(look));
@@ -370,10 +482,10 @@ impl crate::App {
     }
 
     /// The state as pages are sent it, part by part, each written as JSON once.
-    /// With `slow`, the parts that change seldom and cost the most in a large library too (the
-    /// library, the playlists, the media bin, the theme versions), which are published at most
-    /// every [`SLOW_EVERY`].
-    pub(crate) fn remote_parts(&mut self, slow: bool) -> Vec<(&'static str, String)> {
+    /// With those named in `slow` too ([`slow_parts`]), of the parts that change seldom, which are
+    /// published at most every [`SLOW_EVERY`]; but the library and the media bin are left out
+    /// while nothing they are made of has changed since they were last published.
+    fn remote_parts(&mut self, slow: &[&'static str]) -> Vec<(&'static str, String)> {
         let live_item = self.item_live_number();
         let mut parts = vec![
             ("app", app_part(crate::i18n::current())),
@@ -399,13 +511,14 @@ impl crate::App {
         // The flat set for overlays and button labels, from the parts just made.
         let now = self.now_part(&parts);
         parts.push(("now", now));
-        if slow {
-            parts.extend([
-                ("playlists", self.remote_playlists()),
-                ("library", self.remote_library()),
-                ("bin", self.remote_bin()),
-                ("versions", self.remote_versions()),
-            ]);
+        for name in slow {
+            let part = match *name {
+                "library" => self.remote_library(),
+                "bin" => self.remote_bin(),
+                "versions" => Some(self.remote_versions()),
+                _ => Some(self.remote_playlists()),
+            };
+            parts.extend(part.map(|part| (*name, part)));
         }
         // The computer's folders stay on it: any path in the state is cut to its file name.
         parts
@@ -665,14 +778,29 @@ impl crate::App {
     }
 
     /// The library in short: how many songs, and a rev that changes with them. The songs come on
-    /// demand (`songs`, as `sp` has them).
-    fn remote_library(&self) -> Value {
-        let state = self.running.as_ref().map(|r| &r.home_state);
-        json!({
-            "songs": self.listed_songs().len(),
-            "rev": format!("{}-{}", self.show.version(), state.map_or(0, |s| s.removed_songs.len())),
+    /// demand (`songs`, as `sp` has them). `None` when it is as it was when last made.
+    fn remote_library(&mut self) -> Option<Value> {
+        let state = self.running.as_ref().map(|r| &r.home_state)?;
+        let from = LibraryFrom {
+            songs: self.show.version(),
+            hidden: state.hidden_slots(),
+            removed: Cow::Borrowed(&state.removed_songs),
+            keys: Cow::Borrowed(&state.song_keys),
+            libraries: Cow::Borrowed(&state.libraries),
+        };
+        if self.remote.library_from.as_ref() == Some(&from) {
+            return None;
+        }
+        let from = from.kept();
+        let removed: HashSet<usize> = state.removed_songs.iter().copied().collect();
+        let listed = |at: &usize| !self.app_made(*at) && !removed.contains(at);
+        let part = json!({
+            "songs": (0..self.show.presentations().len()).filter(listed).count(),
+            "rev": format!("{}-{}", self.show.version(), state.removed_songs.len()),
             "libraries": self.ctl_libraries().data,
-        })
+        });
+        self.remote.library_from = Some(from);
+        Some(part)
     }
 
     /// The media bin was put in another order, or an item left it: the `bin` part goes out with
@@ -683,68 +811,31 @@ impl crate::App {
         self.remote.published = None;
     }
 
-    /// The media bin, each item with its poster's address, and the media playlists. A video
-    /// input (an NDI source, or a camera or capture card on this computer) has `input` (its page
-    /// id, short name and computer) and no poster: it has no picture of its own to draw.
-    fn remote_bin(&mut self) -> Value {
-        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool, Option<String>)> = self
-            .show
-            .media()
-            .iter()
-            .map(|item| {
-                let video = crate::media::is_video(&item.path);
-                (item.id, item.name.clone(), item.fit, item.looping, video, item.ndi_source().map(str::to_owned))
-            })
-            .collect();
-        // A picture or video sent from a page is deleted with its item: the page says so first.
-        let uploads = crate::media::uploads_folder();
-        let sent: Vec<bool> = self
-            .show
-            .media()
-            .iter()
-            .map(|item| uploads.as_deref().is_some_and(|folder| crate::media::is_sent(&item.path, folder)))
-            .collect();
-        // Why a picture or video can't be shown now, as a tap on it is told. (An input says how it
-        // stands itself.)
-        let state = self.running.as_ref().map(|running| &running.home_state);
-        let files = self.show.media().iter().map(|item| state.filter(|_| item.ndi.is_none()).zip(Some(item)));
-        let refused: Vec<Option<String>> = files.map(|file| file.and_then(|(s, item)| s.media_refusal(item))).collect();
-        let entries: Vec<Value> = items
-            .into_iter()
-            .zip(sent.into_iter().zip(refused))
-            .enumerate()
-            .map(|(at, ((id, name, fit, looping, video, input), (sent, refused)))| {
-                let poster = input.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", self.media_look(id)));
-                let input = input.map(|source| {
-                    json!({"id": crate::ndi_in::page_id(&source), "name": sp_model::ndi_short_name(&source),
-                           "computer": sp_model::ndi_computer(&source)})
-                });
-                json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
-                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input,
-                       "sent": sent, "refused": refused})
-            })
-            .collect();
-        // Membership comes from files. The per-file settings only hold exceptions, such as
-        // items switched off or given a time of their own.
-        let bin = self.show.media();
-        let id_of = |file: &std::path::Path| bin.iter().find(|item| item.path == file).map(|item| item.id);
-        let playlist = |p: &crate::media::Playlist| {
-            let items: Vec<Uuid> = p.files.iter().filter_map(|file| id_of(file)).collect();
-            let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
-            let times: Map<String, Value> = p
-                .own
-                .iter()
-                .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
-                .collect();
-            json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
-                   "items": items, "off": off, "times": times})
+    /// The media bin and the media playlists ([`bin_part`]); `None` when they are as they were when
+    /// last made.
+    fn remote_bin(&mut self) -> Option<Value> {
+        let state = self.running.as_ref().map(|r| &r.home_state)?;
+        let media = self.show.media();
+        let from = BinFrom {
+            items: self.show.media_version(),
+            pictures: self.bin_pictures.small_changes(),
+            files: state.files.changes(),
+            language: crate::i18n::current(),
+            playlists: Cow::Borrowed(&state.media_playlists),
         };
-        let playlists: Vec<Value> = self
-            .running
-            .as_ref()
-            .map(|r| r.home_state.media_playlists.iter().map(playlist).collect())
-            .unwrap_or_default();
-        bin_part(entries, playlists)
+        if self.remote.bin_from.as_ref() == Some(&from) {
+            return None;
+        }
+        let from = from.kept();
+        let part = bin_part(
+            media,
+            |item| self.bin_pictures.small(item.id).is_some(),
+            |item| state.media_refusal(item).filter(|_| item.ndi.is_none()),
+            crate::media::uploads_folder().as_deref(),
+            &state.media_playlists,
+        );
+        self.remote.bin_from = Some(from);
+        Some(part)
     }
 
     /// What plays on the media layer: the video (when it would have been at its start, or where it
@@ -1150,7 +1241,7 @@ impl crate::App {
             Publish::At(at) => return Some(at),
         };
         self.refresh_playlist_song_titles();
-        let parts = self.remote_parts(slow);
+        let parts = self.remote_parts(&slow_parts(slow, pass, |part| engine.reads(part)));
         if let Some(version) = engine.publish(parts) {
             let up = self.item_up().map(|(_, uid)| uid);
             self.remote.items_up.note(version, up);
@@ -1471,13 +1562,114 @@ mod tests {
         let forgotten: Option<Instant> = None;
         assert!(slow_now(false, forgotten.map_or(now, |at| at + SLOW_EVERY), now, false));
         // The bin part tells a page it may name items by their ids.
-        assert_eq!(bin_part(Vec::new(), Vec::new())["by_id"], true);
+        assert_eq!(bin_part(&[], |_| false, |_| None, None, &[])["by_id"], true);
         // Back in English, the labels go again, together.
         assert!(hub.publish(parts(Language::English)));
         let back: Value =
             serde_json::from_str(&super::super::hub::parts_object(&hub.since("e", english + 1).unwrap())).unwrap();
         assert!(back["live"].get("main_theme_label").is_none() && back["playlists"][0].get("label").is_none());
         assert_eq!(back["app"]["language"], "en");
+    }
+
+    /// Every item is gone through once for itself and the media playlists together: 5,000 looked
+    /// through for each of 5,000 were some 12 million looks, once a second.
+    #[test]
+    fn the_bin_is_gone_through_once_however_many_items_it_holds() {
+        let items: Vec<MediaItem> =
+            (0..5_000).map(|n| MediaItem::new(format!("Picture {n}"), format!("/bin/{n}.png").into())).collect();
+        let mut round = crate::media::Playlist::new("Round".to_owned());
+        round.files = items.iter().rev().map(|item| item.path.clone()).chain(["/gone.png".into()]).collect();
+        let counted = || std::cell::Cell::new(0);
+        let (seen, read, refused) = (counted(), counted(), counted());
+        let add = |to: &std::cell::Cell<usize>| to.set(to.get() + 1);
+        let part = bin_part(
+            items.iter().inspect(|_| add(&seen)),
+            |item| {
+                add(&read);
+                item.id == items[7].id
+            },
+            |item| {
+                add(&refused);
+                (item.id == items[9].id).then(|| "Missing".to_owned())
+            },
+            Some(Path::new("/bin")),
+            std::slice::from_ref(&round),
+        );
+        assert_eq!((seen.get(), read.get(), refused.get()), (5_000, 5_000, 5_000));
+        assert_eq!(part["items"][7]["number"], 8);
+        assert_eq!(part["items"][7]["id"], json!(items[7].id));
+        assert_eq!(part["items"][7]["sent"], true);
+        assert_eq!((&part["items"][8]["refused"], &part["items"][9]["refused"]), (&Value::Null, &json!("Missing")));
+        // The address a page asks for is the one `remote_draw` takes for the look now.
+        let poster =
+            |at: usize, read| json!(format!("/thumb/{}/usual/{}.jpg", items[at].id, media_look(&items[at], read)));
+        assert_eq!((&part["items"][7]["poster"], &part["items"][8]["poster"]), (&poster(7, true), &poster(8, false)));
+        let listed = part["playlists"][0]["items"].as_array().expect("its items");
+        assert_eq!(
+            (listed.len(), &listed[0]),
+            (5_000, &json!(items[4_999].id)),
+            "one that isn't in the bin is left out"
+        );
+    }
+
+    /// The parts that grow with the library are made for a reader that reads them, and for one
+    /// asking now; an output or an overlay page, which read `now` alone, have none made.
+    #[test]
+    fn the_seldom_changing_parts_are_made_only_for_what_reads_them() {
+        let engine = crate::showstate::Engine::with_epoch("e".to_owned());
+        let made = |slow, pass| slow_parts(slow, pass, |part| engine.reads(part));
+        let output = engine.listen(&["now"], &["*"]);
+        for pass in [Pass::Loop, Pass::Command] {
+            assert!(made(true, pass).is_empty(), "{pass:?}");
+        }
+        assert_eq!(made(true, Pass::Connected), SLOW_PARTS, "a page saying hello, a program asking once");
+        let page = engine.subscribe();
+        assert_eq!(made(true, Pass::Loop), SLOW_PARTS);
+        assert!(made(false, Pass::Loop).is_empty(), "not due");
+        page.read_only(Some(&["live".to_owned(), "bin".to_owned()]));
+        assert_eq!(made(true, Pass::Loop), ["bin"]);
+        drop((page, output));
+        assert!(made(true, Pass::Loop).is_empty());
+    }
+
+    /// The library and the bin are made again when any one thing they are made of changes. (Each
+    /// field is named here: one more in either has to be added.)
+    #[test]
+    fn a_change_in_anything_a_part_is_made_of_has_it_made_again() {
+        let keys = ["a".to_owned()];
+        let library = LibraryFrom {
+            songs: 1,
+            hidden: [9; 7],
+            removed: Cow::Borrowed(&[]),
+            keys: Cow::Borrowed(&keys),
+            libraries: Cow::Borrowed(&[]),
+        };
+        let kept = library.clone().kept();
+        assert!(kept == library, "nothing changed: it isn't made");
+        let more = vec![crate::libraries::Library::new("Youth".to_owned())];
+        for other in [
+            LibraryFrom { songs: 2, ..library.clone() },
+            LibraryFrom { hidden: [8; 7], ..library.clone() },
+            LibraryFrom { removed: Cow::Owned(vec![0]), ..library.clone() },
+            LibraryFrom { keys: Cow::Owned(vec!["b".to_owned()]), ..library.clone() },
+            LibraryFrom { libraries: Cow::Owned(more), ..library.clone() },
+        ] {
+            assert!(kept != other, "{other:?}");
+        }
+        let bin =
+            BinFrom { items: 1, pictures: 1, files: 1, language: Language::English, playlists: Cow::Borrowed(&[]) };
+        let kept = bin.clone().kept();
+        assert!(kept == bin, "nothing changed: it isn't made");
+        let more = vec![crate::media::Playlist::new("Round".to_owned())];
+        for other in [
+            BinFrom { items: 2, ..bin.clone() },
+            BinFrom { pictures: 2, ..bin.clone() },
+            BinFrom { files: 2, ..bin.clone() },
+            BinFrom { language: Language::Spanish, ..bin.clone() },
+            BinFrom { playlists: Cow::Owned(more), ..bin.clone() },
+        ] {
+            assert!(kept != other, "{other:?}");
+        }
     }
 
     #[test]

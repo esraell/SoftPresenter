@@ -1344,11 +1344,13 @@ fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
         );
         // It asks for one part and the slide events: a snapshot of that part, then the events.
         let subscribe = serde_json::json!({"type": "subscribe", "parts": ["now"], "events": ["slide.*"]});
+        assert!(engine.reads("bin"), "it named no parts: it reads them all");
         page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
         let snapshot = next_json(&mut page).await;
         assert_eq!(snapshot["type"], "snapshot");
         assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
         assert_eq!(snapshot["seq"], 2);
+        assert!(engine.reads("now") && !engine.reads("bin"), "the bin is made for nobody now");
         say("timer.zero", 2);
         say("slide.changed", 3);
         let event = next_json(&mut page).await;
@@ -1368,6 +1370,14 @@ fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
         let bad = serde_json::json!({"type": "subscribe", "events": ["Slide changed"]});
         page.send(tungstenite::Message::text(bad.to_string())).await.expect("sent");
         assert_eq!(next_json(&mut page).await["type"], "error");
+        // A part nothing read meanwhile may be from long ago: the app publishes it anew first.
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        for (parts, asked) in [(["now", "timers"], 0), (["now", "bin"], 1), (["now", "bin"], 1)] {
+            let subscribe = serde_json::json!({"type": "subscribe", "parts": parts, "events": ["slide.*"]});
+            page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+            assert_eq!(next_json(&mut page).await["type"], "snapshot");
+            assert_eq!(test.fake.refreshed.load(Ordering::Acquire), refreshed + asked, "{parts:?}");
+        }
         (snapshot["epoch"].as_str().unwrap().to_owned(), change["version"].as_u64().unwrap(), 4)
     });
     // Away, it misses two slide events and a timer's; back, saying its seq, it is sent the parts
@@ -4448,6 +4458,17 @@ fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
         assert_eq!(body["value"]["words"], "Mercy");
     }
     assert_eq!(get("/api/v1/state/nothing", &[("Authorization", &bearer)]).status, 404);
+    // With an output on, which reads `now` alone: `now` is as it published it, and the bin, which
+    // is made for nobody then, is asked for anew.
+    let output = engine.listen(&["now"], &[]);
+    for (path, anew) in [("/api/v1/now", 0), ("/api/v1/state/live", 0), ("/api/v1/state/bin", 1), ("/api/v1/state", 1)]
+    {
+        *test.shared.refreshed.lock().unwrap() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, anew, "{path}");
+    }
+    drop(output);
     let head = ask("HEAD", "/api/v1/now", &[("Authorization", &bearer)]);
     assert_eq!((head.status, head.body.len()), (200, 0));
     // Only GET and HEAD: a preflight is refused with no Access-Control header.
@@ -4518,6 +4539,7 @@ fn a_program_follows_the_state_and_the_events_as_a_stream_and_takes_up_where_it_
         assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
         assert_eq!(id, format!("{}.{}.1", snapshot["epoch"].as_str().unwrap(), snapshot["version"]));
         assert_eq!(test.shared.pages().len(), 1, "it is a page connected");
+        assert!(engine.reads("now") && !engine.reads("bin"), "it reads what it asked for");
         // A change, then the events it asked for, and only those.
         publish(2);
         let (kind, _, change) = events.next().await.expect("a change");

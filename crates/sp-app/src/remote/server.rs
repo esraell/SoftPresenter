@@ -49,6 +49,7 @@ use tokio_rustls::rustls;
 use super::auth;
 use super::hub::{self, Expect, Expectation, Hub};
 use super::policy::{self, Role};
+use super::state::SLOW_PARTS;
 use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::i18n::{Language, t, tf};
@@ -2872,10 +2873,20 @@ struct Registered {
     shared: Arc<Shared>,
     id: u64,
     watching: bool,
-    _reading: crate::showstate::Subscription,
+    reading: crate::showstate::Subscription,
 }
 
 impl Registered {
+    /// Says which parts of the state it is sent (`None`: all of them). True when that is one of
+    /// the seldom-changing ones that nothing read until now: what is published of it may be from
+    /// long ago, and the app is asked for it anew before it is sent.
+    fn read_only(&self, parts: Option<&[String]>) -> bool {
+        let engine = &self.shared.engine;
+        let had = SLOW_PARTS.map(|part| engine.reads(part));
+        self.reading.read_only(parts);
+        SLOW_PARTS.iter().zip(had).any(|(part, had)| !had && engine.reads(part))
+    }
+
     fn watch(&mut self, on: bool) {
         if on == self.watching {
             return;
@@ -2921,7 +2932,7 @@ fn register(shared: &Arc<Shared>, caller: &Caller, kick: Arc<Kick>) -> Option<Re
     shared.update_page_count(&pages);
     drop(pages);
     let registered =
-        Registered { shared: shared.clone(), id: caller.client, watching: false, _reading: shared.engine.subscribe() };
+        Registered { shared: shared.clone(), id: caller.client, watching: false, reading: shared.engine.subscribe() };
     // Listed first, then looked at: a device forgotten from here on is closed by the forget's
     // own sign-out; one forgotten since its connection was let in is caught now.
     if !shared.remembered(&caller.device) {
@@ -3586,9 +3597,11 @@ async fn take_message(
             if let Some(refused) = take_subscription(shared, state, &message) {
                 return Some(refused);
             }
+            let anew = registered.read_only(state.parts.as_deref());
             // The app publishes the state as it is now, so the first snapshot is fresh; a hello
-            // after that is answered from what was published (it is never more than a moment old).
-            if state.version.is_none() {
+            // after that is answered from what was published (it is never more than a moment old,
+            // but for a part nothing read).
+            if state.version.is_none() || anew {
                 let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
             }
             let resume = message.get("resume").and_then(|resume| {
@@ -3635,9 +3648,13 @@ async fn take_message(
             if let Some(refused) = take_subscription(shared, state, &message) {
                 return Some(refused);
             }
+            let anew = registered.read_only(state.parts.as_deref());
             // After its hello, it is sent the state again as it now asks for it, and the events
             // from now on.
             state.version?;
+            if anew {
+                let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
+            }
             let room = shared.room_name();
             let seq = shared.engine.seq();
             let hub = shared.engine.hub();

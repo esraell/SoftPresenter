@@ -33,6 +33,7 @@ use super::{
     BEAT_EVERY, Bucket, CONNECTS_A_MINUTE, Caller, Kick, SEEN_EVERY, Shared, WRITE_WITHIN, auth, change_message, close,
     finish, full, gate, hub, now_ms, only_wanted, origin_allowed, plain, policy, register, snapshot_message,
 };
+use crate::remote::state::SLOW_PARTS;
 use crate::showstate::{API, Patterns};
 
 /// How many requests to `/api/v1/` a device may make a second, with room for a burst of twice
@@ -148,10 +149,13 @@ fn from_this_page(parts: &Parts, host: &str) -> bool {
     origin && site
 }
 
-/// Asks the app to publish the state as it is now, unless something reads it already (it
-/// publishes as the state changes then) or it was asked a moment ago.
-pub(super) async fn fresh(shared: &Shared) {
-    if shared.engine.subscribers() > 0 {
+/// Asks the app to publish the state as it is now, for one `part` of it or all of them, unless
+/// that is read already (it publishes as the state changes then; the seldom-changing parts only
+/// for something that reads them) or it was asked a moment ago.
+pub(super) async fn fresh(shared: &Shared, part: Option<&str>) {
+    let engine = &shared.engine;
+    let mut seldom = SLOW_PARTS.into_iter().filter(|seldom| part.is_none_or(|part| part == *seldom));
+    if engine.subscribers() > 0 && seldom.all(|part| engine.reads(part)) {
         return;
     }
     let due = shared.refreshed.lock().is_ok_and(|mut at| {
@@ -188,7 +192,7 @@ async fn snapshot(shared: &Shared, request: Request, part: Option<&str>) -> Resp
         Ok(reader) => reader,
         Err(answer) => return *answer,
     };
-    fresh(shared).await;
+    fresh(shared, part).await;
     let (tag, body) = {
         let hub = shared.engine.hub();
         let tag = format!("\"{}.{}\"", hub.epoch(), hub.version());
@@ -359,6 +363,7 @@ pub(super) async fn events(State(shared): State<Arc<Shared>>, request: Request) 
             plain(StatusCode::UNAUTHORIZED, &host, "Sign in first.")
         };
     };
+    registered.read_only(asked.parts.as_deref());
     // The app publishes the state as it is now, so the first message is fresh.
     let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
     let (frames, taken) = mpsc::channel::<Bytes>(EVENTS_WAITING);

@@ -558,7 +558,7 @@ pub(super) async fn at(State(shared): State<Arc<Shared>>, request: Request) -> R
         }
         Asked::Page => html(StatusCode::OK, host, page_html(language)),
         Asked::Index => {
-            api::fresh(&shared).await;
+            api::fresh(&shared, Some("now")).await;
             let now = shared.engine.hub().part("now");
             html(StatusCode::OK, host, index_html(language, &format!("https://{host}"), now.as_deref(), None))
         }
@@ -947,7 +947,8 @@ fn snapshot(now: &str) -> String {
 /// beat between. It counts as a reader of the show's state, so the app publishes while it is
 /// there; a reader too slow to take what it is sent is let go.
 async fn stream(here: Arc<Here>, _counted: Counted, frames: mpsc::Sender<Bytes>) {
-    let _reading = here.engine.subscribe();
+    let reading = here.engine.subscribe();
+    reading.read_only(Some(&["now".to_owned()]));
     let mut changes = here.engine.versions();
     let mut closing = here.closing.subscribe();
     let mut beat = tokio::time::interval(BEAT_EVERY);
