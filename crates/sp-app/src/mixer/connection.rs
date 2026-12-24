@@ -17,7 +17,7 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
-use crate::gear::here::{self, Here};
+use crate::gear::here::{self, Elsewhere, Here};
 use crate::whole_file::What;
 
 /// Something to say in the window's notices.
@@ -135,11 +135,17 @@ impl Connection {
         Connection::new(store::file())
     }
 
-    /// Whether the mixer is set up but was never connected or disconnected at this computer: said
-    /// the first time only, as from then on it is kept as off here.
-    pub fn take_elsewhere(&mut self) -> bool {
-        let elsewhere = std::mem::take(&mut self.settings.elsewhere);
-        if elsewhere && let Some(file) = &self.file {
+    /// Why the mixer is left alone at this computer, though it is set up, for the notices. That
+    /// nobody has connected it here is said once, as from then on it is kept as off here; that its
+    /// address was changed elsewhere, at every start until somebody here connects, disconnects or
+    /// switches the automations.
+    pub fn take_elsewhere(&mut self) -> Option<Elsewhere> {
+        let elsewhere = self.settings.elsewhere.clone();
+        if elsewhere != Some(Elsewhere::Never) {
+            return elsewhere;
+        }
+        self.settings.elsewhere = None;
+        if let Some(file) = &self.file {
             let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
             if let Err(problem) = kept {
                 crate::applog::problem("mixer", &problem);
@@ -165,6 +171,7 @@ impl Connection {
             self.settings.port = port;
         }
         self.settings.connect = true;
+        self.settings.elsewhere = None;
         self.save();
         self.open()?;
         Ok(self.where_to())
@@ -172,10 +179,7 @@ impl Connection {
 
     /// The address and port, as `sp mixer connect` takes them.
     pub fn where_to(&self) -> String {
-        match self.settings.address.contains(':') {
-            true => format!("[{}]:{}", self.settings.address, self.settings.port),
-            false => format!("{}:{}", self.settings.address, self.settings.port),
-        }
+        self.settings.where_to()
     }
 
     fn open(&mut self) -> Result<(), String> {
@@ -217,6 +221,7 @@ impl Connection {
     pub fn disconnect(&mut self) {
         self.close();
         self.settings.connect = false;
+        self.settings.elsewhere = None;
         self.save();
     }
 
@@ -379,7 +384,7 @@ impl Connection {
     /// longer than a moment).
     pub fn arm(&mut self, on: bool) {
         self.armed = on;
-        if self.settings.automations != on {
+        if self.settings.elsewhere.take().is_some() || self.settings.automations != on {
             self.settings.automations = on;
             self.save();
         }

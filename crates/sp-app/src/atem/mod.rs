@@ -54,7 +54,7 @@ pub use client::{Known, Log, Status};
 pub use state::{AtemState, Event, MixOption};
 pub use triggers::Trigger;
 
-use crate::gear::here::{self, Here};
+use crate::gear::here::{self, Elsewhere, Here};
 use crate::i18n::t;
 use crate::whole_file::{self, Unread, What};
 
@@ -84,10 +84,9 @@ pub struct Config {
     /// (`gear::here`).
     #[serde(skip)]
     pub connect: bool,
-    /// A switcher is set up, but nobody has switched it on or off at this computer: said once in
-    /// the notices.
+    /// Why the switcher is left alone at this computer, though it is set up: said in the notices.
     #[serde(skip)]
-    pub elsewhere: bool,
+    pub elsewhere: Option<Elsewhere>,
     /// The inputs our fill and key go into, the downstream keyer that shows them (from 0), and
     /// whether the fill is premultiplied.
     pub fill: u16,
@@ -103,7 +102,7 @@ impl Default for Config {
         Config {
             address: String::new(),
             connect: false,
-            elsewhere: false,
+            elsewhere: None,
             fill: 7,
             key: 8,
             keyer: 0,
@@ -127,9 +126,8 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unre
     let (mut config, unread) = whole_file::read_or_default(path, What::Atem, |text| {
         serde_json::from_str::<Config>(text).map_err(|error| error.to_string())
     });
-    let here = here::load::<Here>(path, computer);
-    config.elsewhere = here.is_none() && !config.address.is_empty();
-    config.connect = here.unwrap_or_default().connect;
+    let (here, elsewhere) = here::standing(here::load(path, computer), &config.address);
+    (config.connect, config.elsewhere) = (here.connect, elsewhere);
     (config, unread)
 }
 
@@ -138,7 +136,8 @@ pub fn save(path: Option<&Path>, config: &Config, computer: Option<&str>) -> Res
     let Some(path) = path else { return Ok(()) };
     let json = serde_json::to_string_pretty(config).unwrap_or_default();
     let saved = whole_file::save_now(path, What::Atem, json.as_bytes());
-    let here = Here { connect: config.connect, automations: false };
+    let now = Here { connect: config.connect, automations: false, address: config.address.clone() };
+    let here = here::to_keep(now, config.elsewhere.as_ref());
     saved.and(here::keep(path, What::Atem, computer, &here))
 }
 
@@ -199,11 +198,16 @@ impl Atem {
         &self.config
     }
 
-    /// Whether a switcher is set up but was never switched on or off at this computer: said the
-    /// first time only, as from then on it is kept as off here.
-    pub fn take_elsewhere(&mut self) -> bool {
-        let elsewhere = std::mem::take(&mut self.config.elsewhere);
-        if elsewhere && let Some(path) = &self.path {
+    /// Why the switcher is left alone at this computer, though it is set up, for the notices. That
+    /// nobody has switched it on here is said once, as from then on it is kept as off here; that
+    /// its address was changed elsewhere, at every start until somebody here switches it on or off.
+    pub fn take_elsewhere(&mut self) -> Option<Elsewhere> {
+        let elsewhere = self.config.elsewhere.clone();
+        if elsewhere != Some(Elsewhere::Never) {
+            return elsewhere;
+        }
+        self.config.elsewhere = None;
+        if let Some(path) = &self.path {
             let kept = here::keep(path, What::Atem, self.computer.as_deref(), &Here::default());
             if let Err(problem) = kept {
                 (self.log)(&problem);
@@ -236,6 +240,7 @@ impl Atem {
         let to = address(typed)?;
         self.config.address = to.to_string();
         self.config.connect = true;
+        self.config.elsewhere = None;
         // Connected first: a file that can't be saved now leaves it connected until SoftPresenter
         // quits.
         self.open(to)?;
@@ -249,7 +254,7 @@ impl Atem {
         if !on {
             self.client = None;
         }
-        let changed = self.config.connect != on;
+        let changed = self.config.elsewhere.take().is_some() || self.config.connect != on;
         self.config.connect = on;
         let saved = if changed { save(self.path.as_deref(), &self.config, self.computer.as_deref()) } else { Ok(()) };
         // Connected even when it couldn't be saved: it holds until SoftPresenter quits.
@@ -263,6 +268,7 @@ impl Atem {
     pub fn disconnect(&mut self) -> Result<(), String> {
         self.client = None;
         self.config.address.clear();
+        self.config.elsewhere = None;
         save(self.path.as_deref(), &self.config, self.computer.as_deref())
     }
 

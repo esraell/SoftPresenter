@@ -8,6 +8,10 @@
 //! computer writes another's file, one saving its settings late never switches off the gear of the
 //! computer that runs the service.
 //!
+//! The address is shared, and a second room may type its own desk's. So this computer's file also
+//! keeps the address the gear was switched on for, and when the library has another by then,
+//! nothing connects and no rule acts until somebody here says so ([`standing`]).
+//!
 //! The outputs ([`crate::outputs`]) and the sources of live values ([`crate::sources`]) are kept
 //! the same way: `outputs-on-HASH.json` and `sources-on-HASH.json` name the ones that run at this
 //! computer ([`Running`]), and one [`Saver`] writes both that and their settings.
@@ -20,13 +24,44 @@ use serde::{Deserialize, Serialize};
 use crate::whole_file::{self, What};
 
 /// What is on at this computer.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Here {
     /// Connects as the app starts.
     pub connect: bool,
     /// The mixer's rules, and the steps of macros and slides, may act (the switcher has none).
     pub automations: bool,
+    /// The address these were switched on for.
+    pub address: String,
+}
+
+/// Why gear set up with this library is left alone at this computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Elsewhere {
+    /// Nobody has switched it on or off here.
+    Never,
+    /// What was switched on here was for another address than the library has now.
+    Moved(Here),
+}
+
+/// What is on at this computer for gear at `address` (empty: none is set up), of what was `kept`
+/// here; and why nothing is, when that is to be said.
+pub fn standing(kept: Option<Here>, address: &str) -> (Here, Option<Elsewhere>) {
+    match kept {
+        Some(here) if here.address == address || !(here.connect || here.automations) => (here, None),
+        Some(here) if !here.address.is_empty() => (Here::default(), Some(Elsewhere::Moved(here))),
+        _ => (Here::default(), (!address.is_empty()).then_some(Elsewhere::Never)),
+    }
+}
+
+/// What to keep for this computer: `now`, but while an address changed elsewhere waits for
+/// somebody here, what was switched on before, so that it is asked again at the next start, and
+/// the old address put back is connected to again.
+pub fn to_keep(now: Here, elsewhere: Option<&Elsewhere>) -> Here {
+    match elsewhere {
+        Some(Elsewhere::Moved(was)) => was.clone(),
+        _ => now,
+    }
 }
 
 /// Which of the outputs, or of the sources, run at this computer: their ids, or names. One not

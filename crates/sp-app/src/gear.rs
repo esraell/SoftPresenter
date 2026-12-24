@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
+use self::here::Elsewhere;
 use crate::atem::{self, Atem};
 use crate::control::Reply;
 use crate::i18n::t;
@@ -139,25 +140,37 @@ impl Gear {
         [self.mixer.unread.take(), self.atem.unread.take()].into_iter().flatten().collect()
     }
 
-    /// What the notices say, once, of gear set up with this library that nobody has connected at
-    /// this computer.
+    /// What the notices say of gear set up with this library that this computer leaves alone:
+    /// nobody has connected it here (said once), or its address was changed at another computer.
     pub fn take_elsewhere(&mut self) -> Vec<&'static str> {
         let rules = !self.mixer.settings.follow.is_empty();
-        let mixer = self.mixer.take_elsewhere().then(|| match rules {
-            true => t(
+        let mixer = self.mixer.take_elsewhere().map(|why| match why {
+            Elsewhere::Moved(was) if was.automations => t(
+                "notices.mixer.moved_rules",
+                "This library's mixer address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the mixer nothing. Check the address in Settings › Integrations › Mixer: if it is this room's mixer, connect there; if not, type the right one. Mixer automations are off too: turn them on there again.",
+            ),
+            Elsewhere::Moved(_) => t(
+                "notices.mixer.moved",
+                "This library's mixer address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the mixer nothing. Check the address in Settings › Integrations › Mixer: if it is this room's mixer, connect there; if not, type the right one.",
+            ),
+            Elsewhere::Never if rules => t(
                 "notices.mixer.not_here_rules",
                 "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. The rule that opens and closes microphones with the cameras is off here too: turn on Mixer automations there.",
             ),
-            false => t(
+            Elsewhere::Never => t(
                 "notices.mixer.not_here",
                 "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer.",
             ),
         });
-        let atem = self.atem.take_elsewhere().then(|| {
-            t(
+        let atem = self.atem.take_elsewhere().map(|why| match why {
+            Elsewhere::Moved(_) => t(
+                "notices.atem.moved",
+                "This library's ATEM address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the ATEM nothing. Check the address in Settings › Integrations › ATEM: if it is this room's ATEM, connect there; if not, type the right one.",
+            ),
+            Elsewhere::Never => t(
                 "notices.atem.not_here",
                 "This library has an ATEM set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › ATEM.",
-            )
+            ),
         });
         mixer.into_iter().chain(atem).collect()
     }
@@ -930,6 +943,84 @@ mod tests {
             gear.mixer_command_here(&words("mixer connect")).expect("the address kept");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program().is_some()));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A second room with the library types its own desk's and switcher's addresses. The first
+    /// room's computer doesn't connect to those at its next start, and no rule acts: it says so
+    /// at each start until somebody there decides, and with its own address back it connects.
+    #[test]
+    fn an_address_changed_at_another_computer_is_not_connected_to_until_somebody_says_so() {
+        let dir = std::env::temp_dir().join(format!("sp-gear-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let open_at = |computer: &str| {
+            let computer = Some(computer.to_owned());
+            Gear::with(
+                Connection::at(
+                    Some(dir.join(mixer::store::FILE)),
+                    timing(Duration::from_millis(300)),
+                    computer.clone(),
+                ),
+                Atem::at(Some(dir.join(atem::FILE)), Arc::new(|_: &str| {}), computer),
+            )
+        };
+        let (desk, other_desk) = (idle_desk(), idle_desk());
+        let (switcher, other_switcher) =
+            (switcher::Fake::start(switcher::studio(1)), switcher::Fake::start(switcher::studio(2)));
+        let connect_at = |computer: &str, desk: &desk::Fake, switcher: &switcher::Fake, program: u16| {
+            let mut gear = open_at(computer);
+            gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+            gear.atem_command(&words(&format!("atem connect {}", switcher.address))).expect("the switcher");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(program)));
+            gear
+        };
+        {
+            let mut gear = connect_at("church", &desk, &switcher, 1);
+            three_cameras(&mut gear);
+            gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+            gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        }
+        drop(connect_at("chapel", &other_desk, &other_switcher, 2));
+        let connections = other_desk.desk().connections;
+        for start in ["the first", "the next"] {
+            let mut gear = open_at("church");
+            let told = gear.take_elsewhere();
+            assert_eq!(told.len(), 2, "{start}: the mixer and the switcher: {told:?}");
+            assert!(told[0].contains("Mixer automations are off too"), "{start}: {told:?}");
+            assert!(told[1].contains("ATEM"), "{start}: {told:?}");
+            gear.start();
+            assert_eq!(gear.tick().again, None, "{start}: nothing runs");
+            assert!(!gear.mixer.armed, "{start}: no rule acts");
+            // Something else saved meanwhile decides nothing.
+            gear.mixer_command_here(&words("mixer name 1 Pastor")).expect("a name typed there");
+            gear.atem_command(&words("atem allow cut")).expect("a switch");
+        }
+        assert_eq!(other_desk.desk().connections, connections, "never connected to by itself");
+        // The church's own addresses back: connected as it was, with its rule on.
+        drop(connect_at("chapel", &desk, &switcher, 1));
+        {
+            let mut gear = open_at("church");
+            assert!(gear.take_elsewhere().is_empty(), "the addresses it was switched on for");
+            gear.start();
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+            assert!(gear.mixer.armed);
+        }
+        // Changed again, and connected to by somebody at the church: nothing more is said, and
+        // the rule waits to be switched on.
+        drop(connect_at("chapel", &other_desk, &other_switcher, 2));
+        {
+            let mut gear = open_at("church");
+            assert_eq!(gear.take_elsewhere().len(), 2);
+            gear.mixer_command_here(&words("mixer connect")).expect("the address there now");
+            gear.atem_command(&words("atem on")).expect("the address there now");
+            assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(2)));
+            assert!(!gear.mixer.armed);
+        }
+        let mut gear = open_at("church");
+        assert!(gear.take_elsewhere().is_empty(), "decided");
+        gear.start();
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(2)));
+        drop(gear);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

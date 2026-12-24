@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::Strip;
 use super::follow::Row;
 use super::guard::Switch;
-use crate::gear::here::{self, Here};
+use crate::gear::here::{self, Elsewhere, Here};
 use crate::whole_file::{self, Unread, What};
 
 /// The file's name in the data folder.
@@ -91,10 +91,9 @@ pub struct Settings {
     /// on again as the app starts. Off until someone turns them on.
     #[serde(skip)]
     pub automations: bool,
-    /// The mixer is set up, but nobody has connected or disconnected it at this computer: said
-    /// once in the notices.
+    /// Why the mixer is left alone at this computer, though it is set up: said in the notices.
     #[serde(skip)]
-    pub elsewhere: bool,
+    pub elsewhere: Option<Elsewhere>,
 }
 
 impl Default for Settings {
@@ -111,7 +110,7 @@ impl Default for Settings {
             links: Vec::new(),
             follow: Vec::new(),
             automations: false,
-            elsewhere: false,
+            elsewhere: None,
         }
     }
 }
@@ -134,6 +133,15 @@ impl Settings {
         self.links.dedup();
         self
     }
+
+    /// The address and port, as `sp mixer connect` takes them; empty while no mixer is set up.
+    pub fn where_to(&self) -> String {
+        match (self.address.is_empty(), self.address.contains(':')) {
+            (true, _) => String::new(),
+            (_, true) => format!("[{}]:{}", self.address, self.port),
+            (_, false) => format!("{}:{}", self.address, self.port),
+        }
+    }
 }
 
 /// The data folder's file, for the app (none in a run with no data folder).
@@ -151,10 +159,9 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Un
         serde_json::from_str::<Settings>(text).map_err(|error| error.to_string())
     });
     let mut settings = settings.fit();
-    let here = here::load::<Here>(path, computer);
-    settings.elsewhere = here.is_none() && !settings.address.is_empty();
-    let here = here.unwrap_or_default();
+    let (here, elsewhere) = here::standing(here::load(path, computer), &settings.where_to());
     (settings.connect, settings.automations) = (here.connect, here.automations);
+    settings.elsewhere = elsewhere;
     (settings, unread)
 }
 
@@ -163,7 +170,8 @@ pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) ->
     let Some(path) = path else { return Ok(()) };
     let json = serde_json::to_string_pretty(settings).unwrap_or_default();
     let saved = whole_file::save_now(path, What::Mixer, json.as_bytes());
-    let here = Here { connect: settings.connect, automations: settings.automations };
+    let now = Here { connect: settings.connect, automations: settings.automations, address: settings.where_to() };
+    let here = here::to_keep(now, settings.elsewhere.as_ref());
     saved.and(here::keep(path, What::Mixer, computer, &here))
 }
 
