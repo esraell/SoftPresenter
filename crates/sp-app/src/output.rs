@@ -1152,8 +1152,9 @@ fn preview_follows(which: Which<'_>, shows_video: bool, stage: bool) -> bool {
 /// with `audience` and `stage`.
 ///
 /// A playing video's pictures are drawn at most every [`LIVE_PREVIEW_EVERY`]: a drawing that
-/// isn't for a new picture (`new_picture`) is left out when the last was drawn less than that
-/// ago (`since_last`, with `plays_video`). The stage screen's picture drawn for the time on it
+/// isn't for a new picture (`new_picture`) is left out when the last of the same picture was drawn
+/// less than that ago (`since_last`, the audience's and the stage's, with `plays_video`): drawn at
+/// every step of a dissolve, the stage's would otherwise keep the audience's waiting. The stage screen's picture drawn for the time on it
 /// (`for_time`) passes that: left out, with a video of fifty or sixty pictures a second, the
 /// preview's clock kept the second before until the next one.
 ///
@@ -1167,9 +1168,16 @@ struct PreviewAsk {
     for_time: bool,
 }
 
-fn preview_parts(ask: &PreviewAsk, plays_video: bool, since_last: Duration, shown: bool) -> (bool, bool) {
-    let too_soon = !ask.new_picture && plays_video && since_last < LIVE_PREVIEW_EVERY;
-    (ask.audience && !too_soon, ask.stage && shown && (ask.for_time || !too_soon))
+fn preview_parts(ask: &PreviewAsk, plays_video: bool, since_last: [Duration; 2], shown: bool) -> (bool, bool) {
+    let [audience_soon, stage_soon] = since_last.map(|since| !ask.new_picture && preview_too_soon(plays_video, since));
+    (ask.audience && !audience_soon, ask.stage && shown && (ask.for_time || !stage_soon))
+}
+
+/// Whether the preview's picture would come too soon after its last, `since_last` ago, as a
+/// playing video's pictures and the steps of a dissolve over one may: a new slide's never does,
+/// nor the last picture of a dissolve, which nothing would draw later.
+fn preview_too_soon(plays_video: bool, since_last: Duration) -> bool {
+    plays_video && since_last < LIVE_PREVIEW_EVERY
 }
 
 /// Whether a screen's picture may hold the room's waiting screen, whose code lets a phone run
@@ -3583,15 +3591,15 @@ struct Output {
     present_modes_said: Vec<(Uuid, crate::applog::Sparing)>,
     /// The graphics library's blocks of GPU memory as last looked at (see `output/gpu_memory.rs`).
     gpu_memory: gpu_memory::Watch,
-    /// The live preview: what the window is told, the two textures drawn into, and when the
-    /// last was drawn.
+    /// The live preview: what the window is told, the textures drawn into, and when the last
+    /// picture was drawn, the audience's and the stage's (as `preview_debts`).
     live_preview: Arc<LivePreview>,
     waker: Option<Waker>,
     preview_targets: Vec<wgpu::Texture>,
     /// What a screens-only copy copies the audience window's picture into the live preview's
     /// with (`copy_preview_from`), made the first time.
     preview_blitter: Option<wgpu::util::TextureBlitter>,
-    previewed_at: Instant,
+    previewed_at: [Instant; 2],
     /// Where the playing video's newest picture is, for a screen that shows it on a display
     /// plane of its own.
     #[cfg(target_os = "linux")]
@@ -4645,7 +4653,7 @@ impl Output {
             waker,
             preview_targets: Vec::new(),
             preview_blitter: None,
-            previewed_at: Instant::now(),
+            previewed_at: [Instant::now(); 2],
             #[cfg(target_os = "linux")]
             video_room: planes::VideoRoom::default(),
             video_moved_at: Instant::now(),
@@ -7437,7 +7445,7 @@ impl Output {
         // The operator's preview of what the audience sees, drawn whole: fading as the windows
         // do, from the picture it shows.
         // (Not one that comes too soon after the last while a video plays: `preview_parts`.)
-        let too_soon = !new_picture && self.plays_video() && self.previewed_at.elapsed() < LIVE_PREVIEW_EVERY;
+        let too_soon = !new_picture && preview_too_soon(self.plays_video(), self.previewed_at[0].elapsed());
         if which == Which::All && self.preview_targets.len() >= 2 && !too_soon && !copies_preview() {
             let (w, h) = self.preview_size();
             let looking = self.preview_audience();
@@ -7574,7 +7582,8 @@ impl Output {
         }
         let new_picture = ask.new_picture;
         let shown = self.live_preview.shown_in_window.load(std::sync::atomic::Ordering::Acquire);
-        let (audience, stage) = preview_parts(&ask, self.plays_video(), self.previewed_at.elapsed(), shown);
+        let since_last = self.previewed_at.map(|at| at.elapsed());
+        let (audience, stage) = preview_parts(&ask, self.plays_video(), since_last, shown);
         if stage {
             self.draw_stage_preview(frame);
         }
@@ -7672,7 +7681,7 @@ impl Output {
     /// The same, into the audience's pair of textures, or with `stage` into the pair after it,
     /// which holds the picture of the stage screen the operator's preview looks at.
     fn paint_preview_of(&mut self, draw: Draw<'_>, stage: bool, pace: Pace) -> bool {
-        self.previewed_at = Instant::now();
+        self.previewed_at[usize::from(stage)] = Instant::now();
         if self.round.slow {
             self.preview_debts[usize::from(stage)].hear(Err(Why::Slow), pace, Instant::now());
             return false;
@@ -9277,7 +9286,11 @@ impl Output {
             let ask = PreviewAsk { new_picture: true, audience: false, stage: true, for_time: false };
             self.draw_live_preview(&frame, ask, true);
         }
-        self.step_live_preview(Some(amount));
+        // (Not at every step while a video plays: the next one that isn't too soon takes the preview
+        // as far as the fade has got by then.)
+        if amount >= 1.0 || !preview_too_soon(self.plays_video(), self.previewed_at[0].elapsed()) {
+            self.step_live_preview(Some(amount));
+        }
         // (On a display's planes: when the fade's first step was on the display, for its line
         // in the log.)
         #[cfg(target_os = "linux")]
@@ -9322,6 +9335,11 @@ impl Output {
                         fade_road_words(drawn.cached, drawn.over, drawn.alphas)
                     ),
                 );
+            }
+            // The preview's ends with it, however far the clock has got: the windows' may all have
+            // ended before it, and with no video nothing would draw the preview's last picture.
+            if self.preview_fade.is_some() {
+                self.step_live_preview(Some(1.0));
             }
             self.set_fading(None);
             #[cfg(target_os = "linux")]
@@ -9638,7 +9656,7 @@ impl Output {
         blitter.copy(&self.device, &mut encoder, &from, &to);
         self.queue.submit([encoder.finish()]);
         self.held.since(Part::Paint, For::Preview, copying);
-        self.previewed_at = Instant::now();
+        self.previewed_at[0] = Instant::now();
         self.preview_debts[0] = Debt::default();
         // (No window shows it: only the phone pages are told.)
         self.live_preview.painted(back, false, false);
@@ -11888,6 +11906,59 @@ mod tests {
         assert_eq!(fade.from.encoding().draw_data, fade.to.encoding().draw_data);
     }
 
+    /// The thread's drawing with a preview of 64 x 36, one screen that shows a picture, a video
+    /// playing that gives none, and a dissolve of these seconds begun; `None` with no GPU here.
+    fn dissolving_over_a_video(test: &str, seconds: f32) -> Option<Output> {
+        let (mut output, device) = with_no_screens(test)?;
+        output.preview_targets = (0..2).map(|_| sp_render::target_texture(&device, 64, 36)).collect();
+        output.targets = vec![screen_that_refuses(&device, "Fades", [])];
+        output.targets[0].shown = Some(vello::Scene::new());
+        output.preview_shown = Some(vello::Scene::new());
+        output.frame.enabled = true;
+        output.frame.video = Some(sp_video::Frames::Live(sp_video::LiveFrames::new()));
+        output.look = sp_model::Transition { seconds, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.fading.is_some() && output.preview_fade.is_some(), "the dissolve has begun");
+        Some(output)
+    }
+
+    fn previews_drawn(output: &Output) -> u64 {
+        output.live_preview.drawn.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// A dissolve over a playing video: the preview keeps to its own pace, not a picture for each
+    /// step of the screens', and its last picture is drawn as the dissolve ends.
+    #[test]
+    fn the_preview_keeps_its_pace_in_a_dissolve_over_a_video_and_ends_with_it() {
+        let test = "the_preview_keeps_its_pace_in_a_dissolve_over_a_video_and_ends_with_it";
+        let Some(mut output) = dissolving_over_a_video(test, 0.5) else { return };
+        let (before, began, mut steps) = (previews_drawn(&output), Instant::now(), 0_u64);
+        while output.fading.is_some() {
+            output.step_fade();
+            steps += 1;
+            std::thread::sleep(Duration::from_millis(5));
+            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+        }
+        // One for each time its pace allows, one that was due as it began, and the last.
+        let most = 2 + began.elapsed().as_millis() as u64 / LIVE_PREVIEW_EVERY.as_millis() as u64;
+        let drawn = previews_drawn(&output) - before;
+        assert!(drawn <= most, "{drawn} pictures of the preview in {steps} steps, {most} at its pace");
+        assert!(output.preview_fade.is_none() && output.preview_shown.is_some(), "it ended with the dissolve");
+    }
+
+    /// The windows' own fades can all end before the clock says the dissolve has: the preview's
+    /// ends with them, and doesn't stop short of the new slide.
+    #[test]
+    fn the_preview_ends_with_a_dissolve_the_windows_end_early() {
+        let test = "the_preview_ends_with_a_dissolve_the_windows_end_early";
+        let Some(mut output) = dissolving_over_a_video(test, 30.0) else { return };
+        let before = previews_drawn(&output);
+        output.targets[0].fade = None;
+        output.step_fade();
+        assert!(output.fading.is_none(), "the dissolve has ended");
+        assert!(output.preview_fade.is_none() && previews_drawn(&output) > before, "and the preview's with it");
+    }
+
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
     #[test]
     fn a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it() {
@@ -13322,7 +13393,7 @@ mod tests {
     /// minimised or covered too: two preview pictures for each of a video's.)
     #[test]
     fn the_stage_preview_is_drawn_only_while_the_window_shows_the_preview() {
-        let long = Duration::from_secs(1);
+        let long = [Duration::from_secs(1); 2];
         let ask = |new_picture, audience, stage, for_time| PreviewAsk { new_picture, audience, stage, for_time };
         for (new_picture, for_time) in [(true, false), (false, false), (false, true), (true, true)] {
             for plays_video in [false, true] {
@@ -13352,16 +13423,26 @@ mod tests {
         let soon = Duration::from_millis(16);
         assert!(soon < LIVE_PREVIEW_EVERY);
         // A video's next picture, 16 ms after the last drawn: neither picture is drawn.
-        assert_eq!(preview_parts(&ask(false, true, true, false), true, soon, true), (false, false));
+        assert_eq!(preview_parts(&ask(false, true, true, false), true, [soon; 2], true), (false, false));
         // The second begins with that picture: the stage's is drawn, the audience's is not.
-        assert_eq!(preview_parts(&ask(false, true, true, true), true, soon, true), (false, true));
-        assert_eq!(preview_parts(&ask(false, false, true, true), true, soon, true), (false, true));
+        assert_eq!(preview_parts(&ask(false, true, true, true), true, [soon; 2], true), (false, true));
+        assert_eq!(preview_parts(&ask(false, false, true, true), true, [soon; 2], true), (false, true));
         // Not while the window doesn't show the preview.
-        assert_eq!(preview_parts(&ask(false, true, true, true), true, soon, false), (false, false));
+        assert_eq!(preview_parts(&ask(false, true, true, true), true, [soon; 2], false), (false, false));
         // Late enough, a new picture, or no video: as asked.
-        assert_eq!(preview_parts(&ask(false, true, true, false), true, LIVE_PREVIEW_EVERY, true), (true, true));
-        assert_eq!(preview_parts(&ask(true, true, true, false), true, soon, true), (true, true));
-        assert_eq!(preview_parts(&ask(false, true, true, false), false, soon, true), (true, true));
+        assert_eq!(preview_parts(&ask(false, true, true, false), true, [LIVE_PREVIEW_EVERY; 2], true), (true, true));
+        assert_eq!(preview_parts(&ask(true, true, true, false), true, [soon; 2], true), (true, true));
+        assert_eq!(preview_parts(&ask(false, true, true, false), false, [soon; 2], true), (true, true));
+        // The stage's picture, drawn at every step of a dissolve, doesn't keep the audience's waiting,
+        // nor the audience's the stage's.
+        assert_eq!(
+            preview_parts(&ask(false, true, true, false), true, [LIVE_PREVIEW_EVERY, soon], true),
+            (true, false)
+        );
+        assert_eq!(
+            preview_parts(&ask(false, true, true, false), true, [soon, LIVE_PREVIEW_EVERY], true),
+            (false, true)
+        );
     }
 
     #[test]
