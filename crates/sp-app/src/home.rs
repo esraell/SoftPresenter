@@ -8252,6 +8252,17 @@ pub struct FindResults {
     songs: SongMatches,
     bibles: Vec<crate::find::BibleRow>,
     catalog: Vec<crate::catalog_songs::Row>,
+    /// Which of the three were still waiting for their answer when last drawn.
+    waiting: [bool; 3],
+}
+
+/// A search's answer for this frame: put off to the next (as still waiting) while the operator is
+/// picking from the rows shown before it came.
+fn put_off<T>(
+    answer: Result<Option<T>, crate::find::SearchFailed>,
+    off: bool,
+) -> Result<Option<T>, crate::find::SearchFailed> {
+    if off { answer.map(|_| None) } else { answer }
 }
 
 struct SearchLibrary {
@@ -8650,7 +8661,11 @@ fn library_search(
     let typed = query.trim();
     let removed = &state.removed_songs;
     let front = state.library_shown.and_then(|id| state.libraries.iter().find(|library| library.id == id));
+    // A press or a key acts on the rows it was made on: what comes in that frame waits for the next.
+    let picking = asked.is_some() || crate::song_search::picking(ui.ctx(), state.find_list);
+    let off = state.find_results.waiting.map(|waiting| waiting && picking);
     let songs = state.song_finder.rows(typed, epoch, show, hidden, removed, front, &state.song_keys, ui.ctx());
+    let songs = put_off(songs, off[0]);
     let songs_waiting = matches!(songs, Ok(None));
     let songs_failed = songs.is_err();
     let current_songs = matches!(songs, Ok(Some(_)));
@@ -8664,7 +8679,7 @@ fn library_search(
         let in_use: Vec<String> =
             rows.iter().filter_map(|row| Some(shelf.bibles.get(row.bible?)?.id.clone())).collect();
         let readers = || rows.iter().filter_map(|row| shelf.reader(row.bible?)).collect();
-        state.finder.rows(typed, &in_use, &reading, readers, ui.ctx())
+        put_off(state.finder.rows(typed, &in_use, &reading, readers, ui.ctx()), off[1])
     };
     // The song catalog's part comes the same way, from a thread of its own; the catalog's songs
     // the library has already are left out.
@@ -8675,6 +8690,10 @@ fn library_search(
             .collect()
     };
     let catalog_rows = state.catalog.found(typed, &state.songbooks.known.installed, epoch, skip, ui.ctx());
+    let catalog_rows = put_off(catalog_rows, off[2]);
+    if off.contains(&true) && !ui.input(|input| input.pointer.primary_down()) {
+        ui.ctx().request_repaint();
+    }
     let bibles_waiting = matches!(bible_rows, Ok(None));
     let catalog_waiting = matches!(catalog_rows, Ok(None));
     let bibles_failed = bible_rows.is_err();
@@ -8683,8 +8702,9 @@ fn library_search(
     let current_bibles = matches!(bible_rows, Ok(Some(_)));
     let current_catalog = matches!(catalog_rows, Ok(Some(_)));
     let results = &mut state.find_results;
+    results.waiting = [songs_waiting, bibles_waiting, catalog_waiting];
     // Song places only refer to the library they were found in.
-    if results.epoch != epoch {
+    if results.epoch != epoch && !(songs_waiting && picking) {
         results.epoch = epoch;
         results.songs.clear();
     }
@@ -8960,7 +8980,10 @@ fn library_search(
                         _ => t("find.tag.song", "SONG").to_owned(),
                     };
                     let faint = faint(Found::Song(*index, *slide));
-                    row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line.as_deref(), faint);
+                    // One found by its title says its first line, so two of one title read apart.
+                    let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song));
+                    let line = Some(line).filter(|line| !line.is_empty());
+                    row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line, faint);
                 }
                 // The catalog's songs, a group of their own under a quiet heading that says where
                 // they are from: each with its songbook's language at the right ("SONG ·
@@ -9103,7 +9126,11 @@ fn library_search(
         .or_else(|| Some((requested_place?, matches!(action?, FindAction::Add | FindAction::AddKey))));
     let chosen = chosen.and_then(|(place, add)| {
         let pick = at(place)?;
-        if !current(pick) {
+        // A row clicked while its search still looks for newer words is what stood there; one of a
+        // search that failed, or a song deleted meanwhile, opens nothing.
+        let opens = if clicked.is_some() { current(pick) || awaiting(pick) } else { current(pick) };
+        let deleted = matches!(pick, Pick::Song(index, ..) if state.removed_songs.contains(&index));
+        if deleted || !opens {
             return None;
         }
         Some((
@@ -25742,6 +25769,57 @@ mod tests {
         frame_commands(&ctx, &show, &mut state, vec![], 0.4);
         assert_eq!(state.find_rows.len(), 1);
         assert_eq!(state.find_results.songs, [(0, 0, None)]);
+    }
+
+    /// What the find box finds comes when it comes: a press on a row, and a Return, are for the
+    /// row that stood there, not for the one that arrives in the same frame or before the button
+    /// is let go.
+    #[test]
+    fn a_late_answer_never_moves_the_rows_under_a_press_or_a_return() {
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Beta", "alp\n")),
+            Arc::new(parse_song_text("Alpha", "Words\n")),
+            Arc::new(parse_song_text("Bell", "Alp\n")),
+        ]);
+        // "b" lists Beta, then Bell; "alp" lists Alpha, Beta, Bell.
+        let waiting = || {
+            let ctx = egui::Context::default();
+            let mut state = HomeState {
+                library_search: Some(("b".to_owned(), 0)),
+                song_keys: ["beta", "alpha", "bell"].map(str::to_owned).to_vec(),
+                ..HomeState::default()
+            };
+            frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+            assert_eq!(state.find_results.songs, [(0, 0, None), (2, 0, None)]);
+            let reply = state.song_finder.asker.hold_worker();
+            state.library_search = Some(("alp".to_owned(), 0));
+            frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+            (ctx, state, reply)
+        };
+        // Pressed on Beta; the answer comes before the button is let go.
+        let (ctx, mut state, mut reply) = waiting();
+        let at = state.find_rows[0].center();
+        let [moved, down, up, _] = crate::studio::tests::click_frames(at, egui::PointerButton::Primary);
+        frame_commands(&ctx, &show, &mut state, moved, 0.2);
+        frame_commands(&ctx, &show, &mut state, down, 0.3);
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(state.find_results.songs, [(0, 0, None), (2, 0, None)], "the rows stay under the press");
+        let commands = frame_commands(&ctx, &show, &mut state, up, 0.5);
+        assert!(commands.contains(&Command::Select(0)), "Beta, not Alpha, which takes its place: {commands:?}");
+        assert!(!commands.contains(&Command::Select(1)));
+        // Return in the frame the answer comes in: for Beta, highlighted when it was pressed.
+        let (ctx, mut state, mut reply) = waiting();
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.2);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        assert_eq!(commands, [Command::Select(0)]);
+        // With nothing pressed the answer is listed as it comes.
+        let (ctx, mut state, mut reply) = waiting();
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0, 2]);
     }
 
     #[test]

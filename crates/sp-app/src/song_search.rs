@@ -43,6 +43,26 @@ fn lines(song: &Presentation) -> impl Iterator<Item = (usize, &str)> {
     })
 }
 
+/// The first line of a song's words, to tell two songs of one title apart: empty with no words.
+pub fn first_line(song: &Presentation) -> &str {
+    lines(song).map(|(_, line)| line.trim()).find(|line| !line.is_empty()).unwrap_or_default()
+}
+
+/// Whether the operator is picking from a list drawn at `list` in this frame: the button down or
+/// let go over it, or a key that moves in it or picks from it. A list still waiting for an
+/// answer keeps its rows for that frame, so what is picked is what stood there when it was
+/// pressed.
+pub fn picking(ctx: &egui::Context, list: Option<egui::Rect>) -> bool {
+    use egui::Key;
+    ctx.input(|input| {
+        let pointer = &input.pointer;
+        let over = pointer.latest_pos().zip(list).is_some_and(|(at, list)| list.contains(at));
+        (over && (pointer.primary_down() || pointer.primary_released()))
+            || [Key::ArrowUp, Key::ArrowDown, Key::Enter].iter().any(|key| input.key_pressed(*key))
+            || (input.modifiers.command && input.key_pressed(Key::A))
+    })
+}
+
 /// A song's title and words folded as searches compare them ([`fold_for_search`]).
 struct Folded {
     /// The version of the song they are from. The weak pointer keeps that version's place in
