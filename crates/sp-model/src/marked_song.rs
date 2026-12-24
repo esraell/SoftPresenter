@@ -21,8 +21,8 @@ use roxmltree::Node;
 
 use crate::carried::{CarriedSong, LeftKind};
 use crate::reading::{
-    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, detail, holds_something, one_line, short_name, song_xml,
-    text_in,
+    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, ccli_number, detail, holds_something, one_line,
+    short_name, song_xml, text_in,
 };
 use crate::{
     AS_SUNG, Arrangement, CHORUS_AFTER_EACH_VERSE, Group, NoWords, Object, Presentation, Reason, Role, Slide, Uuid,
@@ -363,7 +363,7 @@ fn song_of(
     song.copyright.author = detail(&said.author, tally);
     song.copyright.year = year;
     song.copyright.publisher = publisher;
-    song.copyright.ccli_song = said.ccli.chars().filter(char::is_ascii_digit).take(20).collect();
+    song.copyright.ccli_song = ccli_number(&said.ccli, tally);
 
     // A part written again word for word, or its mark alone, is the same part sung again.
     let mut groups: HashMap<&Mark, Uuid> = HashMap::new();

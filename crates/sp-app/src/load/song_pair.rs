@@ -131,17 +131,32 @@ type Both = (Vec<u8>, Vec<u8>);
 /// Both files as they are at one moment, or nothing once `until` says to stop. `between`: called
 /// when both are read (tests change them there).
 fn read_both(songs: &Path, words: &Path, until: &dyn Fn() -> bool, between: &dyn Fn()) -> Result<Option<Both>, Why> {
+    let waiting = || has_changes_waiting(songs) || has_changes_waiting(words);
+    let read = read_at_one_moment(&[songs, words], &waiting, until, between)?;
+    Ok(read.and_then(|files| <[Vec<u8>; 2]>::try_from(files).ok()).map(|[songs, words]| (songs, words)))
+}
+
+/// These files, each whole, as they are at one moment, or nothing once `until` says to stop;
+/// [`Why::OpenElsewhere`] when they keep changing, or `waiting` says that changes aren't in them
+/// yet. `between`: called when all are read (tests change them there).
+pub(super) fn read_at_one_moment(
+    files: &[&Path],
+    waiting: &dyn Fn() -> bool,
+    until: &dyn Fn() -> bool,
+    between: &dyn Fn(),
+) -> Result<Option<Vec<Vec<u8>>>, Why> {
+    let looks = || files.iter().map(|file| look(file)).collect::<Result<Vec<Look>, Why>>();
     for _ in 0..TRIES {
-        if has_changes_waiting(songs) || has_changes_waiting(words) {
+        if waiting() {
             return Err(Why::OpenElsewhere);
         }
-        let before = (look(songs)?, look(words)?);
-        let read = (read_whole(songs, until)?, read_whole(words, until)?);
+        let before = looks()?;
+        let read = files.iter().map(|file| read_whole(file, until)).collect::<Result<Vec<_>, Why>>()?;
         if until() {
             return Ok(None);
         }
         between();
-        if before == (look(songs)?, look(words)?) && !has_changes_waiting(songs) && !has_changes_waiting(words) {
+        if before == looks()? && !waiting() {
             return Ok(Some(read));
         }
     }
@@ -164,7 +179,8 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
 }
 
 /// Whether an SQLite database has changes that aren't in it yet: a write-ahead log with anything in
-/// it, or a journal of a change under way (one kept from a change that ended starts with nothing).
+/// it, or a journal of a change under way (one kept from a change that ended starts with nothing). A
+/// journal that can't be read may be one.
 /// A database given as a link has them beside the file it leads to, or, where the system opens it by
 /// the link's own name (Windows), beside the link: both places are looked in.
 pub(crate) fn has_changes_waiting(database: &Path) -> bool {
@@ -184,9 +200,10 @@ fn has_changes_beside(database: &Path) -> bool {
     if other("-wal").is_some() {
         return true;
     }
+    let Some(journal) = other("-journal") else { return false };
     let mut head = Vec::new();
-    let journal = other("-journal").and_then(|journal| std::fs::File::open(journal).ok());
-    journal.is_some_and(|file| file.take(8).read_to_end(&mut head).is_ok()) && head == JOURNAL
+    let read = std::fs::File::open(journal).and_then(|file| file.take(8).read_to_end(&mut head));
+    read.is_err() || head == JOURNAL
 }
 
 /// Why a song has no words to bring, as the end of a sentence or on its own.

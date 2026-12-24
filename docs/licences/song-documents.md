@@ -207,3 +207,51 @@ and they count what they don't bring across. Their tests use songs written for t
 FreeShow saved.
 
 FreeShow is named only to say what can be read. SoftPresenter is not affiliated with it.
+
+## OpenLP songs
+
+SoftPresenter can also read the songs OpenLP keeps, in one SQLite database (`songs.sqlite`), or in
+its data folder, so a church moving from it keeps its songs. The owner agreed on 23 December 2026
+that the layout may be learnt from OpenLP's public source, which is under the GPL version 3 or later
+(gitlab.com/openlp/openlp). It was read on 23 and 24 December 2026 at commit
+19743f9cf5e59163599323156ade193b5640eabd, for these facts:
+
+- the tables and columns, of now and of older versions: `openlp/plugins/songs/lib/db.py` and
+  `upgrade.py` (version 9 of the layout), and `openlp/core/db/types.py` for how a file's path is
+  written;
+- how a song's words are kept as XML, the letters for the kinds of part, and what an order names:
+  `openlp/plugins/songs/lib/openlyricsxml.py`, `importers/openlp.py`, `forms/editsongform.py` and
+  `forms/editverseform.py`;
+- the marks in the words for another slide, for looks and for chords:
+  `openlp/core/display/render.py` and `openlp/core/lib/formattingtags.py`;
+- which songs its list leaves out: `openlp/plugins/songs/lib/mediaitem.py`;
+- where the data folder has the songs, the Bibles, the looks, the custom slides and the lists of
+  pictures, videos and presentations: `openlp/core/common/applocation.py`, `openlp/core/db/mixins.py`,
+  and the `db.py` or plugin file of each of those parts.
+
+The songs are read with SoftPresenter's own SQLite reader (above), by a reader of its own
+(`crates/sp-model/src/verse_database.rs`).
+
+## Quelea songs
+
+SoftPresenter can also read Quelea's song packs (`.qsp`), for the same reason and by the same
+agreement of 23 December 2026. Quelea is under the GPL version 3 or later
+(github.com/quelea-projection/Quelea). Its source was read on 23 and 24 December 2026 at commit
+7073c2e2d1dbcb1fa12bca599483a3e529676956 (under `Quelea/src/main/java/org/quelea/`), for these facts:
+
+- a pack is a zip with an XML file for each song, and what is in one: `services/utils/SongPack.java`,
+  `data/displayable/SongDisplayable.java` and `data/displayable/TextSection.java`;
+- which lines are titles or chords, how an order names parts by the first letters of their titles,
+  that a part without a title has no place in an order, and which section a piece of a translation
+  belongs to: `services/utils/LineTypeChecker.java`, `SongDisplayable.java` (`setSectionsInSequence`)
+  and `windows/lyrics/LyricDrawer.java`;
+- the names of the files of its own database, so that one that is chosen can be told and refused:
+  `data/db/HibernateUtil.java`.
+
+Its own database isn't read: a song pack is asked for in its place. SoftPresenter's reader of packs is
+`crates/sp-model/src/section_song.rs`.
+
+What was taken from both programs is facts about their files; no code, wording, test or artwork was
+copied. The readers only read, and they count what they don't bring across. Their tests use songs
+written for them, not files either program saved. OpenLP and Quelea are named only to say what can
+be read; SoftPresenter is not affiliated with either.

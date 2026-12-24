@@ -27,8 +27,12 @@ pub mod marked_song;
 pub mod openlyrics;
 pub mod pro_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod section_library;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod service_database;
 pub mod song_pair;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod verse_library;
 pub use song_key::{Bin, Files, import_key};
 pub(crate) use song_key::{Marks, has_words};
 

@@ -75,6 +75,27 @@ pub(crate) fn detail(text: &str, tally: &mut Tally) -> String {
     one_line(&start)
 }
 
+/// The song's number in the CCLI catalogue, from a field a person fills in, which may hold anything:
+/// only what looks like that number is taken, 4 to 8 digits, written together or apart, with nothing
+/// before them but a word for it ("CCLI No. 1234567"). Any other is counted.
+pub(crate) fn ccli_number(field: &str, tally: &mut Tally) -> String {
+    const WORDS: [&str; 5] = ["ccli", "song", "no", "nr", "number"];
+    let field = field.trim();
+    let (before, number) = field.split_at(field.find(|c: char| c.is_ascii_digit()).unwrap_or(field.len()));
+    let before = before.to_lowercase();
+    let mut words = before.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let digits: String = number.chars().filter(char::is_ascii_digit).take(9).collect();
+    let is_one = words.all(|word| WORDS.contains(&word))
+        && number.chars().all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-' | '.'))
+        && (4..=8).contains(&digits.len())
+        && !digits.starts_with('0');
+    if is_one {
+        return digits;
+    }
+    tally.add(LeftKind::Notes, usize::from(!field.is_empty()));
+    String::new()
+}
+
 /// A name on one line, no longer than a name is.
 pub(crate) fn short_name(name: &str) -> String {
     // (Only so much of it is looked at: a file may give a name of megabytes.)
@@ -138,6 +159,9 @@ pub(crate) fn base_name(path: &str) -> &str {
 const MOST_NODES: u32 = 100_000;
 const MOST_NAMESPACES: usize = 64;
 const MOST_ATTRIBUTES: usize = 10_000;
+/// How many elements deep a song's XML goes: the forms read here go six deep. What is asked of an
+/// element and of each one above it (all the text inside, say) then stays in bounds.
+const MOST_DEEP: usize = 32;
 
 /// A song's XML, within limits. A document type is refused, so no entity of its own is expanded
 /// and nothing is fetched.
@@ -149,10 +173,37 @@ pub(crate) fn song_xml(text: &str) -> Result<roxmltree::Document<'_>, Reason> {
     }
     let options =
         roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MOST_NODES, ..roxmltree::ParsingOptions::default() };
-    roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
+    let document = roxmltree::Document::parse_with_options(text, options).map_err(|error| match error {
         roxmltree::Error::NodesLimitReached => Reason::DocumentTooLarge,
         _ => Reason::DocumentDamaged,
-    })
+    })?;
+    if is_deeper_than(&document, MOST_DEEP) { Err(Reason::DocumentTooLarge) } else { Ok(document) }
+}
+
+/// Whether an element of the document is inside `most` others or more. One walk, without recursion,
+/// that keeps the depth as it goes and ends at the first such element.
+fn is_deeper_than(document: &roxmltree::Document, most: usize) -> bool {
+    let mut node = document.root();
+    let mut depth = 0;
+    loop {
+        if node.is_element() && depth > most {
+            return true;
+        }
+        if let Some(child) = node.first_child() {
+            node = child;
+            depth += 1;
+            continue;
+        }
+        // The next beside it, or beside the nearest one above that has another.
+        node = loop {
+            if let Some(next) = node.next_sibling() {
+                break next;
+            }
+            let Some(above) = node.parent() else { return false };
+            node = above;
+            depth -= 1;
+        };
+    }
 }
 
 /// All the text in an element, its descendants' too, in order. Walked without recursion.
@@ -217,6 +268,23 @@ mod tests {
     }
 
     #[test]
+    fn a_ccli_number_is_taken_only_from_what_looks_like_one() {
+        let of = |field: &str| {
+            let mut tally = Tally::default();
+            let number = ccli_number(field, &mut tally);
+            (number, tally.done().iter().map(|left| left.count).sum::<usize>())
+        };
+        for field in ["1234567", " 123 4567 ", "No. 1234567", "CCLI Song # 1234567", "CCLI-Nr.: 1234567", "№ 1234567"]
+        {
+            assert_eq!(of(field), ("1234567".to_owned(), 0), "{field}");
+        }
+        for field in ["Public domain 1772", "Hymn 1234", "12", "012345", "123456789", "1234567 or 7654321", "none"] {
+            assert_eq!(of(field), (String::new(), 1), "{field}");
+        }
+        assert_eq!(of(" "), (String::new(), 0));
+    }
+
+    #[test]
     fn a_name_is_one_short_line() {
         assert_eq!(short_name("  Псалом\t 23\n"), "Псалом 23");
         assert_eq!(short_name(&"ж".repeat(100_000)).chars().count(), LONGEST_NAME);
@@ -228,6 +296,12 @@ mod tests {
         assert_eq!(song_xml(&many("<a/>", 200_000)).unwrap_err(), Reason::DocumentTooLarge);
         assert_eq!(song_xml(&many("<a xmlns:b='c'/>", 100)).unwrap_err(), Reason::DocumentTooLarge);
         assert_eq!(song_xml(&many("<a b='c'/>", 20_000)).unwrap_err(), Reason::DocumentTooLarge);
+        // Elements inside each other: each is asked for the text of all that is in it.
+        let nested = |times: usize| format!("<b/>{}words{}<b><c/></b>", "<a>".repeat(times), "</a>".repeat(times));
+        let nested = |times: usize| format!("<song>{}</song>", nested(times - 1));
+        assert!(song_xml(&nested(MOST_DEEP)).is_ok());
+        assert_eq!(song_xml(&nested(MOST_DEEP + 1)).unwrap_err(), Reason::DocumentTooLarge);
+        assert_eq!(song_xml(&nested(40_000)).unwrap_err(), Reason::DocumentTooLarge);
         let entity = "<!DOCTYPE song [<!ENTITY a \"aaaa\">]><song>&a;</song>";
         assert_eq!(song_xml(entity).unwrap_err(), Reason::DocumentDamaged);
     }
