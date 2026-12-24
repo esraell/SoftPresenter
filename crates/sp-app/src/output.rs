@@ -1335,7 +1335,7 @@ impl SecondsDrawn {
 
 /// How often the slide painter's thread is asked in one second for the stage screens' pictures of
 /// it, during a fade: once to have them painted, once to find them finished. A layout that is
-/// another picture each time it is built would keep that thread painting, and each picture kept.
+/// another picture each time it is built would keep that thread painting without end.
 const CLOCK_ASKED_MOST: u8 = 2;
 
 /// What a step of a fade draws for NDI and DeckLink: the pictures that are fading there, or show
@@ -10424,6 +10424,7 @@ impl Output {
         self.stage_on
             && self.previews_stage()
             && self.preview_targets.len() >= 4
+            && !copies_preview()
             && self.live_preview.shown_in_window.load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -10765,13 +10766,15 @@ impl Output {
             return !self.painter.paints_on_processor();
         }
         // What that thread has in hand is let finish first, and a drawing put off for its pictures
-        // draws the time itself. (`prepare_anew` is not called: it would give those up.)
+        // draws the time itself.
         if self.owed.is_some() || self.painter.prepares() {
             return false;
         }
         let second = second_now();
         if self.clock_asked.0 != second {
             self.clock_asked = (second, 0);
+            // The seconds before go. (Not `prepare_anew`, which would give up the fade's sides.)
+            self.painter.prepare_time_anew();
         }
         if self.clock_asked.1 >= CLOCK_ASKED_MOST {
             return false;
@@ -10788,7 +10791,7 @@ impl Output {
             let (w, h) = self.ndi_size(of);
             let see_through = self.see_through(of).is_some();
             let scene = self.scene_for(of, frame, w, h);
-            ready &= self.painter.prepare(&scene, w, h, see_through);
+            ready &= self.painter.prepare_time(&scene, w, h, see_through);
         }
         ready
     }
