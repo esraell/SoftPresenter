@@ -38,7 +38,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 use objc2_image_io::{
-    CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+    CGImageSource, kCGImagePropertyOrientation, kCGImagePropertyPixelHeight, kCGImagePropertyPixelWidth,
+    kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceThumbnailMaxPixelSize,
 };
 
@@ -1184,15 +1185,47 @@ pub fn length(path: &Path) -> Option<f64> {
     seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0)
 }
 
-/// A picture file in any format the system reads, no larger than `max_side` on its longer
-/// side, turned the way the camera held it.
-pub fn picture(path: &Path, max_side: u32) -> Result<Frame, String> {
+/// How big a picture file in any format the system reads says it is, the way up the camera held
+/// it. Nothing of the picture is unpacked.
+pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
+    let source = picture_source(path)?;
+    // SAFETY: a live source and no options.
+    let about = unsafe { source.properties_at_index(0, None) }
+        .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
+    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+    // named by strings.
+    let about: &NSDictionary<NSString, AnyObject> =
+        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+    let number = |key: &NSString| about.objectForKey(key)?.downcast::<NSNumber>().ok().map(|n| n.as_u32());
+    // SAFETY: the keys are static strings the framework defines.
+    let (width, height, turned) = unsafe {
+        (
+            number(ns_key(kCGImagePropertyPixelWidth)),
+            number(ns_key(kCGImagePropertyPixelHeight)),
+            number(ns_key(kCGImagePropertyOrientation)),
+        )
+    };
+    let (Some(width), Some(height)) = (width, height) else {
+        return Err(format!("{}: the picture could not be read.", shown_name(path)));
+    };
+    // The four turns by a quarter, of the eight ways up a camera notes.
+    Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+}
+
+fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGImageSource>, String> {
     let url = file_url(path)?;
     // SAFETY: NSURL and CFURL are toll-free bridged: the same object, usable as either.
     let url: &CFURL = unsafe { &*Retained::as_ptr(&url).cast::<CFURL>() };
     // SAFETY: a valid file URL and no options.
-    let source = unsafe { CGImageSource::with_url(url, None) }
-        .ok_or_else(|| format!("{}: not a picture SoftPresenter can open.", shown_name(path)))?;
+    unsafe { CGImageSource::with_url(url, None) }
+        .ok_or_else(|| format!("{}: not a picture SoftPresenter can open.", shown_name(path)))
+}
+
+/// A picture file in any format the system reads, no larger than `max_side` on its longer
+/// side, turned the way the camera held it. The system unpacks it whole for some formats:
+/// [`picture_size`] is asked first.
+pub fn picture(path: &Path, max_side: u32) -> Result<Frame, String> {
+    let source = picture_source(path)?;
     let yes = NSNumber::new_bool(true);
     let size = NSNumber::new_u32(max_side);
     // SAFETY: the keys are static strings the framework defines.

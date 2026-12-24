@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
+use crate::picture_reading::{self, Bounds, Refused, check_size, turn};
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -926,10 +927,8 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
     if VIDEOS.contains(&ext.as_str()) {
         return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE)));
     }
-    if SYSTEM_PICTURES.contains(&ext.as_str()) {
-        return from_system(sp_video::picture(path, max_side));
-    }
-    if !OWN_PICTURES.contains(&ext.as_str()) {
+    let system = SYSTEM_PICTURES.contains(&ext.as_str());
+    if !system && !OWN_PICTURES.contains(&ext.as_str()) {
         return Err(tf(
             "media.not_media",
             "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
@@ -937,67 +936,62 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
         ));
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
-    // when the system can't read a file.
-    #[cfg(target_os = "macos")]
-    if let Ok(picture) = from_system(sp_video::picture(path, max_side)) {
-        return Ok(picture);
+    // when the system can't read a file. Its size is asked first: the system unpacks it all, too.
+    if cfg!(target_os = "macos") {
+        let bounds = Bounds::default();
+        let size = sp_video::picture_size(path).and_then(|(width, height)| {
+            check_size(width, height, &bounds)
+                .and_then(|()| turn(u64::from(width) * u64::from(height) * 4, &bounds))
+                .map_err(|refused| refused.said(&name))
+        });
+        let read = size.and_then(|_turn| from_system(sp_video::picture(path, max_side)));
+        if system || read.is_ok() {
+            return read;
+        }
+    } else if system {
+        return Err(only_on_a_mac(&name));
     }
-    decode_here(path, max_side).map_err(|e| {
-        tf("media.not_opened", "{name}: could not be opened ({error}).", &[("name", &name), ("error", &e)])
-    })
+    decode_here(path, max_side)
+}
+
+/// An iPhone's own kind of photo and others the computer's system reads, on one where none does.
+fn only_on_a_mac(name: &str) -> String {
+    tf(
+        "media.mac_only",
+        "{name}: this kind of picture opens on a Mac only, for now. Save it as a JPEG or PNG and add that.",
+        &[("name", name)],
+    )
 }
 
 fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Decodes a picture with the `image` crate, scaled to no more than `max_side` the moment it is
-/// whole (so the full-size pixels are let go before anything else is made from them), and turned
-/// as its metadata says.
+/// Reads a picture with the decoders here (`picture_reading`), scaled to no more than `max_side`
+/// and turned as its metadata says.
 fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
-    use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::open(path)
-        .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())?
-        .into_decoder()
-        .map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    let mut small = shrink(decoded, max_side);
-    small.apply_orientation(orientation);
-    let rgba = small.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    Picture::from_rgba(width, height, rgba.into_raw())
-        .ok_or_else(|| t("media.empty_inside", "the picture is empty").to_owned())
+    picture_reading::decode_file(path, max_side, &Bounds::default()).map_err(|refused| refused.said(&shown_name(path)))
 }
 
-/// A picture scaled to no more than `max_side` on its longer side; one that is not larger is
-/// handed back as it is. Takes the picture, so the original is dropped as soon as the copy is
-/// made.
-fn shrink(picture: image::DynamicImage, max_side: u32) -> image::DynamicImage {
-    if max_side > 0 && picture.width().max(picture.height()) > max_side {
-        picture.resize(max_side, max_side, image::imageops::FilterType::Triangle)
-    } else {
-        picture
-    }
-}
-
-/// How big a picture is on screen, in pixels, the way up the camera held it. Reads only the
-/// file's start when the `image` crate knows the format; otherwise the system decodes a copy.
+/// How big a picture is on screen, in pixels, the way up the camera held it: read from the
+/// file's start, by the decoders here or, on a Mac, the system. One too large to be shown is an
+/// error, which says so.
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
-    use image::ImageDecoder as _;
-    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
-    let known =
-        image::ImageReader::open(path).and_then(image::ImageReader::with_guessed_format).ok().and_then(|reader| {
-            let mut decoder = reader.into_decoder().ok()?;
-            let (width, height) = decoder.dimensions();
-            let turned = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
-            Some(if turned { (height, width) } else { (width, height) })
+    let name = shown_name(path);
+    let bounds = Bounds::default();
+    let refused = match picture_reading::size_of_file(path, &bounds) {
+        Ok(size) => return Ok(size),
+        Err(refused) => refused,
+    };
+    if matches!(refused, Refused::TooLarge { .. }) || !cfg!(target_os = "macos") {
+        return Err(match refused {
+            Refused::Unknown if SYSTEM_PICTURES.contains(&extension(path).as_str()) => only_on_a_mac(&name),
+            refused => refused.said(&name),
         });
-    match known {
-        Some(size) => Ok(size),
-        None => load_picture(path).map(|picture| (picture.width(), picture.height())),
     }
+    let (width, height) = sp_video::picture_size(path)?;
+    check_size(width, height, &bounds).map_err(|refused| refused.said(&name))?;
+    Ok((width, height))
 }
 
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
@@ -1978,6 +1972,33 @@ mod tests {
         assert!(load_picture(Path::new("/x/notes.txt")).unwrap_err().contains("not a picture"));
         assert!(load_picture(Path::new("/x/no-extension")).unwrap_err().contains("not a picture"));
         assert!(is_video(Path::new("a/Clip.MOV")) && !is_video(Path::new("a/photo.heic")));
+    }
+
+    /// A tiny file that says it holds a gigapixel is refused for its size, by the decoders here,
+    /// by the way every picture comes in, and when it is measured; nothing of it is unpacked.
+    #[test]
+    fn a_tiny_file_of_a_huge_picture_is_refused_for_its_size() {
+        // A PNG's start and one byte of its pixels: 40000 by 30000, one byte a pixel.
+        let start =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x9c\x40\0\0\x75\x30\x08\0\0\0\0\xe9\x7d\xbf\xdc\0\0\0\x01IDAT\x78";
+        let path = temp("huge.png");
+        std::fs::write(&path, start).unwrap();
+        let said = decode_here(&path, SMALL_SIDE).unwrap_err();
+        assert!(said.contains("too large") && said.contains("40000 × 30000"), "{said}");
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("too large"), "{said}");
+        }
+    }
+
+    /// A photo in a kind only a Mac reads is refused elsewhere saying what to do.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_phones_own_kind_of_photo_says_it_needs_a_mac() {
+        let path = temp("photo.heic");
+        std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").unwrap();
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("JPEG or PNG"), "{said}");
+        }
     }
 
     #[cfg(target_os = "macos")]

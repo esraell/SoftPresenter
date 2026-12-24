@@ -86,6 +86,7 @@ mod output;
 mod outside;
 mod outside_changes;
 mod pack;
+mod picture_reading;
 mod pptx;
 mod private_folder;
 mod pro_media;

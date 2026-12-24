@@ -1,0 +1,559 @@
+//! Reads pictures' files with bounds: what a file says of its size is looked at first, and one
+//! that would take more memory than a computer can spare is refused before any of it is unpacked.
+//!
+//! A picture file can be small and still unpack to gigabytes (one colour, thirty thousand pixels
+//! a side), and the decoders make room for all of it as soon as they are asked. On a computer
+//! with little memory (a Raspberry Pi) the system then ends the app, and the screens go dark.
+//! So every picture a person adds or a phone sends goes through [`decode`]:
+//!
+//! 1. its size is read from its first bytes, and what unpacking it will take is worked out from
+//!    its format ([`Header::need`]);
+//! 2. one past the [`Bounds`], or past the memory free now, is refused, saying so;
+//! 3. a large one waits for its turn, so several sent together never add up;
+//! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
+//!
+//! Animated pictures are shown as their first picture alone, so their other pictures cost
+//! nothing. A decoder that panics is a file that can't be read, on whatever thread it ran.
+
+use std::io::{BufRead, Read, Seek, SeekFrom};
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageFormat};
+use sp_render::Picture;
+
+use crate::i18n::{t, tf};
+
+/// The most pixels a picture may have: phones make 200 million, and a banner three metres by one
+/// scanned at 300 dots an inch is 420 million.
+pub const MOST_PIXELS: u64 = 500_000_000;
+
+/// The most memory unpacking one picture may take, whatever the computer has.
+const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
+
+/// A picture that takes more than this to unpack waits until no other such picture is being
+/// unpacked. A photo of 12 megapixels and a 4K background take less.
+const LARGE: u64 = 96 * 1024 * 1024;
+
+/// Memory left to the rest of the computer when a large picture is unpacked.
+const KEEP_FREE: u64 = 128 * 1024 * 1024;
+
+/// The longest file handed whole to the JPEG decoder without its size being known first.
+const MOST_UNKNOWN_FILE: u64 = 256 * 1024 * 1024;
+
+/// What a decoder may keep beside the pixels while a file's header is read (a colour profile).
+const HEADER_MEMORY: u64 = 64 * 1024 * 1024;
+
+/// What a picture may be at most.
+#[derive(Clone, Copy, Debug)]
+pub struct Bounds {
+    /// Pixels in all.
+    pub pixels: u64,
+    /// Pixels on either side.
+    pub side: u32,
+    /// Bytes of memory while it is unpacked.
+    pub memory: u64,
+    /// Bytes of memory free on this computer now, where that is known.
+    pub free: fn() -> Option<u64>,
+}
+
+impl Default for Bounds {
+    fn default() -> Bounds {
+        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory: MOST_MEMORY, free: memory_free }
+    }
+}
+
+/// Why a picture isn't read. The words are [`Refused::said`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// More pixels than allowed, or more memory than any picture may take.
+    TooLarge { width: u32, height: u32 },
+    /// It could be read, but not with the memory free on this computer now: the bytes it needs.
+    NoMemory { needs: u64 },
+    /// No pixels.
+    Empty,
+    /// Not a kind of picture read here.
+    Unknown,
+    /// A picture that can't be unpacked: damaged, or cut short.
+    Damaged,
+    /// The file couldn't be opened.
+    Unopened(String),
+}
+
+impl Refused {
+    /// The sentence for the operator, or for the phone that sent it, naming the file.
+    pub fn said(&self, name: &str) -> String {
+        let because = |error: &str| {
+            tf("media.not_opened", "{name}: could not be opened ({error}).", &[("name", name), ("error", error)])
+        };
+        match self {
+            Refused::TooLarge { width, height } => tf(
+                "media.too_large",
+                "{name}: too large to open ({width} × {height} pixels). Save a smaller copy and add that.",
+                &[("name", name), ("width", &width.to_string()), ("height", &height.to_string())],
+            ),
+            Refused::NoMemory { needs } => tf(
+                "media.no_memory",
+                "{name}: this computer hasn't enough free memory to open it (it takes {size}). Save a smaller copy and add that.",
+                &[("name", name), ("size", &crate::pack::size_words(*needs))],
+            ),
+            Refused::Empty => because(t("media.empty_inside", "the picture is empty")),
+            Refused::Unknown => because(t("media.unknown_inside", "it isn't a picture SoftPresenter can read")),
+            Refused::Damaged => because(t("media.damaged_inside", "the file is damaged or incomplete")),
+            Refused::Unopened(error) => because(error),
+        }
+    }
+}
+
+/// Refuses a picture of a size that no picture may have. For one another reader measures (a
+/// Mac's own).
+pub fn check_size(width: u32, height: u32, bounds: &Bounds) -> Result<(), Refused> {
+    if width == 0 || height == 0 {
+        return Err(Refused::Empty);
+    }
+    let past = u64::from(width) * u64::from(height) > bounds.pixels || width.max(height) > bounds.side;
+    if past { Err(Refused::TooLarge { width, height }) } else { Ok(()) }
+}
+
+/// One large picture's turn to be unpacked.
+static LARGE_ONE: Mutex<()> = Mutex::new(());
+
+/// Waits for a picture that takes `needs` bytes to have its turn; nothing to wait for unless it
+/// is large. Refused if the computer hasn't that much free once its turn has come. Never called
+/// on the app's main thread, nor on the one that draws the screens.
+pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<MutexGuard<'static, ()>>, Refused> {
+    if needs <= LARGE {
+        return Ok(None);
+    }
+    let turn = LARGE_ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let short = (bounds.free)().is_some_and(|free| needs.saturating_add(KEEP_FREE) > free);
+    // Windows says no when it can't back what is asked of it: asked for this way, a no is an
+    // answer and not the end of the app. (Not elsewhere: they always say yes, and a Mac then
+    // uses more memory than without the asking.)
+    let given = !cfg!(windows) || {
+        let mut room = Vec::<u8>::new();
+        let given = usize::try_from(needs).is_ok_and(|needs| room.try_reserve_exact(needs).is_ok());
+        // (Kept from being worked away as memory nobody uses.)
+        drop(std::hint::black_box(room));
+        given
+    };
+    if short || !given { Err(Refused::NoMemory { needs }) } else { Ok(Some(turn)) }
+}
+
+/// The memory free for programs on Linux, as the system reckons it; not known elsewhere, where
+/// the system makes room by writing memory out.
+fn memory_free() -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    available_in(&std::fs::read_to_string("/proc/meminfo").ok()?)
+}
+
+fn available_in(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    line.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?.checked_mul(1024)
+}
+
+/// What a file says of its picture, before it is unpacked.
+#[derive(Clone, Debug)]
+struct Header {
+    format: ImageFormat,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    /// Bytes of the picture once unpacked, as its decoder hands it over.
+    unpacked: u64,
+    /// Bytes the decoder keeps beside those while it works.
+    beside: u64,
+    /// A PNG kept in rows from top to bottom, which can be shrunk as it is unpacked.
+    in_rows: bool,
+}
+
+impl Header {
+    /// The size it is shown at: turned as the camera held it.
+    fn shown(&self) -> (u32, u32) {
+        use Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
+        let turned = matches!(self.orientation, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH);
+        if turned { (self.height, self.width) } else { (self.width, self.height) }
+    }
+
+    /// Bytes of memory that unpacking it and scaling it to `max_side` takes at most.
+    fn need(&self, max_side: u32) -> u64 {
+        let (width, height) = (u64::from(self.width), u64::from(self.height));
+        let step = u64::from(step(self.width, self.height, max_side));
+        let (across, down) = (width.div_ceil(step), height.div_ceil(step));
+        // Scaling keeps a picture as wide as this one and as high as the last, in floats.
+        // The last one is there twice at the end, as it was made and with its see-through part.
+        let (wide, high) = fitted(self.width, self.height, max_side);
+        let (wide, high) = (u64::from(wide), u64::from(high));
+        let scaling = if high < height { across * high * 16 } else { 0 } + wide * high * 8;
+        if step == 1 {
+            return self.unpacked + self.beside.max(scaling);
+        }
+        let reduced = across * down * 4;
+        if self.in_rows {
+            return width * 16 + reduced + scaling;
+        }
+        (self.unpacked + self.beside.max(reduced)).max(reduced + scaling)
+    }
+}
+
+/// How many pixels each way become one before the last scaling: as many as leave the picture at
+/// least twice as large as it will be, so the last scaling still makes the picture.
+fn step(width: u32, height: u32, max_side: u32) -> u32 {
+    width.max(height).checked_div(max_side).map_or(1, |times| (times / 2).max(1))
+}
+
+/// The size of a picture scaled to no more than `max_side` on its longer side, never enlarged.
+fn fitted(width: u32, height: u32, max_side: u32) -> (u32, u32) {
+    let longer = width.max(height);
+    if max_side == 0 || longer <= max_side {
+        return (width, height);
+    }
+    let scaled = |side: u32| {
+        let side = (u64::from(side) * u64::from(max_side) * 2 + u64::from(longer)) / (u64::from(longer) * 2);
+        u32::try_from(side).unwrap_or(max_side).max(1)
+    };
+    (scaled(width), scaled(height))
+}
+
+/// Reads and unpacks a picture's file, scaled to no more than `max_side` on its longer side and
+/// turned as its camera held it.
+pub fn decode_file(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, Refused> {
+    decode(open(path)?, max_side, bounds)
+}
+
+/// How big a picture's file says it is, the way up its camera held it, if it is one that would
+/// be read. Only the file's start is read.
+pub fn size_of_file(path: &Path, bounds: &Bounds) -> Result<(u32, u32), Refused> {
+    let mut source = open(path)?;
+    caught(|| {
+        let header = header(&mut source)?;
+        check_size(header.width, header.height, bounds)?;
+        Ok(header.shown())
+    })
+}
+
+fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, Refused> {
+    std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
+}
+
+/// Unpacks a picture (see the module's head). Not for the app's main thread.
+pub fn decode<R: BufRead + Seek>(mut source: R, max_side: u32, bounds: &Bounds) -> Result<Picture, Refused> {
+    caught(|| {
+        let header = header(&mut source)?;
+        check_size(header.width, header.height, bounds)?;
+        let needs = header.need(max_side);
+        if needs > bounds.memory {
+            return Err(Refused::TooLarge { width: header.width, height: header.height });
+        }
+        let _turn = turn(needs, bounds)?;
+        source.seek(SeekFrom::Start(0)).map_err(unread)?;
+        let step = step(header.width, header.height, max_side);
+        let picture = if header.in_rows && step > 1 {
+            reduced_png(&mut source, &header, step)?
+        } else {
+            let whole = unpacked(&mut source, &header)?;
+            if step > 1 { reduced(whole, step) } else { whole }
+        };
+        let (width, height) = fitted(header.width, header.height, max_side);
+        let mut picture = if (picture.width(), picture.height()) == (width, height) {
+            picture
+        } else {
+            picture.resize_exact(width, height, image::imageops::FilterType::Triangle)
+        };
+        picture.apply_orientation(header.orientation);
+        let rgba = picture.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        Picture::from_rgba(width, height, rgba.into_raw()).ok_or(Refused::Empty)
+    })
+}
+
+/// A decoder that panics on a strange file is a file that can't be read, not a thread lost.
+fn caught<T>(read: impl FnOnce() -> Result<T, Refused>) -> Result<T, Refused> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(Err(Refused::Damaged))
+}
+
+/// What a decoder says can hold bytes of the file, which are neither shown nor logged: the reader
+/// logs the file's size and kind (`applog::file_kind`).
+fn unread<E>(_: E) -> Refused {
+    Refused::Damaged
+}
+
+fn decoder_for<'a, R: BufRead + Seek + 'a>(
+    source: R,
+    format: ImageFormat,
+    memory: u64,
+) -> image::ImageResult<impl ImageDecoder + 'a> {
+    let mut reader = image::ImageReader::with_format(source, format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(memory);
+    reader.limits(limits);
+    reader.into_decoder()
+}
+
+/// Reads what a file says of its picture. Nothing of the picture is unpacked.
+fn header<R: BufRead + Seek>(source: &mut R) -> Result<Header, Refused> {
+    let mut start = Vec::new();
+    source.by_ref().take(32).read_to_end(&mut start).map_err(unread)?;
+    source.seek(SeekFrom::Start(0)).map_err(unread)?;
+    let format = image::guess_format(&start).map_err(|_| Refused::Unknown)?;
+    if format == ImageFormat::Jpeg
+        && let Some(header) = jpeg_header(source)
+    {
+        return Ok(header);
+    }
+    if format == ImageFormat::Jpeg && source.seek(SeekFrom::End(0)).map_err(unread)? > MOST_UNKNOWN_FILE {
+        return Err(Refused::Damaged);
+    }
+    source.seek(SeekFrom::Start(0)).map_err(unread)?;
+    let too_large = || {
+        let side = |at: usize| start.get(at..at + 4).and_then(|b| b.try_into().ok()).map_or(0, u32::from_be_bytes);
+        if format == ImageFormat::Png {
+            Refused::TooLarge { width: side(16), height: side(20) }
+        } else {
+            Refused::Damaged
+        }
+    };
+    let mut decoder = decoder_for(source, format, HEADER_MEMORY).map_err(|e| match e {
+        image::ImageError::Limits(_) => too_large(),
+        image::ImageError::Unsupported(_) => Refused::Unknown,
+        e => unread(e),
+    })?;
+    let (width, height) = decoder.dimensions();
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let pixels = u64::from(width) * u64::from(height);
+    let beside = match format {
+        // One without its size where it is looked for: as the costliest there is.
+        ImageFormat::Jpeg => pixels.saturating_mul(16),
+        // One that isn't see-through is unpacked as if it were, beside; a moving one's first
+        // picture beside that.
+        ImageFormat::WebP => {
+            let moving = start.get(12..16) == Some(b"VP8X") && start.get(20).is_some_and(|flags| flags & 2 != 0);
+            pixels.saturating_mul(if moving { 8 } else { 5 })
+        }
+        // Its first picture may be a part of it, unpacked beside.
+        ImageFormat::Gif => pixels.saturating_mul(4),
+        _ => u64::from(width) * 16,
+    };
+    Ok(Header {
+        format,
+        width,
+        height,
+        orientation,
+        unpacked: decoder.total_bytes(),
+        beside,
+        in_rows: format == ImageFormat::Png && start.get(28) == Some(&0),
+    })
+}
+
+/// A JPEG's header, read marker by marker, as its decoder would first read the whole file into
+/// memory. `None` when the size isn't where it should be; the decoder is asked then.
+fn jpeg_header<R: BufRead + Seek>(source: &mut R) -> Option<Header> {
+    let length = source.seek(SeekFrom::End(0)).ok()?;
+    source.seek(SeekFrom::Start(2)).ok()?;
+    let mut orientation = Orientation::NoTransforms;
+    let mut frame = None;
+    loop {
+        // The next marker: any number of 0xFF, then what it is.
+        let mut byte = [0];
+        source.read_exact(&mut byte).ok()?;
+        if byte[0] != 0xFF {
+            return None;
+        }
+        while byte[0] == 0xFF {
+            source.read_exact(&mut byte).ok()?;
+        }
+        let marker = byte[0];
+        if matches!(marker, 0x01 | 0xD0..=0xD8) {
+            continue;
+        }
+        let mut size = [0; 2];
+        source.read_exact(&mut size).ok()?;
+        let size = u64::from(u16::from_be_bytes(size)).checked_sub(2)?;
+        let next = source.stream_position().ok()?.checked_add(size)?;
+        let mut body = Vec::new();
+        if matches!(marker, 0xC0..=0xCF | 0xDA | 0xE1) {
+            source.by_ref().take(size).read_to_end(&mut body).ok()?;
+        }
+        match marker {
+            0xE1 => {
+                if let Some(turned) = body.strip_prefix(b"Exif\0\0").and_then(Orientation::from_exif_chunk) {
+                    orientation = turned;
+                }
+            }
+            0xC4 | 0xC8 | 0xCC => {}
+            0xC0..=0xCF => {
+                let height = u32::from(u16::from_be_bytes([*body.get(1)?, *body.get(2)?]));
+                let width = u32::from(u16::from_be_bytes([*body.get(3)?, *body.get(4)?]));
+                let parts: Vec<u64> = body
+                    .get(6..)?
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .take(usize::from(*body.get(5)?))
+                    .map(|part| u64::from(part[1] >> 4) * u64::from(part[1] & 15))
+                    .collect();
+                if width == 0 || height == 0 || parts.is_empty() {
+                    return None;
+                }
+                frame = Some((marker, width, height, parts));
+            }
+            0xDA => {
+                let (kind, width, height, parts) = frame?;
+                let pixels = u64::from(width) * u64::from(height);
+                let most = parts.iter().copied().max().filter(|most| *most > 0)?;
+                let whole: u64 = parts.iter().sum();
+                // One sent in several passes is kept whole until the last, two bytes a value; one
+                // that sends its colours one after the other, four. Any other kind: as the
+                // costliest there is.
+                let bytes = match kind {
+                    0xC2 => 2,
+                    0xC0 | 0xC1 if usize::from(*body.first()?) >= parts.len() => 0,
+                    0xC0 | 0xC1 => 4,
+                    _ => 8,
+                };
+                let kept = pixels.saturating_mul(whole).div_ceil(most).saturating_mul(bytes);
+                return Some(Header {
+                    format: ImageFormat::Jpeg,
+                    width,
+                    height,
+                    orientation,
+                    unpacked: pixels * if parts.len() == 1 { 1 } else { 3 },
+                    beside: length.saturating_add(kept),
+                    in_rows: false,
+                });
+            }
+            0xD9 => return None,
+            _ => {}
+        }
+        source.seek(SeekFrom::Start(next)).ok()?;
+    }
+}
+
+/// Unpacks a picture whole.
+fn unpacked<R: BufRead + Seek>(source: R, header: &Header) -> Result<DynamicImage, Refused> {
+    let (width, height) = (header.width, header.height);
+    let failed = |e: image::ImageError| match e {
+        image::ImageError::Limits(_) => Refused::TooLarge { width, height },
+        e => unread(e),
+    };
+    let decoder = decoder_for(source, header.format, header.beside.max(HEADER_MEMORY)).map_err(failed)?;
+    // The decoder goes by its own reading of the file: it makes room for no more than was allowed.
+    if decoder.dimensions() != (width, height) || decoder.total_bytes() > header.unpacked {
+        return Err(Refused::Damaged);
+    }
+    DynamicImage::from_decoder(decoder).map_err(failed)
+}
+
+/// Unpacks a PNG row by row, making `step` pixels each way into one as they come.
+fn reduced_png<R: BufRead + Seek>(source: R, header: &Header, step: u32) -> Result<DynamicImage, Refused> {
+    let row = usize::try_from(u64::from(header.width) * 16).map_err(unread)?;
+    let room = usize::try_from(HEADER_MEMORY).unwrap_or(usize::MAX).saturating_add(row);
+    let mut decoder = png::Decoder::new_with_limits(source, png::Limits { bytes: room });
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().map_err(unread)?;
+    if reader.info().size() != (header.width, header.height) || reader.info().interlaced {
+        return Err(Refused::Damaged);
+    }
+    let channels = reader.output_color_type().0.samples();
+    let mut reducer = Reducer::new(header.width, header.height, channels, step);
+    while let Some(row) = reader.next_row().map_err(unread)? {
+        reducer.row(row.data());
+    }
+    reducer.finish().ok_or(Refused::Damaged)
+}
+
+/// Makes `step` pixels each way of a picture into one.
+fn reduced(picture: DynamicImage, step: u32) -> DynamicImage {
+    let color = picture.color();
+    let channels = usize::from(color.channel_count());
+    let deep = match usize::from(color.bytes_per_pixel()) / channels {
+        1 => false,
+        2 => true,
+        // Floats: none of the kinds read here has them.
+        _ => return picture,
+    };
+    let mut reducer = Reducer::new(picture.width(), picture.height(), channels, step);
+    let mut plain = Vec::new();
+    for row in picture.as_bytes().chunks_exact(picture.width() as usize * usize::from(color.bytes_per_pixel())) {
+        if deep {
+            plain.clear();
+            plain.extend(row.as_chunks::<2>().0.iter().map(|value| (u16::from_ne_bytes(*value) >> 8) as u8));
+            reducer.row(&plain);
+        } else {
+            reducer.row(row);
+        }
+    }
+    reducer.finish().unwrap_or(picture)
+}
+
+/// Makes each square of `step` × `step` pixels into one, their mean, taking a picture row by row
+/// (what is left at the right and the bottom counts as a smaller square).
+struct Reducer {
+    width: u32,
+    height: u32,
+    channels: usize,
+    step: usize,
+    /// The sums of the row of squares being read, a value for each channel.
+    sums: Vec<u64>,
+    /// Rows read of it, and in all.
+    rows: usize,
+    read: u32,
+    out: Vec<u8>,
+}
+
+impl Reducer {
+    fn new(width: u32, height: u32, channels: usize, step: u32) -> Reducer {
+        let across = width.div_ceil(step) as usize * channels;
+        let out = Vec::with_capacity(across * height.div_ceil(step) as usize);
+        Reducer { width, height, channels, step: step as usize, sums: vec![0; across], rows: 0, read: 0, out }
+    }
+
+    fn row(&mut self, row: &[u8]) {
+        if self.read == self.height || row.len() != self.width as usize * self.channels {
+            return;
+        }
+        for (sums, square) in self.sums.chunks_exact_mut(self.channels).zip(row.chunks(self.step * self.channels)) {
+            for pixel in square.chunks_exact(self.channels) {
+                for (sum, value) in sums.iter_mut().zip(pixel) {
+                    *sum += u64::from(*value);
+                }
+            }
+        }
+        self.rows += 1;
+        self.read += 1;
+        if self.rows == self.step || self.read == self.height {
+            let (width, step) = (self.width as usize, self.step);
+            for (at, sums) in self.sums.chunks_exact_mut(self.channels).enumerate() {
+                let pixels = (step.min(width - at * step) * self.rows) as u64;
+                for sum in sums {
+                    self.out.push(((*sum + pixels / 2) / pixels) as u8);
+                    *sum = 0;
+                }
+            }
+            self.rows = 0;
+        }
+    }
+
+    /// The picture, if every row of it came.
+    fn finish(self) -> Option<DynamicImage> {
+        use image::ImageBuffer;
+        if self.read != self.height {
+            return None;
+        }
+        let step = self.step as u32;
+        let (width, height) = (self.width.div_ceil(step), self.height.div_ceil(step));
+        match self.channels {
+            1 => ImageBuffer::from_raw(width, height, self.out).map(DynamicImage::ImageLuma8),
+            2 => ImageBuffer::from_raw(width, height, self.out).map(DynamicImage::ImageLumaA8),
+            3 => ImageBuffer::from_raw(width, height, self.out).map(DynamicImage::ImageRgb8),
+            _ => ImageBuffer::from_raw(width, height, self.out).map(DynamicImage::ImageRgba8),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "picture_reading/tests.rs"]
+mod tests;

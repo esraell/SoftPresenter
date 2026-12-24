@@ -180,7 +180,7 @@ pub(crate) fn source_file_name(path: &Path) -> Option<String> {
 }
 
 /// How big a picture is, in pixels, the way up the camera held it. A picture in a format only
-/// the system reads (HEIC, TIFF...) is measured by decoding a copy of it.
+/// the system reads (HEIC, TIFF...) is measured by the system. Only the file's start is read.
 pub fn measure(path: &Path) -> Result<(u32, u32), String> {
     let shown = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     crate::media::picture_size(path).map_err(|e| {

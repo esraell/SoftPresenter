@@ -77,14 +77,14 @@ pub mod sound;
 #[cfg(target_os = "macos")]
 pub use mac::{
     DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, on_main_queue,
-    pdf_draw, pdf_sizes, picture, reduce_motion, terminate_app,
+    pdf_draw, pdf_sizes, picture, picture_size, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
 mod other;
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{display_names, home_folder, picture, reduce_motion};
+pub use other::{display_names, home_folder, picture, picture_size, reduce_motion};
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 pub use other::{pdf_draw, pdf_sizes};

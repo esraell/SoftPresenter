@@ -1,0 +1,331 @@
+use std::io::Cursor;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ColorType, ImageEncoder as _, Rgba, RgbaImage};
+
+use super::*;
+
+const MB: u64 = 1024 * 1024;
+
+/// Bounds for tests: what a computer has free isn't looked at.
+fn bounds(pixels: u64, memory: u64) -> Bounds {
+    Bounds { pixels, side: u32::MAX, memory, free: || None }
+}
+
+fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
+    decode(Cursor::new(bytes), max_side, &bounds(MOST_PIXELS, 256 * MB))
+}
+
+/// A PNG's start: its size and kind, and no pixels.
+fn png_start(width: u32, height: u32, depth: u8, kind: u8, interlaced: u8) -> Vec<u8> {
+    let mut chunk = b"IHDR".to_vec();
+    chunk.extend(width.to_be_bytes());
+    chunk.extend(height.to_be_bytes());
+    chunk.extend([depth, kind, 0, 0, interlaced]);
+    let mut crc = u32::MAX;
+    for byte in &chunk {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0d".to_vec();
+    png.extend(chunk);
+    png.extend((!crc).to_be_bytes());
+    // The start of its pixels, which a decoder looks for: one byte of them.
+    png.extend(b"\0\0\0\x01IDAT\x78");
+    png
+}
+
+/// A JPEG's start, up to its first pass: `kind` is the marker that says its size.
+fn jpeg_start(kind: u8, width: u16, height: u16, parts: &[u8], in_pass: u8) -> Vec<u8> {
+    let mut jpeg = vec![0xFF, 0xD8, 0xFF, kind, 0, (8 + 3 * parts.len()) as u8, 8];
+    jpeg.extend(height.to_be_bytes());
+    jpeg.extend(width.to_be_bytes());
+    jpeg.push(parts.len() as u8);
+    for (at, sampling) in parts.iter().enumerate() {
+        jpeg.extend([at as u8 + 1, *sampling, 0]);
+    }
+    jpeg.extend([0xFF, 0xDA, 0, 6 + 2 * in_pass, in_pass]);
+    for at in 0..in_pass {
+        jpeg.extend([at + 1, 0]);
+    }
+    jpeg.extend([0, 63, 0]);
+    jpeg
+}
+
+fn gif_start(width: u16, height: u16) -> Vec<u8> {
+    let mut gif = b"GIF89a".to_vec();
+    gif.extend(width.to_le_bytes());
+    gif.extend(height.to_le_bytes());
+    gif.extend([0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+    // Its first picture, as large as it is, and the start of its pixels.
+    gif.extend([0x2C, 0, 0, 0, 0]);
+    gif.extend(width.to_le_bytes());
+    gif.extend(height.to_le_bytes());
+    gif.extend([0, 2, 1, 0x44, 0]);
+    gif
+}
+
+/// A picture with something in every part of it, kept as one of the kinds read here.
+fn sample(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
+    let picture = RgbaImage::from_fn(width, height, |x, y| {
+        Rgba([(x * 255 / width) as u8, (y * 255 / height) as u8, ((x / 16 + y / 16) % 2 * 200) as u8, 255])
+    });
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(picture).into_rgb8().write_to(&mut bytes, format).unwrap();
+    bytes.into_inner()
+}
+
+const READ_HERE: [ImageFormat; 5] =
+    [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP, ImageFormat::Gif, ImageFormat::Bmp];
+
+/// A small file that says it holds a huge picture is refused for its size, before anything of
+/// it is unpacked: these have no pixels, so a decoder that got as far would say they are cut
+/// short.
+#[test]
+fn a_file_that_says_it_is_huge_is_refused_for_its_size() {
+    let huge = [
+        ("PNG", png_start(30_000, 30_000, 8, 6, 0)),
+        ("PNG, one bit a pixel", png_start(1_000_000, 1_000_000, 1, 0, 0)),
+        ("PNG as large as one can say", png_start(0x7FFF_FFFF, 0x7FFF_FFFF, 16, 6, 0)),
+        ("JPEG", jpeg_start(0xC0, 65_535, 65_535, &[0x22, 0x11, 0x11], 3)),
+        ("JPEG in passes", jpeg_start(0xC2, 30_000, 20_000, &[0x22, 0x11, 0x11], 3)),
+        ("GIF", gif_start(65_535, 65_535)),
+    ];
+    for (what, bytes) in huge {
+        for max_side in [0, 640, 3840] {
+            let refused = decode(Cursor::new(&bytes), max_side, &bounds(MOST_PIXELS, MOST_MEMORY)).unwrap_err();
+            assert!(matches!(refused, Refused::TooLarge { .. }), "{what} at {max_side}: {refused:?}");
+        }
+        assert!(bytes.len() < 100, "{what} is a tiny file");
+    }
+}
+
+/// One with few enough pixels, but which takes more memory than any may, is refused too.
+#[test]
+fn a_picture_that_takes_too_much_memory_is_refused() {
+    // 400 million pixels: one plain JPEG of them takes 1.2 GB; one in passes keeps them all
+    // twice over beside that.
+    let plain = jpeg_start(0xC0, 20_000, 20_000, &[0x11, 0x11, 0x11], 3);
+    let passes = jpeg_start(0xC2, 20_000, 20_000, &[0x11, 0x11, 0x11], 3);
+    let need = |bytes: &[u8], side| header(&mut Cursor::new(bytes)).unwrap().need(side);
+    assert!((1_200_000_000..MOST_MEMORY).contains(&need(&plain, 3840)), "{}", need(&plain, 3840));
+    assert!(need(&passes, 3840) > 3_600_000_000, "{}", need(&passes, 3840));
+    let refused = decode(Cursor::new(&passes), 3840, &bounds(MOST_PIXELS, MOST_MEMORY)).unwrap_err();
+    assert_eq!(refused, Refused::TooLarge { width: 20_000, height: 20_000 });
+    for format in READ_HERE {
+        let bytes = sample(400, 300, format);
+        let refused = decode(Cursor::new(&bytes), 0, &bounds(MOST_PIXELS, 300_000)).unwrap_err();
+        assert_eq!(refused, Refused::TooLarge { width: 400, height: 300 }, "{format:?}");
+        let refused = decode(Cursor::new(&bytes), 0, &bounds(119_999, MOST_MEMORY)).unwrap_err();
+        assert_eq!(refused, Refused::TooLarge { width: 400, height: 300 }, "{format:?}");
+    }
+}
+
+/// Phone photos and banners pass: 200 megapixels as a phone makes them, and a scan three metres
+/// wide. (Their sizes alone; none is unpacked.)
+#[test]
+fn real_large_pictures_are_within_the_bounds() {
+    for (what, bytes) in [
+        ("48 megapixels", jpeg_start(0xC0, 8064, 6048, &[0x22, 0x11, 0x11], 3)),
+        ("200 megapixels", jpeg_start(0xC0, 16_320, 12_240, &[0x22, 0x11, 0x11], 3)),
+        ("200 megapixels in passes", jpeg_start(0xC2, 16_320, 12_240, &[0x22, 0x11, 0x11], 3)),
+        ("a scanned banner", png_start(35_433, 11_811, 8, 2, 0)),
+        ("a long panorama", jpeg_start(0xC0, 65_000, 4000, &[0x22, 0x11, 0x11], 3)),
+    ] {
+        let header = header(&mut Cursor::new(&bytes)).unwrap();
+        check_size(header.width, header.height, &Bounds::default()).unwrap();
+        for side in [640, 2560, 3840] {
+            assert!(header.need(side) <= MOST_MEMORY, "{what} at {side} takes {} MB", header.need(side) / MB);
+        }
+    }
+    // A PNG is shrunk as it is unpacked, so the banner takes little.
+    let banner = header(&mut Cursor::new(png_start(35_433, 11_811, 8, 2, 0))).unwrap();
+    assert!(banner.need(3840) < 512 * MB, "{} MB", banner.need(3840) / MB);
+}
+
+/// One that would fit within the bounds, but not in the memory free now, says that instead.
+#[test]
+fn a_picture_too_large_for_the_memory_free_now_is_refused_for_that() {
+    let little = Bounds { free: || Some(400 * 1024 * 1024), ..Bounds::default() };
+    let bytes = png_start(12_000, 12_000, 8, 6, 1);
+    let refused = decode(Cursor::new(&bytes), 0, &little).unwrap_err();
+    assert!(matches!(refused, Refused::NoMemory { needs } if needs >= 576_000_000), "{refused:?}");
+    assert!(refused.said("photo.png").contains("enough free memory"), "{}", refused.said("photo.png"));
+    // A small one is read however little is free: that is not where the memory went.
+    let nothing = Bounds { free: || Some(0), ..Bounds::default() };
+    assert!(decode(Cursor::new(sample(400, 300, ImageFormat::Png)), 0, &nothing).is_ok());
+}
+
+/// Only one large picture is unpacked at a time; small ones don't wait.
+#[test]
+fn large_pictures_take_turns() {
+    let any = bounds(MOST_PIXELS, MOST_MEMORY);
+    let first = turn(LARGE + 1, &any).unwrap();
+    assert!(first.is_some());
+    assert!(turn(LARGE, &any).unwrap().is_none(), "a small one has nothing to wait for");
+    let (said, heard) = mpsc::channel();
+    let second = std::thread::spawn(move || {
+        let _turn = turn(LARGE + 1, &bounds(MOST_PIXELS, MOST_MEMORY)).unwrap();
+        said.send(()).unwrap();
+    });
+    assert!(heard.recv_timeout(Duration::from_millis(200)).is_err(), "two at once");
+    drop(first);
+    heard.recv_timeout(Duration::from_secs(60)).expect("its turn never came");
+    second.join().unwrap();
+}
+
+/// Every kind is read, scaled, to the same size as before and with the same picture in it.
+#[test]
+fn every_kind_is_read_at_the_size_asked_for() {
+    for format in READ_HERE {
+        let bytes = sample(1601, 903, format);
+        for (side, size) in [(0, (1601, 903)), (5000, (1601, 903)), (900, (900, 508)), (160, (160, 90)), (7, (7, 4))] {
+            let picture = read(&bytes, side).unwrap();
+            assert_eq!((picture.width(), picture.height()), size, "{format:?} at {side}");
+            // Red grows from left to right and green from top to bottom.
+            let (width, height) = (size.0 as usize, size.1 as usize);
+            let at = |x: usize, y: usize| &picture.pixels()[(y * width + x) * 4..][..4];
+            let (right, down) = (at(width - 1, height / 2)[0], at(width / 2, height - 1)[1]);
+            assert!(right > 200 && at(0, height / 2)[0] < 50, "{format:?} at {side}: {:?}", at(width - 1, height / 2));
+            assert!(down > 180 && at(width / 2, 0)[1] < 70, "{format:?} at {side}: {:?}", at(width / 2, height - 1));
+            assert_eq!(at(0, 0)[3], 255);
+        }
+    }
+}
+
+/// The sizes are those the decoder's own scaling gave, whatever the shape.
+#[test]
+fn a_scaled_size_is_the_one_it_always_was() {
+    for (width, height) in [(3000, 1000), (1000, 3001), (5120, 5), (3, 4000), (2561, 2560), (4032, 3024), (999, 998)] {
+        for side in [640, 100, 7] {
+            let was = DynamicImage::new_luma8(width, height).resize(side, side, image::imageops::FilterType::Nearest);
+            let was = if width.max(height) > side { (was.width(), was.height()) } else { (width, height) };
+            assert_eq!(fitted(width, height, side), was, "{width} by {height} at {side}");
+        }
+    }
+}
+
+/// A PNG shrunk row by row is the picture that shrinking it whole gives, for every kind of
+/// pixel; see-through ones stay so.
+#[test]
+fn a_png_shrunk_by_rows_is_the_same_picture() {
+    let (width, height) = (333_u32, 207_u32);
+    for (color, bytes_each) in [
+        (ColorType::L8, 1),
+        (ColorType::La8, 2),
+        (ColorType::Rgb8, 3),
+        (ColorType::Rgba8, 4),
+        (ColorType::L16, 2),
+        (ColorType::Rgba16, 8),
+    ] {
+        let pixels: Vec<u8> =
+            (0..width as usize * height as usize * bytes_each).map(|at| (at * 7 % 251) as u8).collect();
+        let mut png = Vec::new();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+            .write_image(&pixels, width, height, color.into())
+            .unwrap();
+        let header = header(&mut Cursor::new(&png)).unwrap();
+        assert!(header.in_rows);
+        for step in [2, 3, 10, 500] {
+            let by_rows = reduced_png(Cursor::new(&png), &header, step).unwrap();
+            let whole = reduced(unpacked(Cursor::new(&png), &header).unwrap(), step);
+            assert_eq!(by_rows, whole, "{color:?} by {step}");
+        }
+    }
+}
+
+/// What a file is turned by is kept through every way it is read.
+#[test]
+fn a_large_picture_is_turned_after_it_is_shrunk() {
+    let jpeg = sample(1600, 800, ImageFormat::Jpeg);
+    let mut turned = vec![0xFF, 0xD8, 0xFF, 0xE1, 0, 34];
+    turned.extend(b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0");
+    turned.extend(&jpeg[2..]);
+    let picture = read(&turned, 100).unwrap();
+    assert_eq!((picture.width(), picture.height()), (50, 100));
+    let header = header(&mut Cursor::new(&turned)).unwrap();
+    assert_eq!(header.shown(), (800, 1600));
+}
+
+/// Cut files, files of nothing and files that are something else are errors with a reason.
+#[test]
+fn a_damaged_file_says_so() {
+    for format in READ_HERE {
+        let whole = sample(400, 300, format);
+        for keep in [whole.len() / 2, 40, 20] {
+            let cut = &whole[..keep];
+            // A decoder may show the part of a photo that came; it may never fail otherwise.
+            match read(cut, 100) {
+                Ok(picture) => assert_eq!((picture.width(), picture.height()), (100, 75), "{format:?} cut at {keep}"),
+                Err(refused) => {
+                    assert_eq!(refused, Refused::Damaged, "{format:?} cut at {keep}");
+                    assert_eq!(
+                        refused.said("photo"),
+                        "photo: could not be opened (the file is damaged or incomplete).",
+                        "the decoder's own words can hold bytes of the file"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(read(b"", 100).unwrap_err(), Refused::Unknown);
+    assert_eq!(read(b"just some words, not a picture at all", 100).unwrap_err(), Refused::Unknown);
+    for empty in [png_start(0, 100, 8, 2, 0), jpeg_start(0xC0, 0, 100, &[0x11], 1), gif_start(0, 0)] {
+        let refused = read(&empty, 100).unwrap_err();
+        assert!(matches!(refused, Refused::Empty | Refused::Damaged), "{refused:?}");
+    }
+    // A header that says another size than the pixels there are.
+    let mut lies = sample(400, 300, ImageFormat::Png);
+    lies.splice(..33, png_start(800, 600, 8, 2, 0)[..33].iter().copied());
+    assert_eq!(read(&lies, 100).unwrap_err(), Refused::Damaged);
+}
+
+/// Files changed at random are read or refused, and nothing else: no panic reaches the caller.
+#[test]
+fn files_changed_at_random_are_read_or_refused() {
+    let mut random = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |below: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random % below as u64) as usize
+    };
+    for format in READ_HERE {
+        let whole = sample(64, 48, format);
+        for _ in 0..200 {
+            let mut bytes = whole.clone();
+            for _ in 0..=next(4) {
+                let at = if next(2) == 0 { next(bytes.len().min(64)) } else { next(bytes.len()) };
+                bytes[at] = next(256) as u8;
+            }
+            let _ = decode(Cursor::new(&bytes), 20, &bounds(4_000_000, 32 * MB));
+        }
+    }
+}
+
+/// What Linux says is free, as its file has it.
+#[test]
+fn the_memory_free_is_read_as_linux_says_it() {
+    let said = "MemTotal:        3884000 kB\nMemFree:          200000 kB\nMemAvailable:    1500000 kB\nBuffers: 1 kB\n";
+    assert_eq!(available_in(said), Some(1_500_000 * 1024));
+    assert_eq!(available_in("MemTotal: 1 kB\n"), None);
+    assert_eq!(available_in("MemAvailable: a lot\n"), None);
+}
+
+/// Reads the file SP_MEASURE_PICTURE names as the app does and says how long it took. Its peak
+/// memory is the whole process's: `/usr/bin/time -l` (macOS) or `-v` (Linux) around the test's
+/// own program says it.
+#[test]
+#[ignore = "a measurement, not a check; needs SP_MEASURE_PICTURE"]
+fn measure_a_picture() {
+    let path = std::path::PathBuf::from(std::env::var_os("SP_MEASURE_PICTURE").expect("SP_MEASURE_PICTURE"));
+    let side = std::env::var("SP_MEASURE_SIDE").ok().and_then(|side| side.parse().ok()).unwrap_or(2560);
+    let needs = header(&mut open(&path).unwrap()).map(|header| header.need(side) / MB);
+    let start = std::time::Instant::now();
+    let read = decode_file(&path, side, &Bounds::default()).map(|picture| (picture.width(), picture.height()));
+    eprintln!("{}: {read:?} in {:?}, reckoned at {needs:?} MB", path.display(), start.elapsed());
+}
