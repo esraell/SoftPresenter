@@ -200,6 +200,33 @@ fn the_test_pattern_is_said_to_be_turned_off_where_it_can_be() {
     in_settings(&state);
 }
 
+/// Screens drawn in software are one thing to look at, however many screens there are, and never
+/// "All good"; where a graphics card or chip draws, nothing is said.
+#[test]
+fn screens_drawn_in_software_are_found_once() {
+    use crate::no_graphics::{System, software_drawing};
+    let show = Show::new(Vec::new());
+    let screens = ["Main", "Side"].map(|name| Screen::new(name.to_owned(), Output::Display(name.to_owned())));
+    let health: Vec<_> = screens.iter().map(good).collect();
+    let mut state = HomeState { screens: screens.to_vec(), ..HomeState::default() };
+    let said =
+        |state: &HomeState| part(&show, state, |gather| gather.screens(&health, crate::on_screen::OnScreen::NOTHING));
+    assert_eq!(codes(&said(&state)), [""; 0]);
+    for (system, driver) in [(System::Windows, "from the computer's maker"), (System::Linux, "Mesa")] {
+        state.drawn_in_software = Some(system);
+        let facts = said(&state);
+        assert_eq!(codes(&facts), ["drawn_in_software"], "{system:?}");
+        let finding = &facts.report.findings[0];
+        assert_eq!(finding.goto, Goto::Settings(crate::home::Pane::Screens));
+        assert_eq!(finding.fault.level(), crate::ready::Level::Look);
+        assert!(finding.fault.text().contains(driver), "{}", finding.fault.text());
+        never_good(&facts, Area::Screens, "screens drawn in software");
+    }
+    assert_eq!(software_drawing(false), None);
+    let here = if cfg!(windows) { Some(System::Windows) } else { Some(System::Linux) };
+    assert_eq!(software_drawing(true), here.filter(|_| !cfg!(target_os = "macos")));
+}
+
 #[test]
 fn gear_that_is_set_up_and_not_connected_is_found_and_gear_nobody_has_is_not_named() {
     let (show, state) = (Show::new(Vec::new()), HomeState::default());

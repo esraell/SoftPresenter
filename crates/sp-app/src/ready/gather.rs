@@ -733,6 +733,10 @@ impl Gather<'_> {
         if !up.is_empty() {
             self.found(Fault::StillOn { what: up.words() }, Goto::Window(super::Control::ClearAll));
         }
+        // Once, however many screens there are: all of them are drawn by the same graphics.
+        if let Some(system) = state.drawn_in_software {
+            self.found(Fault::DrawnInSoftware { system }, settings);
+        }
         self.stages();
     }
 

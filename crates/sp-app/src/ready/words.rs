@@ -4,6 +4,7 @@
 use super::Area;
 use crate::i18n::{quoted, t, tf, tk, tn};
 use crate::media_check::Marks;
+use crate::no_graphics::System;
 use crate::remote::policy::{Role, Via};
 
 /// How much a fault matters. The worse one first: the lines are listed in this order.
@@ -209,6 +210,10 @@ pub enum Fault {
     },
     DeskOff,
     SwitcherOff,
+    /// No graphics card or chip draws the screens, so they are slow.
+    DrawnInSoftware {
+        system: System,
+    },
     /// The wall test picture on one screen.
     TestPictureOn {
         name: String,
@@ -350,6 +355,7 @@ impl Fault {
             Fault::Notices { .. } => "notices",
             Fault::DeskOff => "sound_desk_off",
             Fault::SwitcherOff => "switcher_off",
+            Fault::DrawnInSoftware { .. } => "drawn_in_software",
             Fault::AtTheComputer => "at_the_computer",
         }
     }
@@ -384,6 +390,7 @@ impl Fault {
             | Fault::PartDoesntFit { .. }
             | Fault::Identify
             | Fault::AtTheComputer
+            | Fault::DrawnInSoftware { .. }
             | Fault::SwitcherOff => Area::Screens,
             Fault::NoSound
             | Fault::SoundMuted { .. }
@@ -451,6 +458,7 @@ impl Fault {
             | Fault::Notices { .. }
             | Fault::DeskOff
             | Fault::AtTheComputer
+            | Fault::DrawnInSoftware { .. }
             | Fault::SwitcherOff => Level::Look,
             _ => Level::Fix,
         }
@@ -806,6 +814,7 @@ impl Fault {
                 "The video switcher isn't connected. Check that it is on and on the same network.",
             )
             .to_owned(),
+            Fault::DrawnInSoftware { system } => crate::no_graphics::software_drawing_words(*system).to_owned(),
             Fault::AtTheComputer => t(
                 "ready.at_the_computer",
                 "Something else connected to this computer needs a look. The check at the computer says what.",

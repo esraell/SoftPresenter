@@ -741,6 +741,9 @@ pub struct HomeState {
     /// True when the backdrop's own copy is gone or can't be read: the screens are black, and
     /// its card says so.
     pub backdrop_missing: bool,
+    /// The screens are drawn in software, with no graphics card or chip, and this is the system
+    /// to give the advice for (`no_graphics::software_drawing`).
+    pub drawn_in_software: Option<crate::no_graphics::System>,
     /// A change of the backdrop's picture asked for.
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
@@ -3311,6 +3314,7 @@ impl Default for HomeState {
             media_request: None,
             backdrop: None,
             backdrop_missing: false,
+            drawn_in_software: None,
             backdrop_request: None,
             backdrop_choosing: None,
             packs_to_bring: std::collections::VecDeque::new(),

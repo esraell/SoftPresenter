@@ -49,6 +49,29 @@ impl System {
     }
 }
 
+/// The system whose advice is given where the graphics that draw work everything out on the
+/// processor (`software`), for Settings › Screens and the check before a service; `None` where
+/// they don't, and on a Mac, whose graphics never do (Metal offers no such device).
+pub fn software_drawing(software: bool) -> Option<System> {
+    let system = if cfg!(windows) { System::Windows } else { System::Linux };
+    (software && !cfg!(target_os = "macos")).then_some(system)
+}
+
+/// What the operator is told there: what it means for the show, and what to do.
+pub fn software_drawing_words(system: System) -> &'static str {
+    match system {
+        System::Windows => t(
+            "ready.software_windows",
+            "SoftPresenter isn't using this computer's graphics, so the screens are slow: videos stutter, clearing one can take seconds, and slides change without a fade. Install the graphics driver from the computer's maker, then restart the computer.",
+        ),
+        // (Never a Mac: `software_drawing`.)
+        System::Linux | System::Mac(_) => t(
+            "ready.software_linux",
+            "SoftPresenter isn't using this computer's graphics, so the screens are slow: videos stutter, clearing one can take seconds, and slides change without a fade. Install the graphics driver (Mesa, or the graphics maker's own), then restart the computer.",
+        ),
+    }
+}
+
 /// macOS' first number, from what `sw_vers -productVersion` says ("11.6", "12.7.6", "26.0").
 fn macos_major(said: &str) -> Option<u32> {
     said.trim().split('.').next()?.parse().ok()

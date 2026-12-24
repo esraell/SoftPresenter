@@ -6077,6 +6077,7 @@ impl App {
             stage_preview_at: Instant::now(),
             home_state: HomeState {
                 clock,
+                drawn_in_software: no_graphics::software_drawing(drawn_in_software),
                 fonts: Arc::new(sp_render::Fonts::new().family_names()),
                 theme_for_songs: self.songs_theme,
                 theme_layouts: self.theme_layouts(),

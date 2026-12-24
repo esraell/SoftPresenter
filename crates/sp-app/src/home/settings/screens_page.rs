@@ -89,6 +89,9 @@ fn in_order(state: &HomeState, show: &Show) -> Vec<(usize, Tone)> {
 pub(super) fn page(ui: &mut egui::Ui, state: &mut HomeState, show: &Show) {
     let order = in_order(state, show);
     summary(ui, state, show, &order);
+    if let Some(system) = state.drawn_in_software {
+        parts::coloured_note(ui, crate::no_graphics::software_drawing_words(system), CARE);
+    }
     check_strip(ui, state);
     ui.add_space(16.0);
     switches(ui, state, show);
@@ -1082,6 +1085,28 @@ mod tests {
         let words = drawn(&mut state, &show, 1100.0, vec![]);
         assert!(words.iter().any(|(said, _)| said.starts_with("Solid \u{b7} ")), "a solid screen's look");
         assert!(words.iter().any(|(said, _)| said == "3DTV \u{b7} not plugged in"));
+    }
+
+    /// Screens drawn in software: said once above the cards, with what to do on this system;
+    /// nothing of it where a graphics card or chip draws.
+    #[test]
+    fn screens_drawn_in_software_are_told_of_once_with_what_to_do() {
+        use crate::no_graphics::{System, software_drawing_words};
+        let show = Show::new(Vec::new());
+        let mut state = state();
+        let told = |state: &mut HomeState| {
+            let words = drawn(state, &show, 1100.0, vec![]);
+            words.into_iter().filter(|(said, _)| said.contains("graphics driver")).collect::<Vec<_>>()
+        };
+        assert!(told(&mut state).is_empty());
+        for system in [System::Windows, System::Linux] {
+            state.drawn_in_software = Some(system);
+            let said = told(&mut state);
+            assert_eq!(said.len(), 1, "{system:?}");
+            assert_eq!(said[0].0, software_drawing_words(system));
+            let cards = drawn(&mut state, &show, 1100.0, vec![]);
+            assert!(said[0].1.max.y < place(&cards, "Main projector").min.y, "above the cards");
+        }
     }
 
     #[test]
