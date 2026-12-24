@@ -14053,6 +14053,12 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
     };
     let large = run.file("Large.png");
     image::RgbImage::from_pixel(4000, 3000, image::Rgb([30, 90, 200])).save(&large).expect("a large picture");
+    // What reading one takes, looked at beside each adding: a busy computer is slow at both.
+    let reading_one = || {
+        let began = std::time::Instant::now();
+        image::open(&large).expect("the large picture");
+        began.elapsed().as_secs_f64()
+    };
     // How long the adding held the window's thread: from the first file's line in the log to the
     // last one's, as they are all added in one pass.
     let pass = |log: &str| {
@@ -14099,9 +14105,11 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
         let quitted = copy.quit();
         quitted.assert_clean(&run);
         let took = pass(&run.log()[from..]);
-        // (Reading them there would take longer: each is 12 million pixels.)
-        assert!(took < 0.5, "{way}: adding them held the window {took:.3} s{}", run.context());
-        println!("{way}: the files added in {:.0} ms of the window's thread", took * 1000.0);
+        // Reading them there would take thirty times what one takes; three times is allowed.
+        let one = reading_one();
+        let most = (3.0 * one).max(0.1);
+        println!("{way}: they held the window {took:.3} s; reading one takes {one:.3} s, {most:.3} s is allowed");
+        assert!(took < most, "{way}: adding them held the window {took:.3} s, not {most:.3}{}", run.context());
     }
 }
 
