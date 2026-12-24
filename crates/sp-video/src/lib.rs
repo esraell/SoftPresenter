@@ -57,7 +57,9 @@ mod ts;
 mod h264_colours;
 mod live;
 pub use h264_colours::h264_colours;
-pub use live::{LiveDecoder, LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant};
+pub use live::{
+    LiveDecoder, LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant,
+};
 
 /// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
 /// far the sound and the pictures have got, to check they keep in step.
