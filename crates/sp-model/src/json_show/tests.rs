@@ -153,8 +153,8 @@ fn everything_in_a_song_comes_or_is_counted() {
     let ObjectKind::Text { text, style, .. } = &other.kind else { panic!("{other:?}") };
     assert_eq!((text.as_str(), style.size), ("Page 9", Some(40.0)));
 
-    let sea = CarriedFile { path: "/Pictures/Sea.jpg".into(), name: "Sea.jpg".to_owned(), looping: false };
-    let two = CarriedFile { path: "Two.mp4".into(), name: "Two".to_owned(), looping: false };
+    let sea = CarriedFile { path: "/Pictures/Sea.jpg".into(), other: None, name: "Sea.jpg".to_owned(), looping: false };
+    let two = CarriedFile { path: "Two.mp4".into(), other: None, name: "Two".to_owned(), looping: false };
     assert_eq!(song.behind, [(first.id, sea), (made.groups[1].slides[0].id, two)]);
     assert_eq!(
         song.left,
@@ -287,7 +287,12 @@ fn a_song_as_the_program_saves_it_comes_with_its_slides_switched_off_and_timed()
     let all: Vec<&Slide> = made.groups.iter().flat_map(|group| &group.slides).collect();
     assert_eq!(all.iter().map(|slide| slide.enabled).collect::<Vec<_>>(), [true, false, true, false]);
     assert_eq!(all.iter().map(|slide| slide.advance).collect::<Vec<_>>(), [Some(8.0), None, None, None]);
-    let file = |path: &str, name: &str, looping| CarriedFile { path: path.into(), name: name.to_owned(), looping };
+    let file = |path: &str, name: &str, looping| CarriedFile {
+        path: path.into(),
+        other: None,
+        name: name.to_owned(),
+        looping,
+    };
     assert_eq!(
         song.behind,
         [(all[0].id, file("/Pictures/Pier.jpg", "Pier.jpg", false)), (all[2].id, file("/Videos/Sky.mp4", "Sky", true)),]

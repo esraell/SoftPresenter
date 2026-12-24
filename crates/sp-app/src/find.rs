@@ -391,6 +391,8 @@ pub struct Asker<Q, T> {
     name: &'static str,
     /// What was last asked.
     asked: Option<Q>,
+    /// When it was asked, until its answer has been taken.
+    asked_at: Option<std::time::Instant>,
     number: u64,
     /// The current question's answer, once the window has taken it.
     have: Option<T>,
@@ -407,6 +409,7 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         Asker {
             name,
             asked: None,
+            asked_at: None,
             number: 0,
             have: None,
             failed: false,
@@ -465,6 +468,7 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
                 self.have = Some(work());
                 return Ok(self.have.as_mut());
             }
+            self.asked_at = Some(std::time::Instant::now());
             self.failed = !self.send(Question { number: self.number, work, wake: wake.clone() });
         }
         if let Some((number, answer)) = self.arrived.lock().ok().and_then(|mut arrived| arrived.take())
@@ -472,6 +476,12 @@ impl<Q, T: Send + 'static> Asker<Q, T> {
         {
             self.failed = answer.is_none();
             self.have = answer;
+            // Testing aid: SOFTPRESENTER_LOG_KEYS (see `log_keys`): from the words typed to what
+            // they find, taken by the window for the frame it is drawing.
+            if let Some(asked_at) = self.asked_at.take().filter(|_| crate::log_keys()) {
+                let took = asked_at.elapsed().as_millis();
+                crate::applog::event("keys", &format!("{}: answered {took} ms after it was asked", self.name));
+            }
         }
         if self.failed { Err(SearchFailed) } else { Ok(self.have.as_mut()) }
     }

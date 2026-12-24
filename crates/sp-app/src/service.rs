@@ -1257,6 +1257,20 @@ pub struct Prefs {
     /// the rest of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub songbooks_part_in: Vec<String>,
+    /// The song packs to be kept beside what is here whose songs were still coming in when the app
+    /// ended: Keep both again brings the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs_part_in: Vec<PackPartIn>,
+}
+
+/// A song pack not all of whose songs are in the library yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackPartIn {
+    /// Made from what the pack's songs hold.
+    pub pack: sp_model::Uuid,
+    /// Those of its songs that weren't in the library before it, by id: one that is there now is the
+    /// pack's own, come in already.
+    pub new: Vec<sp_model::Uuid>,
 }
 
 /// When a song's copyright line is shown.
@@ -1337,6 +1351,7 @@ impl Default for Prefs {
             backdrop: None,
             pictures_lost: Vec::new(),
             songbooks_part_in: Vec::new(),
+            packs_part_in: Vec::new(),
         }
     }
 }

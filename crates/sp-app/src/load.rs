@@ -16,6 +16,7 @@ pub use reasons::{Why, said_words, words as reason_words};
 pub mod json_project;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod json_show;
+pub mod library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 mod library_folder;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
@@ -23,6 +24,7 @@ pub mod marked_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod marked_song;
 pub mod openlyrics;
+pub mod pro_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod service_database;
 pub mod song_pair;
@@ -429,19 +431,14 @@ pub fn import_songbook(path: &Path) -> Result<Songbook, String> {
 
 /// The same, with the reason alone when it gives no songs (see [`Refused`]).
 pub fn read_songbook_file(path: &Path) -> Result<Songbook, Refused> {
-    read_songbook_file_until(path, &|| false)
-}
-
-/// The same, stopping part way once `until` says so (Settings › Song files' Find, stopped): what
-/// it gives then is only part of the file, for the caller to set aside.
-pub fn read_songbook_file_until(path: &Path, until: &dyn Fn() -> bool) -> Result<Songbook, Refused> {
     let mut songs = Vec::new();
-    let cautions = read_songbook_file_each(path, until, &mut |song, book| songs.push((song, book)))?;
+    let cautions = read_songbook_file_each(path, &|| false, &mut |song, book| songs.push((song, book)))?;
     Ok(Songbook { songs, cautions: cautions.into_iter().map(|caution| caution.said).collect() })
 }
 
 /// The same, each song handed to `each` as it is made, so the songs are never all held at once
 /// (Settings › Song files' Find counts them so); what the operator should know of it, after.
+/// Once `until` says to stop, it gives only part of the file.
 pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if has_extension(path, SONGBOOK_ZIP_ENDING) {
@@ -655,11 +652,31 @@ pub struct ImportedFile {
     /// The names of its parts that have no words, which aren't in the song
     /// (`sp_model::carried::CarriedSong::wordless`).
     pub wordless: Vec<String>,
+    /// The library it goes into, where the one it comes from says so for each song.
+    pub library: Option<String>,
+    /// Its key in the library it comes from, by which that one's playlists name it.
+    pub key: Option<String>,
 }
 
 impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
-        Self { song, shown: None, as_written: None, other_keys: Vec::new(), wordless: Vec::new() }
+        Self {
+            song,
+            shown: None,
+            as_written: None,
+            other_keys: Vec::new(),
+            wordless: Vec::new(),
+            library: None,
+            key: None,
+        }
+    }
+
+    /// Gives back the memory its songs' lists have and don't use ([`Presentation::shrink_to_fit`]).
+    pub fn shrink_to_fit(&mut self) {
+        self.song.shrink_to_fit();
+        if let Some(written) = &mut self.as_written {
+            written.shrink_to_fit();
+        }
     }
 }
 

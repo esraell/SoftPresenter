@@ -13,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Instant;
 
-use sp_model::{Announced, Presentation, ShowAction, SongTextMode, Uuid};
+use sp_model::{
+    Announced, Arrangement, Group, Object, ObjectKind, Presentation, ShowAction, Slide, SongTextMode, TextSpan, Uuid,
+};
 
 use crate::coming_in::ComingIn;
 use crate::load::{self, import_key};
@@ -106,9 +108,10 @@ impl Ahead {
     }
 
     /// The pictures and videos of a bundle's songs, moved out of its own folder, which then goes.
-    fn bundle(&mut self, opened: &bundle::Opened, data: &Path) {
+    /// (Those of some of them only, once `until` says to stop.)
+    fn bundle(&mut self, opened: &bundle::Opened, data: &Path, until: &dyn Fn() -> bool) {
         let mut placed = bundle::Placed::new();
-        for read in &opened.songs {
+        for read in opened.songs.iter().take_while(|_| !until()) {
             // The songs themselves are taken in on the window's thread: this is a copy.
             let mut song = read.song.clone();
             // As for a song pack's: a video that can't be played here comes in, marked.
@@ -141,9 +144,205 @@ pub(crate) fn names_of(paths: &[PathBuf]) -> Vec<String> {
     names
 }
 
+/// The most that the songs of one import may hold in memory, all its files together, in bytes as
+/// [`held`] counts them: a quarter of the computer's memory, between these two. Each file has a
+/// limit of its own, which a folder of many comes nowhere near. Ten thousand songs in two
+/// languages have room on a computer of 4 GB (the tests hold it to that).
+const MOST_HELD: u64 = 1024 * 1024 * 1024;
+const LEAST_HELD: u64 = 256 * 1024 * 1024;
+
+fn most_held(memory: Option<u64>) -> usize {
+    let most = memory.map_or(MOST_HELD, |memory| (memory / 4).clamp(LEAST_HELD, MOST_HELD));
+    usize::try_from(most).unwrap_or(usize::MAX)
+}
+
+/// The room for what one import's files hold, all of them read before the last song is in the
+/// library. A file there is no more room for is left out and named; a smaller one after it still
+/// comes in.
+pub(crate) struct Room {
+    most: usize,
+    held: usize,
+    /// What was left out, as its file is called.
+    out: Vec<String>,
+    /// What came in only in part: its name, how many of its songs didn't, and whether it had all
+    /// the room to itself.
+    partly: Vec<(String, usize, bool)>,
+}
+
+impl Room {
+    /// As much as this computer has for one import.
+    pub(crate) fn here() -> Room {
+        Room::of(most_held(crate::picture_reading::memory_in_all()))
+    }
+
+    pub(crate) fn of(most: usize) -> Room {
+        Room { most, held: 0, out: Vec::new(), partly: Vec::new() }
+    }
+
+    /// Whether there is room for a file that holds this much; it is taken then.
+    pub(crate) fn takes(&mut self, size: usize) -> bool {
+        let fits = size <= self.most.saturating_sub(self.held);
+        if fits {
+            self.held += size;
+        }
+        fits
+    }
+
+    pub(crate) fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Gives back what was taken since this much was held.
+    pub(crate) fn back_to(&mut self, held: usize) {
+        self.held = held;
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.held >= self.most
+    }
+
+    pub(crate) fn leave_out(&mut self, name: String) {
+        self.out.push(name);
+    }
+
+    pub(crate) fn read_partly(&mut self, name: String, missing: usize, alone: bool) {
+        self.partly.push((name, missing, alone));
+    }
+
+    /// What is said of each source read only in part and each file left out, once all have been
+    /// read: one file is to be imported by itself, many in smaller folders.
+    pub(crate) fn said(&self) -> Vec<String> {
+        let partly = self.partly.iter().map(|(name, missing, alone)| only_partly_read(name, *missing, *alone));
+        partly.chain(self.out.iter().map(|name| too_large_together(name, self.out.len()))).collect()
+    }
+}
+
+/// What a file read for an import holds in memory, in bytes: its songs' lists, all the room they
+/// have, their words, and the files their slides show. Not to the byte: a few small things an
+/// object rarely has aren't counted.
+pub(crate) fn held(read: &load::ImportedFile) -> usize {
+    let files = read.shown.iter().flat_map(|shown| [&shown.behind, &shown.boxes]);
+    let files = files.map(|list| {
+        let names = list.iter().map(|(_, found)| found.path.as_os_str().len() + found.name.capacity());
+        list.capacity() * size_of::<(Uuid, pro_media::Found)>() + names.sum::<usize>()
+    });
+    // (Each names the song by all its words.)
+    let keys = read.other_keys.iter().map(|(title, words)| title.capacity() + words.capacity());
+    let written = read.as_written.as_deref().map_or(0, held_by_song);
+    held_by_song(&read.song) + written + files.sum::<usize>() + keys.sum::<usize>()
+}
+
+fn held_by_song(song: &Presentation) -> usize {
+    let of = &song.copyright;
+    let said = [&song.title, &of.artist, &of.author, &of.publisher, &of.year, &of.ccli_song];
+    let groups = song.groups.iter().map(|group| {
+        let slides = group.slides.iter().map(held_by_slide).sum::<usize>();
+        group.name.capacity() + group.slides.capacity() * size_of::<Slide>() + slides
+    });
+    let orders = song
+        .arrangements
+        .iter()
+        .map(|order| size_of::<Arrangement>() + order.name.capacity() + order.groups.capacity() * size_of::<Uuid>());
+    size_of::<Presentation>()
+        + said.into_iter().map(String::capacity).sum::<usize>()
+        + song.groups.capacity() * size_of::<Group>()
+        + groups.sum::<usize>()
+        + orders.sum::<usize>()
+}
+
+/// What a slide holds besides itself.
+fn held_by_slide(slide: &Slide) -> usize {
+    let object = |object: &Object| {
+        let own = match &object.kind {
+            ObjectKind::Text { text, spans, .. } => text.capacity() + spans.capacity() * size_of::<TextSpan>(),
+            ObjectKind::Image { file, file_name, .. } => {
+                file.capacity() + file_name.as_ref().map_or(0, String::capacity)
+            }
+            ObjectKind::Web { url } => url.capacity(),
+            _ => 0,
+        };
+        object.name.capacity() + own
+    };
+    let key = |action: &ShowAction| match action {
+        ShowAction::Song { key } | ShowAction::Announce { what: Announced::Song { key } } => key.capacity(),
+        _ => 0,
+    };
+    let said = [&slide.label, &slide.notes, &slide.check].into_iter().flatten().map(String::capacity);
+    slide.objects.capacity() * size_of::<Object>()
+        + slide.objects.iter().map(object).sum::<usize>()
+        + slide.actions.capacity() * size_of::<ShowAction>()
+        + slide.actions.iter().map(key).sum::<usize>()
+        + slide.macros.capacity() * size_of::<Uuid>()
+        + said.sum::<usize>()
+}
+
+fn held_by(read: &SongRead) -> usize {
+    match read {
+        SongRead::Song { song, .. } => song.as_ref().map_or(0, held_by_song),
+        SongRead::Document { read, .. } => held(read),
+        SongRead::Bundle { opened, .. } => opened.songs.iter().map(|read| held_by_song(&read.song)).sum(),
+    }
+}
+
+/// What is said of a songbook or library there wasn't room for all of. One that shared the room
+/// with others may fit by itself.
+fn only_partly_read(name: &str, missing: usize, alone: bool) -> String {
+    let name = [("name", name)];
+    if alone {
+        i18n::tn(
+            "notices.import.partly_read",
+            missing as u64,
+            "{name} was only partly read: {n} song was left out, as this import is too large.",
+            "{name} was only partly read: {n} songs were left out, as this import is too large.",
+            &name,
+        )
+    } else {
+        i18n::tn(
+            "notices.import.partly_read_together",
+            missing as u64,
+            "{name} was only partly read: {n} song was left out, as this import is too large. Import it by itself.",
+            "{name} was only partly read: {n} songs were left out, as this import is too large. Import it by itself.",
+            &name,
+        )
+    }
+}
+
+/// What is said of a file there was no more room for, one of `many`.
+pub(crate) fn too_large_together(name: &str, many: usize) -> String {
+    let name = [("name", name)];
+    if many > 1 {
+        i18n::tf(
+            "notices.import.too_large_for_one",
+            "{name} was not imported: these files are too large together. Import them in smaller folders.",
+            &name,
+        )
+    } else {
+        i18n::tf(
+            "notices.import.too_large_together",
+            "{name} was not imported: these files are too large together. Import it by itself.",
+            &name,
+        )
+    }
+}
+
+/// Lets go of what was read of a file that doesn't come in, and of the folders its bundles were
+/// opened in.
+fn let_go(read: impl Iterator<Item = SongRead>) {
+    for read in read {
+        if let SongRead::Bundle { opened, .. } = read {
+            let _ = std::fs::remove_dir_all(&opened.staging);
+        }
+    }
+}
+
 /// Reads the files, one after another, until `stop`. One that makes a reader panic is told of
-/// like any other that can't be read, and the others come in.
+/// like any other that can't be read, and the others come in; so do those besides one there is no
+/// more room for ([`Room`]).
 pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
+    read_within(asked, &|| stop.load(Relaxed), Room::here())
+}
+
+fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     let began = Instant::now();
     let Asked { paths, mode, data, songs: library, ids, copies, mut done } = asked;
     let files = load::files_to_import(&paths);
@@ -151,13 +350,21 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
     let have: HashMap<(String, String), usize> = library.iter().map(|(at, song)| (import_key(song), *at)).collect();
     let mut songs = Vec::new();
     for (path, folder) in &files {
-        if stop.load(Relaxed) {
+        if until() {
             break;
         }
+        let first = songs.len();
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::file_import::pretend_import_panic(&name_of(path));
-            let first = songs.len();
-            read_file(path, folder.as_ref(), mode, data.as_deref(), stop, &mut songs, &mut done);
+            read_file(path, folder.as_ref(), mode, data.as_deref(), until, &mut songs, &mut done);
+            // (One file alone is held to its own limits: it can't be imported in parts.)
+            let size = songs[first..].iter().map(held_by).sum();
+            if files.len() > 1 && !room.takes(size) {
+                let_go(songs.drain(first..));
+                room.leave_out(name_of(path));
+                done.refused += 1;
+                return;
+            }
             for read in &songs[first..] {
                 match read {
                     SongRead::Document { read, path, .. } => {
@@ -171,7 +378,7 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
                     }
                     SongRead::Bundle { opened, .. } => {
                         if let Some(data) = &data {
-                            ahead.bundle(opened, data);
+                            ahead.bundle(opened, data, until);
                         }
                     }
                     SongRead::Song { .. } => {}
@@ -179,11 +386,15 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
             }
         }));
         if read.is_err() {
+            // What it gave before that isn't counted, and is said not to come in.
+            let_go(songs.drain(first..));
             let said = crate::file_import::went_wrong(&name_of(path));
             done.refuse(&said, path);
             done.problems.push(said);
         }
     }
+    // First, as the notice says only the first problem.
+    crate::find_songs::tell_first(&mut done.problems, room.said());
     Read { songs, done, files: files.len(), began, brought: ahead.hand_over(), have: Some(have) }
 }
 
@@ -211,21 +422,22 @@ fn read_file(
     folder: Option<&String>,
     mode: SongTextMode,
     data: Option<&Path>,
-    stop: &AtomicBool,
+    until: &dyn Fn() -> bool,
     songs: &mut Vec<SongRead>,
     done: &mut Imported,
 ) {
     crate::bringing::window_reads("a song file read to import");
     let (from, library) = (path.to_owned(), folder.cloned());
     if load::is_songbook(path) {
-        let mut take = |song: Presentation, book: Option<String>| {
+        let mut take = |mut song: Presentation, book: Option<String>| {
+            song.shrink_to_fit();
             songs.push(SongRead::Song {
                 song: Ok(song),
                 path: from.clone(),
                 library: book.or_else(|| library.clone()),
             });
         };
-        let read = load::read_songbook_file_each(path, &|| stop.load(Relaxed), &mut take);
+        let read = load::read_songbook_file_each(path, until, &mut take);
         match read {
             // What the operator should know of it is said with the problems.
             Ok(cautions) => songs.extend(cautions.into_iter().map(|caution| SongRead::Song {
@@ -249,11 +461,14 @@ fn read_file(
         // Beside the song packs being opened, so a folder left by a crash is tidied with theirs.
         let folder = data.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let staging = Staging(Some(folder.clone()));
-        match bundle::open(path, &folder) {
-            Ok(opened) => {
+        match bundle::open(path, &folder, until) {
+            Ok(mut opened) => {
+                opened.songs.iter_mut().for_each(|read| read.song.shrink_to_fit());
                 staging.keep();
                 songs.push(SongRead::Bundle { opened, path: from, library });
             }
+            // Stopped part way: nothing is wrong with it.
+            Err(_) if until() => {}
             Err(refused) => {
                 done.refuse_because(&refused.said, path, refused.cause.as_deref());
                 done.problems.push(refused.said);
@@ -269,7 +484,10 @@ fn read_file(
         load::import_document_with(path, mode)
     };
     songs.push(match song {
-        Ok(read) => SongRead::Document { read: Box::new(read), path: from, library },
+        Ok(mut read) => {
+            read.shrink_to_fit();
+            SongRead::Document { read: Box::new(read), path: from, library }
+        }
         Err(refused) => {
             done.refuse(&refused.said, path);
             done.empty += usize::from(refused.empty);
@@ -368,5 +586,196 @@ impl crate::App {
                 app.come_in(coming);
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use sp_model::pro_example::{cue, field, group, titled_song_showing};
+
+    use super::*;
+    use crate::find_songs::tests::Tree;
+
+    fn asked(path: &Path) -> Asked {
+        Asked {
+            paths: vec![path.to_owned()],
+            mode: SongTextMode::AsWritten,
+            data: None,
+            songs: Vec::new(),
+            ids: HashSet::new(),
+            copies: HashMap::new(),
+            done: Imported::default(),
+        }
+    }
+
+    fn size(path: &Path) -> usize {
+        let mut read = load::import_document_with(path, SongTextMode::AsWritten).unwrap();
+        read.shrink_to_fit();
+        held(&read)
+    }
+
+    fn titles(read: &Read) -> Vec<&str> {
+        read.songs
+            .iter()
+            .filter_map(|song| match song {
+                SongRead::Document { read, .. } => Some(read.song.title.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Song documents that keep these names inside, in files called A.pro, B.pro and so on: a document
+    /// is named by its file, so they come in as A, B and so on.
+    fn folder(name: &str, titles: &[&str]) -> (Tree, Vec<PathBuf>) {
+        let tree = Tree::new(name);
+        let files = titles
+            .iter()
+            .zip('A'..)
+            .map(|(title, letter)| tree.write(&format!("Hymns/{letter}.pro"), &titled_song_showing(title, &[])));
+        let files = files.collect();
+        (tree, files)
+    }
+
+    #[test]
+    fn a_folders_files_have_one_room_together_and_those_past_it_are_named() {
+        let (tree, files) = folder("room-many", &["One", "Two", "Three", "Four", "Five"]);
+        let most = files[..3].iter().map(|file| size(file)).sum();
+        let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
+        assert_eq!((titles(&read), read.files), (vec!["A", "B", "C"], 5));
+        let said = ["D.pro", "E.pro"].map(|name| {
+            format!("{name} was not imported: these files are too large together. Import them in smaller folders.")
+        });
+        assert_eq!((read.done.problems.as_slice(), read.done.refused), (said.as_slice(), 2));
+        // As the app imports them, all come in.
+        assert_eq!(titles(&super::read(asked(&tree.0.join("Hymns")), &AtomicBool::new(false))).len(), 5);
+    }
+
+    #[test]
+    fn a_file_too_large_among_others_is_named_and_the_others_come_in() {
+        let (tree, files) = folder("room-one", &["One", "Two", "Three"]);
+        let slide = cue("a", &[r"{\rtf1 \fs20 A line written for this test}"], "", true);
+        let large = [field(12, &group("g", "", &["a"; 200])), field(13, &slide)].concat();
+        std::fs::write(&files[1], large).unwrap();
+        let most = size(&files[0]) + size(&files[2]);
+        assert!(size(&files[1]) > most);
+        let read = read_within(asked(&tree.0.join("Hymns")), &|| false, Room::of(most));
+        assert_eq!(titles(&read), ["A", "C"]);
+        assert_eq!(read.done.problems, [too_large_together("B.pro", 1)]);
+        // By itself it comes in, as the words say.
+        let read = read_within(asked(&files[1]), &|| false, Room::of(most));
+        assert_eq!((titles(&read).len(), read.done.problems.len()), (1, 0));
+    }
+
+    #[test]
+    fn stopped_in_the_middle_no_more_of_a_folder_is_read() {
+        let (tree, _) = folder("room-stop", &["One", "Two", "Three", "Four"]);
+        let times = Cell::new(0);
+        let until = || times.replace(times.get() + 1) >= 2;
+        let read = read_within(asked(&tree.0.join("Hymns")), &until, Room::here());
+        assert_eq!((titles(&read), read.done.problems.len()), (vec!["A", "B"], 0));
+    }
+
+    /// A song of this many slides of one box each, as a lyric file holds it.
+    fn plain_song(slides: usize) -> String {
+        (0..slides).map(|at| format!("Line {at} of a song made up for this test\nand the line after it\n\n")).collect()
+    }
+
+    /// What is counted against what the lists and the words take, worked out from the song itself.
+    #[test]
+    fn what_a_song_is_counted_as_is_what_it_holds() {
+        let mut song = sp_model::parse_song_text("Harbour", &plain_song(1000));
+        song.shrink_to_fit();
+        assert_eq!(song.slide_count(), 1000);
+        assert!(song.slides().all(|(_, slide)| slide.objects.capacity() == slide.objects.len()));
+        let words: usize =
+            song.slides().flat_map(|(_, slide)| &slide.objects).filter_map(Object::as_text).map(str::len).sum();
+        let least = 1000 * (size_of::<Slide>() + size_of::<Object>()) + words;
+        let counted = held_by_song(&song);
+        assert!((least..least * 6 / 5).contains(&counted), "{counted} for {least}");
+        // An arrangement counts by all it names, and a title, a group's name and an action's song by its length.
+        let order =
+            Arrangement { id: Uuid::new_v4(), name: String::new(), groups: vec![song.groups[0].id; 1000], auto: false };
+        song.arrangements = vec![order];
+        assert!(held_by_song(&song) >= counted + 1000 * size_of::<Uuid>());
+        let before = held_by_song(&song);
+        let long = || "a".repeat(5000);
+        (song.title, song.groups[0].name) = (long(), long());
+        song.groups[0].slides[0].actions = vec![ShowAction::Song { key: long() }];
+        assert!(held_by_song(&song) >= before + 14_900 + size_of::<ShowAction>());
+    }
+
+    /// Songs of twenty slides in two languages, each kept in both its layouts: ten thousand of them
+    /// come in whole on a computer of 4 GB, though Linux says it has a little less.
+    #[test]
+    fn an_ordinary_library_in_two_languages_has_room() {
+        let tree = Tree::new("room-library");
+        let slide =
+            |at: usize| format!("Rain in the valley {at}\nДождь в долине {at}\nLight on the river\nСвет над рекой\n\n");
+        let words: String = (1..=20).map(slide).collect();
+        let song = tree.write("Rain.txt", words.as_bytes());
+        let mut read = load::import_document_with(&song, SongTextMode::PairLanguages).unwrap();
+        read.shrink_to_fit();
+        assert!(read.as_written.is_some() && read.song.slide_count() >= 20);
+        let each = held(&read);
+        assert!(each * 10_000 <= most_held(Some(3_800_000_000)), "{each} bytes a song");
+    }
+
+    #[test]
+    fn the_room_goes_by_the_computers_memory() {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let room = |memory| most_held(memory) as u64;
+        assert_eq!([Some(GB / 2), Some(2 * GB), Some(64 * GB), None].map(room), [GB / 4, GB / 2, GB, GB]);
+    }
+
+    /// A songbook and a bundle are counted by all their songs, and one left out leaves no folder.
+    #[test]
+    fn a_songbook_and_a_bundle_are_counted_by_all_their_songs() {
+        let tree = Tree::new("room-books");
+        let data = tree.0.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let slide = cue("a", &[r"{\rtf1 \fs20 A line written for this test}"], "", true);
+        let long = [field(12, &group("g", "", &["a"; 200])), field(13, &slide)].concat();
+        let entries: [(&str, &[u8]); 2] = [("One.pro", &long), ("Two.pro", &long)];
+        tree.write("Hymns/C.sps", sp_model::songbook_examples::SONGBOOK);
+        crate::bundle::tests::zip_of(&tree.0.join("Hymns/B.proBundle"), &entries);
+        let last = tree.write("Hymns/D.pro", &titled_song_showing("Four", &[]));
+        let asked = || Asked { data: Some(data.clone()), ..asked(&tree.0.join("Hymns")) };
+        let all = read_within(asked(), &|| false, Room::here());
+        let sizes = |name: &str| -> usize {
+            let of = |read: &&SongRead| match read {
+                SongRead::Song { path, .. } | SongRead::Document { path, .. } | SongRead::Bundle { path, .. } => {
+                    path.ends_with(name)
+                }
+            };
+            all.songs.iter().filter(of).map(held_by).sum()
+        };
+        let (bundle, book) = (sizes("B.proBundle"), sizes("C.sps"));
+        assert!(bundle > 400 * (size_of::<Slide>() + size_of::<Object>()), "{bundle}");
+        assert!(book > size(&last), "{book}");
+        // Room for the last alone: the two before it are named, and it comes in.
+        let read = read_within(asked(), &|| false, Room::of(bundle.min(book) - 1));
+        assert_eq!(titles(&read), ["D"]);
+        assert_eq!(read.done.problems, ["B.proBundle", "C.sps"].map(|name| too_large_together(name, 2)));
+        let left: Vec<PathBuf> =
+            std::fs::read_dir(&data).unwrap().filter_map(|entry| Some(entry.ok()?.path())).collect();
+        assert!(left.iter().all(|path| !name_of(path).starts_with(".opening-pack-")), "{left:?}");
+    }
+
+    /// The notice says only the first problem: a bundle that can't be read, before it by name,
+    /// doesn't hide what there was no room for.
+    #[test]
+    fn what_there_was_no_room_for_is_told_before_a_bundle_that_cant_be_read() {
+        let (tree, files) = folder("room-first", &["One", "Two"]);
+        tree.write("Hymns/A Broken.proBundle", b"not a bundle");
+        let data = tree.0.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let asked = Asked { data: Some(data), ..asked(&tree.0.join("Hymns")) };
+        let read = read_within(asked, &|| false, Room::of(size(&files[0])));
+        assert_eq!(titles(&read), ["A"]);
+        let [first, second] = read.done.problems.as_slice() else { panic!("{:?}", read.done.problems) };
+        assert_eq!(*first, too_large_together("B.pro", 1));
+        assert!(second.contains("A Broken.proBundle"), "{second}");
     }
 }

@@ -2,7 +2,8 @@
 # in the group `plugdev`) open a Stream Deck plugged into its USB, so SoftPresenter can put its
 # own keys on it with no other program between.
 #
-# Install as /etc/udev/rules.d/70-softpresenter-streamdeck.rules, then:
+# SoftPresenter's Linux package brings it, in /usr/lib/udev/rules.d. For a copy built from source,
+# install it as /etc/udev/rules.d/70-softpresenter-streamdeck.rules, then:
 #   udevadm control --reload-rules && udevadm trigger --subsystem-match=hidraw
 #
 # `uaccess` gives the device to whoever is signed in at the screen; the group covers a box with

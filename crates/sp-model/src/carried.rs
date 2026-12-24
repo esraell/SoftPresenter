@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use crate::{NoWords, Presentation, Rgba, Uuid};
+use crate::{NoWords, Presentation, Reason, Rgba, Uuid};
 
 /// The most songs, playlists and items of a playlist taken from one library.
 pub const MOST_CARRIED_SONGS: usize = 50_000;
@@ -34,9 +34,21 @@ pub enum Carried {
 /// Something a person should know about a whole library, said in the look before and in the report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
-    /// It isn't certain which alphabet its titles are written in. `example`: one of them, as read
-    /// here (never put in the log).
-    UnsureLetters { example: String },
+    /// It doesn't say which alphabet so many of its `songs` are written in. `example`: a title or
+    /// line of one, as read here (never put in the log).
+    UnsureLetters { songs: usize, example: String },
+    /// Its playlists don't come, as their `file` (by its place in the library) can't be read.
+    PlaylistsUnread { file: String, why: NotRead },
+}
+
+/// Why a file of a library can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRead {
+    /// It isn't there.
+    Missing,
+    /// It is only in the cloud, not on this computer: reading it would fetch it.
+    InCloud,
+    Reader(Reason),
 }
 
 /// A song, or why it can't come.
@@ -68,6 +80,8 @@ pub struct CarriedSong {
 pub struct CarriedFile {
     /// As the library names it: whole, or from the library's folder.
     pub path: PathBuf,
+    /// The next place it says the file is, when it names two: looked at when it isn't at the first.
+    pub other: Option<PathBuf>,
     /// What it is called there, else its file's name.
     pub name: String,
     pub looping: bool,
@@ -76,12 +90,17 @@ pub struct CarriedFile {
 /// A playlist (a schedule, a set list, a service).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CarriedPlaylist {
+    /// Its id there, the same at every reading, so a second import knows it; empty when it has none.
+    pub id: String,
     pub name: String,
     /// The folders it is in there, the outermost first.
     pub folders: Vec<String>,
     /// The day it is for, or was last changed: seconds since 1970.
     pub when: Option<i64>,
     pub items: Vec<CarriedItem>,
+    /// The titles of its songs that were found by their file's name only, so they may be others:
+    /// the person must be told to check.
+    pub by_name: Vec<String>,
 }
 
 /// One item of a playlist, in its order.

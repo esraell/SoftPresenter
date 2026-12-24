@@ -42,7 +42,7 @@ fn song_item(key: &str, title: &str) -> CarriedItem {
 }
 
 fn file_item(name: &str, path: &str) -> CarriedItem {
-    CarriedItem::Media(CarriedFile { path: PathBuf::from(path), name: name.to_owned(), looping: false })
+    CarriedItem::Media(CarriedFile { path: PathBuf::from(path), other: None, name: name.to_owned(), looping: false })
 }
 
 #[test]

@@ -9,51 +9,80 @@
 
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
-static LOST: AtomicBool = AtomicBool::new(false);
+/// How many times the device was lost, or another took its place: odd while it is lost. A drawing
+/// that finds it changed since it began had a device that was lost, though another may be there.
+static CHANGES: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
-    static CAUGHT: Cell<bool> = const { Cell::new(false) };
+    /// While this thread catches its panics itself: `CHANGES` as it began to.
+    static CAUGHT: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
 /// Whether the app's graphics device is lost and no other has taken its place.
 pub fn device_lost() -> bool {
-    LOST.load(Ordering::Acquire)
+    is_lost(CHANGES.load(Ordering::Acquire))
 }
 
 /// Says that the device was lost, or that another is there.
 pub fn set_device_lost(lost: bool) {
-    LOST.store(lost, Ordering::Release);
+    // (Said again of the same loss, it changes nothing.)
+    let _ = CHANGES.try_update(Ordering::AcqRel, Ordering::Acquire, |changes| {
+        (is_lost(changes) != lost).then_some(changes.wrapping_add(1))
+    });
+}
+
+fn is_lost(changes: u32) -> bool {
+    changes % 2 == 1
+}
+
+/// Whether the device is lost, or was since `CHANGES` was `began`.
+fn lost_since(began: u32) -> bool {
+    let now = CHANGES.load(Ordering::Acquire);
+    is_lost(now) || now != began
+}
+
+/// A question to keep beside a device just made: whether it has been lost since. It goes on saying
+/// so once another device has taken its place, which [`device_lost`] doesn't.
+pub fn lost_from_now_on() -> impl Fn() -> bool + Send + Sync + 'static {
+    let began = CHANGES.load(Ordering::Acquire);
+    move || lost_since(began)
 }
 
 /// Whether a panic on this thread now is only a drawing met by the loss of the device, which
-/// whoever runs the drawing catches: no crash.
+/// whoever runs the drawing catches: no crash. So it is, too, when a driver held the drawing for
+/// so long that another device is there by now.
 pub fn panic_is_the_loss() -> bool {
-    device_lost() && CAUGHT.with(Cell::get)
+    CAUGHT.with(Cell::get).is_some_and(lost_since)
 }
 
 /// Runs what draws, on a thread that catches its panics itself ([`panic_is_the_loss`]).
 pub fn drawing<R>(draw: impl FnOnce() -> R) -> R {
-    struct Before(bool);
+    struct Before(Option<u32>);
     impl Drop for Before {
         fn drop(&mut self) {
             CAUGHT.with(|caught| caught.set(self.0));
         }
     }
-    let _before = Before(CAUGHT.with(|caught| caught.replace(true)));
+    let before = CAUGHT.with(Cell::get);
+    // (One within another has the device of the outer one.)
+    let began = before.unwrap_or_else(|| CHANGES.load(Ordering::Acquire));
+    let _before = Before(before);
+    CAUGHT.with(|caught| caught.set(Some(began)));
     draw()
 }
 
 /// What `draw` gives, or `None` with the device lost, before or meanwhile. What it was drawing
 /// with is then half done, and goes with the device.
 pub fn unless_lost<R>(draw: impl FnOnce() -> R) -> Option<R> {
-    if device_lost() {
+    let began = CHANGES.load(Ordering::Acquire);
+    if is_lost(began) {
         return None;
     }
     match catch_unwind(AssertUnwindSafe(|| drawing(draw))) {
         Ok(drawn) => Some(drawn),
-        Err(_) if device_lost() => None,
+        Err(_) if lost_since(began) => None,
         Err(panic) => resume_unwind(panic),
     }
 }

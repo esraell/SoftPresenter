@@ -3,8 +3,8 @@
 //!
 //! The window is drawn many times a second: on every mouse move, and about thirty times a
 //! second while a video or a live web page is on the screens. With a library of hundreds of
-//! songs, making the song list, the library search's results or what a playlist's items are on
-//! every one of those frames cost more than drawing the window itself.
+//! songs, working out what a playlist's items are on every one of those frames cost more than
+//! drawing the window itself.
 
 use std::sync::Arc;
 
@@ -97,6 +97,18 @@ pub struct SongList {
     /// How many of `total` are songs ([`is_song`]): with some that are and some that aren't,
     /// the left column offers to list one kind.
     pub songs: usize,
+    /// How many of those shown, the last ones, the filter found by their words and not by their
+    /// titles.
+    pub by_words: usize,
+    /// For each one shown, the first library it is in (in All Songs, once there is a library).
+    pub tags: Vec<Option<Arc<str>>>,
+}
+
+impl SongList {
+    /// The library named on a row.
+    pub fn tag(&self, row: usize) -> Option<&str> {
+        self.tags.get(row)?.as_deref()
+    }
 }
 
 /// Which of a library's presentations the left column lists.
@@ -167,10 +179,10 @@ impl SongOrder {
         SongOrder::ALL.into_iter().find(|order| order.name() == name).unwrap_or_default()
     }
 
-    /// Puts songs (by their places in the show) in this order. Songs that tie keep the order
+    /// Puts songs (by their places in `all`) in this order. Songs that tie keep the order
     /// they were given in.
-    pub fn sort(self, show: &Show, songs: &mut [usize]) {
-        let song = |at: &usize| show.presentations().get(*at);
+    pub fn sort(self, all: &[Arc<sp_model::Presentation>], songs: &mut [usize]) {
+        let song = |at: &usize| all.get(*at);
         match self {
             SongOrder::Listed => {}
             // By the alphabets' own order (Ё with Е, Ґ after Г, Ñ after N, á with a…).
@@ -184,15 +196,16 @@ impl SongOrder {
     }
 }
 
-/// What the song list was made from: the songs, the library shown (its songs by key, `None`
-/// for All Songs), what was typed in the filter, the order chosen, and the kind listed.
-pub type SongListFrom = (u64, Option<Vec<String>>, String, SongOrder, ListKind);
+/// What the libraries' counts were made from: the songs, the keys of those whose file can't be read,
+/// and each library's songs by key.
+pub type LibraryCountsFrom = (u64, Vec<String>, Vec<Vec<String>>);
 
 /// The lists the window keeps.
 #[derive(Default)]
 pub struct Lists {
     pub songs: SongsSeen,
-    pub song_list: Kept<SongListFrom, SongList>,
+    /// How many of each library's songs are here, in the libraries' order.
+    pub library_counts: Kept<LibraryCountsFrom, Vec<usize>>,
     /// The playlist in front, in the left column: for each item, the song it names (by place)
     /// and the library that song is in.
     pub playlist_rows: Kept<PlaylistRowsFrom, PlaylistRows>,
@@ -257,7 +270,7 @@ mod tests {
         let show = Show::new(vec![song("morning", 2), song("Evening", 5), song("Noon", 2), song("afternoon", 3)]);
         let ordered = |order: SongOrder| {
             let mut songs = vec![0, 1, 2, 3];
-            order.sort(&show, &mut songs);
+            order.sort(show.presentations(), &mut songs);
             songs
         };
         assert_eq!(ordered(SongOrder::Listed), [0, 1, 2, 3]);

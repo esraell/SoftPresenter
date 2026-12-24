@@ -66,7 +66,7 @@ fn charset_page(charset: i64) -> Option<i64> {
 /// One byte of a Windows code page as the character it stands for, and whether the page is one
 /// known here (any other reads as Western, 1252). The upper halves are Unicode's published
 /// tables; `\u{fffd}` where a page has no letter.
-fn letter(page: i64, byte: u8) -> (char, bool) {
+pub(crate) fn letter(page: i64, byte: u8) -> (char, bool) {
     const CENTRAL: &str = "€\u{fffd}‚\u{fffd}„…†‡\u{fffd}‰Š‹ŚŤŽŹ\u{fffd}‘’“”•–—\u{fffd}™š›śťžź\u{a0}ˇ˘Ł¤Ą¦§¨©Ş«¬\u{ad}®Ż°±˛ł´µ¶·¸ąş»Ľ˝ľżŔÁÂĂÄĹĆÇČÉĘËĚÍÎĎĐŃŇÓÔŐÖ×ŘŮÚŰÜÝŢßŕáâăäĺćçčéęëěíîďđńňóôőö÷řůúűüýţ˙";
     const GREEK: &str = "€\u{fffd}‚ƒ„…†‡\u{fffd}‰\u{fffd}‹\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}‘’“”•–—\u{fffd}™\u{fffd}›\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{a0}΅Ά£¤¥¦§¨©\u{fffd}«¬\u{ad}®―°±²³΄µ¶·ΈΉΊ»Ό½ΎΏΐΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡ\u{fffd}ΣΤΥΦΧΨΩΪΫάέήίΰαβγδεζηθικλμνξοπρςστυφχψωϊϋόύώ\u{fffd}";
     const BALTIC: &str = "€\u{fffd}‚\u{fffd}„…†‡\u{fffd}‰\u{fffd}‹\u{fffd}¨ˇ¸\u{fffd}‘’“”•–—\u{fffd}™\u{fffd}›\u{fffd}¯˛\u{fffd}\u{a0}\u{fffd}¢£¤\u{fffd}¦§Ø©Ŗ«¬\u{ad}®Æ°±²³´µ¶·ø¹ŗ»¼½¾æĄĮĀĆÄÅĘĒČÉŹĖĢĶĪĻŠŃŅÓŌÕÖ×ŲŁŚŪÜŻŽßąįāćäåęēčéźėģķīļšńņóōõö÷ųłśūüżž˙";
@@ -98,6 +98,12 @@ fn letter(page: i64, byte: u8) -> (char, bool) {
     }
 }
 
+/// A sign (a dash, a quotation mark, that of copyright) that is the same byte in the Windows pages,
+/// so it tells none of them from another.
+pub(crate) fn is_shared_sign(byte: u8) -> bool {
+    matches!(byte, 0x82 | 0x84..=0x87 | 0x89 | 0x8b | 0x91..=0x97 | 0x99 | 0x9b | 0xa0 | 0xa6 | 0xa7 | 0xa9 | 0xab..=0xae | 0xb0 | 0xb1 | 0xb5..=0xb7 | 0xbb)
+}
+
 /// A paragraph of a song's words kept as rich text in a database (see [`rtf_paragraphs`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Paragraph {
@@ -115,6 +121,9 @@ pub(crate) struct Paragraphs {
     pub list: Vec<Paragraph>,
     /// Some letters are in a code page not known here, so the words can't be trusted.
     pub unknown_letters: bool,
+    /// Some letters are in a code page the document doesn't name (its fonts neither), or names only
+    /// as Western: they were read in the page given.
+    pub unsaid_page: bool,
 }
 
 /// Where a paragraph ends in the text read, and its marks.
@@ -130,6 +139,7 @@ struct Document {
     text: String,
     ends: Vec<End>,
     unknown_letters: bool,
+    unsaid_page: bool,
 }
 
 /// The marks of the paragraph being read.
@@ -144,14 +154,29 @@ struct Marks {
 /// ASCII, where any are written plainly, in the database's own UTF-8. Words that aren't rich text
 /// at all are a paragraph a line.
 pub(crate) fn rtf_paragraphs(bytes: &[u8]) -> Paragraphs {
+    rtf_paragraphs_in(bytes, 1252)
+}
+
+/// The same, with the Windows code page to read letters in where nothing in the document says which
+/// ([`Paragraphs::unsaid_page`]).
+pub(crate) fn rtf_paragraphs_in(bytes: &[u8], unsaid: i64) -> Paragraphs {
     let start = bytes.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(bytes.len());
     let bytes = &bytes[start..];
     if !bytes.starts_with(b"{\\rtf") {
-        let text = crate::decode_text(bytes);
+        // No text in Unicode, so in a page nothing names.
+        let unsaid_page = bytes.iter().any(|byte| *byte >= 0x80 && !is_shared_sign(*byte))
+            && std::str::from_utf8(bytes).is_err()
+            && !bytes.starts_with(&[0xff, 0xfe])
+            && !bytes.starts_with(&[0xfe, 0xff]);
+        let text = if unsaid_page && unsaid != 1252 {
+            bytes.iter().map(|byte| letter(unsaid, *byte).0).collect()
+        } else {
+            crate::decode_text(bytes)
+        };
         let list = text.lines().map(|line| Paragraph { words: line.to_owned(), ..Paragraph::default() }).collect();
-        return Paragraphs { list, unknown_letters: false };
+        return Paragraphs { list, unknown_letters: false, unsaid_page };
     }
-    let Document { text, ends, unknown_letters } = read(bytes, std::str::from_utf8(bytes).is_ok());
+    let Document { text, ends, unknown_letters, unsaid_page } = read(bytes, std::str::from_utf8(bytes).is_ok(), unsaid);
     let mut list = Vec::with_capacity(ends.len());
     let mut from = 0;
     for End { at, label, slide } in ends {
@@ -159,7 +184,7 @@ pub(crate) fn rtf_paragraphs(bytes: &[u8]) -> Paragraphs {
         list.push(Paragraph { words, label, slide });
         from = at;
     }
-    Paragraphs { list, unknown_letters }
+    Paragraphs { list, unknown_letters, unsaid_page }
 }
 
 /// The words of an RTF document, one line for each paragraph or line break, with trailing
@@ -168,24 +193,24 @@ pub fn rtf_to_text(bytes: &[u8]) -> String {
     if !bytes.starts_with(b"{\\rtf") {
         return crate::decode_text(bytes);
     }
-    let out = read(bytes, false).text;
+    let out = read(bytes, false, 1252).text;
     let lines: Vec<&str> = out.lines().map(str::trim_end).collect();
     let end = lines.iter().rposition(|line| !line.is_empty()).map_or(0, |at| at + 1);
     lines[..end].join("\n").replace('\u{a0}', " ")
 }
 
 /// Reads a document. `utf8`: letters outside ASCII written plainly are UTF-8, not the document's
-/// code page.
-fn read(bytes: &[u8], utf8: bool) -> Document {
+/// code page. `unsaid`: the page to read letters in where the document names none, or Western.
+fn read(bytes: &[u8], utf8: bool, unsaid: i64) -> Document {
     let mut out = String::new();
     let mut ends: Vec<End> = Vec::new();
     let mut marks = Marks::default();
-    let mut unknown_letters = false;
+    let (mut unknown_letters, mut unsaid_page) = (false, false);
     // How many `{` past the deepest followed are open.
     let mut too_deep = 0_usize;
     let mut groups = vec![Group { skip: false, stand_ins: 1, font: None, font_table: false }];
     // The document's own code page (`\ansicpg1251`).
-    let mut document_page = 1252;
+    let mut document_page = unsaid;
     // Each font's character set, from the font table, and the font used when none is chosen.
     // Text in a Cyrillic font is in Windows-1251 even when the document says Windows-1252,
     // as rich text saved on a Mac often is.
@@ -204,13 +229,17 @@ fn read(bytes: &[u8], utf8: bool) -> Document {
             out.push(c);
         }
     };
-    // The code page of the font in use.
+    // The code page of the font in use, or the document's, and whether neither says one.
     let page_of = |groups: &[Group],
                    charsets: &std::collections::HashMap<i64, i64>,
                    default_font: Option<i64>,
                    document_page: i64| {
         let font = groups.last().and_then(|g| g.font).or(default_font);
-        font.and_then(|font| charsets.get(&font)).and_then(|charset| charset_page(*charset)).unwrap_or(document_page)
+        font.and_then(|font| charsets.get(&font)).and_then(|charset| charset_page(*charset)).map_or(
+            // (The document's is `unsaid` until it names another.)
+            (document_page, document_page == unsaid),
+            |page| (page, false),
+        )
     };
     let shown = |groups: &[Group]| !groups.last().is_some_and(|g| g.skip);
     // Ends the paragraph being read.
@@ -274,7 +303,7 @@ fn read(bytes: &[u8], utf8: bool) -> Document {
                     }
                     let in_font_table = groups.last().is_some_and(|g| g.font_table);
                     match word {
-                        "ansicpg" => document_page = number.unwrap_or(1252),
+                        "ansicpg" => document_page = number.filter(|page| *page != 1252).unwrap_or(unsaid),
                         // So many bytes of anything follow, none of them words or signs.
                         "bin" => {
                             let length = number.and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
@@ -337,9 +366,12 @@ fn read(bytes: &[u8], utf8: bool) -> Document {
                             let hex = bytes.get(at..at + 2).and_then(|h| std::str::from_utf8(h).ok());
                             if let Some(value) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
                                 at += 2;
-                                let (c, known) =
-                                    letter(page_of(&groups, &charsets, default_font, document_page), value);
-                                unknown_letters |= !known && stand_ins == 0 && shown(&groups);
+                                let (page, guessed) = page_of(&groups, &charsets, default_font, document_page);
+                                let (c, known) = letter(page, value);
+                                if stand_ins == 0 && shown(&groups) {
+                                    unknown_letters |= !known;
+                                    unsaid_page |= guessed && value >= 0x80 && !is_shared_sign(value);
+                                }
                                 push(&mut out, c, &groups, &mut stand_ins);
                             }
                         }
@@ -378,8 +410,12 @@ fn read(bytes: &[u8], utf8: bool) -> Document {
             // A byte outside ASCII shouldn't be in RTF, but some writers put one in: read it
             // in the document's code page.
             _ => {
-                let (c, known) = letter(page_of(&groups, &charsets, default_font, document_page), byte);
-                unknown_letters |= !known && stand_ins == 0 && shown(&groups);
+                let (page, guessed) = page_of(&groups, &charsets, default_font, document_page);
+                let (c, known) = letter(page, byte);
+                if stand_ins == 0 && shown(&groups) {
+                    unknown_letters |= !known;
+                    unsaid_page |= guessed && !is_shared_sign(byte);
+                }
                 push(&mut out, c, &groups, &mut stand_ins);
             }
         }
@@ -388,7 +424,7 @@ fn read(bytes: &[u8], utf8: bool) -> Document {
     if ends.last().map_or(0, |end| end.at) < out.len() || marks.label || marks.slide {
         ends.push(End { at: out.len(), label: marks.label, slide: marks.slide });
     }
-    Document { text: out, ends, unknown_letters }
+    Document { text: out, ends, unknown_letters, unsaid_page }
 }
 
 /// The largest font size an RTF document sets, in half points, if it sets one: which of two

@@ -8,14 +8,8 @@
 //! [`Behind`] is told when each picture came and when it was due, both by the run's clock, and
 //! says what to do with it:
 //!
-//! - a late picture is **shown**: the one it follows would stand in its place, further yet from
-//!   the sound, and skipping it wins the decoder nothing (it is decoded already, and one the
-//!   screens haven't taken gives way to the next);
-//! - pictures are **behind** once they come [`SEEN_LATE`] late, or one picture's time if that is
-//!   longer: less can't be seen;
-//! - once the pictures have been behind for [`WATCH`], those that come so late are
-//!   **skipped** but for one every [`SHOW_EVERY`], which leaves the computer's time to the
-//!   decoder;
+//! - a picture whose time has wholly passed (the next is due already) is **skipped**, though
+//!   one is still shown every [`SHOW_EVERY`], so the screens don't stand while it lasts;
 //! - once the pictures have been behind for [`WATCH`], how fast they come says what is wrong.
 //!   Coming slower than they play, or hardly faster, the decoder can't keep up: the pictures
 //!   are to be **started again, decoded lighter** (the next [`Light`]), from where the clock
@@ -33,6 +27,8 @@
 //! [`ROOM_FOR`] are to be **tried fuller** (one step back), beside the ones shown: the fuller
 //! decoder's own speed is measured as it starts, and it takes over only if it gives
 //! [`ROOMY`] times what plays. So a computer that was busy once is not left decoding lighter.
+//!
+//! Not every computer's videos go by it: [`stays_with_sound`] says whose do.
 //!
 //! It knows nothing of FFmpeg or of where the pictures go, so that every way of playing a video
 //! can go by the same rule: whoever asks carries out what it says.
@@ -101,6 +97,29 @@ impl Light {
     }
 }
 
+/// Whether this computer is taken for a Raspberry Pi: Linux on a 64-bit ARM processor.
+pub(crate) const ON_PI: bool = cfg!(all(target_os = "linux", target_arch = "aarch64"));
+
+/// Whether a video's pictures are kept with its sound, by the rule of this module: only on a
+/// Raspberry Pi (`on_pi`, [`ON_PI`]) whose display lends its memory for them (`planes_lent`), as a
+/// Room box's does. A Pi 5 decodes H.264 on its processor: with a 1080p60 video over a 1080p30
+/// one, all four cores were busy and the 60 fps one's pictures were 18 s behind its sound after
+/// ten minutes.
+///
+/// Every other computer, a Room box on an ordinary PC too, shows each picture as it comes, however
+/// late, leaves none out and starts FFmpeg for no lateness: by this rule a 2014 Mac mini showed 75
+/// to 138 pictures of a 4K60 VP9 video in 20 s, and about 340 without it. This is the only place
+/// that decides it.
+pub(crate) fn stays_with_sound(on_pi: bool, planes_lent: bool) -> bool {
+    on_pi && planes_lent
+}
+
+/// How a video is decoded from its start, where one of its kind was last found to need `found`:
+/// whole wherever the rule isn't in force (`stays`, [`stays_with_sound`]).
+pub(crate) fn light_at_start(stays: bool, found: Light) -> Light {
+    if stays { found } else { Light::Whole }
+}
+
 /// What to do with a picture (see the module).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Verdict {
@@ -124,10 +143,6 @@ pub(crate) enum Verdict {
         lead: f64,
     },
 }
-
-/// Pictures less late than this are not behind: so small a lag isn't noticed. One picture's time
-/// was the limit, 17 ms at 60 a second, and such a lag halved the pictures decoded.
-const SEEN_LATE: f64 = 0.040;
 
 /// While the pictures are behind, one is still shown this often: five a second.
 const SHOW_EVERY: f64 = 0.2;
@@ -189,6 +204,8 @@ const ROOMY: f64 = 1.5;
 /// See the module. Times are seconds on the run's clock.
 #[derive(Debug)]
 pub(crate) struct Behind {
+    /// Whether the rule is in force ([`stays_with_sound`]): if not, every picture is shown.
+    watches: bool,
     /// One picture's time.
     picture: f64,
     light: Light,
@@ -198,8 +215,6 @@ pub(crate) struct Behind {
     /// When a picture was last shown.
     shown: f64,
     lead: f64,
-    /// They have been behind for [`WATCH`] and none has come in time since: late ones are skipped.
-    long: bool,
     /// The next picture is the first of a start.
     first_of_start: bool,
     /// No start as they are before this, and none at all.
@@ -218,14 +233,20 @@ pub(crate) struct Behind {
 }
 
 impl Behind {
+    /// For a video whose pictures are kept with its sound or not (`stays`,
+    /// [`stays_with_sound`]).
+    pub(crate) fn on(stays: bool, fps: f64, light: Light) -> Behind {
+        Behind { watches: stays, ..Behind::new(fps, light) }
+    }
+
     /// For a video of `fps` pictures a second, decoded as `light` so far.
     pub(crate) fn new(fps: f64, light: Light) -> Behind {
         Behind {
+            watches: true,
             picture: (1.0 / fps.max(1.0)).max(0.010),
             light,
             since: None,
             shown: f64::NEG_INFINITY,
-            long: false,
             lead: LEAD,
             first_of_start: false,
             as_they_are_from: 0.0,
@@ -290,14 +311,16 @@ impl Behind {
 
     /// A picture due at `due` has come, the clock at `now`.
     pub(crate) fn picture(&mut self, due: f64, now: f64) -> Verdict {
+        if !self.watches {
+            return Verdict::Show;
+        }
         let late = now - due;
         if std::mem::take(&mut self.first_of_start) && late > 0.0 {
             self.lead = (self.lead + late + 0.25).min(LONGEST_LEAD);
         }
-        if late < self.picture.max(SEEN_LATE) {
+        if late < self.picture {
             self.since = None;
             self.half = None;
-            self.long = false;
             self.shown = now;
             if let Some(light) = self.light.fuller()
                 && !self.off
@@ -310,7 +333,6 @@ impl Behind {
         self.roomy_since = None;
         let (since, first_due) = *self.since.get_or_insert((now, due));
         let watched = now - since;
-        self.long |= watched >= WATCH;
         if self.early && watched < WATCH && !self.off && now >= self.none_before {
             if watched >= WATCH_EARLY / 2.0 && self.half.is_none() {
                 self.half = Some((now, due));
@@ -341,7 +363,7 @@ impl Behind {
             self.since = Some((now, due));
             self.half = None;
         }
-        if !self.long || now - self.shown >= SHOW_EVERY {
+        if now - self.shown >= SHOW_EVERY {
             self.shown = now;
             Verdict::Show
         } else {
@@ -355,7 +377,6 @@ impl Behind {
         self.light = light;
         self.since = None;
         self.half = None;
-        self.long = false;
         self.roomy_since = None;
         self.first_of_start = true;
         self.as_they_are_from = now + self.lead + AGAIN_AFTER;
@@ -455,7 +476,8 @@ mod tests {
         behind.started_again(Light::Whole, second);
         assert_eq!(behind.light(), Light::Whole);
         // Decoding everything gives only 0.9 s of pictures a second from then on: they fall
-        // behind, and within two seconds they are to be started again lighter.
+        // behind, late ones are skipped, and within two seconds they are to be started again
+        // lighter.
         let said = play(&mut behind, fps, second + 1.0 / fps, 0.0, 0.9, 30.0);
         let (back, late, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
@@ -502,22 +524,6 @@ mod tests {
         assert_eq!(behind.picture(1.0 + 1.0 / 30.0, 1.066), Verdict::Show);
     }
 
-    /// At 60 pictures a second one picture's time is 17 ms, and pictures 30 ms late for good
-    /// look right: they are all shown, and nothing is decoded lighter. At 50 ms it is.
-    #[test]
-    fn a_lag_nobody_sees_is_not_taken_for_falling_behind() {
-        for (fps, late) in [(60.0, 0.030), (50.0, 0.035), (24.0, 0.041)] {
-            let mut behind = Behind::new(fps, Light::Whole);
-            let said = play(&mut behind, fps, 10.0, late, 1.0, 5.0);
-            assert!(said.len() > 100, "{fps}: {}", said.len());
-            assert!(said.iter().all(|(_, _, verdict)| *verdict == Verdict::Show), "{fps} a second, {late} s late");
-        }
-        let mut behind = Behind::new(60.0, Light::Whole);
-        let (at, _, last) = *play(&mut behind, 60.0, 10.0, 0.050, 1.0, 5.0).last().unwrap();
-        assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
-        assert!(at < 11.2, "after a second's watching: {at}");
-    }
-
     #[test]
     fn a_decoder_that_cant_keep_up_is_asked_to_decode_lighter_within_about_a_second() {
         // The 2014 mini's 4K HEVC: 0.92 of its speed.
@@ -525,11 +531,50 @@ mod tests {
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.92, 60.0);
         let (at, late, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
-        // Behind by 40 ms after 0.5 s, watched for a second: said by 1.5 s, the
+        // Behind by a picture's time after 0.4 s, watched for a second: said by 1.5 s, the
         // pictures no more than 0.15 s behind by then.
         assert!(at < 1.6 && late < 0.15, "said at {at:.2} s, {late:.3} s behind");
-        // Until then every picture was shown, the late ones too.
-        assert!(said[..said.len() - 1].iter().all(|(_, _, verdict)| *verdict == Verdict::Show));
+        // Until then every picture not a whole picture's time late was shown, and of the late
+        // ones, one every 0.2 s.
+        let shown: Vec<f64> =
+            said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
+        assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.25), "the screens never stood");
+        assert!(said.iter().any(|(_, _, verdict)| *verdict == Verdict::Skip));
+    }
+
+    /// An ordinary computer never goes by the rule: a decoder at half a video's speed has every
+    /// picture shown, however late, nothing started again and nothing decoded lighter, whatever
+    /// the file beside the log says of the kind.
+    #[test]
+    fn an_ordinary_computer_shows_every_picture_however_late() {
+        // Nor does a Room box on an ordinary PC, or a Pi whose display lends nothing.
+        for (on_pi, planes_lent) in [(false, false), (false, true), (true, false)] {
+            assert!(!stays_with_sound(on_pi, planes_lent), "a Pi: {on_pi}, lent: {planes_lent}");
+        }
+        for (fps, speed) in [(60.0, 0.5), (30.0, 0.92), (24.0, 0.1)] {
+            let mut behind = Behind::on(false, fps, light_at_start(false, Light::NoUnused));
+            assert_eq!(behind.light(), Light::Whole);
+            let said = play(&mut behind, fps, 0.0, 0.0, speed, 60.0);
+            assert!(said.last().unwrap().1 > 3.0, "far behind by the end: {said:?}");
+            assert!(said.iter().all(|(_, _, verdict)| *verdict == Verdict::Show), "{fps} a second at {speed}");
+        }
+        // Nor is anything tried there when pictures come early.
+        let mut behind = Behind::on(false, 30.0, Light::NoUnused);
+        assert_eq!(roomy_until_tried(&mut behind, 30.0, 0.0, 60.0, 0.030), None);
+    }
+
+    /// Where a display lends its memory (a Raspberry Pi as a Room box) the pictures stay with
+    /// their sound: the same decoder is started again lighter, and a kind found to need that is
+    /// decoded so from its start.
+    #[test]
+    fn a_pi_whose_display_lends_its_memory_keeps_pictures_with_their_sound() {
+        let stays = stays_with_sound(true, true);
+        assert!(stays);
+        assert_eq!(light_at_start(stays, Light::NoUnused), Light::NoUnused);
+        let mut behind = Behind::on(stays, 60.0, light_at_start(stays, Light::Whole));
+        let (_, late, last) = *play(&mut behind, 60.0, 0.0, 0.0, 0.5, 60.0).last().unwrap();
+        assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
+        assert!(late < 1.5, "{late}");
     }
 
     /// On a Room box ([`Behind::early`]): a decoder at 0.7 of the video's speed (a Raspberry Pi
@@ -544,14 +589,14 @@ mod tests {
         let said = play(&mut behind, 60.0, 0.0, 0.0, 0.7, 60.0);
         let (at, late, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD_LEAST });
-        // Behind by 40 ms after 0.14 s, watched for half a second.
-        assert!(at < 0.72 && late < 0.23, "said at {at:.2} s, {late:.3} s behind");
+        // Behind by a picture's time after 0.04 s, watched for half a second.
+        assert!(at < 0.62 && late < 0.2, "said at {at:.2} s, {late:.3} s behind");
         // The same decoder without the asking: after the whole second, two seconds ahead.
         let mut behind = Behind::new(60.0, Light::Whole);
         let said = play(&mut behind, 60.0, 0.0, 0.0, 0.7, 60.0);
         let (at, _, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
-        assert!((1.0..1.3).contains(&at), "{at}");
+        assert!((1.0..1.2).contains(&at), "{at}");
         // Hardly slower than the video (0.95): not plain in half a second, said after the whole.
         let mut behind = Behind::new(60.0, Light::Whole);
         behind.early(0.25);
@@ -615,9 +660,9 @@ mod tests {
         assert!(said.iter().all(|(_, _, verdict)| !matches!(verdict, Verdict::StartAgain { .. })));
         let late: Vec<&(f64, f64, Verdict)> = said.iter().filter(|(_, late, _)| *late >= 1.0 / 30.0).collect();
         assert!(late.last().unwrap().0 < 10.8, "back with the clock in a quarter of a second");
-        // The late ones were shown too: each is nearer to the sound than the one before it, which
-        // would have stood in its place.
-        assert!(said.iter().all(|(_, _, verdict)| *verdict == Verdict::Show));
+        // The late ones were skipped but for one in each 0.2 s; the rest all shown.
+        assert!(late.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).count() <= 3);
+        assert!(said.iter().filter(|(_, late, _)| *late < 1.0 / 30.0).all(|(_, _, verdict)| *verdict == Verdict::Show));
     }
 
     #[test]
@@ -644,13 +689,7 @@ mod tests {
         behind.give_up();
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.5, 20.0);
         assert!(said.iter().all(|(_, _, verdict)| !matches!(verdict, Verdict::StartAgain { .. })));
-        // Behind for good, half the speed: late ones are skipped from about a second on, and one
-        // is still shown every 0.2 s.
-        let first = said.iter().find(|(_, _, verdict)| *verdict == Verdict::Skip).expect("some are skipped").0;
-        assert!((WATCH..WATCH + 0.5).contains(&first), "{first}");
-        let shown: Vec<f64> =
-            said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
-        assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.3), "the screens never stood");
+        assert!(said.iter().any(|(_, _, verdict)| *verdict == Verdict::Skip));
         let mut behind = Behind::new(30.0, Light::Whole);
         behind.let_be(0.0);
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.5, 60.0);

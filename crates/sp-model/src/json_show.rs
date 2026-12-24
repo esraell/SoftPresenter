@@ -668,7 +668,7 @@ impl<'a> Making<'a> {
         let name = short_name(base_name(path));
         let object = Object { frame: Some(place(item, size)), ..Object::image(String::new(), name.clone(), 16, 9) };
         let looping = item.get("loop").is_some_and(filled);
-        self.boxes.push((object.id, CarriedFile { path: PathBuf::from(path), name, looping }));
+        self.boxes.push((object.id, CarriedFile { path: PathBuf::from(path), other: None, name, looping }));
         Ok(Some(object))
     }
 
@@ -732,7 +732,12 @@ fn follow_uses<'a>(
     for (id, at) in in_order {
         let own = || {
             let path = path_of(show.get("slides")?.get(*id)?.get("settings")?, "backgroundImage")?;
-            Some(CarriedFile { path: PathBuf::from(path), name: short_name(base_name(path)), looping: false })
+            Some(CarriedFile {
+                path: PathBuf::from(path),
+                other: None,
+                name: short_name(base_name(path)),
+                looping: false,
+            })
         };
         let own = own();
         let file = match taken.remove(*id) {
@@ -775,7 +780,7 @@ fn file_of(entry: Option<&Value>, is_new: bool, tally: &mut Tally) -> Option<Car
         return None;
     };
     let looping = entry.and_then(|entry| entry.get("loop")).is_some_and(filled);
-    Some(CarriedFile { path: PathBuf::from(path), name: short_name(text("name")), looping })
+    Some(CarriedFile { path: PathBuf::from(path), other: None, name: short_name(text("name")), looping })
 }
 
 /// Counts the media no slide shows, and what each has besides its file.

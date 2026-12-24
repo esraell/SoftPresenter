@@ -233,6 +233,17 @@ impl Jobs {
         format!("{tool}: started (job {job})")
     }
 
+    /// Keeps the jobs a reply says go on after it (a download, songs still being read, each pack of
+    /// several); the log's line for each.
+    fn started_by(&mut self, reply: &Reply, tool: &str) -> Vec<String> {
+        if !reply.ok {
+            return Vec::new();
+        }
+        let several = reply.data.get("jobs").and_then(serde_json::Value::as_array).into_iter().flatten();
+        let jobs = reply.data.get("job").into_iter().chain(several).filter_map(serde_json::Value::as_u64);
+        jobs.map(|job| self.started(job, tool)).collect()
+    }
+
     /// The log's line for a job that ended, when a tool started it.
     pub fn ended(&mut self, job: u64, ok: bool) -> Option<String> {
         let at = self.started.iter().position(|(have, _)| *have == job)?;
@@ -569,20 +580,35 @@ impl crate::App {
                 let picture = picture.map(|id| (id, self.did_besides(&args, id)));
                 // Songs being read, or a camera's permission being asked for.
                 let brought = self.bringing.reply_due.take().filter(|due| answer.ok && due.page_waits);
-                if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() || brought.is_some() {
-                    // Its reply waits for the track, camera, sound desk, picture or songs while the window goes on.
+                let saving = std::mem::take(&mut self.saves_due);
+                let waits = audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some();
+                if waits || brought.is_some() || !saving.is_empty() {
+                    // Its reply waits for the track, camera, sound desk, picture, songs or save while the window
+                    // goes on.
                     let logged = kind != policy::Kind::Reads;
+                    // Songs being read are a job: started now, and how it ended when it does,
+                    // however long the reply waits for them (`finish_job`).
+                    let started = match &brought {
+                        Some(due) if logged => self.mcp_jobs.started_by(&due.late, &tool),
+                        _ => Vec::new(),
+                    };
+                    for line in &started {
+                        crate::applog::event("mcp", line);
+                    }
+                    let says_how = logged && started.is_empty();
                     let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
-                    if wait || capture.is_some() || picture.is_some() || brought.is_some() {
+                    if wait || capture.is_some() || picture.is_some() || brought.is_some() || !saving.is_empty() {
                         reply.held_from(std::time::Instant::now());
                     }
                     let send = move |answer: Reply| {
-                        if logged {
+                        if says_how {
                             let outcome = if answer.ok { "done" } else { "not done" };
                             crate::applog::event("mcp", &format!("{tool}: {outcome}"));
+                        }
+                        if logged {
                             audit::keep(&audit::record(&call, &args, &tool, &answer));
                         }
                         let _ = reply.send(answer);
@@ -597,20 +623,23 @@ impl crate::App {
                         self.hold_capture_reply(capture, answer, send);
                     } else if let Some(muted) = muted {
                         self.hold_mixer_reply(muted, answer, send);
+                    } else {
+                        self.hold_saving_reply(saving, answer, send);
                     }
                 } else {
                     // As for `sp`, reading isn't logged: a tool reads several times to find
                     // exactly what it names (before the person is even asked), and an assistant
                     // may look often. What reads is the policy's word, by the command's shape.
                     if kind != policy::Kind::Reads {
-                        let job = answer.data.get("job").and_then(serde_json::Value::as_u64).filter(|_| answer.ok);
-                        let line = match job {
-                            // A download goes on after the reply: started now, and how it ended
-                            // when it does (`finish_job`).
-                            Some(job) => self.mcp_jobs.started(job, &tool),
-                            None => format!("{tool}: {}", if answer.ok { "done" } else { "not done" }),
-                        };
-                        crate::applog::event("mcp", &line);
+                        // A download goes on after the reply: started now, and how it ended when
+                        // it does (`finish_job`).
+                        let mut lines = self.mcp_jobs.started_by(&answer, &tool);
+                        if lines.is_empty() {
+                            lines.push(format!("{tool}: {}", if answer.ok { "done" } else { "not done" }));
+                        }
+                        for line in &lines {
+                            crate::applog::event("mcp", line);
+                        }
                         // What changes something goes in the assistants' log (`audit`), done or
                         // not; what only reads doesn't, as above.
                         audit::keep(&audit::record(&call, &request.args, &tool, &answer));
@@ -781,6 +810,21 @@ mod tests {
             jobs.started(job, "install_bible");
         }
         assert!(jobs.started.len() <= 50);
+    }
+
+    /// So is every other job a reply says goes on: songs still being read, and each pack of several.
+    #[test]
+    fn the_jobs_a_reply_leaves_going_are_an_assistants() {
+        let mut jobs = Jobs::default();
+        let going = |data| Reply::with("The songs are still being read.", data);
+        let one = going(serde_json::json!({ "job": 5, "run": "a", "wait": true }));
+        assert_eq!(jobs.started_by(&one, "run_command"), ["run_command: started (job 5)"]);
+        let several = going(serde_json::json!({ "run": "a", "jobs": [6, 7] }));
+        assert_eq!(jobs.started_by(&several, "run_command").len(), 2);
+        assert_eq!(jobs.ended(5, false), Some("run_command: failed (job 5)".to_owned()));
+        assert_eq!(jobs.ended(7, true), Some("run_command: done (job 7)".to_owned()));
+        assert!(jobs.started_by(&Reply::done("Done."), "run_command").is_empty());
+        assert!(jobs.started_by(&Reply { ok: false, ..one }, "run_command").is_empty());
     }
 
     #[test]

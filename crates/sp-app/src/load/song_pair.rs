@@ -82,10 +82,8 @@ fn folder_of(file: &Path) -> Option<PathBuf> {
 
 /// Every song of the library `path` is a file of, handed to `each` as it is made, with those
 /// that can't come and why. `until` is asked while the files are read too, a piece at a time.
-/// After them, that it isn't certain which alphabet the titles are in, when it isn't.
+/// After them, how many songs don't say which alphabet they are in, if any.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
-    /// The longest title given to show, in letters.
-    const EXAMPLE: usize = 60;
     let refused = |why: Why| {
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let said = match &why {
@@ -113,8 +111,8 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     } else {
         sp_model::read_song_database(&songs, &words, until, &mut song).map(|()| None)
     };
-    if let Some(title) = read.map_err(|reason| refused(Why::Reader(reason)))? {
-        each(Carried::Said(Said::UnsureLetters { example: title.chars().take(EXAMPLE).collect() }));
+    if let Some(said) = read.map_err(|reason| refused(Why::Reader(reason)))? {
+        each(Carried::Said(said));
     }
     Ok(())
 }
@@ -190,20 +188,26 @@ pub fn no_words(why: NoWords) -> &'static str {
         NoWords::TooLong => t("notices.import.no_words.too_long", "it is too long to be a song"),
         NoWords::Letters => t("notices.import.no_words.letters", "some of its letters can\u{2019}t be read"),
         NoWords::Damaged => t("notices.import.no_words.damaged", "its words are damaged in the file"),
+        NoWords::InCloud => t(
+            "notices.import.no_words.in_cloud",
+            "it is only in the cloud: have the cloud drive keep its folder on this computer, then look again",
+        ),
         NoWords::Unlisted => {
             t("notices.import.no_words.unlisted", "words left there of a song that is no longer in the list")
         }
     }
 }
 
-/// What an import of files says when it isn't certain which alphabet a library's titles are in.
-/// Without one of them, as what it says goes into the log too (Find's row shows one,
+/// What an import of files says when a library doesn't say which alphabet its songs are in.
+/// Without a line of one, as what it says goes into the log too (Find's row shows one,
 /// `load::said_words`).
-fn titles_unsure(path: &Path) -> String {
+fn letters_unsure(path: &Path, songs: usize) -> String {
     let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    tf(
-        "notices.import.titles_unsure",
-        "It isn\u{2019}t certain which alphabet the titles in {name} are in: check that they came in right.",
+    tn(
+        "notices.import.letters_unsure",
+        songs as u64,
+        "{name} doesn\u{2019}t say which alphabet {n} of its songs is written in: check that it came in right.",
+        "{name} doesn\u{2019}t say which alphabet {n} of its songs are written in: check that they came in right.",
         &[("name", &name)],
     )
 }
@@ -253,9 +257,9 @@ pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> R
             }
             Err(why) => left.push((stored.title, why)),
         },
-        Carried::Said(Said::UnsureLetters { .. }) => unsure = Some(titles_unsure(path)),
+        Carried::Said(Said::UnsureLetters { songs, .. }) => unsure = Some(letters_unsure(path, songs)),
         // This reader hands over nothing else.
-        Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+        Carried::Said(_) | Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
     })?;
     let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
     let mut cautions: Vec<Caution> = unsure.into_iter().chain(wordless_words(&wordless)).map(caution).collect();

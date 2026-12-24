@@ -2907,6 +2907,7 @@ impl super::Adapter {
             family_index,
             queue_index,
             raw_queue,
+            queue_order: Default::default(),
             drop_guard,
             instance: Arc::clone(&self.instance),
             physical_device: self.raw,

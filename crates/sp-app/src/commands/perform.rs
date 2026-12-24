@@ -163,7 +163,7 @@ impl Plan {
             // A prop has no revision: `data.changed` never names one.
             Step::Prop(_) => Vec::new(),
             Step::Stage(planned) => planned.changed(),
-            Step::Theme(planned) => planned.changed(app.running.as_ref().map(|running| &running.home_state)),
+            Step::Theme(planned) => planned.changed(),
             Step::Values(planned) => planned.changed(app),
             // The updater, Remote Control's devices and a room's box aren't things with a
             // revision: their replies name none.

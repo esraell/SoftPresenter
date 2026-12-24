@@ -5,48 +5,71 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-SoftPresenter now checks a video as you add it, and tells you at once when this computer can't play it, with the reason. On a Mac, some MP4 and MOV videos that stayed black now play. Very large pictures are refused with a size that works.
+If the graphics chip drops out during a service, SoftPresenter goes on by itself.
 
 ### Better
 
-- **Videos are checked as you add them.** One this computer can't play is named in a notice, with why and what to do, and its tile in the media bin says "Can't play here". The file and its place in your playlists are kept, as another computer may play it. A video that may be too much for the computer says "May stutter", and one whose sound can't be played says "No sound here". Both can still be shown.
-- **A video the computer can't keep up with.** When a video on the screens stutters because the computer is too slow for it, a notice names it and says what to do, such as saving it in 1080p.
 - **Video in a box on a slide.** On Windows and Linux SoftPresenter uses the same graphics memory again for each picture of the video, instead of making new memory for every one.
-- **Adding many pictures at once.** They are read in the background, so the window and Next no longer wait for them.
 - **Notices in the window.** A notice, a finished download and an answered question show in the window the moment they come, not up to a second later.
 - **Pictures on slides.** Computers with 1 or 2 GB of memory keep fewer pictures ready, which leaves more memory free. After about 60 large pictures, the one on the screens is no longer the first to be let go.
-- **No sound output.** When the computer has none, for example because the TV or the mixer is off, a notice says so. Audio waits where it is and goes on once there is one.
 - **Large song libraries.** With thousands of songs, SoftPresenter does less work while nothing happens; a song that another program changed on this computer's own disk may take a few seconds longer to be noticed.
 - **The clock at the top of the window.** It shows hours and minutes, so the window is drawn once a minute instead of once a second when nothing moves.
 
 ### Fixed
 
-- **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these videos with the FFmpeg it comes with. On an Intel iMac with macOS 12, they were VP9 and 4:2:2 H.264 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV.
-- **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
-- **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
-- **Upright videos.** A video filmed upright on a phone, or whose pixels aren't square, is no longer stretched when FFmpeg plays it, as on Windows and Linux.
-- **Videos catch up with their sound.** When a computer is too slow for a video that FFmpeg plays, the pictures are brought back to the sound instead of falling further behind for good. They can still stutter, and be behind for some seconds.
 - **The end of a video.** Skipping or dragging to the very end of a video that isn't set to loop no longer says that it can't be played and takes it off the screens: it goes to its last picture, and what you chose for its end is done.
 - **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what is to happen at its end isn't done a second time.
 - **A video on a busy computer.** When the computer can't start FFmpeg for a moment as you skip in a video, the video tries once more instead of being taken off the screens.
-- **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses far fewer pictures while SoftPresenter's window shows its preview. On a 2015 iMac, about half were lost before and about 1 in 100 now, in one minute of each.
 - **When the graphics chip drops out.** If its driver restarts, for example, SoftPresenter makes the graphics ready again by itself, and its window and the screens go on with what they showed. NDI keeps sending its last picture until then. Before, nothing more was drawn until SoftPresenter was started again.
-- **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
-- **NDI sound after a pause of the sound output.** If the computer's sound output stops for a moment and goes on by itself, an NDI source's sound is in step with its picture again.
-- **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
-- **A picture shown right after it was added.** The screens keep what they show until the picture has been read. If it can't be read, or isn't there after 10 seconds, a notice says so. Next and Previous go past it meanwhile.
-- **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
 - **Deleted pictures and videos in media playlists.** A picture or video deleted from the media bin now leaves its media playlists too.
-- **Changes made outside SoftPresenter.** A song or theme changed by another program right after SoftPresenter saved it, and just as long as before, is now noticed. Before, SoftPresenter could save over it.
-- **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
 - **Removing a songbook with a command.** A songbook removed with a command leaves the list in Settings at once.
-- **`sp reports off` and `sp reports on`.** They no longer answer "try again" when the choice was saved. Turning reports off no longer claims that nothing was sent, as one could already have gone.
-- **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
 - **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
 - **Updates.** If you chose Update When I Quit and the computer was shut down or SoftPresenter crashed or was forced to quit, it forgot your choice. Nothing is put in at such a moment, but your choice is now kept: the next time it runs, SoftPresenter checks the version again, says that it is ready, and puts it in when you quit.
-- **Renaming in the lists on the left.** If a phone or another program changed the list while you typed the name of a header, a placeholder, a playlist or a library, the field could lose the keyboard. The next keys then went to the show, so Space could change the slide on the screens. The name now keeps the keyboard.
 - **A new name goes to the right song.** If a phone or another program opened another song or playlist while you typed a song's title or a header's name, the name could go to the wrong one. It now stays with the one you were naming.
 - **Typing a name that is taken away.** If a phone or another program deleted a header, an audio track or a picture while you typed its name, or opened another song while you typed a title, the next keys went to the show and could change the slide on the screens. Those keys now do nothing until you stop typing for a second, or for four seconds at most. Page Up, Page Down, Escape and the F keys always work.
+
+## 1.0.2 — 23 December 2026
+
+SoftPresenter now checks each video you add and tells you of any this computer can't play, with the reason. On a Mac, some MP4 and MOV videos that stayed black now play. Adding many pictures no longer holds up the window.
+
+### Better
+
+- **Videos are checked as you add them.** One this computer can't play is named in a notice, with why and what to do, and its tile in the media bin is marked, for example "Can't play here". The file and its place in your playlists are kept, as another computer may play it. The videos you already have are checked too, after SoftPresenter opens, so a notice may name an older one. While a video or an NDI source is on the screens, most checks wait until it is off. A tile can also say "No sound here", or "May stutter" for a video this computer has trouble with (on Windows, only once it has stuttered on the screens). Both can still be shown. When several can't play, one notice says how many, and each tile says why when you point at it.
+- **Videos too heavy for the computer.** When a video shows very few pictures a second for a while, or falls seconds behind its sound, a notice names it and says what to do, such as saving it at 1080p.
+- **Adding many pictures to the media bin.** They are read in the background. Adding 30 used to stop the window for 1.4 seconds on an M1 iMac and 1.7 on a Windows PC, and Next waited too. Now you can go on working. `sp media add` answers once the pictures have been read, after 12 seconds at most, and says why one couldn't be added. If you show a picture before it has been read, the screens keep what they show until it is ready. A notice says so after 10 seconds, or if it can't be read. Meanwhile Next goes on with the words on the screens, and the picture still comes once it has been read.
+- **AV1 videos on more Macs.** AV1 videos now play on Macs whose video hardware can't decode them: Intel Macs, and Apple silicon before M3. SoftPresenter decodes them on the processor there.
+- **AV1 videos on Linux.** AV1 videos now play on Linux computers whose graphics chip can't decode them. SoftPresenter decodes them on the processor there. This is in the Linux package for Intel and AMD computers.
+- **Videos in the editor.** Adding a video from the media bin to a slide no longer holds up the window while its file is read.
+- **PNG pictures that are cut short.** A PNG file that ends too early, as when it wasn't copied whole, is now named in a notice. On a Mac, which still shows the part that is there, its tile says "Looks cut off". Once the whole file is there, SoftPresenter reads it again by itself. Other kinds, such as JPEG, aren't checked for this.
+- **Anonymous reports say more about slow drawing.** They now include which step took longest, why pictures weren't shown, and how the screens and graphics cards are set up. Titles, words and file names are never sent. PRIVACY.md lists everything.
+
+### Fixed
+
+- **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these with the FFmpeg it comes with: VP9 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV, and on an Intel iMac 4:2:2 H.264 too.
+- **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
+- **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
+- **Upright videos.** A video filmed upright on a phone lay on its side on a Mac, and was squashed to the screen's shape on Windows and Linux. It now stands upright and keeps its shape. On Windows and Linux, a video whose pixels aren't square is no longer stretched either. On every system, a video you add from now on that is taller than it is wide is shown whole. To fill the screen with it, open its ⋯ menu and choose Scaling, then Scale to Fill. Videos already in your media bin that were filmed upright and set to Scale to Fill are now shown whole too, even if you chose Scale to Fill yourself, because the older version didn't save that difference. Choose it again to fill the screen, and that choice stays. The others keep the scaling they have.
+- **A video could end too soon.** A video could go off the screens, or give way to the next item, before its end: when SoftPresenter had to change over to another way of decoding it in the middle, for example because the graphics chip could not go on. It now plays on.
+- **Looping videos no longer get stuck repeating their first part.** If the graphics chip stopped decoding a looping video partway through, SoftPresenter could play the part before that over and over. It now goes on from there on the processor.
+- **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses fewer pictures while SoftPresenter's window shows its preview. A 2015 iMac lost about half of them before.
+- **Sound follows Windows' sound output.** When you change the computer's sound output, or the one in use goes away, music and videos move to the new one. Before, they stayed on the old one.
+- **Graphics memory for large pictures.** Large pictures on slides take less of it. On one Windows PC, showing eight 4K pictures one after another added 277 MB before and 85 MB now.
+- **A cleared slide could stay on one screen.** If the computer was late in taking a screen's next picture just as the slide was cleared or changed, that screen could go on showing the old one until something else was shown. SoftPresenter now tries that screen again.
+- **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
+- **Very large pictures.** SoftPresenter used to open a picture of any size, whatever memory that took. One that needs more than this computer can spare, or has more than 2,000 megapixels, is now refused, and a notice names a size that works. This is about huge scans and posters. Ordinary photos open as before.
+- **Sound of videos that should be silent.** A video in a box on a slide that plays on only on the stage, after its slide has gone, is now silent. A muted announcement video stays muted when it starts again. A video in a stage layout stays silent when SoftPresenter has to play it with FFmpeg.
+- **Fades over NDI or DeckLink.** With an audience screen that goes out only over NDI or DeckLink, and a stage screen open on a display, each fade kept one processor core fully busy. It no longer does.
+- **Clearing on a phone.** On a phone, only the Clear key clears. A tap on the name of Slide, Media or Announcements no longer takes it off the screens.
+- **Typing a name while a phone is in use.** If a phone or another program changed the list while you typed the name of a header, a placeholder, a playlist or a library, your next keys could go to the show, and Space could change the slide on the screens. The name you are typing now keeps the keyboard when the list changes.
+- **A screen switched off on NDI or DeckLink.** With two or more screens on NDI or DeckLink and one of them switched off, the ones still on could go black, or the one switched off could go on sending the slides. Now it sends black and the others go on with the slides.
+- **When the computer shuts down.** On Linux, if the system told SoftPresenter to stop, changes of the last moment could be lost. It now saves them and closes properly. If something could not be saved, the next start names it.
+- **Videos on Windows after an update.** If the FFmpeg SoftPresenter plays videos with was in use while a newer one was put in, part of it could be deleted, and videos could stop working. The older one now stays until the newer can take its place.
+- **Changes made outside SoftPresenter.** If another program changed a song or theme within a moment of SoftPresenter saving it, and the file stayed the same size, SoftPresenter could miss the change and save over it. It now notices.
+- **Song files.** A song file can no longer point SoftPresenter at files elsewhere: a picture or video that isn't on this computer shows as missing, and the import names it.
+- **Songbook files and song documents that take too much memory.** A file that would fill the computer's memory when it is found or imported is refused now, and SoftPresenter goes on running.
+- **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
+- **Turning anonymous reports off.** The answer to Turn off on the notice no longer says that nothing was sent, as a report could already have gone. `sp reports off` and `sp reports on` no longer answer "try again" when the choice was saved.
+- **What a background job says.** When a job was started at the computer, a remote page or an AI assistant is told only whether it is done and whether it went well. `job N` used to give them the names of its files and folders too.
 
 ## 1.0.1 — 23 December 2026
 

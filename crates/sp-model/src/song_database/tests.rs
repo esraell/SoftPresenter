@@ -229,7 +229,10 @@ fn a_song_with_letters_that_cant_be_made_out_is_left_out_and_named() {
     let at = words.windows(2).position(|pair| pair == b"XX").unwrap();
     assert!(read_files(&songs, &words).unwrap()[0].song.is_ok());
     words[at] = 0xd1;
-    assert_eq!(read_files(&songs, &words).unwrap(), [carried("1".to_owned(), "One".to_owned(), Err(NoWords::Letters))]);
+    assert_eq!(
+        read_files(&songs, &words).unwrap(),
+        [carried("11".to_owned(), "One".to_owned(), Err(NoWords::Letters))]
+    );
     // A sign its code page has no letter for, and a title that isn't text.
     let all = read(&[Song::new("Two", r"{\rtf1\ansi\ansicpg1252{\pard Light \'81\par}}".to_owned())]);
     assert_eq!(all[0].song, Err(NoWords::Letters));

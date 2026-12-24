@@ -74,8 +74,12 @@ pub enum Reason {
     // Song documents (`.pro`).
     /// Larger than a song document is.
     DocumentTooLarge,
+    /// The file of playlists is larger, or holds more, than any there is.
+    PlaylistsTooLarge,
     /// Damaged, or not a song document.
     DocumentDamaged,
+    /// Playlists kept in a newer form than the one read, by a later version of their program.
+    NewerPlaylists,
     /// No slides in it.
     NoSlides,
     /// Neither words nor pictures in it.
@@ -158,7 +162,11 @@ impl fmt::Display for Reason {
             Reason::TooManySongs => "it has more songs than any songbook",
             Reason::SongTooLong => "one of its songs is too long to be a song",
             Reason::DocumentTooLarge => "the file is too large to be a song",
+            Reason::PlaylistsTooLarge => "the file is too large to be playlists",
             Reason::DocumentDamaged => "the file is damaged or isn't a song document",
+            Reason::NewerPlaylists => {
+                "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet"
+            }
             Reason::NoSlides => "it has no slides in it, or isn't a song document",
             Reason::NoWordsOrPictures => "it has no words or pictures in it, or isn't a song document",
             Reason::OnlyPictures => "it has pictures or videos but no words, and those don't come across yet",
@@ -260,7 +268,9 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::TooManySongs,
         Reason::SongTooLong,
         Reason::DocumentTooLarge,
+        Reason::PlaylistsTooLarge,
         Reason::DocumentDamaged,
+        Reason::NewerPlaylists,
         Reason::NoSlides,
         Reason::NoWordsOrPictures,
         Reason::OnlyPictures,
@@ -302,7 +312,9 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::TooManySongs
             | Reason::SongTooLong
             | Reason::DocumentTooLarge
+            | Reason::PlaylistsTooLarge
             | Reason::DocumentDamaged
+            | Reason::NewerPlaylists
             | Reason::NoSlides
             | Reason::NoWordsOrPictures
             | Reason::OnlyPictures
@@ -350,8 +362,16 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
+        // As many as the two enums have (Damaged counts by its kinds).
+        let source = include_str!("reason.rs");
+        let of = |start: &str| {
+            let (_, after) = source.split_once(start).unwrap();
+            let inside = after.lines().skip(1).take_while(|line| *line != "}");
+            inside
+                .filter(|line| line.strip_prefix("    ").is_some_and(|line| line.starts_with(char::is_uppercase)))
+                .count()
+        };
+        assert_eq!(kinds.len(), of("pub enum Reason {") - 1 + of("pub enum Damage {"), "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }

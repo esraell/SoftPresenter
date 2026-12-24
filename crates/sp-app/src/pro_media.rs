@@ -309,7 +309,7 @@ fn file_address(address: &str, rules: Rules) -> Option<PathBuf> {
         return None;
     }
     // Its `%5C`s and the like put back first, so a server's name can't hide in them.
-    let path = crate::bundle::address_path(address);
+    let path = sp_model::address_path(address);
     // On Windows, `/C:/Users/…`.
     let bytes = path.as_bytes();
     let drive = bytes.len() > 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
@@ -344,6 +344,15 @@ fn stays_here(path: &str, rules: Rules) -> bool {
             from_root && !network && parts(path, &['/']).all(|part| part != "..")
         }
     }
+}
+
+/// Whether a whole path, from whichever system wrote it, stays on the computer it is opened on,
+/// whichever system that has: one on a Windows drive, or from the root as a Mac's is. So a song
+/// file keeps its paths as it goes between computers of two kinds. What Windows would read as
+/// another start (`/\server`, `/??/…`) is neither.
+pub(crate) fn stays_on_any_computer(path: &str) -> bool {
+    let from_root = || stays_here(path, Rules::Mac) && !matches!(path.as_bytes().get(1), Some(b'\\' | b'?'));
+    stays_here(path, Rules::Windows) || from_root()
 }
 
 /// The parts of a path between its separators, but for empty ones and `.`.
@@ -383,7 +392,7 @@ fn file_name(media: &ProMedia) -> String {
         .names
         .iter()
         .enumerate()
-        .map(|(at, name)| if at == 0 { crate::bundle::address_path(name) } else { name.clone() });
+        .map(|(at, name)| if at == 0 { sp_model::address_path(name) } else { name.clone() });
     names
         .filter_map(|name| name.rsplit(['/', '\\']).next().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned))
         .next()

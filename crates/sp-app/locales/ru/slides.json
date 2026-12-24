@@ -80,6 +80,8 @@
   "slides.note.missing": "Этой презентации больше нет в библиотеке.",
   "slides.group_key": "{group} (клавиша {key})",
   "slides.page_waiting": "Страница {page}…",
+  "slides.passage_doesnt_fit": "Текст не помещается на этом слайде. Увеличьте его блок в шаблоне темы для слайдов Библии.",
+  "slides.words_dont_fit": "Текст не помещается на этом слайде. Сократите его или разделите слайд.",
   "slides.arrangement.as_sung": "Как поётся",
   "slides.arrangement.as_written": "Как написано",
   "slides.arrangement.new": "Новый порядок",

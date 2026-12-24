@@ -125,7 +125,7 @@ mod mac {
         while Instant::now() < until {
             player.tick();
             match frames.next_texture(import, device) {
-                GpuNext::Picture(texture) => return texture,
+                GpuNext::Picture(texture, _) => return texture,
                 GpuNext::Nothing => spin(Duration::from_millis(5)),
                 GpuNext::Unavailable => panic!("this clip's pictures should go to the GPU as they are"),
             }
@@ -185,7 +185,7 @@ mod mac {
         while Instant::now() < until && taken < 60 {
             player.tick();
             match frames.next_texture(import, device) {
-                GpuNext::Picture(texture) => {
+                GpuNext::Picture(texture, _) => {
                     taken += 1;
                     // Keep one in three, read as it arrives; the rest are let go at once, as the
                     // screens let go of theirs, so the decoder has memory to reuse.

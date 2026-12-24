@@ -1384,13 +1384,13 @@ function renderShowLeft() {
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   // One row of the chooser: a mark for what kind of thing it is, its name, what is in it, and a tick on the one that is open
   const src = (type, id, name, sub, menu = '') => { const on = state.src.type === type && state.src.id === id;
-    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
+    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span>${sub && html`<span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>`}${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
     <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
     ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
-    ${DOC.libraries.map(l => src('lib', l.id, l.name, plural(l.songs.length, 'song'), dots('lib', l.id)))}
+    ${DOC.libraries.map(l => src('lib', l.id, l.name, l.count === null ? '' : plural(Number.isInteger(l.count) ? l.count : l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
     ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
     <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
@@ -9351,7 +9351,8 @@ function remotePicture(blob) {
 const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
-function remoteSend(args, quiet, at = Date.now(), ask) {
+// `parts`: the parts of the state the press counts on, as this page shows them (docs/remote-api.md, `expect`): changed since, it is refused.
+function remoteSend(args, quiet, at = Date.now(), ask, parts) {
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
@@ -9362,7 +9363,7 @@ function remoteSend(args, quiet, at = Date.now(), ask) {
     if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(parts ? { expect: { version: REMOTE.version, epoch: REMOTE.epoch, parts } } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
   }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
@@ -9431,7 +9432,7 @@ function remoteApply(all, changed = []) {
   if (has('library')) { const rev = (P.library || {}).rev;      // the library changed: the lists open here are read again
     if (REMOTE.library && REMOTE.library.rev !== rev) remoteFetchSongs();
     for (const name of Object.keys(REMOTE.libs)) if (REMOTE.libs[name].rev !== rev) remoteFetchLibrary(name); }
-  if (has('playlist') || has('playlists') || has('bin') || has('library')) remotePlaylists();
+  if (has('playlist') || has('playlists') || has('bin') || has('library') || has('passages')) remotePlaylists();
   if (has('notices')) remoteNotices();
   remoteLive();
   remoteOpen(all ? 'connected' : '');
@@ -9454,7 +9455,8 @@ function remotePlaylists() {
     if (i.kind === 'media_playlist') { const mp = DOC.mediaPlaylists.find(x => x.name === i.title); return { ...base, kind: 'mediaPlaylist', mp: mp ? mp.id : 'gone' }; }
     if (i.missing) return { ...base, kind: 'song', song: 'gone', title: i.title };
     // a song or a passage: its slides come with `slides item N`, kept under the item's number and the playlist's rev
-    const lib = (P.library || {}).rev, key = uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`;      // read again when the library changes
+    const lib = (P.library || {}).rev, split = i.kind === 'passage' ? `p${Number((P.passages || {}).split) || 0}` : '';      // read again when the library changes, and a passage when long ones come to be split another way
+    const key = (uid ? `is${uid}r${okId(lib) ? lib : 'x'}` : `is${okId(front.rev) ? front.rev : 'x'}n${Number(i.item) | 0}`) + split;
     songs.set(key, songObject(key, i.title, { appId: okId(i.id) ? i.id : null, num: i.number || null, item: i.item, uid, passage: i.kind === 'passage', notInLibrary: true }));
     return { ...base, kind: 'song', song: key };
   };
@@ -9467,7 +9469,9 @@ function remotePlaylists() {
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
-  DOC.libraries = ((P.library || {}).libraries || []).map(l => ({ id: nameId('rl', l.name), name: l.name, songs: REMOTE.libs[l.name] ? REMOTE.libs[l.name].songs.map(x => libKey(x.id)) : [] }));
+  // A library's songs are read when it is opened; its count comes before, with those that can't be found among them (null: not known).
+  DOC.libraries = ((P.library || {}).libraries || []).map(l => { const read = REMOTE.libs[l.name], songs = read ? read.songs.map(x => libKey(x.id)) : [];
+    return { id: nameId('rl', l.name), name: l.name, songs, count: Number.isInteger(l.songs) ? Math.max(0, l.songs - (Number.isInteger(l.missing) ? l.missing : 0)) : read ? songs.length : null }; });
   const f = DOC.playlists.find(p => p.front) || DOC.playlists[0];
   if (was && was.rev !== front.rev) {      // reordered, added to or taken from elsewhere: the open item is found again by what it is
     const same = it => { const so = it.song && songs.get(it.song); return it.kind === was.kind && (so ? (was.appId ? so.appId === was.appId : so.title === was.title) : (it.name || '') === was.title); };
@@ -9711,8 +9715,9 @@ remoteWrap('go', (orig, key, q, s) => {
   const n = none ? [] : [(q >= 0 ? d.seq[q] : s) + 1];
   state.cue = null;
   // the tapped slide's item is open at once, so a Next pressed before the app answers is aimed at it (see remoteOpen)
+  // A passage's slides are counted as this page last read them: split another way since, the number would be another verse's
   if (aim) { const was = [state.openItem, REMOTE.lined]; state.openItem = key; remoteOpen('opened');
-    return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)]).then(r => { if (!r.ok && state.openItem === key) { [state.openItem, REMOTE.lined] = was; remoteOpen(''); render(); } return r; }); }      // not put up: what was open before the tap is open again
+    return remoteSend(['go', aim[0], aim[1], ...n, ...aim.slice(2)], false, undefined, undefined, d.song && d.song.passage && REMOTE.parts.passages ? ['passages'] : null).then(r => { if (!r.ok && state.openItem === key) { [state.openItem, REMOTE.lined] = was; remoteOpen(''); render(); } return r; }); }      // not put up: what was open before the tap is open again
   if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
@@ -10272,12 +10277,12 @@ function phLiveDraw() {
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; a tap
-  // clears it; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
+  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
+  // the key clears, as the rows under them open on a tap; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
   // list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span><span class="ph-act">Clear</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
     : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
     typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);

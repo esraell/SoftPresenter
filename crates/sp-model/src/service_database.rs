@@ -205,7 +205,12 @@ impl Making<'_> {
             return;
         };
         let name = if name.is_empty() { short_name(base_name(&path)) } else { name };
-        self.items.push(CarriedItem::Media(CarriedFile { path: PathBuf::from(path), name, looping: false }));
+        self.items.push(CarriedItem::Media(CarriedFile {
+            path: PathBuf::from(path),
+            other: None,
+            name,
+            looping: false,
+        }));
     }
 
     /// The key and title of a song, handed on the first time the service has it.

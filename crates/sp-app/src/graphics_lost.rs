@@ -22,14 +22,14 @@
 //! and again (`Graphics::wait_for_loss`), or if what is on screen
 //! seems to be what loses the device (see [`TAKEN_OFF_AT`]).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::host::LoopWaker;
 use crate::i18n::t;
-use crate::output::OutputMsg;
+use crate::output::{OutputMsg, Waker, wake};
 use crate::{App, AppEvent, Gpu, applog, reports, surface_setup};
 
 /// How long the graphics may be away before the operator is told.
@@ -136,10 +136,34 @@ fn next_try(now: Instant, since: Instant, tries: u32, real: bool) -> Instant {
     if real && now < any { next.min(any) } else { next }
 }
 
-/// Says when this device is lost: the graphics library calls this once, on the thread whose
-/// work found out, before that work fails, and keeps the errors that follow to itself.
-pub(crate) fn watch(device: &wgpu::Device, wake: Option<LoopWaker>) {
-    *WAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = wake;
+/// Listens for this device's errors, and says when it is lost: the graphics library calls that once,
+/// on the thread whose work found out, before that work fails, and keeps the errors of the loss
+/// itself to itself. That may be the screens' thread, so the window is woken by a thread of its own
+/// (`output::wake`). Called as soon as the device is made.
+pub(crate) fn watch(device: &wgpu::Device, waker: Option<LoopWaker>) {
+    // By default a graphics error ends the program; in a service it is better to say so and carry on.
+    let (lost_since, said) = (sp_render::lost_from_now_on(), AtomicBool::new(false));
+    device.on_uncaptured_error(Arc::new(move |error| {
+        // What another thread made just as the device went can't be used, and each use of it is an
+        // error of its own, until that thread comes to stop: the loss, which the log has been told.
+        // Said once of a device, so that nothing of it is hidden; an error from before the loss, or
+        // of any other device, is one as ever.
+        if !lost_since() {
+            crate::graphics_error(&error.to_string());
+        } else if !said.swap(true, Ordering::Relaxed) {
+            let error = error.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+            applog::event("gpu", &format!("Work met the loss of the graphics device, and is done anew: {error}"));
+        }
+    }));
+    WINDOW.woken_by(waker.map(|waker| {
+        let waker = Mutex::new(waker);
+        let post: Waker = Arc::new(move || {
+            if let Ok(waker) = waker.lock() {
+                let _ = waker.send_event(AppEvent::GraphicsLost);
+            }
+        });
+        post
+    }));
     device.set_device_lost_callback(|reason, message| {
         // One let go here says so too, of itself.
         if reason != wgpu::DeviceLostReason::Destroyed {
@@ -148,14 +172,30 @@ pub(crate) fn watch(device: &wgpu::Device, wake: Option<LoopWaker>) {
     });
 }
 
-static WAKE: Mutex<Option<LoopWaker>> = Mutex::new(None);
+static WINDOW: Window = Window(Mutex::new(None));
+
+/// What wakes the window's thread when the device is lost, never holding up the thread that says so.
+struct Window(Mutex<Option<Waker>>);
+
+impl Window {
+    /// From now on `post` wakes it, called on a thread of its own. The thread for the one before
+    /// ends.
+    fn woken_by(&self, post: Option<Waker>) {
+        let waker = post.map(wake::on_its_own_thread);
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = waker;
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = &*self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            wake();
+        }
+    }
+}
 
 fn lost(message: &str) {
     sp_render::set_device_lost(true);
     applog::problem("gpu", &format!("The graphics device was lost ({message}): another is made"));
-    if let Some(wake) = &*WAKE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
-        let _ = wake.send_event(AppEvent::GraphicsLost);
-    }
+    WINDOW.wake();
 }
 
 /// Graphics that draw nothing, for the operator's window to go on with while there are none: a
@@ -360,7 +400,6 @@ impl App {
             return Err(format!("only software graphics so far ({})", info.name));
         }
         let device = &context.devices[device_id].device;
-        device.on_uncaptured_error(Arc::new(|error| crate::graphics_error(&error.to_string())));
         watch(device, self.waker.clone());
         // The screens first: the audience is looking at them.
         let (device, queue) = (device.clone(), context.devices[device_id].queue.clone());
@@ -591,7 +630,43 @@ fn lose(device: &wgpu::Device) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::channel;
+
     use super::*;
+
+    /// The window's thread stands, and the call that wakes it with it: the thread that finds the
+    /// device lost goes on, and so does the one that gives the next device its waker.
+    #[test]
+    fn a_loss_is_said_without_waiting_for_the_windows_thread() {
+        const SOON: Duration = Duration::from_secs(10);
+        let (begun, begins) = channel();
+        let (let_go, held) = channel::<()>();
+        let (begun, held) = (Mutex::new(begun), Mutex::new(held));
+        let window = Arc::new(Window(Mutex::new(None)));
+        window.woken_by(Some(Arc::new(move || {
+            let _ = begun.lock().unwrap().send(());
+            let _ = held.lock().unwrap().recv();
+        })));
+        let (done, went_on) = channel();
+        let screens = window.clone();
+        std::thread::spawn(move || {
+            screens.wake();
+            let _ = done.send(());
+        });
+        went_on.recv_timeout(SOON).expect("the thread that found the loss waits for nothing");
+        begins.recv_timeout(SOON).expect("the window is woken, and that call stands");
+        let (done, went_on) = channel();
+        std::thread::spawn(move || {
+            window.wake();
+            window.woken_by(None);
+            window.wake();
+            let _ = done.send(());
+        });
+        went_on.recv_timeout(SOON).expect("nor does another loss, or the next device's waker");
+        let_go.send(()).unwrap();
+        begins.recv_timeout(SOON).expect("a loss said while the call stood is not forgotten");
+        let_go.send(()).unwrap();
+    }
 
     #[test]
     fn the_third_loss_within_a_minute_takes_off_what_is_on_screen() {

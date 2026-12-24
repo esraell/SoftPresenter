@@ -93,7 +93,7 @@ fn a_service_comes_with_its_songs_first_and_each_kind_of_item() {
         arrangement: order.map(str::to_owned),
     };
     let media = |path: &str, name: &str, looping| {
-        CarriedItem::Media(CarriedFile { path: path.into(), name: name.to_owned(), looping })
+        CarriedItem::Media(CarriedFile { path: path.into(), other: None, name: name.to_owned(), looping })
     };
     assert_eq!((playlist.name.as_str(), playlist.when), ("Утро", Some(1_760_000_000)));
     assert_eq!(playlist.folders, ["2026"]);

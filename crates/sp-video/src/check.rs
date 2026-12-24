@@ -22,9 +22,12 @@ pub enum Player {
 /// Why neither player gives a picture of a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Why {
-    /// The file isn't there, or can't be opened now (its drive is away, another program is
-    /// writing it). It says nothing about the video.
+    /// The file isn't there, or can't be opened now (its drive is away). It says nothing about the
+    /// video.
     Away,
+    /// Another program has the file to itself, as one that is copying it may. It says nothing about
+    /// the video either.
+    Held,
     /// The file is there and the app may not open it: the system's or the file's own permissions.
     NotAllowed,
     /// The check was told to stop, or gave up waiting for the computer. It says nothing about the
@@ -47,7 +50,7 @@ impl Why {
     /// [`Why::NoFfmpeg`] is sure only while the app isn't fetching FFmpeg: whoever would refuse or
     /// remove a file for it asks that first.
     pub fn is_sure(&self) -> bool {
-        !matches!(self, Why::Away | Why::Unfinished)
+        !matches!(self, Why::Away | Why::Held | Why::Unfinished)
     }
 
     /// Whether a file still being copied can look so: its answer counts only once the file has
@@ -101,13 +104,32 @@ pub(crate) fn under_way_since(then: Instant) -> bool {
     now > 0 || ended.is_some_and(|ended| ended >= then)
 }
 
-/// Why a file can't be opened now; `None` when it can.
+/// Whether the system refused a file because another program has it, or a part of it, to itself.
+/// Windows' own answers for that (a sharing violation, a lock violation) have no kind in Rust; the
+/// others are what a Mac or Linux says of a file on a Windows share.
+fn is_held(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{ExecutableFileBusy, ResourceBusy};
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    matches!(error.kind(), ResourceBusy | ExecutableFileBusy)
+        || cfg!(windows) && matches!(error.raw_os_error(), Some(SHARING_VIOLATION | LOCK_VIOLATION))
+}
+
+/// Why a file can't be opened now; `None` when it can. A byte of it is read too: a part that is
+/// locked refuses only that.
 fn refused(path: &Path) -> Option<Why> {
-    match std::fs::File::open(path) {
-        Ok(_) => None,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Some(Why::NotAllowed),
-        Err(_) => Some(Why::Away),
-    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if is_held(&error) => return Some(Why::Held),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return Some(Why::NotAllowed),
+        Err(_) => return Some(Why::Away),
+    };
+    std::io::Read::read(&mut file, &mut [0]).is_err_and(|error| is_held(&error)).then_some(Why::Held)
+}
+
+/// Whether another program has the file to itself now. It opens the file and no more.
+pub fn held(path: &Path) -> bool {
+    refused(path) == Some(Why::Held)
 }
 
 /// Decodes the file's first picture and the start of its sound, as playing it would, and says
@@ -312,6 +334,41 @@ mod tests {
         if made(what, &sound, &[&TONE[..], &["-c:a", "aac"]].concat()) {
             assert_eq!(check_now(&sound).picture, Err(Why::OnlySound));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What each system says of a file another program has to itself is known for that by its number, and
+    /// nothing else is taken for it.
+    #[test]
+    fn a_file_another_program_has_is_known_by_the_systems_own_number() {
+        let of = std::io::Error::from_raw_os_error;
+        #[cfg(windows)]
+        let (held, others) = ([32, 33], [2, 3, 5]);
+        // EBUSY and ETXTBSY; ENOENT, EIO and EACCES. (32 and 33 are EPIPE and EDOM here.)
+        #[cfg(unix)]
+        let (held, others) = ([16, 26], [2, 5, 13, 32, 33]);
+        assert!(held.into_iter().all(|code| is_held(&of(code))));
+        assert!(!others.into_iter().any(|code| is_held(&of(code))));
+        assert!(!Why::Held.is_sure());
+    }
+
+    /// Held as Explorer's copy holds a file (opened for nobody else), and with a part of it locked.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_to_itself_is_held_until_it_lets_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = folder("held");
+        let file = dir.join("held.mp4");
+        std::fs::write(&file, "some of it").expect("a file");
+        let alone = std::fs::OpenOptions::new().write(true).share_mode(0).open(&file).expect("opened alone");
+        assert_eq!(check_now(&file).picture, Err(Why::Held));
+        drop(alone);
+        assert!(!held(&file));
+        let locked = std::fs::OpenOptions::new().read(true).write(true).open(&file).expect("opened");
+        locked.lock().expect("locked");
+        assert!(held(&file), "locked, though it opens");
+        locked.unlock().expect("unlocked");
+        assert!(!held(&file));
         let _ = std::fs::remove_dir_all(dir);
     }
 

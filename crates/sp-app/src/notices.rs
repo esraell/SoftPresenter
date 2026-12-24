@@ -304,6 +304,25 @@ impl Notices {
         self.list.retain(|notice| !(notice.kind == Kind::Trouble && notice.text == text.trim()));
     }
 
+    /// Whether a trouble with these words is still in the list.
+    pub fn lists_trouble(&self, text: &str) -> bool {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.iter().any(|notice| notice.kind == Kind::Trouble && notice.text == text.trim())
+    }
+
+    /// A trouble that is so in other words now (one of the files it counts is well again): its entry says
+    /// that in its place, seen if it was. One that was cleared from the list isn't said again.
+    pub fn reword(&mut self, text: &str, now: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        let now = crate::applog::plain_paths(now.trim()).into_owned();
+        let this = |notice: &Notice, words: &str| notice.kind == Kind::Trouble && notice.text == words.trim();
+        if self.list.iter().any(|notice| this(notice, &now)) {
+            self.list.retain(|notice| !this(notice, &text));
+        } else if let Some(notice) = self.list.iter_mut().find(|notice| this(notice, &text)) {
+            notice.text = now;
+        }
+    }
+
     /// A warning that is over (an assistant's full control, taken back): its entry, the one
     /// with these words, leaves the list, so nothing there says what is no longer so.
     pub fn withdraw_warning(&mut self, text: &str) {

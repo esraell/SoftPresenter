@@ -557,7 +557,7 @@ fn studio_open_import(show: &sp_engine::Show, state: &mut HomeState, commands: &
 }
 
 fn pick_library_import(show: &sp_engine::Show, state: &mut HomeState, at: usize) {
-    if !home::TitleFilter::new(&state.filter).matches(&show.presentations()[at].title) {
+    if !crate::song_search::finds(&state.filter, &show.presentations()[at]) {
         state.filter.clear();
     }
     if !state.list_kind.lists(crate::kept::is_song(&show.presentations()[at])) {
@@ -836,7 +836,7 @@ fn songs_back(state: &mut HomeState, songs: &[usize], whole: Option<&Whole>) {
     let back: HashSet<usize> = songs.iter().copied().collect();
     state.removed_songs.retain(|at| !back.contains(at));
     if let Some(whole) = whole {
-        whole.only(songs, state).into_libraries(state);
+        whole.only(songs, state).put_in_libraries(state);
     }
 }
 
@@ -968,7 +968,9 @@ mod tests {
                 name: "Youth".to_owned(),
                 made: true,
                 songs: keys,
+                gone: Vec::new(),
             }],
+            lists: Vec::new(),
         };
         state.libraries.clear();
         songs_back(&mut state, &[1], Some(&whole));

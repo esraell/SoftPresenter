@@ -1,12 +1,13 @@
 //! The song library of EasyWorship 2009 and older: `Songs.DB`, a Paradox table with a row for each
 //! song, and `Songs.MB`, the file its long texts (the songs' words, as rich text) are kept in.
 //!
-//! The words are the same rich text the later versions keep, and are read by the same reader.
-//! The titles are not: they are bytes in a code page the file doesn't name truly (every file
-//! seen says 437, whatever its letters are). So the page is worked out for the whole library:
-//! a title mostly repeats a line of its song, whose letters are certain, and the page under which
-//! titles and words agree is the one. When nothing settles it, the likeliest is taken and the
-//! caller is handed a title to show, so nobody finds wrong letters weeks later.
+//! The words are the same rich text the later versions keep, and are read by the same reader. What
+//! letters they are in isn't said truly. The table names a page that isn't so (every file seen says
+//! 437, whatever its letters are), and the words seen write a letter as a byte of a page they don't
+//! name. So nothing is called certain but plain letters and words that name their page. Everything
+//! else is a guess, made song by song (a library has songs of several languages), and the caller is
+//! told how many songs were guessed at and handed a line to show, so nobody finds wrong letters
+//! weeks later.
 //!
 //! Both files are strangers' files. Every length, block number and offset in them is checked
 //! against the bytes there are, the chain of blocks may use none twice and has to come to the
@@ -16,13 +17,14 @@
 //! Learnt from public descriptions of Paradox tables and from looking at such files, with no
 //! other program's code.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::HashSet;
 
 use super::{ALL_SLIDES, Details, LONGEST_WORDS, NoWords, SONGS, carried, one_line, song_number, song_of};
-use crate::carried::CarriedSong;
-use crate::import::{windows_1251, windows_1252, year_and_publisher};
+use crate::carried::{CarriedSong, Said};
+use crate::import::year_and_publisher;
 use crate::reason::Reason;
-use crate::rtf::rtf_paragraphs;
+use crate::rtf::{Paragraph, Paragraphs, is_shared_sign, letter, rtf_paragraphs, rtf_paragraphs_in};
 use crate::{Copyright, Presentation};
 
 /// What a table is made of, as its header says.
@@ -61,9 +63,9 @@ impl Field {
     /// its sign turned over, and all zeros for none.
     fn number(&self, row: &[u8]) -> String {
         match (self.kind, self.of(row)) {
-            (SHORT, &[0, 0]) | (LONG, &[0, 0, 0, 0]) => String::new(),
+            (SHORT, &[0, 0]) | (LONG | COUNTER, &[0, 0, 0, 0]) => String::new(),
             (SHORT, &[a, b]) => (i16::from_be_bytes([a, b]) ^ i16::MIN).to_string(),
-            (LONG, &[a, b, c, d]) => (i32::from_be_bytes([a, b, c, d]) ^ i32::MIN).to_string(),
+            (LONG | COUNTER, &[a, b, c, d]) => (i32::from_be_bytes([a, b, c, d]) ^ i32::MIN).to_string(),
             _ => String::new(),
         }
     }
@@ -74,6 +76,8 @@ impl Field {
 const TEXT: u8 = 1;
 const SHORT: u8 = 3;
 const LONG: u8 = 4;
+/// A whole number the table counts up by itself.
+const COUNTER: u8 = 22;
 const MEMOS: [u8; 2] = [12, 14];
 /// A number kept in decimal digits, 17 bytes whatever its size says.
 const DECIMAL: u8 = 23;
@@ -218,7 +222,9 @@ fn memo<'a>(field: &'a [u8], memos: &'a [u8]) -> Option<&'a [u8]> {
             const LISTED: usize = 64;
             let entry = block + 12 + 5 * index;
             let (at, steps) = (byte(memos, entry)? * 16, byte(memos, entry + 1)?);
-            let kept = steps.checked_sub(1)? * 16 + byte(memos, entry + 4)?;
+            // (Of the last step: 1 to 16, where a full one might as well be 0.)
+            let last = byte(memos, entry + 4).map(|last| if last == 0 { 16 } else { last })?;
+            let kept = steps.checked_sub(1)? * 16 + last;
             let within = index < LISTED && at >= 12 + 5 * LISTED && at.checked_add(length)? <= SHARED;
             (within && kept == length && short(memos, entry + 2)? == change).then_some(block + at)?
         }
@@ -228,15 +234,15 @@ fn memo<'a>(field: &'a [u8], memos: &'a [u8]) -> Option<&'a [u8]> {
 }
 
 /// Reads every song of such a library (the two files' bytes, whole), handing each to `each` until
-/// `until` says to stop, named by its record's number. An error is about a whole file; a damaged one is found out before any
-/// song is handed on. When nothing tells the titles' letters for certain, gives one of them, to
-/// be shown.
+/// `until` says to stop, named by its record's number. An error is about a whole file; a damaged
+/// one is found out before any song is handed on. Gives how many songs have letters that had to be
+/// guessed, if any, with a line of one of them.
 pub fn read_older_song_database(
     songs: &[u8],
     memos: &[u8],
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(CarriedSong),
-) -> Result<Option<String>, Reason> {
+) -> Result<Option<Said>, Reason> {
     let table = Table::open(songs)?;
     let missing = |column: &str| Reason::NoColumn { table: "Songs".to_owned(), column: column.to_owned() };
     let texts = |name: &str| table.field(name).filter(|field| field.kind == TEXT);
@@ -249,143 +255,330 @@ pub fn read_older_song_database(
     let (reference, vendor) = (texts("Song Number"), table.field("Vendor ID"));
     let record = table.field("RecID");
     let rows = table.rows(until)?;
-    // Each song's words are its own bytes of the other file, so together they are no more than
-    // it: many rows that name one long text would keep the reader busy for hours.
-    let in_other_file = |row: &&[u8]| {
-        let length = long(words.of(row), words.size - 6).unwrap_or(0);
-        if length > words.size - POINTER { length } else { 0 }
-    };
-    if rows.iter().map(in_other_file).fold(0, usize::saturating_add) > memos.len() {
+    // Each song's words are its own bytes of the two files, so together they are no more than
+    // those: many rows that name one long text would keep the reader busy for hours. (A row whose
+    // words aren't where it says costs nothing, and only that song.)
+    let lengths = rows.iter().map(|row| memo(words.of(row), memos).map_or(0, <[u8]>::len));
+    if lengths.fold(0, usize::saturating_add) > memos.len().saturating_add(songs.len()) {
         return Err(Reason::OlderDamaged);
     }
-    let details = [author, copyright, administrator];
-    let lines: Vec<&[u8]> = rows
-        .iter()
-        .map(|row| title.text(row))
-        .chain(rows.iter().flat_map(|row| details.iter().flatten().map(|field| field.text(row))))
-        .filter(|line| says_a_letter(line))
-        .collect();
-    let song_words = |at: usize| {
-        let kept = memo(words.of(rows.get(at)?), memos).filter(|kept| kept.len() as u64 <= LONGEST_WORDS)?;
-        Some(rtf_paragraphs(kept).list.into_iter().map(|paragraph| paragraph.words).collect::<Vec<_>>().join("\n"))
-    };
+    let kept = |at: usize| memo(words.of(rows[at]), memos);
     let titles: Vec<&[u8]> = rows.iter().map(|row| title.text(row)).collect();
-    let (page, sure) = page_of(&titles, &lines, &song_words, until);
-    // (The titles come first of the lines.)
-    let sample = lines.first().filter(|_| !sure).map(|line| one_line(&page.read(line)));
+    let song_words = |at: usize| {
+        let kept = kept(at).filter(|kept| kept.len() as u64 <= LONGEST_WORDS)?;
+        Some(Words::of(kept, WESTERN, CYRILLIC))
+    };
+    let pages = Pages::of(&titles, &song_words, until);
 
-    let mut slides = 0;
+    let (mut slides, mut guessed, mut example) = (0, 0, None);
+    let mut named = HashSet::new();
     for (number, row) in rows.iter().enumerate() {
         if until() {
             break;
         }
-        let said = |field: Option<&Field>| field.map(|field| one_line(&page.read(field.text(row)))).unwrap_or_default();
-        let (year, mut publisher) = year_and_publisher(&said(copyright));
-        if publisher.is_empty() {
-            publisher = said(administrator);
-        }
-        let vendor = vendor.map(|field| field.number(row)).unwrap_or_default();
-        let ccli_song = song_number(&said(reference), &vendor);
-        let copyright = Copyright { artist: String::new(), author: said(author), publisher, year, ccli_song };
-        let title = said(Some(title));
-        let song = match memo(words.of(row), memos) {
+        let read = match kept(number) {
             None => Err(NoWords::Damaged),
             Some(kept) if kept.len() as u64 > LONGEST_WORDS => Err(NoWords::TooLong),
-            Some(kept) => song_of(Details { title: title.clone(), copyright }, kept),
+            Some(kept) => Ok(Words::of(kept, pages.latin().number, pages.other().number)),
         };
-        let id = record.map(|field| field.number(row)).filter(|id| !id.is_empty());
-        let stored = carried(id.unwrap_or_else(|| format!("row {number}")), title, song);
+        let page = pages.of_title(title.text(row), read.as_ref().ok());
+        let line_of = |field: Option<&Field>| {
+            field.map(|field| one_line(&pages.of_line(field.text(row), page).read(field.text(row)))).unwrap_or_default()
+        };
+        let title_said = one_line(&pages.all[page].read(title.text(row)));
+        let (author_said, administrator_said) = (line_of(author), line_of(administrator));
+        let (year, mut publisher) = year_and_publisher(&line_of(copyright));
+        if publisher.is_empty() {
+            publisher.clone_from(&administrator_said);
+        }
+        // Guessed at, and a line to show for it: the title when it has such letters.
+        let tells = |field: Option<&Field>| field.is_some_and(|field| says_a_letter(field.text(row)));
+        let title_tells = tells(Some(title));
+        let words_guessed = read.as_ref().is_ok_and(|words| !words.certain);
+        if title_tells || words_guessed || [author, copyright, administrator].into_iter().any(tells) {
+            guessed += 1;
+            example = example.or_else(|| {
+                let of_words = read.as_ref().ok().filter(|_| words_guessed);
+                let mut lines =
+                    of_words.into_iter().flat_map(|words| &words.read.list).map(|line| one_line(&line.words));
+                let line = if title_tells { Some(title_said.clone()) } else { lines.find(|line| !line.is_ascii()) };
+                let details = [&author_said, &publisher, &administrator_said];
+                line.or_else(|| details.into_iter().find(|line| !line.is_ascii()).cloned())
+            });
+        }
+        let vendor = vendor.map(|field| field.number(row)).unwrap_or_default();
+        let ccli_song = song_number(&line_of(reference), &vendor);
+        let copyright = Copyright { artist: String::new(), author: author_said, publisher, year, ccli_song };
+        let song = read.and_then(|words| song_of(Details { title: title_said.clone(), copyright }, &words.read));
+        // By its record's number, where it has one that no song before it had.
+        let id = record.map(|field| field.number(row)).filter(|id| !id.is_empty() && id != "0");
+        let id = id.filter(|id| named.insert(id.clone())).unwrap_or_else(|| format!("row {number}"));
+        let stored = carried(id, title_said, song);
         slides += stored.song.as_ref().map_or(0, Presentation::slide_count);
         each(stored);
         if slides > ALL_SLIDES {
             return Err(Reason::TextTooLarge);
         }
     }
-    Ok(sample)
+    /// The longest line given to show, in letters.
+    const EXAMPLE: usize = 60;
+    Ok((guessed > 0).then(|| Said::UnsureLetters {
+        songs: guessed,
+        example: example.unwrap_or_default().chars().take(EXAMPLE).collect(),
+    }))
 }
 
-/// Whether a line has a letter outside English. The signs of copyright and of a registered name
-/// are the same bytes in both Windows pages, and no letter.
+/// Whether a line has a letter that tells the code pages apart: not the signs that are the same
+/// byte in Windows's pages (a curly apostrophe, a dash), but where no such sign stands: a low or a
+/// closing quotation mark, a dagger, a bullet and their like within a word are letters of a DOS
+/// page ("Hören", whose second letter is Windows's closing mark), as is a low one after a word
+/// ("Café").
 fn says_a_letter(line: &[u8]) -> bool {
-    line.iter().any(|byte| *byte >= 0x80 && !matches!(byte, 0xa9 | 0xae))
+    let plain = |at: Option<usize>| at.and_then(|at| line.get(at)).is_some_and(u8::is_ascii_alphabetic);
+    line.iter().enumerate().any(|(at, byte)| match byte {
+        0x82 => plain(at.checked_sub(1)),
+        0x84 | 0x86 | 0x87 | 0x89 | 0x8b | 0x94 | 0x95 | 0x99 => plain(at.checked_sub(1)) && plain(Some(at + 1)),
+        byte => tells(*byte),
+    })
 }
 
-/// The code pages such a library may be in: Windows's for Cyrillic and for Western letters, and
-/// DOS's for the same two.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Page {
-    Windows1251,
-    Windows1252,
-    Dos866,
-    Dos437,
+fn tells(byte: u8) -> bool {
+    byte >= 0x80 && !is_shared_sign(byte)
+}
+
+/// A code page such a library may be in: its number, and its letters from 128 up.
+struct Page {
+    number: i64,
+    high: [char; 128],
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Windows1251, Page::Windows1252, Page::Dos866, Page::Dos437];
-
-    fn read(self, bytes: &[u8]) -> String {
+    fn of(number: i64) -> Page {
         const DOS_866: &str = "АБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмноп░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀рстуфхцчшщъыьэюяЁёЄєЇїЎў°∙·√№¤■\u{a0}";
         const DOS_437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
-        let dos =
-            |half: &str, byte: u8| half.chars().nth(usize::from(byte & 0x7f)).unwrap_or(char::REPLACEMENT_CHARACTER);
-        let letter = |byte: u8| match self {
-            _ if byte < 0x80 => char::from(byte),
-            Page::Windows1251 => windows_1251(byte),
-            Page::Windows1252 => windows_1252(byte),
-            Page::Dos866 => dos(DOS_866, byte),
-            Page::Dos437 => dos(DOS_437, byte),
-        };
-        bytes.iter().map(|byte| letter(*byte)).collect()
+        let mut high = [char::REPLACEMENT_CHARACTER; 128];
+        match number {
+            866 => high.iter_mut().zip(DOS_866.chars()).for_each(|(at, c)| *at = c),
+            437 => high.iter_mut().zip(DOS_437.chars()).for_each(|(at, c)| *at = c),
+            _ => high.iter_mut().zip(0x80..=0xff).for_each(|(at, byte)| *at = letter(number, byte).0),
+        }
+        Page { number, high }
+    }
+
+    fn letter(&self, byte: u8) -> char {
+        if byte < 0x80 { char::from(byte) } else { self.high[usize::from(byte & 0x7f)] }
+    }
+
+    fn read(&self, bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| self.letter(*byte)).collect()
+    }
+
+    /// How many of a title's telling words are among those of its song, read in this page.
+    fn hits(&self, title: &[u8], there: &HashSet<String>) -> usize {
+        telling_words(&self.read(title)).intersection(there).count()
     }
 }
 
-/// The library's code page, and whether the songs' own words settle it (or there is nothing to
-/// settle). Each title's words with letters outside English are looked for among the words of its
-/// song, whose letters are certain, under each page. `lines`: those of the songs' details that
-/// have such letters.
-fn page_of(
-    titles: &[&[u8]],
-    lines: &[&[u8]],
-    song_words: &dyn Fn(usize) -> Option<String>,
-    until: &dyn Fn() -> bool,
-) -> (Page, bool) {
-    // Titles enough to tell, however large the library.
-    const ASKED: usize = 2_000;
-    if lines.is_empty() {
-        return (Page::Windows1252, true);
-    }
-    let split = |text: &str| -> HashSet<String> {
-        text.to_lowercase().split(|c: char| !c.is_alphabetic()).map(str::to_owned).collect()
-    };
-    let mut votes: HashMap<Page, usize> = HashMap::new();
-    for (at, title) in titles.iter().enumerate().filter(|(_, title)| says_a_letter(title)).take(ASKED) {
-        if until() {
-            break;
+const WESTERN: i64 = 1252;
+const CYRILLIC: i64 = 1251;
+
+/// A song's words as they are read, and whether the document says what its letters are. (In the
+/// files seen it doesn't: they are bytes in a font of no character set.)
+struct Words {
+    read: Paragraphs,
+    certain: bool,
+}
+
+impl Words {
+    /// `latin` and `other`: the library's pages for each look the letters may have, where the
+    /// document names none.
+    fn of(kept: &[u8], latin: i64, other: i64) -> Words {
+        // Rich text is Windows's own, whatever the titles are in.
+        let windows = |page: i64, or: i64| if page < 1000 { or } else { page };
+        let read = rtf_paragraphs(kept);
+        if !read.unsaid_page {
+            return Words { read, certain: true };
         }
-        let Some(words) = song_words(at).map(|words| split(&words)) else { continue };
-        for page in Page::ALL {
-            let title = split(&page.read(title));
-            let found =
-                title.iter().filter(|word| !word.is_ascii() && word.chars().count() > 2 && words.contains(*word));
-            *votes.entry(page).or_default() += found.count();
+        let cyrillic = rtf_paragraphs_in(kept, CYRILLIC);
+        let page = match look_of_words(&cyrillic.list) {
+            Some(Look::Other) => windows(other, CYRILLIC),
+            _ => windows(latin, WESTERN),
+        };
+        let read = match page {
+            WESTERN => read,
+            CYRILLIC => cyrillic,
+            page => rtf_paragraphs_in(kept, page),
+        };
+        Words { read, certain: false }
+    }
+
+    fn telling(&self) -> HashSet<String> {
+        self.read.list.iter().flat_map(|paragraph| telling_words(&paragraph.words)).collect()
+    }
+}
+
+/// How the letters outside English lie in a text, by which its alphabet is told: among plain ones
+/// (a Western language has one or two in a word), or as whole words (Cyrillic, Greek).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    Latin,
+    Other,
+}
+
+/// What a letter or byte is to its word.
+#[derive(Clone, Copy)]
+enum Part {
+    Plain,
+    Outside,
+    /// Between two words.
+    Between,
+    /// Nothing that tells.
+    Sign,
+}
+
+/// The look of most words of a text; `None` when none tells.
+fn look(parts: impl Iterator<Item = Part>) -> Option<Look> {
+    let (mut latin, mut other) = (0_usize, 0_usize);
+    let (mut plain, mut outside) = (0_usize, 0_usize);
+    for part in parts.chain([Part::Between]) {
+        match part {
+            Part::Plain => plain += 1,
+            Part::Outside => outside += 1,
+            Part::Sign => {}
+            Part::Between => {
+                match (plain, outside) {
+                    (0, 2..) => other += 1,
+                    (1.., 1..) => latin += 1,
+                    _ => {}
+                }
+                (plain, outside) = (0, 0);
+            }
         }
     }
-    let votes = |page: Page| votes.get(&page).copied().unwrap_or(0);
-    let best = Page::ALL.into_iter().max_by_key(|page| votes(*page)).unwrap_or(Page::Windows1252);
-    let next = Page::ALL.into_iter().filter(|page| *page != best).map(votes).max().unwrap_or(0);
-    if votes(best) > 4 * next {
-        return (best, true);
+    match latin.cmp(&other) {
+        Ordering::Greater => Some(Look::Latin),
+        Ordering::Less => Some(Look::Other),
+        Ordering::Equal => None,
     }
-    // Nothing settles it. A line of Cyrillic is nearly all such letters, one of a Western language
-    // has a few; and of the two pages left, the one that makes more letters is the likelier.
-    let bytes = || lines.iter().flat_map(|line| line.iter());
-    let high = bytes().filter(|byte| **byte >= 0x80).count();
-    let cyrillic = high > bytes().filter(|byte| byte.is_ascii_alphabetic()).count();
-    let (windows, dos) = if cyrillic { (Page::Windows1251, Page::Dos866) } else { (Page::Windows1252, Page::Dos437) };
-    let letters = |page: Page| -> usize {
-        lines.iter().map(|line| page.read(line).chars().filter(|c| c.is_alphabetic()).count()).sum()
-    };
-    (if letters(dos) > letters(windows) { dos } else { windows }, false)
+}
+
+/// The look of a line whose page isn't known.
+fn look_of_line(line: &[u8]) -> Option<Look> {
+    look(line.iter().map(|byte| match byte {
+        byte if byte.is_ascii_alphabetic() => Part::Plain,
+        // (Within a word, as in "l'été".)
+        b'\'' => Part::Sign,
+        0..0x80 => Part::Between,
+        byte if tells(*byte) => Part::Outside,
+        _ => Part::Sign,
+    }))
+}
+
+/// The look of words, read rightly or as Cyrillic.
+fn look_of_words(list: &[Paragraph]) -> Option<Look> {
+    let letters = list.iter().flat_map(|paragraph| paragraph.words.chars().chain(['\n']));
+    look(letters.map(|c| match c {
+        // Greek and Cyrillic.
+        '\u{370}'..='\u{52f}' => Part::Outside,
+        '\'' => Part::Sign,
+        c if c.is_alphabetic() => Part::Plain,
+        c if c.is_ascii() => Part::Between,
+        _ => Part::Sign,
+    }))
+}
+
+/// The words of a text that have a letter outside English, of three letters or more.
+fn telling_words(text: &str) -> HashSet<String> {
+    let words = text.split(|c: char| !c.is_alphabetic());
+    words.filter(|word| !word.is_ascii() && word.chars().count() > 2).map(str::to_lowercase).collect()
+}
+
+/// The code pages, and which of them the library's lines are likeliest in: one for each look, as a
+/// library has songs of several languages.
+struct Pages {
+    all: Vec<Page>,
+    latin: usize,
+    other: usize,
+}
+
+impl Pages {
+    /// Windows's pages of each look, the likeliest first, and DOS's.
+    const LATIN: [i64; 5] = [WESTERN, 1250, 1254, 1257, 437];
+    const OTHER: [i64; 3] = [CYRILLIC, 1253, 866];
+
+    /// Each title's words with letters outside English are looked for among the words of its song
+    /// under each page. Of each look, the page most are found under is taken, where words that name
+    /// their letters go before those that were guessed at themselves.
+    fn of(titles: &[&[u8]], song_words: &dyn Fn(usize) -> Option<Words>, until: &dyn Fn() -> bool) -> Pages {
+        // Titles enough to tell, however large the library.
+        const ASKED: usize = 2_000;
+        let all: Vec<Page> = Self::LATIN.into_iter().chain(Self::OTHER).map(Page::of).collect();
+        let mut found = vec![(0_usize, 0_usize); all.len()];
+        let asked = titles.iter().enumerate().filter(|(_, title)| title.iter().any(|byte| *byte >= 0x80));
+        for (at, title) in asked.take(ASKED) {
+            if until() {
+                break;
+            }
+            let Some(words) = song_words(at) else { continue };
+            let there = words.telling();
+            for (page, (certain, guessed)) in all.iter().zip(&mut found) {
+                let hits = page.hits(title, &there);
+                if words.certain { *certain += hits } else { *guessed += hits }
+            }
+        }
+        let best = |from: usize, to: usize, look: Look| {
+            let most = (from..to).map(|at| found[at]).max().unwrap_or_default();
+            if most != (0, 0) {
+                return (from..to).find(|at| found[*at] == most).unwrap_or(from);
+            }
+            // Nothing found: Windows's, but where DOS's makes clearly more letters of the titles
+            // (it has letters where Windows has signs).
+            let dos = to - 1;
+            let bytes = || {
+                let lines = titles.iter().filter(|title| look_of_line(title) == Some(look)).take(ASKED);
+                lines
+                    .flat_map(|title| title.iter())
+                    .filter(|byte| **byte >= 0x80 && (look == Look::Other || tells(**byte)))
+            };
+            let letters = |at: usize| bytes().filter(|byte| all[at].letter(**byte).is_alphabetic()).count();
+            if letters(dos) * 4 > letters(from) * 5 { dos } else { from }
+        };
+        let latin = best(0, Self::LATIN.len(), Look::Latin);
+        let other = best(Self::LATIN.len(), all.len(), Look::Other);
+        Pages { all, latin, other }
+    }
+
+    fn latin(&self) -> &Page {
+        &self.all[self.latin]
+    }
+
+    fn other(&self) -> &Page {
+        &self.all[self.other]
+    }
+
+    /// The page of a song's title: the one most of its words are found under in its song, or else
+    /// the library's for its look.
+    fn of_title(&self, title: &[u8], words: Option<&Words>) -> usize {
+        if title.is_ascii() {
+            return self.latin;
+        }
+        let look = look_of_line(title).or_else(|| look_of_words(&words?.read.list));
+        let library = if look == Some(Look::Other) { self.other } else { self.latin };
+        let there = words.map(Words::telling).unwrap_or_default();
+        let hits: Vec<usize> = self.all.iter().map(|page| page.hits(title, &there)).collect();
+        let most = hits.iter().copied().max().unwrap_or(0);
+        if hits[library] == most { library } else { hits.iter().position(|hits| *hits == most).unwrap_or(library) }
+    }
+
+    /// The page of another line of the song: its title's, unless its look is another.
+    fn of_line(&self, line: &[u8], title: usize) -> &Page {
+        let titles_look = if title < Self::LATIN.len() { Look::Latin } else { Look::Other };
+        match look_of_line(line) {
+            Some(Look::Latin) if titles_look != Look::Latin => self.latin(),
+            Some(Look::Other) if titles_look != Look::Other => self.other(),
+            _ => &self.all[title],
+        }
+    }
 }
 
 /// The two files made for tests, for other crates' tests too.

@@ -229,10 +229,10 @@ fn an_older_library_comes_the_same_way_and_says_when_its_titles_may_be_wrong() {
     assert_eq!(came[1], "Тихая ночь");
     assert_eq!(cautions.len(), 1);
     assert!(cautions[0].said.contains("Songs.DB") && !cautions[0].said.contains("Тихая"), "{}", cautions[0].said);
-    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { example: "Тихая ночь".to_owned() }]);
+    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { songs: 1, example: "Тихая ночь".to_owned() }]);
     // A long one is cut.
     let (songs, words) = files(&[Song { copyright: vec![0xe0; 100], ..song(b"One", "Light") }]);
     tree.write("three/Songs.MB", &words);
     let at = tree.write("three/Songs.DB", &songs);
-    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { example: "а".repeat(60) }]);
+    assert_eq!(read_all(&at).unwrap().1, [Said::UnsureLetters { songs: 1, example: "а".repeat(60) }]);
 }

@@ -3,9 +3,10 @@
 //! import's own reasons ([`Why`]). The window says them in its language; `sp` and the log keep
 //! the English ([`Why::english`], and `i18n::english_of` for a sentence already said).
 
+use super::song_pair::no_words;
 use crate::i18n::{Language, t, tf, tn, with_language};
-use sp_model::carried::Said;
-use sp_model::{Damage, Reason};
+use sp_model::carried::{NotRead, Said};
+use sp_model::{Damage, NoWords, Reason};
 
 /// Why a file of many songs gave none, or a place couldn't be looked in, kept as what it is
 /// until it is said, so the window says it in the language set and `sp` in English.
@@ -178,6 +179,13 @@ pub fn words(reason: &Reason) -> String {
         Reason::DocumentDamaged => {
             fixed(t("notices.import.reason.document_damaged", "the file is damaged or isn't a song document"))
         }
+        Reason::PlaylistsTooLarge => {
+            fixed(t("notices.import.reason.playlists_too_large", "the file is too large to be playlists"))
+        }
+        Reason::NewerPlaylists => fixed(t(
+            "notices.import.reason.newer_playlists",
+            "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet",
+        )),
         Reason::NoSlides => {
             fixed(t("notices.import.reason.no_slides", "it has no slides in it, or isn't a song document"))
         }
@@ -260,11 +268,25 @@ fn damage_words(damage: Damage) -> String {
 /// What a reader says of a whole library, in the language set: a whole sentence, without its end.
 pub fn said_words(said: &Said) -> String {
     match said {
-        Said::UnsureLetters { example } => tf(
+        Said::UnsureLetters { songs, example } => tn(
             "notices.import.said.unsure_letters",
-            "It isn\u{2019}t certain which alphabet the titles here are in. One of them reads \u{201c}{example}\u{201d}: check that it is right",
+            *songs as u64,
+            "It doesn\u{2019}t say which alphabet {n} of its songs is written in. That one reads \u{201c}{example}\u{201d}: check that it is right",
+            "It doesn\u{2019}t say which alphabet {n} of its songs are written in. One of them reads \u{201c}{example}\u{201d}: check that they are right",
             &[("example", example)],
         ),
+        Said::PlaylistsUnread { file, why } => {
+            let why = match why {
+                NotRead::Missing => t("notices.import.said.no_file", "there is no such file").to_owned(),
+                NotRead::InCloud => no_words(NoWords::InCloud).to_owned(),
+                NotRead::Reader(reason) => words(reason),
+            };
+            tf(
+                "notices.import.said.playlists_unread",
+                "Its playlists couldn\u{2019}t be read: {file} ({why})",
+                &[("file", file), ("why", &why)],
+            )
+        }
     }
 }
 

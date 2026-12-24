@@ -21,6 +21,7 @@ use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::{self, Icon};
 use crate::kit;
 use crate::quick_help::Hint;
+pub use crate::song_search::listed_songs;
 use crate::timers::Timer;
 
 // A dark, quiet window built like a piece of equipment: greys in steps, each thing that sits on
@@ -2780,6 +2781,9 @@ struct ListRow<'a> {
     flash: Option<Flash>,
     /// What a click on it does, for Quick Help (under its whole title when that is cut short).
     hint: &'a str,
+    /// A line of its words, said under its title while the pointer rests on it: where the filter
+    /// found what is typed.
+    line: Option<&'a str>,
 }
 
 /// How far apart a title's lines are, and the room above and below them in a row.
@@ -2959,6 +2963,10 @@ fn row_shape(ctx: &egui::Context, look: &ListRow, width: f32) -> RowShape {
         _ if cut => Some(look.title.to_owned()),
         _ => None,
     };
+    let hover = match look.line {
+        Some(line) => Some(format!("{}\n{line}", hover.as_deref().unwrap_or(look.title))),
+        None => hover,
+    };
     let mut shape = RowShape { title: title_galley, lines, tag, hover, left, room, height: LIST_ROW };
     let pill = look.version.is_some();
     shape.height = if pill && shape.block_lines() == 1 {
@@ -3075,75 +3083,102 @@ fn list_row(ui: &mut egui::Ui, look: &ListRow) -> (egui::Response, Rect) {
 }
 
 /// How tall each song's row is in the song list and where each starts, kept from frame to
-/// frame: a title is laid out again only when the songs, the libraries (which give the tag
-/// in All Songs) or the list's width change.
+/// frame. Only the rows in view are laid out to know it: one that hasn't been in view since the
+/// list took its width counts as a row of one line, until it comes into view.
 #[derive(Default, Clone)]
 struct SongRowHeights {
-    key: Option<(usize, u32, bool, u64, u64)>,
-    /// Each listed song's row height.
-    heights: Vec<f32>,
+    width: f32,
+    list: Option<Arc<crate::kept::SongList>>,
+    /// The height of each song's row laid out so far, by the song's place among the songs.
+    known: HashMap<usize, f32>,
     /// Where each row starts, from the top of the list, and at the end where the list ends.
     tops: Vec<f32>,
 }
 
 impl SongRowHeights {
-    fn update(
-        &mut self,
-        ctx: &egui::Context,
-        show: &Show,
-        state: &HomeState,
-        list: &Arc<crate::kept::SongList>,
-        width: f32,
-    ) {
-        use std::hash::{Hash, Hasher};
-        let in_library = state.library_shown.is_some();
-        // Which library names a song in All Songs: all the keys, hashed, so a song moved from
-        // one library to another is noticed.
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        if !in_library {
-            for library in &state.libraries {
-                library.name.hash(&mut hasher);
-                library.songs.hash(&mut hasher);
-            }
+    /// The heights of this list's rows, this wide.
+    fn follow(&mut self, list: &Arc<crate::kept::SongList>, width: f32) {
+        let same_width = self.width.to_bits() == width.to_bits();
+        if !same_width {
+            self.width = width;
+            self.known.clear();
         }
-        // The list by what it holds, never by where it lives: a list made again can land where
-        // an old one was, and its heights would then be taken for the old list's.
-        list.shown.hash(&mut hasher);
-        let key = (list.shown.len(), width.to_bits(), in_library, hasher.finish(), state.lists.songs.epoch());
-        if self.key != Some(key) {
-            let mut first_library: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
-            if !in_library {
-                for library in state.libraries.iter().rev() {
-                    for song in &library.songs {
-                        first_library.insert(song.as_str(), library.name.as_str());
-                    }
-                }
-            }
-            self.heights = list
-                .shown
-                .iter()
-                .map(|index| {
-                    let Some(song) = show.presentations().get(*index) else { return 0.0 };
-                    let tag = state.song_keys.get(*index).and_then(|key| first_library.get(key.as_str()).copied());
-                    let look = ListRow {
-                        title: song.title.as_str(),
-                        tag,
-                        count: Some(song.slide_count()),
-                        ..ListRow::default()
-                    };
-                    row_shape(ctx, &look, width).height
-                })
-                .collect();
-            self.key = Some(key);
+        if !same_width || !self.list.as_ref().is_some_and(|had| Arc::ptr_eq(had, list)) {
+            self.list = Some(Arc::clone(list));
+            self.place();
         }
+    }
+
+    /// Works out where each row starts.
+    fn place(&mut self) {
         self.tops.clear();
-        self.tops.reserve(self.heights.len() + 1);
         let mut at = 0.0;
-        for height in &self.heights {
+        for song in self.list.iter().flat_map(|list| &list.shown) {
             self.tops.push(at);
-            at += height;
+            at += self.known.get(song).copied().unwrap_or(LIST_ROW);
         }
         self.tops.push(at);
+    }
+
+    /// Lays out the rows that show with the list scrolled to `offset` in `high`, and says whether
+    /// any was of another height than counted: the rows after it have then moved.
+    fn lay_out(&mut self, ctx: &egui::Context, show: &Show, offset: f32, high: f32) -> bool {
+        let Some(list) = self.list.clone() else { return false };
+        let (first, end) = self.in_view(offset, high);
+        let mut moved = false;
+        for (row, at) in list.shown.iter().enumerate().take(end).skip(first) {
+            let Some(song) = show.presentations().get(*at) else { continue };
+            let look = ListRow {
+                title: song.title.as_str(),
+                tag: list.tag(row),
+                count: Some(song.slide_count()),
+                ..ListRow::default()
+            };
+            let height = row_shape(ctx, &look, self.width).height;
+            let counted = self.known.insert(*at, height).unwrap_or(LIST_ROW);
+            moved |= counted.to_bits() != height.to_bits();
+        }
+        if moved {
+            self.place();
+        }
+        moved
+    }
+
+    /// The rows that show with the list scrolled to `offset` in `high` (see [`rows_in_view`]).
+    fn in_view(&self, offset: f32, high: f32) -> (usize, usize) {
+        rows_in_view(&self.tops, Rect::from_min_size(pos2(0.0, offset), vec2(1.0, high)))
+    }
+
+    /// Where a row starts and ends.
+    fn row(&self, row: usize) -> (f32, f32) {
+        let at = |row: usize| self.tops.get(row).copied().unwrap_or_default();
+        (at(row), at(row + 1))
+    }
+
+    /// Where to scroll the list, which is at `offset` now, with the rows that show there laid out:
+    /// to have the row `to` in sight, or, with none, so that the rows in view stay where they are
+    /// when the one partly above them turns out taller.
+    fn settle(&mut self, ctx: &egui::Context, show: &Show, offset: f32, high: f32, to: Option<usize>) -> f32 {
+        let mut offset = offset;
+        // Each turn lays out rows not laid out before, or is the last.
+        loop {
+            if let Some(row) = to {
+                let (top, bottom) = self.row(row);
+                if top < offset {
+                    offset = top;
+                } else if bottom > offset + high {
+                    offset = bottom - high;
+                }
+            }
+            let (first, _) = self.in_view(offset, high);
+            let (top, bottom) = self.row(first);
+            if !self.lay_out(ctx, show, offset, high) {
+                return offset;
+            }
+            if to.is_none() && top < offset {
+                offset += self.row(first).1 - bottom;
+            }
+        }
     }
 }
 
@@ -3620,7 +3655,7 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
         let list = listed_songs(show, state);
         list.songs > 0 && list.songs < list.total
     };
-    if !kinds {
+    if !kinds && !state.song_lists.waiting {
         state.list_kind = crate::kept::ListKind::All;
     }
     let row_high = |there: bool| if there { 26.8 + 8.0 } else { 0.0 };
@@ -3734,7 +3769,10 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 )
             })
             .inner
-            .hint(t("quickhelp.left.filter", "Type to show only the items whose names have these letters."));
+            .hint(t(
+                "quickhelp.left.filter",
+                "Type a number, or words of a title or a song in any order. In a playlist, only titles are searched.",
+            ));
         if typed.has_focus() {
             ui.painter().rect_stroke(field, 16.0, Stroke::new(1.5, TEXT_FAINT), StrokeKind::Inside);
         }
@@ -4141,8 +4179,13 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     }
     let mut delete = None;
     let mut library_rows = ChooserRows::default();
-    let libraries: Vec<(sp_model::Uuid, String, usize)> =
-        state.libraries.iter().map(|library| (library.id, library.name.clone(), library.songs.len())).collect();
+    let counts = library_counts(show, state);
+    let libraries: Vec<(sp_model::Uuid, String, usize)> = state
+        .libraries
+        .iter()
+        .zip(counts.iter())
+        .map(|(library, count)| (library.id, library.name.clone(), *count))
+        .collect();
     for (id, name, count) in libraries {
         let renaming = state.renaming_library.as_ref().is_some_and(|(have, _)| *have == id);
         let on = !state.playlist_open && state.library_shown == Some(id);
@@ -4291,68 +4334,38 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     }
     ui.add_space(8.0);
 }
+
+/// How many presentations each library lists: its songs that are here, with those whose file can't be
+/// read. It may name others, whose files went as the app was ended while deleting them, or that
+/// another computer hasn't sent yet: it keeps their names, and has them again once their files come.
+fn library_counts(show: &Show, state: &mut HomeState) -> std::sync::Arc<Vec<usize>> {
+    let epoch = state.lists.songs.epoch();
+    let unreadable: Vec<String> = state.unreadable_songs.iter().filter_map(|song| song.key()).collect();
+    let libraries = &state.libraries;
+    let kept = state.lists.library_counts.get(|(made_in, unread, made_of)| {
+        *made_in == epoch && *unread == unreadable && made_of.iter().eq(libraries.iter().map(|library| &library.songs))
+    });
+    if let Some(counts) = kept {
+        return counts;
+    }
+    let hidden = state.hidden_slots();
+    let removed: std::collections::HashSet<usize> = state.removed_songs.iter().copied().collect();
+    let here = 0..show.presentations().len();
+    let here = here.filter(|at| !hidden.contains(at) && !removed.contains(at));
+    let counts = {
+        let mut keys: std::collections::HashSet<&str> =
+            here.filter_map(|at| state.song_keys.get(at)).map(String::as_str).collect();
+        keys.extend(unreadable.iter().map(String::as_str));
+        let is_here = |key: &&String| keys.contains(key.as_str());
+        state.libraries.iter().map(|library| library.songs.iter().filter(is_here).count()).collect()
+    };
+    let made_of = state.libraries.iter().map(|library| library.songs.clone()).collect();
+    state.lists.library_counts.keep((epoch, unreadable, made_of), counts)
+}
+
 /// The name of the first library a song is in, shown at the right of its row in a playlist.
 fn library_of<'a>(state: &'a HomeState, key: &str) -> Option<&'a str> {
     state.libraries.iter().find(|library| library.has(key)).map(|library| library.name.as_str())
-}
-
-/// The songs the left column lists: how many the library (or All Songs) has, and those whose
-/// titles have what is typed in the filter, by their place among the songs, in the order
-/// chosen. A library's own order is the order it lists its songs in (a songbook's by number),
-/// whatever order the songs were loaded in; All Songs' is the order the songs are in.
-fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::Library>) -> crate::kept::SongList {
-    let hidden = state.hidden_slots();
-    let listed = |index: usize| !hidden.contains(&index) && !state.removed_songs.contains(&index);
-    // The songs in the library shown, each with its place in it, found once with a map rather
-    // than row by row.
-    let in_library: Option<std::collections::HashMap<usize, usize>> = library.map(|library| {
-        let mut places = std::collections::HashMap::with_capacity(library.songs.len());
-        for (place, key) in library.songs.iter().enumerate() {
-            places.entry(key.as_str()).or_insert(place);
-        }
-        state.song_keys.iter().enumerate().filter_map(|(at, key)| Some((at, *places.get(key.as_str())?))).collect()
-    });
-    let mut total = 0;
-    let mut shown = Vec::new();
-    let filter = crate::home::TitleFilter::new(&state.filter);
-    let number = crate::home::NumberTyped::new(&state.filter);
-    let found = |title: &str| {
-        filter.matches(title) || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
-    };
-    let mut songs = 0;
-    for (index, song) in show.presentations().iter().enumerate() {
-        if listed(index) && in_library.as_ref().is_none_or(|places| places.contains_key(&index)) {
-            total += 1;
-            let is_song = crate::kept::is_song(song);
-            songs += usize::from(is_song);
-            if state.list_kind.lists(is_song) && found(&song.title) {
-                shown.push(index);
-            }
-        }
-    }
-    if let Some(places) = &in_library {
-        shown.sort_by_key(|at| places.get(at).copied());
-    }
-    state.song_order.sort(show, &mut shown);
-    // In the list's own order, a copy made this run comes just after its original.
-    if state.song_order == crate::kept::SongOrder::Listed {
-        for (copy, original) in &state.copies {
-            if let (Some(from), true) = (shown.iter().position(|at| at == copy), shown.contains(original)) {
-                shown.remove(from);
-                let after = shown.iter().position(|at| at == original).map_or(shown.len(), |at| at + 1);
-                shown.insert(after, *copy);
-            }
-        }
-    }
-    // A number typed in the filter lists the songs it finds by their number first (the list
-    // is of one library, or of all with none in front).
-    if let Some(number) = &number {
-        let titles = show.presentations();
-        crate::home::NumberTyped::order(&mut shown, |at| {
-            titles.get(*at).and_then(|song| number.place(&song.title, false))
-        });
-    }
-    crate::kept::SongList { total, shown, songs }
 }
 
 /// What a song's menu asked for that changes a playlist: songs (by their places among the
@@ -4500,37 +4513,6 @@ pub fn said_again(again: &[&str], added: usize, list: &str) -> Option<String> {
     }
 }
 
-/// The songs the left column lists for the library chosen (or every song, with none chosen),
-/// in the order chosen and through the filter. A library chosen that has gone is let go. The
-/// list is made again only when the songs, the library shown, the filter or the order change,
-/// so a library of thousands of songs doesn't slow every frame.
-pub fn listed_songs(show: &Show, state: &mut HomeState) -> std::sync::Arc<crate::kept::SongList> {
-    let library = state.library_shown.and_then(|id| state.libraries.iter().position(|library| library.id == id));
-    if library.is_none() {
-        state.library_shown = None;
-    }
-    let epoch = state.lists.songs.epoch();
-    let songs_of =
-        |at: Option<usize>| at.and_then(|at| state.libraries.get(at)).map(|library| library.songs.as_slice());
-    let order = state.song_order;
-    let kind = state.list_kind;
-    let kept = state.lists.song_list.get(|(made_in, made_of, filter, in_order, of_kind)| {
-        *made_in == epoch
-            && made_of.as_deref() == songs_of(library)
-            && *filter == state.filter
-            && *in_order == order
-            && *of_kind == kind
-    });
-    match kept {
-        Some(list) => list,
-        None => {
-            let made = song_list(show, state, library.and_then(|at| state.libraries.get(at)));
-            let made_of = songs_of(library).map(<[String]>::to_vec);
-            state.lists.song_list.keep((epoch, made_of, state.filter.clone(), order, kind), made)
-        }
-    }
-}
-
 /// The library's song files that couldn't be read at start, after the songs of the list: those
 /// the library shown has (all of them in All Songs) that the filter lets through, each a faint
 /// row marked "can't be read". Pointing at one says why, always; a click says it in a cue under
@@ -4595,12 +4577,18 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     crate::file_drop::offer(ui, state, crate::file_drop::Place::onto(list, target.clone()).where_songs_land());
     let (pointer, mods, down) =
         ui.input(|input| (input.pointer.interact_pos(), input.modifiers, input.pointer.primary_down()));
+    state.song_lists.place = Some(list);
+    // A list on its way: what waits to be picked or gone to may be in that one only.
+    let waiting = state.song_lists.waiting;
     // Songs picked out lose the ones no longer listed.
-    keep_listed(&mut state.picked_songs, shown);
+    if !waiting {
+        keep_listed(&mut state.picked_songs, shown);
+    }
     // ↑ and ↓ open the song above or below in the list, as a click on it does; with Shift they
     // pick out the songs on the way, as the Finder does. Not while typing, with the song search
     // open, editing, or on the Bible page.
-    let mut scroll_to = state.song_scroll_to.take().and_then(|song| shown.iter().position(|at| *at == song));
+    let gone_to = if waiting { None } else { state.song_scroll_to.take() };
+    let mut scroll_to = gone_to.and_then(|song| shown.iter().position(|at| *at == song));
     if list_keys_work(ui, state) && !shown.is_empty() {
         let (up, down, shift) = ui.input(|input| {
             (input.key_pressed(egui::Key::ArrowUp), input.key_pressed(egui::Key::ArrowDown), input.modifiers.shift)
@@ -4614,7 +4602,8 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             None if down => Some(0),
             _ => None,
         };
-        if let Some(next) = next {
+        // Never one deleted since the list was made.
+        if let Some(next) = next.filter(|next| !state.removed_songs.contains(&shown[*next])) {
             let song = shown[next];
             if shift {
                 let mods = egui::Modifiers::SHIFT;
@@ -4638,25 +4627,19 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         state.picking = crate::home::Picking::Songs;
     }
     // Only the rows in view are laid out, so thousands of songs cost no more to draw than a few.
-    // Rows are as tall as their titles make them, so where each starts is worked out first
-    // (each title laid out once, and again only when it, the width or the libraries change).
+    // Rows are as tall as their titles make them, so those coming into view are laid out first.
     let heights_id = ui.make_persistent_id("song row heights");
     let mut heights: SongRowHeights = ui.data_mut(|data| data.remove_temp(heights_id)).unwrap_or_default();
-    heights.update(ui.ctx(), show, state, &list_of_songs, list.width());
-    let tops = std::mem::take(&mut heights.tops);
+    heights.follow(&list_of_songs, list.width());
     let mut scroll = egui::ScrollArea::vertical().id_salt("song list").auto_shrink([false, false]);
-    // The song gone to by ↑ or ↓ is kept in sight.
-    if let Some(row) = scroll_to.filter(|row| *row < shown.len()) {
-        let id = ui.make_persistent_id("song list");
-        let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
-        let (top, bottom, height) =
-            (tops.get(row).copied().unwrap_or_default(), tops.get(row + 1).copied().unwrap_or_default(), list.height());
-        if top < offset {
-            scroll = scroll.vertical_scroll_offset(top);
-        } else if bottom > offset + height {
-            scroll = scroll.vertical_scroll_offset(bottom - height);
-        }
+    let id = ui.make_persistent_id("song list");
+    let offset = egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |state| state.clamped_offset().y);
+    let scroll_to = scroll_to.filter(|row| *row < shown.len());
+    let settled = heights.settle(ui.ctx(), show, offset, list.height(), scroll_to);
+    if settled.to_bits() != offset.to_bits() {
+        scroll = scroll.vertical_scroll_offset(settled);
     }
+    let tops = std::mem::take(&mut heights.tops);
     scroll.show_viewport(ui, |ui, viewport| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (first, end) = rows_in_view(&tops, viewport);
@@ -4667,7 +4650,13 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         let in_view = first..end;
         let several = state.picked_songs.len() > 1;
         let mut rows: Vec<(usize, Rect)> = Vec::new();
-        for index in shown[in_view].iter().copied() {
+        for row in in_view {
+            let index = shown[row];
+            // One deleted since the list was made waits for the next list with its room empty.
+            if state.removed_songs.contains(&index) {
+                ui.add_space(tops[row + 1] - tops[row]);
+                continue;
+            }
             let Some(song) = show.presentations().get(index) else { continue };
             // Several picked out are lit together; otherwise the song shown is.
             let chosen = if several {
@@ -4675,11 +4664,15 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             } else {
                 index == show.selected() && !state.bible_open
             };
-            // In All Songs, the first library a song is in is named after its title.
-            let tag = if in_library { None } else { state.song_keys.get(index).and_then(|key| library_of(state, key)) };
+            // A song the filter found by its words says where, with the pointer on it.
+            let here = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), tops[row + 1] - tops[row]));
+            let pointed = row + list_of_songs.by_words >= shown.len() && pointer.is_some_and(|at| here.contains(at));
+            let wanted = if pointed { crate::song_search::Wanted::new(&state.filter) } else { None };
             let look = ListRow {
                 title: song.title.as_str(),
-                tag,
+                // In All Songs, the first library a song is in is named after its title.
+                tag: list_of_songs.tag(row),
+                line: wanted.and_then(|wanted| wanted.line(song)).map(|(_, line)| line.trim()),
                 chosen,
                 live: live_in == Some(index),
                 count: Some(song.slide_count()),
@@ -4739,7 +4732,13 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         sweep_rows(ui, state, crate::home::Picking::Songs, &rows, shown, list, pointer, down, |picked| {
             egui::DragAndDrop::set_payload(&ctx, SongDrag(picked));
         });
-        if total == 0 && unreadable_listed == 0 {
+        if state.song_lists.failed {
+            ui.add_space(12.0);
+            let failed = t("find.failed.library", "Couldn't search the library");
+            ui.label(egui::RichText::new(failed).size(12.5).color(TEXT_FAINT));
+        } else if total == 0 && waiting {
+            // The first list is on its way: nothing is said of the library yet.
+        } else if total == 0 && unreadable_listed == 0 {
             let empty = if in_library {
                 t(
                     "left.empty.library",
@@ -5419,9 +5418,10 @@ fn rename_in_row(
     }
 }
 
-/// A search field and the songs whose titles have what is typed in them, to choose one (to
-/// fill a placeholder). Returns the song clicked, by its place among the songs.
-pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<usize> {
+/// A search field and the songs it finds, as the find box does (`song_search`), to choose one
+/// (to fill a placeholder); with nothing typed, the first songs there are. Returns the song
+/// clicked, by its place among the songs.
+pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) -> Option<usize> {
     let id = ui.make_persistent_id("song picker");
     let mut typed = ui.data_mut(|data| data.get_temp::<String>(id)).unwrap_or_default();
     let field = ui.add(
@@ -5432,55 +5432,68 @@ pub fn song_picker(ui: &mut egui::Ui, show: &Show, state: &HomeState) -> Option<
     if typed.is_empty() && !field.has_focus() {
         field.request_focus();
     }
-    let wanted = typed.trim().to_lowercase();
-    ui.data_mut(|data| data.insert_temp(id, typed));
-    let hidden = state.hidden_slots();
-    let mut picked = None;
-    let filter = crate::home::TitleFilter::new(&wanted);
-    // A number typed finds the songs of that number first, as every song search does.
-    let number = crate::home::NumberTyped::new(&wanted);
-    let titles = show.presentations();
-    let candidates = (0..titles.len())
-        .filter(|index| {
-            !hidden.contains(index) && !state.removed_songs.contains(index) && state.song_keys.get(*index).is_some()
-        })
-        .filter(|index| {
-            let title = &titles[*index].title;
-            wanted.is_empty()
-                || filter.matches(title)
-                || number.as_ref().is_some_and(|number| number.place(title, false).is_some())
-        });
-    // At most 40 are listed: without a number, the first 40 found are enough.
-    let found: Vec<usize> = match &number {
-        Some(number) => {
-            let mut found: Vec<usize> = candidates.collect();
-            crate::home::NumberTyped::order(&mut found, |index| number.place(&titles[*index].title, false));
-            found
+    let (epoch, hidden) = (state.lists.songs.epoch(), state.hidden_slots());
+    let picker = &mut state.song_picker;
+    let picking = picker.waiting && crate::song_search::picking(ui.ctx(), picker.place);
+    let removed = &state.removed_songs;
+    let wanted = typed.trim();
+    let found = picker.finder.rows(wanted, epoch, show, hidden, removed, None, &state.song_keys, ui.ctx());
+    let failed = found.is_err();
+    picker.waiting = false;
+    match found {
+        Ok(_) if wanted.is_empty() => {
+            let songs = 0..show.presentations().len().min(state.song_keys.len());
+            let offered = songs.filter(|at| !hidden.contains(at) && !removed.contains(at));
+            picker.found = offered.take(crate::home::SongPicker::LISTED).map(|at| (at, 0, None)).collect();
         }
-        None => candidates.take(40).collect(),
-    };
-    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-        let mut shown = 0;
-        for index in found {
-            let song = &titles[index];
+        Ok(Some(rows)) if !picking => picker.found = rows.to_vec(),
+        // The songs there were stay until the newest are there, and under a press.
+        Ok(_) => {
+            picker.waiting = true;
+            if picking && !ui.input(|input| input.pointer.primary_down()) {
+                ui.ctx().request_repaint();
+            }
+        }
+        Err(_) => picker.found.clear(),
+    }
+    let waiting = picker.waiting;
+    ui.data_mut(|data| data.insert_temp(id, typed));
+    let mut picked = None;
+    let list = egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        for (index, _, line) in &state.song_picker.found {
+            let Some(song) = show.presentations().get(*index).filter(|_| !state.removed_songs.contains(index)) else {
+                continue;
+            };
             // A song the playlist in front has already says so, at its right.
             let mut button = egui::Button::new(song.title.as_str()).frame(false);
-            let key = state.song_keys.get(index).cloned().unwrap_or_default();
+            let key = state.song_keys.get(*index).cloned().unwrap_or_default();
             if state.services.place_of(state.services.front_at(), &crate::service::Item::song(key, "")).is_some() {
                 button = button.shortcut_text(t("left.song_picker.in_playlist", "In this playlist"));
             }
-            if ui.add(button).clicked() {
-                picked = Some(index);
+            let mut clicked = ui.add(button).clicked();
+            // The line of its words found, or its first: a click on it is one on the song.
+            let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song)).trim();
+            if !line.is_empty() {
+                let line = egui::RichText::new(line).size(11.5).color(TEXT_DIM);
+                let line = egui::Label::new(line).truncate().selectable(false).sense(Sense::click());
+                clicked |= ui.add(line).no_hint().clicked();
             }
-            shown += 1;
-            if shown == 40 {
-                break;
+            if clicked {
+                picked = Some(*index);
             }
         }
-        if shown == 0 {
-            ui.label(egui::RichText::new(t("left.song_picker.none", "Nothing has that in its title.")).color(TEXT_DIM));
+        if state.song_picker.found.is_empty() {
+            let nothing = if failed {
+                t("find.failed.library", "Couldn't search the library")
+            } else if waiting {
+                t("find.looking.library", "Looking in the library\u{2026}")
+            } else {
+                t("find.nothing", "Nothing found")
+            };
+            ui.label(egui::RichText::new(nothing).color(TEXT_DIM));
         }
     });
+    state.song_picker.place = Some(list.inner_rect);
     if picked.is_some() {
         ui.data_mut(|data| data.remove::<String>(id));
     }
@@ -5671,11 +5684,9 @@ fn no_slide_on() -> &'static str {
 
 /// The part of a playlist item's menu that is about its place in the playlist: filling a
 /// placeholder, renaming a header or a placeholder, moving it up or down, taking it out.
-fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, ask: &mut Option<ItemAsk>) {
+fn item_moves(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, index: usize, ask: &mut Option<ItemAsk>) {
     use crate::service::Item;
-    let items = &state.services.front().items;
-    let item = items.get(index);
-    if matches!(item, Some(Item::Placeholder { .. })) {
+    if matches!(state.services.front().items.get(index), Some(Item::Placeholder { .. })) {
         ui.menu_button(t("left.item.fill", "Fill from the Library"), |ui| {
             if let Some(song) = song_picker(ui, show, state) {
                 *ask = Some(ItemAsk::Fill(index, song));
@@ -5683,6 +5694,8 @@ fn item_moves(ui: &mut egui::Ui, show: &Show, state: &HomeState, index: usize, a
             }
         });
     }
+    let items = &state.services.front().items;
+    let item = items.get(index);
     if matches!(item, Some(Item::Passage(_))) {
         if ui
             .button(t("left.item.open_bible", "Open on the Bible Page"))
@@ -8150,6 +8163,16 @@ fn backdrop_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, raised: bool
         .hint(t("quickhelp.backdrop.tag", "The screens show this picture where they would be black."));
 }
 
+/// The words in the middle of a tile that has no picture, on more lines than one if they need them.
+fn tile_words(ui: &egui::Ui, image: Rect, words: &str, color: Color32) {
+    let font = FontId::proportional(12.0);
+    let mut job = egui::text::LayoutJob::simple(words.to_owned(), font, color, image.width() - 16.0);
+    job.halign = egui::Align::Center;
+    let galley = ui.painter().layout_job(job);
+    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
+    ui.painter().galley(at, galley, color);
+}
+
 /// What is wrong on this computer with a video that plays (it may stutter, or has no sound here),
 /// at the left of its tile's picture over the plates in the lower corners, in the amber of what
 /// needs a look. Under the pointer it says it in full.
@@ -8452,19 +8475,15 @@ pub fn media_strip(
                                 (Some(crate::media::Unavailable::Unreadable), _)
                                     if state.files.cant(&item.path).is_some() =>
                                 {
-                                    let words = state.files.marks(&item.path).map_or("", |marks| marks.word()).to_owned();
-                                    let font = FontId::proportional(12.0);
-                                    let mut job = egui::text::LayoutJob::simple(words, font, CARE, image.width() - 16.0);
-                                    job.halign = egui::Align::Center;
-                                    let galley = ui.painter().layout_job(job);
-                                    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
-                                    ui.painter().galley(at, galley, CARE);
+                                    let words = state.files.marks(&item.path).map_or("", |marks| marks.word());
+                                    tile_words(ui, image, words, CARE);
                                 }
+                                // Nothing to do but wait for it.
                                 (Some(_), _) if state.files.unchecked(&item.path) => {
-                                    let words = crate::media_check::checking();
-                                    let at = pos2(image.center().x, image.center().y + 7.0);
-                                    let font = FontId::proportional(12.0);
-                                    ui.painter().text(at, Align2::CENTER_CENTER, words, font, TEXT_DIM);
+                                    tile_words(ui, image, crate::media_check::checking(), TEXT_DIM);
+                                }
+                                (Some(why @ crate::media::Unavailable::Copying), _) => {
+                                    tile_words(ui, image, why.word(), TEXT_DIM);
                                 }
                                 (Some(why), _) => {
                                     // Beside the tile's "..." key, not under it.
@@ -9197,6 +9216,14 @@ pub mod tests {
     use super::*;
     use crate::home::{Picking, Sweep};
 
+    /// The song list as it is made for what the window has now, with nothing kept.
+    fn song_list(show: &Show, state: &HomeState, library: Option<&crate::libraries::Library>) -> crate::kept::SongList {
+        use crate::song_search::{ListAsked, ListFrom, SongWords};
+        let listed = library.and_then(|library| state.libraries.iter().position(|have| have.id == library.id));
+        let from = ListFrom::now(show, state, listed, None);
+        crate::song_search::song_list(&from, &SongWords::default(), &ListAsked::now(state))
+    }
+
     #[test]
     fn top_bar_prefers_a_running_timer_on_screen() {
         let now = Instant::now();
@@ -9842,6 +9869,102 @@ pub mod tests {
     }
 
     #[test]
+    fn the_filter_finds_songs_by_their_words_after_those_found_by_their_titles() {
+        let songs = [
+            ("Zebra", "The river\nof the morning\n"),
+            ("Morning river", "Words\n"),
+            ("Evening", "A river\n"),
+            ("Amen", "Morning by\nthe river\n"),
+        ];
+        let show =
+            Show::new(songs.iter().map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).collect());
+        let mut state = HomeState {
+            filter: "river morning".to_owned(),
+            song_keys: ["z", "m", "e", "a"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        // A row says the first library its song is in.
+        for name in ["First", "Second"] {
+            let mut library = crate::libraries::Library::new(name.to_owned());
+            library.songs = vec!["m".to_owned()];
+            state.libraries.push(library);
+        }
+        let list = song_list(&show, &state, None);
+        assert_eq!((list.total, list.shown.as_slice(), list.by_words), (4, [1, 0, 3].as_slice(), 2));
+        assert_eq!((list.tag(0), list.tag(1)), (Some("First"), None));
+        // Each of the two in the order chosen.
+        state.song_order = crate::kept::SongOrder::AZ;
+        assert_eq!(song_list(&show, &state, None).shown, [1, 3, 0]);
+        // In a library, only its songs; with nothing typed, all of them.
+        assert_eq!(song_list(&show, &state, Some(&state.libraries[0])).shown, [1]);
+        state.filter = "  ".to_owned();
+        let list = song_list(&show, &state, None);
+        assert_eq!((list.shown.len(), list.by_words), (4, 0));
+    }
+
+    /// The list comes from a thread of its own: typing looks at no song on the window's, the
+    /// list shown stays until the newest is there, and one for words typed before is never shown.
+    #[test]
+    fn typing_in_the_filter_looks_at_no_song_on_the_windows_thread_and_lists_only_the_newest() {
+        use crate::song_search::SONGS_EXAMINED;
+        let song = |n: usize| Arc::new(sp_model::parse_song_text(&format!("Song {n}"), "Words\n"));
+        let show = Show::new((0..300).map(song).collect());
+        let mut state = HomeState::default();
+        state.song_lists.window = Some(styled());
+        assert_eq!(listed_songs(&show, &mut state).shown.len(), 300);
+        let mut answer = state.song_lists.hold_worker();
+        SONGS_EXAMINED.with(|examined| examined.set(0));
+        for typed in ["2", "29", "299"] {
+            state.filter = typed.to_owned();
+            assert_eq!(listed_songs(&show, &mut state).shown.len(), 300, "{typed}: the list there was stays");
+            assert!(state.song_lists.waiting);
+        }
+        assert_eq!(SONGS_EXAMINED.with(std::cell::Cell::get), 0);
+        for _ in ["2", "29"] {
+            answer();
+            assert_eq!(listed_songs(&show, &mut state).shown.len(), 300, "out of date: dropped");
+            assert!(state.song_lists.waiting);
+        }
+        answer();
+        assert_eq!(listed_songs(&show, &mut state).shown, [299]);
+        assert!(!state.song_lists.waiting);
+    }
+
+    #[test]
+    fn only_the_songs_in_view_are_laid_out_and_the_rows_stay_as_heights_are_learnt() {
+        let ctx = styled();
+        let title = |n: usize| format!("{n} A title long enough that a narrow list gives it a second line of words");
+        let show = Show::new((0..2_000).map(|n| Arc::new(sp_model::parse_song_text(&title(n), "Words\n"))).collect());
+        let list = Arc::new(crate::kept::SongList {
+            total: 2_000,
+            shown: (0..2_000).collect(),
+            ..crate::kept::SongList::default()
+        });
+        let high = 10.0 * LIST_ROW;
+        let mut heights = SongRowHeights::default();
+        heights.follow(&list, 160.0);
+        assert_eq!(heights.settle(&ctx, &show, 0.0, high, None), 0.0);
+        assert!((1..=11).contains(&heights.known.len()), "{} rows laid out", heights.known.len());
+        // Scrolled to where the first row in view is partly above: it may be taller than counted,
+        // and the row under it stays where it was.
+        let offset = heights.row(1_000).0 + 20.0;
+        let under = heights.row(1_001).0 - offset;
+        let settled = heights.settle(&ctx, &show, offset, high, None);
+        assert!((heights.row(1_001).0 - settled - under).abs() < 0.5);
+        // A song gone to is in sight, wherever it is, and the rows between are left alone.
+        for row in [1_999, 1_500, 0] {
+            let settled = heights.settle(&ctx, &show, settled, high, Some(row));
+            let (top, bottom) = heights.row(row);
+            assert!(top > settled - 0.5 && bottom < settled + high + 0.5, "{row}: {top} to {bottom} from {settled}");
+        }
+        assert!(heights.known.len() < 100, "{} rows laid out", heights.known.len());
+        // Another width: learnt again.
+        heights.follow(&list, 300.0);
+        assert!(heights.known.is_empty());
+        assert_eq!(heights.tops.len(), 2_001);
+    }
+
+    #[test]
     fn a_library_read_at_start_up_is_listed_in_its_own_order_not_the_order_songs_were_loaded_in() {
         // A songbook's songs, numbered, as start-up loads them from the Songs folder: by title as
         // text, so 10 comes before 2. Each is known by its id, as a song in the Songs folder is.
@@ -9898,9 +10021,13 @@ pub mod tests {
         // The filter still applies, in the library's order.
         state.song_order = crate::kept::SongOrder::Listed;
         state.filter = "0".to_owned();
-        assert_eq!(titles(&state), ["10. Song 10", "20. Song 20", "100. Song 100"]);
+        // Those whose titles have it, then those whose words do ("Line 0").
+        assert_eq!(
+            titles(&state),
+            ["10. Song 10", "20. Song 20", "100. Song 100", "1. Song 1", "2. Song 2", "3. Song 3"]
+        );
         // All Songs is as the songs were loaded.
-        assert_eq!(song_list(&show, &state, None).shown, [1, 2, 4]);
+        assert_eq!(song_list(&show, &state, None).shown, [1, 2, 4, 0, 3, 5]);
     }
 
     #[test]
@@ -10385,7 +10512,7 @@ pub mod tests {
         // The picker (A Presentation, Fill from the Library) marks Two, which the playlist has.
         let ctx = styled();
         let output = drawn(&ctx, vec![], |ui| {
-            song_picker(ui, &show, &state);
+            song_picker(ui, &show, &mut state);
         });
         let mut said = Vec::new();
         fn words(shape: &egui::Shape, into: &mut Vec<String>) {
@@ -10415,6 +10542,62 @@ pub mod tests {
         assert_eq!(state.services.front().items[2], Item::song("three", "Three"));
         assert_eq!((state.services.chosen, commands), (Some(2), vec![Command::Select(2)]));
         assert!(state.notices.newest().is_none());
+    }
+
+    /// The picker searches as the find box does, on a thread of its own: the songs there were stay
+    /// until the newest come, and a press takes the song it was made on.
+    #[test]
+    fn the_song_picker_finds_songs_by_their_words_and_keeps_its_rows_under_a_press() {
+        let songs = [("One", "Alpha\n"), ("Two", "The river of\nthe morning\n"), ("Morning river", "Omega\n")];
+        let show =
+            Show::new(songs.iter().map(|(title, words)| Arc::new(sp_model::parse_song_text(title, words))).collect());
+        let mut state =
+            HomeState { song_keys: ["one", "two", "three"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        let ctx = styled();
+        let mut picked = None;
+        let mut frame = |state: &mut HomeState, typed: &str, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                let id = ui.make_persistent_id("song picker");
+                ui.data_mut(|data| data.insert_temp(id, typed.to_owned()));
+                picked = song_picker(ui, &show, state);
+            });
+            output.drop_without_applying_deltas();
+            picked
+        };
+        frame(&mut state, "", vec![]);
+        assert_eq!(state.song_picker.found, [(0, 0, None), (1, 0, None), (2, 0, None)]);
+        // Typed: looked for on the picker's thread, the songs there were still listed.
+        let mut answer = state.song_picker.finder.hold_worker();
+        frame(&mut state, "river morning", vec![]);
+        assert!(state.song_picker.waiting && state.song_picker.found.len() == 3);
+        // Pressed on the first song; the answer comes before the button is let go.
+        let at = state.song_picker.place.expect("drawn").left_top() + vec2(8.0, 8.0);
+        let [moved, down, up, _] = click_frames(at, PointerButton::Primary);
+        frame(&mut state, "river morning", moved);
+        frame(&mut state, "river morning", down);
+        answer();
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found.len(), 3, "the songs stay under the press");
+        assert_eq!(frame(&mut state, "river morning", up), Some(0), "the song pressed");
+        // Then the best first, each once, the other with the line that was found.
+        frame(&mut state, "river morning", vec![]);
+        assert_eq!(state.song_picker.found, [(2, 0, None), (1, 0, Some("The river of".to_owned()))]);
+        assert!(!state.song_picker.waiting);
+    }
+
+    #[test]
+    fn the_song_picker_lists_a_title_with_the_words_together_before_all_with_only_their_letters() {
+        let titles = (1..=45).map(|n| format!("{n}. The God of Love")).chain(["52. O God, Our Help".to_owned()]);
+        let show = Show::new(titles.map(|title| Arc::new(sp_model::parse_song_text(&title, "Words\n"))).collect());
+        let mut state = HomeState { song_keys: (0..46).map(|n| n.to_string()).collect(), ..HomeState::default() };
+        let output = drawn(&styled(), vec![], |ui| {
+            let id = ui.make_persistent_id("song picker");
+            ui.data_mut(|data| data.insert_temp(id, "o god".to_owned()));
+            song_picker(ui, &show, &mut state);
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(state.song_picker.found.len(), crate::home::SongPicker::LISTED);
+        assert_eq!(state.song_picker.found[0], (45, 0, None));
     }
 
     #[test]
@@ -12857,6 +13040,39 @@ pub mod tests {
         }
         assert_eq!(state.services.list[0].items, [Item::song("one", "One"), Item::song("river", "River")]);
         assert_eq!(state.services.front().name, "Morning");
+    }
+
+    /// A library that names songs whose files are gone (the app was ended while deleting them) counts
+    /// the ones it lists, and keeps the others' names for when their files come back.
+    #[test]
+    fn a_library_counts_the_songs_that_are_here() {
+        let song = |title: &str| std::sync::Arc::new(sp_model::parse_song_text(title, "Words"));
+        let mut show = Show::new(vec![song("One"), song("Two"), song("Three")]);
+        let mut hymns = crate::libraries::Library::new("Hymns".into());
+        hymns.songs = ["one", "gone", "two", "later"].map(str::to_owned).to_vec();
+        let mut state = HomeState {
+            song_keys: ["one", "two", "three"].map(str::to_owned).to_vec(),
+            libraries: vec![hymns.clone(), crate::libraries::Library::new("Empty".into())],
+            ..HomeState::default()
+        };
+        assert_eq!(*library_counts(&show, &mut state), [2, 0]);
+        assert_eq!(state.libraries[0], hymns, "it still names them");
+        // Drawn on its row in the chooser, All Presentations' three on its own.
+        let ctx = styled();
+        let output = drawn(&ctx, vec![], |ui| chooser(ui, &show, &mut state));
+        let row = place_of(&output, "Hymns").expect("the library's row").y;
+        let number = place_of(&output, "2").expect("the number of its presentations").y;
+        assert!((number - row).abs() < CHOOSER_ROW / 2.0, "{number} beside {row}");
+        assert_eq!(place_of(&output, "4"), None, "nor those it only names");
+        output.drop_without_applying_deltas();
+        // The file of one of them came, from another computer.
+        show.add_presentation(song("Later"));
+        state.song_keys.push("later".to_owned());
+        state.lists.songs.check(&show, &state.song_keys, state.hidden_slots(), &state.removed_songs);
+        assert_eq!(*library_counts(&show, &mut state), [3, 0]);
+        state.removed_songs.push(0);
+        state.lists.songs.check(&show, &state.song_keys, state.hidden_slots(), &state.removed_songs);
+        assert_eq!(*library_counts(&show, &mut state), [2, 0]);
     }
 
     #[test]

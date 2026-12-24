@@ -426,7 +426,7 @@ fn passed_over(part: Part, field: u64, value: &Value) -> Option<ProKind> {
 }
 
 /// Whether a field holds anything but nothing: a number that isn't 0, bytes that aren't none.
-fn says(value: &Value) -> bool {
+pub(super) fn says(value: &Value) -> bool {
     match value {
         Value::Number(number) => *number != 0,
         Value::Fixed64(bits) => *bits != 0,
@@ -436,7 +436,7 @@ fn says(value: &Value) -> bool {
 }
 
 /// Whether any of these fields of a message holds anything, or the message can't be read.
-fn any_says(message: &[u8], fields: &[u64]) -> bool {
+pub(super) fn any_says(message: &[u8], fields: &[u64]) -> bool {
     Fields::of(message).any(|read| match read {
         Ok((field, value)) => fields.contains(&field) && says(&value),
         Err(_) => true,

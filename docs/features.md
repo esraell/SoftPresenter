@@ -196,6 +196,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
+- **A settings file changed elsewhere is kept** (`whole_file.rs`). When another computer with the
+  library in a synced or shared folder, a person or a script saves the playlists, the libraries,
+  the media bin or a settings file (the live values' sources and the outputs too) while the app
+  runs, the app's next save of that file first keeps the other version beside it, as
+  `services (changed elsewhere 2026-12-23 23.20.05).json`: the newest five of each file, the
+  others for 30 days, 50 at most. One that can't be copied gets that name itself. The
+  notices say so once a run for each file, with where it is (one found as the app quits, at the
+  next start, from `not-told.json` beside the log, or on Windows in the local app data folder);
+  the log has each. The app goes on with its own version: nothing is asked or put together, and nothing stops the save. A file a
+  sync program only touched, or copied again as it was, says nothing. The sound desk's and the
+  switcher's settings are each computer's own already.
 - **Going back a version keeps a copy of the settings** (`went_back.rs`). A development build or
   a pre-release notes its version in the library (`.last-used-by`). When an older one starts on
   a library a newer one used last, it first copies the settings files, as they are, into
@@ -516,12 +527,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   out before. A name with no words of its own ("Interlude") is left out, and which song it was in is
   said. The song's number comes along where the program says it is the CCLI's, or else only where it
   looks like one (5 to 8 digits) and the two fields that may hold it don't disagree. Both files are only read, whole, into memory, never
-  locked or changed, and nothing is left beside them. While the program has them open with changes
-  waiting, or they change as they are read, nothing comes in, and it says to close EasyWorship
-  first. A song that can't come (no words, empty words, letters it can't read) is named with why.
-  A library of 2009 or older doesn't say truly which alphabet its titles are in, so the titles are
-  compared with their songs' words, whose letters are certain. Where that doesn't settle it, the
-  import takes the likeliest and says so, and Find songs shows a title to check. Files that are damaged or made to do harm are refused, or read within limits:
+  locked or changed, and nothing is left beside them. While version 6 or later has them open with
+  changes waiting, or they change as they are read, nothing comes in, and it says to close
+  EasyWorship first. Version 2009 and older leave no such sign, so close them before an import. A song that can't come (no words, empty words, letters it can't read) is named with why.
+  A library of 2009 or older mostly doesn't say which alphabet its songs are in. Songs with letters
+  outside English are then read by their look, each by itself, and the import says how many there
+  were; Find songs also shows a line of one to check. No library of that age in an alphabet other
+  than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
@@ -575,7 +587,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   title, those that can't come first, each new one with a tick, the others saying why not ("Already
   here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
-  out of every source it is in. Then
+  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  ticked: each with the folders it is in there, its day, how many items it has and how many of its
+  songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
+  the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
+  front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
+  a placeholder with its name, and the report counts and names it, as it does a song found by the
+  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
+  folder in Libraries still go into a library of that name, with their pictures and videos, and its
+  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
+  read or is only in the cloud, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
@@ -597,7 +619,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
   what could not come in; the files that had a problem. Show Names lists the songs of a count, with
   what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
-  Undo Import, or Undo right after the import, takes out the songs that are as they came, their
+  Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
+  (never the one in front), and the songs that are as they came, their
   files, and a library the import made once it is empty. A song changed since, open, on the
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
   names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
@@ -794,7 +817,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  every word typed, in any order, in a song's title and its words, over the end of a line too, and so
+  do the pickers of one song (A Presentation, Fill from the Library, Real song), with a line of its words;
+  the filter lists those found by their titles first, then those found by their words, whose line shows
+  with the pointer on them. In a playlist the filter looks at the items' titles only. **A number typed finds that hymn first**
   (only digits, with a "." or ")" after them allowed): a song's number is the one its title
   starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
   space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
@@ -929,6 +956,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file is there again (a drive plugged back in); one that can't be read is read again when
   FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
   leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **A picture's size has a bound** (`picture_reading.rs`). Its size is read from its first bytes, and
+  one that would take more memory than the computer can spare is refused before any of it is
+  unpacked; so is one of more than 2,000 megapixels. One picture may take half of a Mac's or a
+  Windows computer's memory, and three quarters of a Linux computer's, where a very large one must
+  also fit in the memory free just then. A notice says why and names a size that works. What counts is
+  what unpacking takes: a large PNG is shrunk as it is read and takes little.
+- **A PNG that ends too early is told of.** One whose file stops before the picture does, as when it
+  wasn't copied whole, is named in the notices (several make one notice with how many), and where the
+  part that is there can still be shown its tile says **Looks cut off**. Once the file is whole it is
+  read again by itself. Of other kinds, such as JPEG, the file doesn't say, so nothing is said.
 - **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
   way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
   on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
@@ -943,8 +980,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   half a minute apart are both slower than it plays, with the computer otherwise calm, does its
   tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
   nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
-  until it is shown again and keeps up. Both can still be shown. A file that is away or still being
-  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  until it is shown again and keeps up. Both can still be shown. A file that is away is
+  never told of as one that can't play; it is looked at again. Nor is one **still being copied**: while
+  another program has the file to itself, while it goes on changing and until it has been still for ten
+  seconds, a video that has no picture yet says **Still being copied** on its tile and beside its name
+  in `sp media`, and asked for on the screens it says so and changes nothing there. Its size and time
+  alone are looked at every two seconds (up to five for a long copy); once the file is still for two
+  seconds and it plays, its tile gets its picture by itself. A copy broken off, or one that stands still
+  for longer than that, says **Can't play here**, until it goes on. Nor is one that FFmpeg says
   nothing against: a check that failed or took too long is made once more later, and at the next
   start. A video that plays for a while loses the mark of one that can't. While a video plays on the
   screens or an NDI source is up, videos just added wait to be checked, all but one that someone
@@ -1086,6 +1129,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   first ("This can't be undone."), then deletes what is picked.
 - Pictures and videos dropped on the media strip or chosen with its + go into the media bin. In All Media, click the dashed **Add** tile after the last item (as big as a picture,
   16 by 9) or drop files on it.
+  A new video that is taller than it is wide (one filmed with a phone held upright) is shown whole, with
+  black at its sides, or the backdrop or the theme's colour if there is one; a looping background is no
+  exception. Every other video, and every picture, fills the screen. Scaling in the item's menu changes
+  it. An item already in the bin keeps the scaling it has, but for a video filmed upright that 1.0.1 or
+  before squashed to the screen's shape (on a Mac, laid on its side): it is shown whole, unless it was set
+  to something else than Scale to Fill. A scaling chosen from now on stays.
   Files in the bin are kept between runs and can be shown behind the words. Delete, or Delete…
   on an item's right-click menu, takes it out of the bin after asking (the file stays where it is).
   The bin keeps a small copy of each picture for its thumbnail and the Program preview; the
@@ -1108,9 +1157,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
   is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
-  by dav1d, which is built into the Mac app's FFmpeg. A video nothing on the
+  by dav1d, which is built into the app's FFmpeg on the Mac, Windows and Linux (amd64). A video nothing on the
   computer can decode says so in the notices, and one the screens steadily fall behind on (for
-  twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
+  twenty seconds, fewer than two thirds of its pictures, or of 30 a second), or whose pictures come more
+  than three seconds late for ten seconds on end, is named there once, with what to do. A video played by
+  FFmpeg that is too slow for the computer falls further and further behind its sound: every picture is
+  still given, and the sound isn't held for them. Only a Raspberry Pi as a Room box, whose display
+  lends its memory for the pictures, keeps them with their sound: it leaves late ones out, and starts
+  FFmpeg again decoding lighter when it can't keep up. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own
   `%LOCALAPPDATA%\SoftPresenter\ffmpeg`, so it never matters where `SoftPresenter.exe` is (a
@@ -1119,12 +1173,15 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `ffmpeg.exe` and `ffprobe.exe`); where it doesn't, it copies the two programs there from
   beside the program when they are the app's own (with FFmpeg's licence and the note of its
   source from `Licences`), with no network; or else fetches the same build, the zip the
-  project's release `ffmpeg-windows-9.0.2-1` publishes, refused unless it has the size and
+  project's release `ffmpeg-windows-9.0.2-2` publishes, refused unless it has the size and
   SHA-256 the app was built with, of which only its five files are unpacked. Once checked, that
   folder is where FFmpeg is looked for first; then beside the program, then the search path.
-  Nothing is ever written beside the program. The log says "FFmpeg installed at … (copied from
-  the package | fetched)" and which FFmpeg is used. A video added or played while FFmpeg is
-  missing starts a fetch too; the notices say "Getting FFmpeg for videos (23 MB)…", then
+  Nothing is ever written beside the program. An older FFmpeg in that folder that is in use just
+  then (a video plays, or a second copy of the app runs) is never deleted: it stays and plays
+  videos, and one fetched waits beside it in `ffmpeg.next` and goes in its place without being
+  fetched again, tried every half minute for five minutes and then at each start. The log says "FFmpeg installed at … (copied from
+  the package | fetched | fetched at an earlier start)", or that the older one is in use, and which FFmpeg is used. A video added or played while FFmpeg is
+  missing starts a fetch too; the notices say "Getting FFmpeg for videos (25 MB)…", then
   "FFmpeg is ready: videos play again" (or why not), and a video added meanwhile goes in the
   media bin once FFmpeg is ready, and the media on screen plays. One at a time; after a failed
   fetch another is made only when a video is added or at the next start. A test copy never
@@ -1134,8 +1191,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place of any FFmpeg the system has. FFmpeg decodes on the graphics chip where the codec
   allows: the Mac's video hardware, or Direct3D 11's video decoder on Windows. On Linux it uses
   the decoder of the graphics that draw the app (NVIDIA's through CUDA; Intel's and AMD's
-  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1,
-  which it can't decode on the processor; 1080p and smaller, and stills, are decoded on the
+  through VA-API, on that chip's own render node) for videos larger than 1080p, and for AV1; 1080p and smaller, and stills, are decoded on the
   processor, which on the Linux test PC costs less there; software graphics and other makers'
   chips decode everything on the processor; the log says at start which was chosen. A video
   it can't decode that way (no graphics driver, say) plays with FFmpeg's own decoder on the
@@ -1181,35 +1237,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   back at the pass after, still in step. A sound twice as long as the pictures or more, or less
   than half as long, goes round by itself. Silence played after
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
-  comes after is skipped, so the sound is back in step with the pictures.
-  The app never holds, slows or stretches the sound for the pictures. A picture that comes
-  late is still shown: the one before it would stand in its place, further yet from the
-  sound. Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
-  less is not seen. Only once they have been behind for a second are those left out, but for
-  five a second. Pictures that stay behind for a second are started again where the sound will be
-  two seconds on, by a second FFmpeg that runs beside the first and takes over when its
-  first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
-  second and up to a second behind the sound. If the pictures came no faster than they
-  play, the decoder can't keep up, and the second FFmpeg skips the pictures no other
-  picture is made from. A computer too slow for a video then shows fewer of its pictures,
-  each at its time. Skipping more than that was tried and taken out: FFmpeg then gave
-  pictures in bursts, and a looping video fell half a second behind its sound every time
-  round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s behind its sound after
-  40 s. Now, the first time such a video plays on a computer, the screens show five
-  pictures a second, up to a second behind, for two to three seconds near the start, and
-  from three to six seconds in the pictures are within a tenth of a second of the sound.
-  The app then writes that kind of video (the decoder, the codec, the size, and whether
-  it has more than 30 pictures a second) to `video-decoding.txt` beside its log (on Windows,
-  in the local app data folder), a place of this computer's own that a synced library or
-  a network account doesn't carry to another computer. The
-  next video of the kind is decoded lighter from its first picture. Played again on that
-  Mac, the same video's pictures were within 0.06 s of the sound from its first second,
-  and the longest the screens stood was 0.19 s. A computer that decodes a kind whole in
-  time gets no line for it. A video decoded lighter whose pictures have all come early
-  for ten seconds is tried whole again by a second FFmpeg beside the first. If that one
-  gives pictures at least 1.5 times as fast as they play, it takes over, and the line is
-  taken out. A 1080p video given such a line by hand went back to full decoding 12 s in
-  on that Mac. The log says each change. A sound decoded from
+  comes after is skipped, so the sound is back in step with the pictures. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
@@ -1862,9 +1890,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The window** is three round panels on a dark window: the left column, the middle, and a
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a
-  find box (press `/`, or Command-F: it finds songs by title and then each slide whose words
-  have what is typed, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), a slide picked being brought into view and
-  ringed in ink for a moment, a Bible passage when a reference is typed (named and quoted in the language it was
+  find box (press `/`, or Command-F: it finds songs that have every word typed, in any order and
+  over a line's end, each song once: by title first, with its first line under it, then by its words,
+  with the line found, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), its slide being brought into view and
+  ringed in ink for a moment once picked, a Bible passage when a reference is typed (named and quoted in the language it was
   typed in), songs of the song catalog's songbooks after the library's in a development build
   (see the song catalog), and verses that hold the words, from the Bibles in use written in the words'
   alphabet, each saying which Bible it is from ("Bible · KJV"); each result has a small mark at its left, so songs and the Bible read apart at a glance: a note in the libraries' lilac for songs, with its tag in lilac too, and an open book in ink for the Bible, with its tag dim so its title reads first (slides the app makes, Bible passages and live captions, have an ink dot too; only the playlist's blue and the libraries' lilac mark a kind by colour); Return opens what is picked without putting anything on the screens,
@@ -2322,6 +2351,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   None), the box its verse goes in and the box its reference goes in, with its licence and ×
   to take it off; + Another translation adds one (up to four), Manage Bibles… opens the Bibles
   window, and Done folds them again. The app remembers which.
+- A passage too long for its slide is split where its words fit, measured with the Bible template
+  they are drawn with, and never set smaller than 70% of the size the template gives them (or than
+  its smallest size, when that is larger). Verses are kept whole while they fit; a verse too long
+  for one slide goes on over the next, cut at the end of a sentence, else at a comma, else between
+  two words. Two languages are cut into as many parts, so they stay side by side, and each slide
+  names its own verses. Next, a clicker, a phone and `sp` go through the parts one by one. Another
+  theme splits the passage again, as does a change to its Bible template once it rests; the slide on
+  screen keeps its words, and Next goes on from it. The whole passage on slides of several verses
+  isn't split again until it is off the screens. The split goes by the main theme's usual Bible
+  template only: a theme version, or a screen with a theme of its own, may still be too small for a
+  slide. A slide whose words still don't fit has a "!" on its picture, and in place of its dot in
+  the slides' two lists; pointed at, it says what to do.
 - Options opens a panel: what each slide shows (one verse, or the whole passage), verse numbers,
   the translation's name, where the reference goes (on every slide, the whole passage on every
   slide or the last, or none) and the theme, beside a preview of the first and last slides that
@@ -2929,7 +2970,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     then it stays until switched back. Switched on with nothing on screen, it waits for the next
     item.
   - Each theme file keeps its versions' names and templates. A version no theme has any more is
-    gone, and items set to it go back to the usual look. An older SoftPresenter opening the file
+    gone, and items set to it show in the usual look, keeping their setting: put back (Undo),
+    the version shows them again. An older SoftPresenter opening the file
     draws the usual look.
 
 ![The theme editor: the Built-in theme's Two languages template with its main box selected, and a second theme, Lower Third, in the list](images/themes.png)
@@ -3420,6 +3462,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shut-down screen shows beside the app; taken back once everything is written. When an installer asks the app to close because it needs a file the app uses (Windows'
   Restart Manager, as a driver or NDI update does), the session goes on: the app saves
   everything and waits until it is written, and stays open, so the screens keep going.
+- **Told to stop by the system, the app saves first** (`stop_signal.rs`). On Linux (a service
+  stopped, a restart, a shut-down) and on a Mac, SIGTERM does what Quit does, and nobody is asked
+  anything; before, it ended the app on the spot, with the last second's changes lost. A second one
+  ends it at once, and so does one that comes while the app is still starting.
+- **What a quit couldn't save is named at the next start.** Changes that could be written neither to
+  their files nor to the "Not saved" folder are named in a notice when the app opens again.
 - **Quit answers while the screens close.** If a screen's window is still being set up on slow
   graphics, the app answers `sp menu Quit` while the screens' thread finishes.
 - **The log says how each NDI screen's pictures went out.** Once a minute, for each NDI screen,
@@ -4479,7 +4527,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   other commands while it is "on", and what makes it "on": a prop on the screens or the
   playlist's item on screen; `"role": "control"` there lets keys do what a page with editing
   may, but never set up the outputs). The first-generation decks (the first Stream Deck, the Mini) are not spoken to. An
-  account that isn't root needs the udev rule in `packaging/linux/udev/`. A test copy and a
+  account that isn't root needs the udev rule in `packaging/linux/udev/`, which the Linux package
+  installs. A test copy and a
   quiet run open no real deck. `sp deck` lists the decks and sets a key, the page and the
   brightness ([cli.md](cli.md#a-stream-deck)); Settings shows the decks and their keys, with
   the brightness, a switch for each deck and Reset. Not yet: a page editor in the
@@ -4588,6 +4637,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## A sound desk and a video switcher
 
+- What is set up here, and the outputs and the live values' sources, is said when it couldn't be
+  saved (a full disk, a disk pulled out): once in the notices, and in the command's reply (the
+  warning `not_saved`). It holds until SoftPresenter quits, and goes with the next change saved.
 - **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
   address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
   fill and key, and whether the graphics are on air; `sp atem` also says what is on program and

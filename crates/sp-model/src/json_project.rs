@@ -192,7 +192,12 @@ fn playlist_item(item: &Value, file: &Value, tally: &mut Tally) -> CarriedItem {
         "image" | "video" => {
             if let Some(path) = path_of(item, "id") {
                 let looping = item.get("loop").is_some_and(filled);
-                return CarriedItem::Media(CarriedFile { path: path.into(), name: or_file_name(name), looping });
+                return CarriedItem::Media(CarriedFile {
+                    path: path.into(),
+                    other: None,
+                    name: or_file_name(name),
+                    looping,
+                });
             }
             LeftKind::Media
         }

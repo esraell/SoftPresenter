@@ -483,6 +483,46 @@ fn picture(name: &str) -> sp_model::MediaItem {
 }
 
 #[test]
+fn the_media_version_changes_with_each_change_of_the_list_and_only_then() {
+    let mut s = show();
+    let version = std::cell::Cell::new(s.media_version());
+    let changed = |s: &Show| version.replace(s.media_version()) != s.media_version();
+    let look = (sp_model::ImageFit::Fit, false);
+    s.add_media(picture("a.png"));
+    assert!(changed(&s), "added");
+    s.add_media(MediaItem::ndi(Uuid::new_v4(), "Camera".to_owned(), sp_model::NdiMedia::default()));
+    assert!(changed(&s), "added");
+    let (a, camera) = (s.media()[0].id, s.media()[1].id);
+    s.set_media_look(0, Some(s.media()[0].fit), s.media()[0].looping);
+    assert!(changed(&s), "its fit chosen, though it is the one it had");
+    s.set_media_look(0, Some(look.0), look.1);
+    assert!(changed(&s), "how it is shown");
+    s.set_media_name(a, "Cross".to_owned());
+    assert!(changed(&s), "its name");
+    s.set_media_file(0, "Cross".to_owned(), "b.png".into());
+    assert!(changed(&s), "its file");
+    let video = sp_model::VideoSettings { end_action: Some(sp_model::VideoEnd::Loop), ..Default::default() };
+    s.set_media_video(a, video);
+    assert!(changed(&s), "its video settings");
+    s.set_media_ndi_source(1, "PC (OBS)".to_owned(), "OBS".to_owned());
+    assert!(changed(&s), "its source");
+    s.set_media_ndi_muted(camera, true);
+    assert!(changed(&s), "its sound");
+    s.reorder_media(&[1, 0]);
+    assert!(changed(&s), "their order");
+    s.remove_media(1);
+    assert!(changed(&s), "taken out");
+    // Shown and taken off, asked for what is so already, and a song's change: the list is as it was.
+    s.apply(Command::ShowMedia(0));
+    s.apply(Command::Clear(Layer::Media));
+    s.set_media_ndi_muted(camera, true);
+    s.reorder_media(&[0]);
+    s.remove_media(9);
+    s.add_presentation(Arc::new(parse_song_text("Three", "F\n")));
+    assert!(!changed(&s));
+}
+
+#[test]
 fn media_is_added_in_order_and_nothing_is_live() {
     let mut s = show();
     assert_eq!(s.add_media(picture("a.png")), 0);
@@ -502,6 +542,33 @@ fn showing_media_reports_a_media_change_and_leaves_the_slide() {
     assert_eq!(s.live(), at(0, 1));
     assert!(!s.apply(Command::ShowMedia(0)).media, "showing what is already showing changes nothing");
     assert!(!s.apply(Command::ShowMedia(7)).media, "there is no media 7");
+}
+
+#[test]
+fn a_new_video_taller_than_wide_is_shown_whole_unless_its_fit_was_chosen() {
+    use sp_model::ImageFit;
+    let mut s = show();
+    let mut add = |item: sp_model::MediaItem| (item.id, s.add_media(item));
+    let (tall, tall_at) = add(picture("tall.mp4"));
+    let (wide, wide_at) = add(picture("wide.mp4"));
+    let (square, square_at) = add(picture("square.mp4"));
+    let (filled, filled_at) = add(picture("filled.mp4"));
+    let (looped, looped_at) = add(picture("looped.mp4"));
+    let (kept, kept_at) = add(picture("kept.mp4").with_fit(ImageFit::Fill));
+    s.apply(Command::ShowMedia(tall_at));
+    assert_eq!(s.set_media_look(filled_at, Some(ImageFit::Fill), true), Changes::default(), "as it was, but chosen");
+    s.set_media_look(looped_at, None, false);
+    assert!(s.fit_media_by_shape(tall, (1080, 1920)).is_some_and(|c| c.media), "it is on screen");
+    assert_eq!(s.fit_media_by_shape(wide, (1920, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(square, (1080, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(filled, (1080, 1920)), None, "chosen by a person");
+    assert_eq!(s.fit_media_by_shape(kept, (1080, 1920)), None, "kept with it");
+    assert!(s.fit_media_by_shape(looped, (1080, 1920)).is_some(), "looping chooses no fit");
+    assert_eq!(s.fit_media_by_shape(wide, (1080, 1920)), None, "once");
+    let fits = [tall_at, wide_at, square_at, filled_at, looped_at, kept_at].map(|at| s.media()[at].fit);
+    use ImageFit::{Fill, Fit};
+    assert_eq!(fits, [Fit, Fill, Fill, Fill, Fit, Fill]);
+    assert!(!s.media()[looped_at].looping);
 }
 
 #[test]

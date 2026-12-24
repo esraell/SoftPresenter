@@ -46,13 +46,14 @@ pub use json_show::{begins_as_json_show, read_json_show};
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
 pub use marked_set::read_marked_set;
 pub use marked_song::{begins_as_marked_song, read_marked_song};
-pub use names::{repair_garbled, zip_entry_name};
+pub use names::{address_path, repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use pro_file::example as pro_example;
 pub use pro_file::{
-    LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProMedia, ProShows,
-    read_pro_document, read_pro_file,
+    LARGEST_PRO_FILE, ProBox, ProCheck, ProDocument, ProFolder, ProKind, ProLeftOut, ProListsOf, ProMedia,
+    ProPlaylists, ProShows, ProSongKnown, ProSongsMatched, match_pro_songs, read_pro_document, read_pro_file,
+    read_pro_playlists,
 };
 pub use reading::{PartNames, decode_unicode, decode_xml};
 #[cfg(any(test, feature = "test-documents"))]
