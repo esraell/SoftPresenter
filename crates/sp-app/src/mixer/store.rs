@@ -136,6 +136,12 @@ impl Settings {
         self
     }
 
+    /// The address as its page shows it, and as it can be typed back: with the port when that isn't
+    /// the desk's own, so that a changed one is seen.
+    pub fn address_shown(&self) -> String {
+        if self.port == super::cq::PORT { self.address.clone() } else { self.where_to() }
+    }
+
     /// The address and port, as `sp mixer connect` takes them; empty while no mixer is set up.
     pub fn where_to(&self) -> String {
         match (self.address.is_empty(), self.address.contains(':')) {

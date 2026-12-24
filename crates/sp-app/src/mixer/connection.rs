@@ -155,16 +155,14 @@ impl Connection {
         }
     }
 
-    /// Connects to an address as typed (`192.168.1.20`, or with `:PORT`), or the one kept. Returns
-    /// where it connects. The error is a sentence.
+    /// Connects to an address as typed (`192.168.1.20`, on the desk's own port, or with `:PORT`), or
+    /// the one kept, with its port. Returns where it connects. The error is a sentence.
     pub fn connect(&mut self, typed: Option<&str>) -> Result<String, String> {
         let before = self.where_to();
         let typed = typed.map(str::to_owned).unwrap_or_else(|| self.where_to());
         let (host, port) = store::address(&typed)?;
         self.settings.address = host;
-        if let Some(port) = port {
-            self.settings.port = port;
-        }
+        self.settings.port = port.unwrap_or(super::cq::PORT);
         self.settings.connect = true;
         self.settings.never_here = false;
         self.save();
