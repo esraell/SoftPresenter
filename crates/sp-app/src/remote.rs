@@ -579,11 +579,10 @@ impl Remote {
 
     /// The address as figures, while on: it works too, but a browser warns about it, as the
     /// certificate doesn't name it. None while it listens on this computer only: no other
-    /// device could open it.
+    /// device could open it, or while the computer has none that the system would send from.
     pub fn address_by_ip(&self) -> Option<String> {
         let running = self.running.as_ref().filter(|running| !running.local.ip().is_loopback())?;
-        let ip = lan_address().unwrap_or(running.local.ip());
-        Some(format!("https://{}{}", host_of(ip), at_port(running.local.port())))
+        by_figures(running.local, lan_address())
     }
 
     /// Where a phone on the network opens the page, for the code in Settings ([`PhoneDoor`]):
@@ -1840,6 +1839,13 @@ pub enum PhoneDoor {
     Open(String),
 }
 
+/// [`Remote::address_by_ip`] for a server at `local`: never 0.0.0.0, which only says that it
+/// listens on every address there is.
+fn by_figures(local: std::net::SocketAddr, lan: Option<IpAddr>) -> Option<String> {
+    let ip = lan.unwrap_or(local.ip());
+    (!ip.is_unspecified()).then(|| format!("https://{}{}", host_of(ip), at_port(local.port())))
+}
+
 /// [`Remote::phone_door`] for a server at `local`. An address the computer gave itself, as it does
 /// when the network gave it none (169.254/16), is no address for a phone.
 fn phone_door_at(local: std::net::SocketAddr, lan: Option<IpAddr>) -> PhoneDoor {
@@ -2126,14 +2132,19 @@ impl crate::App {
         // While on, where the server running listens; while off, where it is kept to.
         let listens_here = self.remote.listens_here();
         let open = |address: &str| format!("Remote Control is on: open {address}");
+        // On, with neither a name nor an address on a network: there is nothing to open yet.
+        let nowhere = self.remote.is_on() && address.is_none();
+        let no_address = || "Remote Control is on, but this computer has no address on a network.".to_owned();
         let mut lines = vec![match (&address, said) {
             (_, Some(said)) => said,
             (Some(address), None) => open(address),
+            (None, None) if nowhere => no_address(),
             (None, None) => "Remote Control is off.".to_owned(),
         }];
         if told_where {
             lines.push(match &address {
                 Some(address) => open(address),
+                None if nowhere => no_address(),
                 None => t("remote.off", "Remote Control is off.").to_owned(),
             });
         }
@@ -2992,6 +3003,11 @@ mod tests {
             assert_eq!(at("0.0.0.0:4316", none), PhoneDoor::NoNetwork, "{none:?}");
         }
         assert_eq!(PhoneDoor::default(), PhoneDoor::Off);
+        // Nor is 0.0.0.0 ever given as an address to type.
+        let everywhere = "0.0.0.0:4316".parse().unwrap();
+        assert_eq!(by_figures(everywhere, None), None);
+        let lan = Some("192.168.1.20".parse().unwrap());
+        assert_eq!(by_figures(everywhere, lan).as_deref(), Some("https://192.168.1.20:4316"));
         // Made once for an address, and again for another.
         let mut view = View::default();
         let first = view.code_for("https://192.168.1.20:4316").cloned().expect("a code");

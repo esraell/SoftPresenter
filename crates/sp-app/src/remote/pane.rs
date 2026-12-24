@@ -87,7 +87,15 @@ fn connect_card(ui: &mut egui::Ui, view: &mut View) {
             return;
         }
         match view.door.clone() {
-            PhoneDoor::Open(address) => code_and_steps(ui, view, &address),
+            PhoneDoor::Open(address) => {
+                code_and_steps(ui, view, &address);
+                // The figures in the code can be those of another network (a VPN's); the name
+                // still finds this computer then.
+                if view.address.as_ref().is_some_and(|name| *name != address) {
+                    let words = t("remote.connect.else", "If the page doesn\u{2019}t open, type the address below.");
+                    parts::note(ui, words);
+                }
+            }
             PhoneDoor::HereOnly => parts::note(
                 ui,
                 t(
@@ -99,15 +107,16 @@ fn connect_card(ui: &mut egui::Ui, view: &mut View) {
                 ui,
                 t(
                     "remote.connect.no_network",
-                    "This computer has no network, so there is no code to scan. It comes once the computer is connected.",
+                    "No address for a code was found: this computer is on no network, or on one without a router.",
                 ),
             ),
             PhoneDoor::Off => {}
         }
         let label = match view.door {
-            PhoneDoor::Open(_) => t("remote.connect.type", "Or type this in its browser"),
-            PhoneDoor::HereOnly => t("remote.open", "Open"),
-            PhoneDoor::NoNetwork | PhoneDoor::Off => return,
+            PhoneDoor::Open(_) => t("remote.connect.type", "Or type this address in the phone\u{2019}s browser"),
+            // (A network with no router gives no address for a code, but the name works on it.)
+            PhoneDoor::HereOnly | PhoneDoor::NoNetwork => t("remote.open", "Open"),
+            PhoneDoor::Off => return,
         };
         if let Some(address) = view.address.clone() {
             address_row(ui, view, label, &address);
@@ -196,7 +205,10 @@ fn code_and_steps(ui: &mut egui::Ui, view: &mut View, address: &str) {
         ),
         (
             t("remote.connect.password", "Type the password"),
-            t("remote.connect.remembered", "The phone is remembered until you forget it here."),
+            t(
+                "remote.connect.remembered",
+                "The phone is remembered until you forget it here or this computer gets another address.",
+            ),
         ),
     ];
     let width = ui.available_width();
@@ -727,9 +739,15 @@ mod tests {
     #[test]
     fn the_code_holds_the_address_and_without_one_the_card_says_why() {
         let ctx = crate::studio::tests::styled();
+        const OTHERWISE: &str = "If the page doesn\u{2019}t open, type the address below.";
         let mut view = View { password: "lanterns-on-the-harbour".to_owned(), ..busy() };
         let words = drawn(&ctx, &mut view, 740.0, vec![]);
-        for said in ["Go on past the browser\u{2019}s warning", "Type the password", "Or type this in its browser"] {
+        for said in [
+            "Go on past the browser\u{2019}s warning",
+            "Type the password",
+            "Or type this address in the phone\u{2019}s browser",
+            OTHERWISE,
+        ] {
             assert!(has(&words, said), "{said}");
         }
         let held = crate::room_screen::code_of("https://192.168.1.20:4316").expect("a code");
@@ -739,14 +757,25 @@ mod tests {
         assert_eq!(view.code_for("https://192.168.1.20:4316"), Some(&held));
         for (door, why) in [
             (PhoneDoor::HereOnly, "Remote Control listens on this computer only"),
-            (PhoneDoor::NoNetwork, "This computer has no network"),
+            (PhoneDoor::NoNetwork, "No address for a code was found"),
         ] {
             view.door = door;
             let words = drawn(&ctx, &mut view, 740.0, vec![]);
             assert!(words.iter().any(|(said, _)| said.starts_with(why)), "{why}");
             assert!(!has(&words, "Type the password"), "{why}");
             assert_eq!(code_modules(&ctx, &mut view), 0, "{why}");
+            // The address by name stays: it works on a network with no router too.
+            assert!(has(&words, "https://church-mac.local:4316") && has(&words, "Copy"), "{why}");
+            assert!(!has(&words, OTHERWISE), "{why}");
         }
+        // With neither a name nor an address there is nothing to type.
+        view.address = None;
+        view.address_ip = None;
+        assert!(!has(&drawn(&ctx, &mut view, 740.0, vec![]), "Copy"));
+        // With no name the address to type is the code's own, and trying it is no help.
+        view.door = PhoneDoor::Open("https://192.168.1.20:4316".to_owned());
+        view.address = Some("https://192.168.1.20:4316".to_owned());
+        assert!(!has(&drawn(&ctx, &mut view, 740.0, vec![]), OTHERWISE));
     }
 
     #[test]
@@ -932,7 +961,10 @@ mod tests {
                 );
                 // The code's steps stand beside it, clear of its plate and of the address under it.
                 let scan = t("remote.connect.scan", "Scan the code with the phone\u{2019}s camera, and open the link");
-                let last = t("remote.connect.remembered", "The phone is remembered until you forget it here.");
+                let last = t(
+                    "remote.connect.remembered",
+                    "The phone is remembered until you forget it here or this computer gets another address.",
+                );
                 let (scan, last) = (place(scan).expect("step 1"), place(last).expect("step 3"));
                 assert!(scan.min.x >= 18.0 + CODE, "{language:?}: {scan:?}");
                 assert!(last.max.y <= address.min.y, "{language:?}: {last:?} over {address:?}");

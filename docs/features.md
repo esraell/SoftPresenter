@@ -2441,8 +2441,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at once. While words lie over a video with sound (a verse put up as a film plays) WORDS +
   VIDEO stands there instead: only in this window, and nothing on the screens changes. A video
   with no sound or with its sound off, and a picture, have no such mark, nor has the stage's
-  picture. Press Slide or Media to take one of the two off. A layer key's name too wide for its key is set smaller, down to 8.5 points, and
-  only then gives way to the language's short form, which is set smaller the same way; it is
+  picture; and some audience screen (or the one looked at) has to show both. Press Slide or
+  Media to take one of the two off. A layer key's name too wide for its key is set smaller, down
+  to 8.5 points, and only then gives way to the language's short form, which is set smaller the same way; it is
   never cut. Nothing from the preview
   down to Clear All moves, whatever is on screen. In a window under 780 points tall nothing is
   removed: the layer keys are 36 points tall and Clear All 40 (44 and 50 otherwise), the room
@@ -4767,8 +4768,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   own where the window is too narrow. The code holds the computer's address on the network in
   figures (`https://192.168.1.20:4316`) and nothing else: no password, no key, nothing that works
   once. It is good while Remote Control is on and that address is right, and a new password
-  doesn't change it. There is no code while Remote Control is off, listens on this computer only,
-  or the computer has no network; the card says which. Then **Connected now**, **Devices
+  doesn't change it. With a VPN on, the figures can be the VPN's, so a line under the code says to
+  type the address by name if the page doesn't open. There is no code while Remote Control is off,
+  listens on this computer only, or no address for one was found (no network, or one without a
+  router, where the address by name still works and stays on the card); the card says which. Then **Connected now**, **Devices
   remembered**, and **Remote Control**: its switch while it is on, the password (Change Password…
   opens two fields with Cancel and Change Password; a saved password too short to be safe, in
   amber, and wrong passwords or pairing codes tried in the last hour, amber from three) and,

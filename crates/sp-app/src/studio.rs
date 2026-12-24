@@ -6639,25 +6639,34 @@ fn preview_head_words() -> [(&'static str, Color32); 4] {
 /// Whether the audience's picture, as the preview shows it, has words lying over a video that is
 /// heard: a slide or verse put up while a film plays, say, which nobody may have meant. Not over
 /// a picture, or a video with no sound or with its sound off, as a background is; nor where one
-/// of the two isn't seen: on the stage's picture, on a screen that leaves a layer out, or under
-/// the announcements, a test picture or Identify.
+/// of the two isn't seen: on the stage's picture, and where no audience screen (or not the one
+/// looked at) shows both, for a layer it leaves out or for what lies over them: the
+/// announcements, a test picture or Identify.
 fn words_over_video(show: &Show, state: &HomeState) -> bool {
     let heard = |video: &crate::home::VideoLive| video.sound && !video.muted && state.video_level > 0;
-    let has_both = |screen: &crate::screens::Screen| {
+    let captions = show.live().is_some_and(|at| Some(at.presentation) == state.voxlive_slot);
+    let shows_both = |screen: &crate::screens::Screen| {
         let look = &screen.look;
+        let announced = state
+            .announcement_slide
+            .as_ref()
+            .is_some_and(|(_, over_slides)| crate::output::announcements_on(look, *over_slides));
         screen.kind == crate::screens::Kind::Audience
+            && !screen.is_off()
             && look.slides
             && look.media
+            && (look.voxlive || !captions)
             && look.see_through.is_none()
             && look.key_of.is_none()
+            && !announced
+            && !state.wall_test.is_some_and(|test| test.covers(screen.id))
     };
-    let covered = state.identify
-        || state.test_covers_all()
-        || state.announcement_slide.as_ref().is_some_and(|(_, over_slides)| *over_slides);
+    let seen = looked_at(state).map_or_else(|| state.screens.iter().any(shows_both), shows_both);
     state.video_live.as_ref().is_some_and(heard)
-        && !covered
+        && seen
+        && !state.identify
+        && !state.test_covers_all()
         && !state.preview_stage
-        && looked_at(state).is_none_or(has_both)
         && !show.words_hidden()
         && show.live_slide().is_some_and(|(_, slide)| {
             let has_words = |object: &sp_model::Object| object.as_text().is_some_and(|words| !words.trim().is_empty());
@@ -15378,6 +15387,24 @@ pub mod tests {
             assert_eq!(words_over_video(&show, &state), marked, "media on it: {media}");
         }
         state.preview_screen = None;
+        // With none looked at, one screen that shows both is enough, and none is not.
+        assert!(!words_over_video(&show, &state), "the only screen leaves the media out");
+        let mut hall = crate::screens::Screen { id: sp_model::Uuid::new_v4(), ..stream.clone() };
+        hall.look.media = true;
+        state.screens.push(hall.clone());
+        assert!(words_over_video(&show, &state));
+        state.screens[1].on = false;
+        assert!(!words_over_video(&show, &state), "that one is off");
+        state.screens[1].on = true;
+        // An announcement covers them only on the screens that show it.
+        state.announcement_slide = Some((Arc::new(show.live_slide().expect("a slide").1.clone()), true));
+        assert!(!words_over_video(&show, &state), "covered in the hall");
+        state.screens[1].look.announcements = false;
+        assert!(words_over_video(&show, &state), "the announcement is elsewhere");
+        state.preview_screen = Some(hall.id);
+        assert!(words_over_video(&show, &state), "nor is it on the one looked at");
+        state.preview_screen = None;
+        state.announcement_slide = None;
         show.apply(Command::HideWords);
         assert!(!said(&show, &mut state), "the words are hidden");
         show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
