@@ -2325,20 +2325,26 @@ pub(crate) mod tests {
     /// An output's keeper and its stand-in outputs on one thread, in a time of their own, so that
     /// how busy this computer is changes nothing. Not for an output left for another: its keeper
     /// waits for that one in the computer's time.
-    struct InOwnTime {
+    struct InOwnTime<C: Computer> {
         fake: Fake,
-        keeper: Keeper<Linux>,
+        keeper: Keeper<C>,
         mixer: rodio::mixer::Mixer,
         looked: Instant,
         /// When the keeper sees to the output next.
         next: Instant,
     }
 
-    impl InOwnTime {
-        fn new(fake: &Fake) -> InOwnTime {
+    impl InOwnTime<Linux> {
+        fn new(fake: &Fake) -> InOwnTime<Linux> {
+            InOwnTime::on(fake, Linux(fake.clone()))
+        }
+    }
+
+    impl<C: Computer> InOwnTime<C> {
+        fn on(fake: &Fake, computer: C) -> InOwnTime<C> {
             let began = Instant::now();
             OWN_TIME.set(Some(began));
-            let (keeper, mixer) = Keeper::start(Linux(fake.clone()));
+            let (keeper, mixer) = Keeper::start(computer);
             InOwnTime { fake: fake.clone(), keeper, mixer, looked: began, next: began }
         }
 
@@ -2357,7 +2363,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl Drop for InOwnTime {
+    impl<C: Computer> Drop for InOwnTime<C> {
         fn drop(&mut self) {
             OWN_TIME.set(None);
         }
@@ -2996,43 +3002,55 @@ pub(crate) mod tests {
 
     /// The output in use goes away with one error told, as on Windows, and the computer has no
     /// other: a track waits where it is, a video's sound stays with its clock, one that begins
-    /// meanwhile begins, and all are heard on the next output, with no restart.
+    /// meanwhile begins, and all are heard on the next output, with no restart. In a time of its own: a
+    /// busy computer wakes the keeper late, which says nothing of how it keeps the sound with its clock.
     #[test]
     fn an_output_that_goes_away_is_replaced_by_the_next_with_every_sound_in_its_place() {
+        let _plays = plays_into_the_mix();
         let fake = Fake::default();
         fake.change(Some(1), None);
-        with_keeper(&fake, |mixer, gone| {
-            let (track, video) = (Counted::new(false), Counted::new(true));
-            let (track_at, frame, began) = (track.frame.clone(), video.frame.clone(), video.began.clone());
-            // Both at once, between two frames: one that joined the other would be a step.
-            let outputs = fake.0.lock().unwrap();
-            mixer.add(track);
-            mixer.add(video);
-            drop(outputs);
-            some_time();
-            fake.change(None, Some(1));
-            until("the output is known to be gone", || gone_for(gone).is_some());
-            assert_eq!(fake.0.lock().unwrap().closed, [1]);
-            let held = track_at.load(Ordering::Relaxed);
-            // A video begun meanwhile: its clock is its sound's, so its pictures would stand.
-            let later = Counted::new(true);
-            let (later_frame, later_began) = (later.frame.clone(), later.began.clone());
-            mixer.add(later);
-            until("a video begun with no output begins", || later_began.lock().unwrap().is_some());
-            std::thread::sleep(Duration::from_millis(1500));
-            assert!(gone_for(gone).is_some_and(|gone| gone >= Duration::from_millis(1400)));
-            assert_eq!(track_at.load(Ordering::Relaxed), held, "the track waits");
-            for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
-                Counted::keeps_to_its_clock(&format!("{what} with no output"), frame, began);
+        let mut time = InOwnTime::on(&fake, fake.clone());
+        let gone = time.keeper.gone.clone();
+        let since_when = || *gone.lock().unwrap();
+        // In every look over 0.4 s, not only in most: nothing here is ever late by chance.
+        let keeps_to_its_clock = |time: &mut InOwnTime<Fake>, what: &str, frame: &AtomicU64, began: &Mutex<_>| {
+            for look in 0..100 {
+                time.pass(Duration::from_millis(4), false);
+                let behind = Counted::behind(frame, began);
+                assert!(behind.abs() < 0.03, "the video {what}: {behind:.3} s behind its clock at look {look}");
             }
-            fake.change(Some(2), None);
-            until("the sound is back", || gone_for(gone).is_none());
-            some_time();
-            for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
-                Counted::keeps_to_its_clock(&format!("{what}, after"), frame, began);
-            }
-            assert!(track_at.load(Ordering::Relaxed) > held + 10_000, "the track goes on");
-        });
+        };
+        let (track, video) = (Counted::new(false), Counted::new(true));
+        let (track_at, frame, began) = (track.frame.clone(), video.frame.clone(), video.began.clone());
+        time.mixer.add(track);
+        time.mixer.add(video);
+        time.pass(Duration::from_millis(400), false);
+        assert!(since_when().is_none());
+        fake.change(None, Some(1));
+        time.pass(Duration::from_millis(200), false);
+        let went = since_when().expect("the output is known to be gone");
+        assert_eq!(fake.outputs().closed, [1]);
+        let held = track_at.load(Ordering::Relaxed);
+        assert!(held > 10_000, "the track had played");
+        // A video begun meanwhile: its clock is its sound's, so its pictures would stand.
+        let later = Counted::new(true);
+        let (later_frame, later_began) = (later.frame.clone(), later.began.clone());
+        time.mixer.add(later);
+        time.pass(Duration::from_millis(100), false);
+        assert!(later_began.lock().unwrap().is_some(), "a video begun with no output begins");
+        time.pass(Duration::from_millis(1500), false);
+        assert_eq!(since_when(), Some(went), "it is gone since it went");
+        assert_eq!(track_at.load(Ordering::Relaxed), held, "the track waits");
+        for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
+            keeps_to_its_clock(&mut time, &format!("{what} with no output"), frame, began);
+        }
+        fake.change(Some(2), None);
+        time.pass(Duration::from_millis(1100), false);
+        assert!(since_when().is_none(), "the sound is back");
+        for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
+            keeps_to_its_clock(&mut time, &format!("{what}, after"), frame, began);
+        }
+        assert!(track_at.load(Ordering::Relaxed) > held + 10_000, "the track goes on");
         assert!(frames_heard(&fake, 3).iter().any(|(on, ..)| *on == 2));
     }
 

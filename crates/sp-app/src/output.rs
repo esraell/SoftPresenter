@@ -4060,6 +4060,9 @@ struct Output {
     /// is, which still holds the last drawing's, but is what the window will show first in
     /// this drawing (see `screen_pictures`).
     windows_behind: Option<Behind>,
+    /// Testing aid: the file SOFTPRESENTER_CAPTURE_OUTPUT_WHEN names was there at a look for
+    /// messages, so what was asked before it was made is in the next drawing ([`Output::capture`]).
+    capture_asked: bool,
     /// When the next step of a fade or a build is due, if no window paces it (`pace_steps`).
     step_due: Option<Instant>,
     /// What draws the windows' X, one for each format of window (see `add_surface`), and when
@@ -5614,6 +5617,7 @@ impl Output {
             preview_fade: None,
             preview_screen: None,
             windows_behind: None,
+            capture_asked: false,
             step_due: None,
             close_marks: Vec::new(),
             close_again_at: None,
@@ -5728,6 +5732,8 @@ fn look(output: &mut Output, rx: &Inbox) -> Result<Option<Woken>, Served> {
     if output.close_again_at.is_some_and(|at| at <= Instant::now()) {
         output.show_windows_again();
     }
+    // (Before the messages are looked for: whatever was asked before the file was made is there.)
+    output.capture_asked = output.capture_asked || capture_asked_for();
     // What the operator has asked for meanwhile comes first: it is drawn at once, in place
     // of a picture that was due to be drawn again.
     match rx.try_recv() {
@@ -9881,7 +9887,9 @@ impl Output {
 
     /// Testing aid: saves what the audience screens show, once, when something is on them a few
     /// seconds after the start, to the file SOFTPRESENTER_CAPTURE_OUTPUT names
-    /// (SOFTPRESENTER_CAPTURE_OUTPUT_AFTER seconds, 3 if not given).
+    /// (SOFTPRESENTER_CAPTURE_OUTPUT_AFTER seconds, 3 if not given). With
+    /// SOFTPRESENTER_CAPTURE_OUTPUT_WHEN=<file> it is taken once that file is there, however slowly the
+    /// copy started, and shows whatever was asked for before the file was made.
     fn capture(&mut self, frame: &Frame) {
         static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         let Some(path) = crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT") else { return };
@@ -9891,7 +9899,11 @@ impl Output {
         let showing =
             frame.slide.is_some() || frame.media.is_some() || frame.ndi_media.is_some() || self.announcement.is_some();
         // (So does a room's waiting screen.)
-        if started.elapsed().as_secs_f32() < after.unwrap_or(3.0)
+        let due = match crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_OUTPUT_WHEN") {
+            true => self.capture_asked,
+            false => started.elapsed().as_secs_f32() >= after.unwrap_or(3.0),
+        };
+        if !due
             || !(showing || self.backdrop.is_some() || self.waiting.is_some())
             || CAPTURE_DONE.swap(true, std::sync::atomic::Ordering::Relaxed)
         {
@@ -12125,6 +12137,13 @@ fn screen_theme(themes: &[(Uuid, Arc<Theme>)], screen: Uuid, slide_theme: &Arc<T
 /// Testing aid: whether the picture of the output SOFTPRESENTER_CAPTURE_OUTPUT asks for is
 /// still to be taken.
 static CAPTURE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Testing aid: whether the file SOFTPRESENTER_CAPTURE_OUTPUT_WHEN names is there.
+fn capture_asked_for() -> bool {
+    capture_wanted()
+        && crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_OUTPUT_WHEN")
+            .is_some_and(|file| std::path::Path::new(&file).exists())
+}
 
 fn capture_wanted() -> bool {
     crate::testing_aids::capture_set("SOFTPRESENTER_CAPTURE_OUTPUT")
