@@ -1651,6 +1651,11 @@ impl crate::App {
     /// Another FFmpeg is on this computer: the videos said not to play here are looked at again, one after
     /// the other, as new ones are (not while a video plays). Each keeps its mark until its answer is there.
     pub(crate) fn look_at_refused_videos_again(&mut self) {
+        if self.running.is_none() {
+            return;
+        }
+        // A refusal the one before gave may still wait to be taken in.
+        self.take_checked();
         let Some(running) = self.running.as_ref() else { return };
         let refused = self.media_check.refused(&running.home_state.files);
         if !refused.is_empty() {
