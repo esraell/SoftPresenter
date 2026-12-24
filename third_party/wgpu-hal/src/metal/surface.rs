@@ -40,6 +40,7 @@ impl super::Surface {
             render_layer: Mutex::new(layer),
             swapchain_format: RwLock::new(None),
             extent: RwLock::new(wgt::Extent3d::default()),
+            shown_through: super::shown_through::ShownThrough::default(),
         }
     }
 

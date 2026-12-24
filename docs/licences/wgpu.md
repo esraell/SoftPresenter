@@ -32,7 +32,8 @@ changes nothing for any other graphics.
 The copy of `wgpu-hal` also has changes to the OpenGL layer on Windows, and one to the Vulkan
 layer: a window's picture that comes over a second late is asked for again, where the published
 crate takes the graphics device for lost (wgpu's issue 9029, mended in its pull request 11000,
-which no release has yet).
+which no release has yet). On an Intel Mac each window's pictures are shown through a queue of the
+window's own, so that one shown by itself can't hold up what is drawn next.
 
 wgpu has the first fault as its issue 5827, with a fix proposed; when a version with a fix is out,
 SoftPresenter moves to it and the copies go.
