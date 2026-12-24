@@ -84,6 +84,17 @@ pub(crate) struct Stand {
     editing: Option<sp_engine::SlideRef>,
 }
 
+/// How things stood as an import was asked for: who asked, the library `--library` named and the
+/// one shown, where the operator was, and whether something was unfinished in the window.
+#[derive(Clone)]
+pub(crate) struct Asked {
+    by: By,
+    library: Option<Option<Uuid>>,
+    shown: Option<Uuid>,
+    stood: Option<Stand>,
+    busy: bool,
+}
+
 /// A song bundle coming in: its songs one after another, sharing its pictures and videos.
 struct Bundle {
     opened: bundle::Opened,
@@ -113,26 +124,20 @@ pub(crate) struct ComingIn {
     known: Known,
     to: SongsTo,
     into: IntoLibrary,
-    /// As the import was asked for: who asked, the library `--library` named, where the operator
-    /// was, and whether something was unfinished in the window.
-    by: By,
-    library: Option<Option<Uuid>>,
-    stood: Option<Stand>,
-    busy: bool,
+    asked: Asked,
     pace: Pace,
     then: Option<Then>,
 }
 
 impl ComingIn {
-    /// An import being asked for now, its songs still to be read.
+    /// An import, its songs still to be read.
     pub(crate) fn new(
         app: &App,
         names: Vec<String>,
         to: SongsTo,
+        asked: Asked,
         then: impl FnOnce(&mut App, u64, Imported) + 'static,
     ) -> ComingIn {
-        let state = app.running.as_ref().map(|running| &running.home_state);
-        let library = app.import_library_override;
         ComingIn {
             job: 0,
             names,
@@ -142,16 +147,9 @@ impl ComingIn {
             done: Imported::default(),
             files: None,
             known: Known::now(app),
-            into: IntoLibrary {
-                chosen: to.library.or(library),
-                shown: state.and_then(|state| state.library_shown),
-                only_new: false,
-            },
+            into: IntoLibrary { chosen: to.library.or(asked.library), shown: asked.shown, only_new: false },
             to,
-            by: app.history.by.clone(),
-            library,
-            stood: app.stand(),
-            busy: state.is_some_and(|state| state.unfinished()),
+            asked,
             pace: Pace::default(),
             then: Some(Box::new(then)),
         }
@@ -229,6 +227,18 @@ impl App {
             bible: state.bible_open,
             editing: state.editing.as_ref().map(|draft| draft.at),
         })
+    }
+
+    /// How things stand as an import is asked for.
+    pub(crate) fn as_asked(&self) -> Asked {
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        Asked {
+            by: self.history.by.clone(),
+            library: self.import_library_override,
+            shown: state.and_then(|state| state.library_shown),
+            stood: self.stand(),
+            busy: state.is_some_and(|state| state.unfinished()),
+        }
     }
 
     /// Looks at the songs added, deleted and brought back since the last look. False when there
@@ -389,8 +399,9 @@ impl App {
     /// if the operator is still where the import was asked for, and it is said what came in.
     fn all_in(&mut self, coming: ComingIn) {
         let began = Instant::now();
-        let stood = coming.stood == self.stand();
-        let ComingIn { job, mut done, files, mut to, by, library, busy, pace, then, brought, .. } = coming;
+        let ComingIn { job, mut done, files, mut to, asked, pace, then, brought, .. } = coming;
+        let Asked { by, library, stood, busy, .. } = asked;
+        let stood = stood == self.stand();
         // What no song came to show goes again.
         drop(brought);
         self.changed_by(by, |app| {

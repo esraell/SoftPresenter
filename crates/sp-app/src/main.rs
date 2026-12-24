@@ -10240,40 +10240,22 @@ impl App {
         // asked for with the Open window if it is still refused (see cant_open.rs). A drop
         // whose files all open comes out as it went in.
         #[cfg(target_os = "macos")]
-        let (paths, let_in, refused) = {
+        let (paths, refused) = {
             let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
             let sorted = cant_open::sort_dropped(paths, home.as_deref(), &cant_open::Mac);
             if let Some(line) = &sorted.log {
                 applog::event("drop", line);
             }
-            (sorted.open, sorted.let_in, sorted.refused)
+            (sorted.open, sorted.refused)
         };
         #[cfg(not(target_os = "macos"))]
-        let (let_in, refused): (Vec<PathBuf>, Vec<(PathBuf, i32)>) = (Vec::new(), Vec::new());
-        // What each file is was found while it was held over the window; a file the system
-        // didn't say was coming is looked at now, and so is one that couldn't be read then.
-        let seen: Vec<(PathBuf, file_drop::Kind)> =
-            self.running.as_ref().map(|running| running.home_state.file_drag.files.clone()).unwrap_or_default();
-        let kind_of = |path: &PathBuf| {
-            seen.iter()
-                .find(|(have, _)| have == path && !let_in.contains(path))
-                .map_or_else(|| file_drop::kind_of(path), |(_, kind)| *kind)
-        };
-        let files: Vec<(PathBuf, file_drop::Kind)> = paths
-            .into_iter()
-            .map(|path| {
-                let kind = kind_of(&path);
-                (path, kind)
-            })
-            .collect();
-        // The place dropped on is found with the files still refused among the rest, by what
-        // each looked like over the window: they go there too, if they are let in.
-        let held: Vec<(PathBuf, file_drop::Kind)> =
-            refused.iter().map(|(path, _)| (path.clone(), kind_of(path))).collect();
-        let all = || files.iter().chain(&held).cloned().collect::<Vec<_>>();
+        let refused: Vec<(PathBuf, i32)> = Vec::new();
+        // The place dropped on is found with the files still refused among the rest: they go there
+        // too, if they are let in.
         let target = self.running.as_mut().and_then(|running| {
             let state = &mut running.home_state;
-            let target = file_drop::target_at(&state.file_drag.places, &all(), pointer);
+            let all = paths.iter().chain(refused.iter().map(|(path, _)| path));
+            let target = file_drop::place_dropped(&state.file_drag.places, all, pointer);
             // The drag is over: the system says nothing more after a drop.
             state.drop_hover = false;
             state.file_drag = file_drop::FileDrag::default();
@@ -10282,9 +10264,9 @@ impl App {
         });
         applog::event(
             "drop",
-            &format!("{} dropped at {pointer:?} (window points) on {target:?}", files.len() + held.len()),
+            &format!("{} dropped at {pointer:?} (window points) on {target:?}", paths.len() + refused.len()),
         );
-        self.take_in_dropped(&files, target.as_ref(), pointer.is_some());
+        self.take_in_dropped(paths, target.as_ref(), pointer.is_some());
         #[cfg(target_os = "macos")]
         if !refused.is_empty() {
             self.ask_for_dropped(refused, target);
@@ -10349,15 +10331,7 @@ impl App {
         let answer = cant_open::chosen(refused, chosen, &cant_open::Mac);
         applog::event("drop", &answer.log);
         self.say_dropped_refused(answer.said);
-        let files: Vec<(PathBuf, file_drop::Kind)> = answer
-            .open
-            .into_iter()
-            .map(|path| {
-                let kind = file_drop::kind_of(&path);
-                (path, kind)
-            })
-            .collect();
-        if files.is_empty() {
+        if answer.open.is_empty() {
             return;
         }
         let target = self.running.as_ref().and_then(|running| {
@@ -10366,7 +10340,7 @@ impl App {
             file_drop::target_later(target, playlist, &names)
         });
         // A Mac always says where the pointer was.
-        self.take_in_dropped(&files, target.as_ref(), true);
+        self.take_in_dropped(answer.open, target.as_ref(), true);
     }
 
     /// Takes dropped files in, each by what it is, to the place dropped on where it takes them
@@ -10374,21 +10348,19 @@ impl App {
     /// in the editor ([`file_drop::straight_to_media`]), anything else through the import, to
     /// where it is aimed or the list in front. `positioned` when the system said where the
     /// pointer was (not on Windows or X11).
-    fn take_in_dropped(
-        &mut self,
-        files: &[(PathBuf, file_drop::Kind)],
-        target: Option<&file_drop::DropTarget>,
-        positioned: bool,
-    ) {
+    fn take_in_dropped(&mut self, paths: Vec<PathBuf>, target: Option<&file_drop::DropTarget>, positioned: bool) {
+        // By their names: what each is, the import finds out on a thread.
+        let files: Vec<(PathBuf, file_drop::Kind)> =
+            paths.iter().map(|path| (path.clone(), file_drop::kind_by_name(path))).collect();
         let editing = self.running.as_ref().is_some_and(|r| r.home_state.editing.is_some());
-        if !file_drop::straight_to_media(files, target, positioned, editing) {
+        if !file_drop::straight_to_media(&files, target, positioned, editing) {
             let to = self.running.as_ref().map_or_else(file_import::Destination::default, |running| {
                 file_import::Destination::dropped(&running.home_state, target)
             });
-            self.import_files(files.iter().map(|(path, _)| path.clone()).collect(), to);
+            self.import_files(paths, to);
             return;
         }
-        let route = file_drop::route(files, target);
+        let route = file_drop::route(&files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
         if self.running.as_ref().is_some_and(|running| running.home_state.editing.is_some()) {
@@ -10483,23 +10455,30 @@ impl App {
         }
     }
 
-    /// Any other file dropped on the window: a Bible is installed; anything else is offered to
-    /// the media bin, which says why it can't take it.
+    /// A file that is no kind the import knows is offered to the media bin, which says why it can't
+    /// take it.
     fn add_dropped_file(&mut self, path: &std::path::Path) {
         let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
-        self.add_dropped_file_to(path, shown);
+        let _ = self.add_media_file_to(path, shown);
     }
 
-    /// As [`App::add_dropped_file`], into the media playlist `playlist` (by its id) if it is
-    /// still there: the one shown when the media bin's Add was clicked, say.
-    fn add_dropped_file_to(&mut self, path: &std::path::Path, playlist: Option<Uuid>) {
-        // Whatever its ending: a file nothing else took is looked into (its first few
-        // kilobytes) in case it is a Bible.
-        if sp_bible::import::looks_like_bible(path) {
-            self.install_bible(path);
+    /// A file chosen with the media bin's Add, into the media playlist `playlist` (by its id) if it
+    /// is still there: the one shown when Add was clicked. A Bible is installed instead: one whose
+    /// name is no picture's or video's is looked into for that, on a thread.
+    fn add_chosen_file_to(&mut self, path: PathBuf, playlist: Option<Uuid>) {
+        if media::is_media(&path) {
+            let _ = self.add_media_file_to(&path, playlist);
             return;
         }
-        let _ = self.add_media_file_to(path, playlist);
+        let at = path.clone();
+        let look = move || Ok(file_drop::kind_of(&at));
+        self.bringing.start(import_ahead::names_of(std::slice::from_ref(&path)), look, move |app, _, kind| {
+            if kind == Ok(file_drop::Kind::Bible) {
+                app.install_bible(&path);
+            } else {
+                let _ = app.add_media_file_to(&path, playlist);
+            }
+        });
     }
 
     /// Installs a Bible file the operator has (dropped, or chosen with the Bibles window's
@@ -13373,30 +13352,37 @@ impl App {
     /// library already has, word for word under the same title, isn't added again (it still goes
     /// into the library or playlist named). The window's notice says what happened.
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
-        let (songs, done) = self.start_decks(paths, to);
-        if songs.is_empty() {
-            self.say_imported(&done);
-            then(self, done);
-        } else {
-            self.read_songs(songs, to.clone(), done, move |app, _, done| then(app, done));
+        let (to, asked, library) = (to.clone(), self.as_asked(), self.library_for(to));
+        let go = move |app: &mut App, found: Result<Vec<deck::Found>, String>| {
+            let (songs, done) = match found {
+                Ok(found) => app.start_decks(&found, &to, library),
+                Err(problem) => (Vec::new(), Imported { problems: vec![problem], ..Imported::default() }),
+            };
+            if songs.is_empty() {
+                app.say_imported(&done);
+                then(app, done);
+            } else {
+                app.read_songs(songs, to, done, asked, move |app, _, done| then(app, done));
+            }
+        };
+        match deck::told_by_names(paths) {
+            Some(found) => go(self, Ok(found)),
+            // A folder of pictures becomes slides, one of songs is read: a thread looks into it.
+            None => {
+                let (names, paths) = (import_ahead::names_of(paths), paths.to_vec());
+                self.bringing.start_songs(names, move |_| deck::look_at(paths), move |app, _, found| go(app, found));
+            }
         }
     }
 
-    /// Starts opening the song packs of an import and making slides of what becomes slides, and
-    /// gives the files and folders of songs left to read, with what is to be said so far.
-    fn start_decks(&mut self, paths: &[PathBuf], to: &SongsTo) -> (Vec<PathBuf>, Imported) {
+    /// Starts opening the song packs of an import, whose songs go into `library`, and making slides
+    /// of what becomes slides, and gives the files and folders of songs left to read, with what is
+    /// to be said so far.
+    fn start_decks(&mut self, found: &[deck::Found], to: &SongsTo, library: Option<Uuid>) -> (Vec<PathBuf>, Imported) {
         let mut done = Imported::default();
         // PDFs, presentation files and folders of pictures become slides, made on threads of
         // their own. A presentation file needs a program on this Mac that opens it.
-        let deck_count = paths
-            .iter()
-            .filter(|path| {
-                !pack::is_pack(path)
-                    && (deck::is_presentation_file(path)
-                        || deck::is_pdf(path)
-                        || (path.is_dir() && deck::pictures_in(path).is_some()))
-            })
-            .count();
+        let deck_count = found.iter().filter(|found| found.slides).count();
         let mut deck_spots = to
             .playlist
             .as_ref()
@@ -13407,9 +13393,9 @@ impl App {
             None => to.clone(),
         };
         let mut songs = Vec::new();
-        for path in paths {
+        for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, self.library_for(to)).said() {
+                match self.open_pack(path.clone(), None, library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -13444,7 +13430,7 @@ impl App {
                         None => done.problems.push(convert::none_installed(path)),
                     },
                 }
-            } else if deck::is_pdf(path) || (path.is_dir() && deck::pictures_in(path).is_some()) {
+            } else if *slides {
                 let deck_to = next_deck_to();
                 let source = deck::Source::File(path.clone());
                 done.decks.push(source.name());

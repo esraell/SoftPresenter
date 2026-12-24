@@ -88,8 +88,7 @@ pub(crate) enum Entry {
     Deck(Box<Result<deck::Finished, String>>),
     Video(PathBuf),
     Bible(PathBuf),
-    /// A file of no kind the import knows by its ending, looked into as a drop's is
-    /// (`App::add_dropped_file`): a Bible, whatever its ending, is installed.
+    /// A file of no kind the import knows: the media bin says why it can't take it.
     Other(PathBuf),
 }
 
@@ -227,17 +226,14 @@ impl App {
             Destination::Playlist { .. } => running.home_state.library_shown,
         };
         let batch = Batch { destination, stood: self.stand(), entries: Vec::new() };
-        // A folder is looked through on a thread: it can have thousands of files, or be far away.
-        if paths.iter().any(|path| path.is_dir()) {
-            let names = import_ahead::names_of(&paths);
-            let look = move |_: &std::sync::atomic::AtomicBool| expand_song_folders(paths);
-            self.bringing.start_songs(names, look, move |app, _, files| match files {
-                Ok(files) => app.import_found(files, batch, pack_library),
-                Err(problem) => app.say_file_import(Err(problem)),
-            });
-        } else {
-            self.import_found(expand_song_folders(paths), batch, pack_library);
-        }
+        // What each is, is found out on a thread: a folder can have thousands of files, and a
+        // drive that has gone holds up whoever looks at it.
+        let names = import_ahead::names_of(&paths);
+        let look = move |_: &std::sync::atomic::AtomicBool| expand_song_folders(paths);
+        self.bringing.start_songs(names, look, move |app, _, files| match files {
+            Ok(files) => app.import_found(files, batch, pack_library),
+            Err(problem) => app.say_file_import(Err(problem)),
+        });
     }
 
     /// Starts importing the files found, each with its kind.
@@ -315,7 +311,8 @@ impl App {
         let answer = key.clone();
         // Membership and selection are applied once, after all formats have contributed.
         let to = SongsTo { library: Some(None), quiet: true, ..SongsTo::default() };
-        self.read_songs(paths, to, Imported::default(), move |app, _, done| {
+        let asked = self.as_asked();
+        self.read_songs(paths, to, Imported::default(), asked, move |app, _, done| {
             if let Some(entry) = app.file_imports.iter_mut().find_map(|batch| batch.pending(&answer)) {
                 *entry = Entry::In(Box::new(done));
             }
@@ -793,8 +790,7 @@ mod tests {
         assert_eq!(Route::of(path("Sky.png"), Kind::Media), Route::Picture);
         assert_eq!(Route::of(path("Waves.mov"), Kind::Media), Route::Video);
         assert_eq!(Route::of(path("Bible.spb"), Kind::Bible), Route::Bible);
-        // A file of no kind known by its ending is looked into as a drop's is (a Bible, whatever
-        // its ending), never taken for a song.
+        // A file of no known kind is never taken for a song.
         assert_eq!(Route::of(path("Genesis.bk"), Kind::Other), Route::Other);
     }
 

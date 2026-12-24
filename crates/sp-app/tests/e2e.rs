@@ -24809,6 +24809,54 @@ fn songs_coming_in_go_where_they_were_asked_for_and_the_operator_stays_where_he_
     copy.quit().assert_clean(&run);
 }
 
+/// A folder on a slow drive: what is in it is found out while the window goes on, whether it is
+/// dropped or imported, and whether songs or pictures are in it.
+#[test]
+fn a_folder_slow_to_look_through_holds_up_neither_clear_nor_the_window() {
+    let name = "a_folder_slow_to_look_through_holds_up_neither_clear_nor_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let (lamps, brooks) = (songs_in(&run, "Lamp", 2), songs_in(&run, "Brook", 2));
+    let views = run.file("Views");
+    std::fs::create_dir_all(&views).expect("a folder of pictures");
+    write_png(&views.join("Hill.png"), [220, 20, 20]);
+    let views = views.to_string_lossy();
+    let copy = run.start(&[
+        ("SOFTPRESENTER_DROP", lamps.as_str()),
+        ("SOFTPRESENTER_DROP_AT", "none"),
+        ("SOFTPRESENTER_SLOW_FILES", "1500"),
+    ]);
+    // Clear is asked for again and again until `done`, and never waits for the drive.
+    let clear_until = |what: &str, done: &dyn Fn() -> bool| {
+        let (began, mut longest) = (Instant::now(), Duration::ZERO);
+        while !done() {
+            longest = longest.max(copy.ok(&["clear", "all"]).took);
+            assert!(began.elapsed() < Duration::from_secs(120), "{what}{}", run.context());
+        }
+        assert!(longest < Duration::from_millis(1250), "{what}: the slowest Clear took {longest:?}");
+    };
+    let come = |name: &str| titles(&copy).iter().filter(|title| title.starts_with(name)).count();
+    clear_until("the folder dropped", &|| come("Lamp") == 2);
+    let import = |words: &[&str]| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(words));
+            clear_until(words[2], &|| asked.is_finished());
+            asked.join().expect("its reply")
+        })
+    };
+    copy.ok(&["playlist", "new", "Sunday"]);
+    let said = import(&["song", "import", &brooks, "--playlist", "Sunday"]);
+    assert!(said.ok && said.text.contains("Imported 2 songs"), "{}{}", said.text, run.context());
+    let said = import(&["song", "import", &views]);
+    assert!(said.ok && said.text.contains("Making slides from Views"), "{}{}", said.text, run.context());
+    clear_until("the slides made", &|| come("Views") == 1);
+    // Refused once it is known what is in it.
+    let said = import(&["song", "import", &brooks, "--name", "Creek"]);
+    assert!(!said.ok && said.text.starts_with("--name and --theme are for slides"), "{}", said.text);
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A quit while songs come in: those in the library are whole and in their folder's library, the
 /// others didn't come, and whoever waits for the import is told.
 #[test]

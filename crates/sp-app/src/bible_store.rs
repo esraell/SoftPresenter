@@ -131,6 +131,13 @@ fn is_own_bible_file(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("spbible") || ext.eq_ignore_ascii_case("pcbible"))
 }
 
+/// True for a name with an ending only a Bible has: `.xml`, `.zip` and `.txt` may be songs too.
+pub fn has_bible_ending(path: &Path) -> bool {
+    const ENDINGS: [&str; 8] = ["xmm", "usfm", "sfm", "usx", "osis", "zef", "bible", "spb"];
+    is_own_bible_file(path)
+        || path.extension().is_some_and(|ext| ENDINGS.iter().any(|ending| ext.eq_ignore_ascii_case(ending)))
+}
+
 /// True for a Bible the app can install: its own file, or a Bible in another program's format
 /// (a file, a zip or a folder of books), told by what it holds (a SoftProjector Bible, `.spb`,
 /// by its ending too). Only files whose ending a Bible may have (or none) are looked into, and
@@ -139,6 +146,7 @@ pub fn is_bible_file(path: &Path) -> bool {
     if is_own_bible_file(path) {
         return true;
     }
+    crate::bringing::window_reads("whether a file is a Bible");
     let ending = path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase());
     match ending.as_deref() {
         None | Some("xml" | "xmm" | "zip" | "usfm" | "sfm" | "usx" | "osis" | "zef" | "txt" | "bible" | "spb") => {

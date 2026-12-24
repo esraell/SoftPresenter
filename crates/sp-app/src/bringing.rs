@@ -166,6 +166,13 @@ impl Bringing {
         self.replies.contains_key(&id)
     }
 
+    /// This work goes on as `next`: a command's reply that waits for it waits for that.
+    pub(crate) fn goes_on_as(&mut self, id: u64, next: u64) {
+        if let Some(held) = self.replies.remove(&id) {
+            self.replies.insert(next, held);
+        }
+    }
+
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
     pub(crate) fn hold(&mut self, due: Due, stated: bool, send: impl FnOnce(Reply) + 'static) {
         let (until, late) = (Instant::now() + COMMAND_WAITS, due.late);

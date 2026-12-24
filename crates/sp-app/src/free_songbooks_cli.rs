@@ -306,7 +306,7 @@ impl crate::App {
             .collect();
         let to = crate::SongsTo { quiet: true, ..crate::SongsTo::default() };
         self.free_songbooks.coming.push(book.id);
-        let mut coming = ComingIn::new(self, Vec::new(), to, move |app, _, imported| {
+        let mut coming = ComingIn::new(self, Vec::new(), to, self.as_asked(), move |app, _, imported| {
             app.free_songbooks.coming.retain(|id| *id != book.id);
             app.songbook_is_in(book, job, started, &imported);
         });
