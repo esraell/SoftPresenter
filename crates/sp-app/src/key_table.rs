@@ -45,6 +45,78 @@ impl Pressed {
     pub fn alt_off_a_mac(&self, f_keys: bool) -> bool {
         f_keys && self.held.alt_key()
     }
+
+    /// Whether it is the same key as `other`: at the same place, or doing the same by name. Windows
+    /// gives a key already down as a window gets the keyboard another place than when it is
+    /// pressed there (Page Down the number pad's 3), and the same name.
+    fn is_the_key(&self, other: &Pressed) -> bool {
+        self.physical == other.physical || (matches!(self.logical, Key::Named(_)) && self.logical == other.logical)
+    }
+}
+
+/// What a window is told of a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyTold {
+    /// It went down.
+    Down,
+    /// It is held down, and repeats.
+    Repeat,
+    /// It was down already as the window got the keyboard (winit's synthetic press, off a Mac).
+    /// `next_unmarked`: on X11 the first repeat that follows isn't said to be one.
+    DownAlready { next_unmarked: bool },
+    /// It was let go.
+    Up,
+}
+
+impl KeyTold {
+    pub fn of(event: &winit::event::KeyEvent, synthetic: bool) -> KeyTold {
+        if event.state == winit::event::ElementState::Released {
+            KeyTold::Up
+        } else if synthetic {
+            KeyTold::DownAlready { next_unmarked: cfg!(target_os = "linux") }
+        } else if event.repeat {
+            KeyTold::Repeat
+        } else {
+            KeyTold::Down
+        }
+    }
+}
+
+/// The keys held down that run nothing in the show until they are let go, in the operator's window
+/// and the screens' alike: down already as a window got the keyboard, or pressed with Alt off a Mac.
+/// Their repeats mustn't either: with Alt let go first, the F4 of an Alt+F4 would clear the props.
+/// A window that loses the keyboard ends it ([`Self::let_all_go`]), and so does a new press of the
+/// key, should its release never have been told.
+#[derive(Debug, Default)]
+pub struct RefusedKeys(Vec<(Pressed, bool)>);
+
+impl RefusedKeys {
+    /// Whether `key` runs nothing in the show, `told` of it now. (`f_keys` as `keys::f_keys`: on a
+    /// Mac no key is refused.)
+    pub fn refuses(&mut self, key: &Pressed, told: KeyTold, f_keys: bool) -> bool {
+        if !f_keys {
+            return false;
+        }
+        let at = self.0.iter().position(|(refused, _)| refused.is_the_key(key));
+        let next_unmarked = match (told, at) {
+            (KeyTold::Repeat, at) => return at.is_some(),
+            (KeyTold::Down, Some(at)) if self.0[at].1 => {
+                self.0[at].1 = false;
+                return true;
+            }
+            (KeyTold::Down, _) if key.held.alt_key() => Some(false),
+            (KeyTold::DownAlready { next_unmarked }, _) => Some(next_unmarked),
+            (KeyTold::Down | KeyTold::Up, _) => None,
+        };
+        self.0.retain(|(refused, _)| !refused.is_the_key(key));
+        self.0.extend(next_unmarked.map(|unmarked| (key.clone(), unmarked)));
+        next_unmarked.is_some()
+    }
+
+    /// A window lost the keyboard: which keys are let go after that, it isn't told.
+    pub fn let_all_go(&mut self) {
+        self.0.clear();
+    }
 }
 
 #[cfg(test)]
@@ -1236,6 +1308,48 @@ mod tests {
     /// `pressed` held with `held`.
     fn held(pressed: Pressed, held: ModifiersState) -> Pressed {
         Pressed { held, ..pressed }
+    }
+
+    #[test]
+    fn a_key_refused_as_it_went_down_stays_refused_until_it_is_let_go() {
+        let key = |logical, code| Pressed::at(Key::Named(logical), code);
+        let f4 = key(NamedKey::F4, KeyCode::F4);
+        let space = key(NamedKey::Space, KeyCode::Space);
+        let alt_f4 = Pressed { held: ModifiersState::ALT, ..f4.clone() };
+        let already = KeyTold::DownAlready { next_unmarked: false };
+        let mut keys = RefusedKeys::default();
+        // Down as the window got the keyboard, or pressed with Alt, which is then let go.
+        for (first, told) in [(&f4, already), (&alt_f4, KeyTold::Down)] {
+            assert!(keys.refuses(first, told, true));
+            assert!(keys.refuses(&f4, KeyTold::Repeat, true) && keys.refuses(&f4, KeyTold::Repeat, true));
+            // Another key works meanwhile, held down too.
+            assert!(!keys.refuses(&space, KeyTold::Down, true) && !keys.refuses(&space, KeyTold::Repeat, true));
+            assert!(!keys.refuses(&space, KeyTold::Up, true) && keys.refuses(&f4, KeyTold::Repeat, true));
+            // Let go, its next press works at once.
+            assert!(!keys.refuses(&f4, KeyTold::Up, true));
+            assert!(!keys.refuses(&f4, KeyTold::Down, true) && !keys.refuses(&f4, KeyTold::Repeat, true));
+            // Its release never told: a new press works all the same, and so does the window's loss of
+            // the keyboard.
+            assert!(keys.refuses(first, told, true));
+            assert!(!keys.refuses(&f4, KeyTold::Down, true) && !keys.refuses(&f4, KeyTold::Repeat, true));
+            assert!(keys.refuses(first, told, true));
+            keys.let_all_go();
+            assert!(!keys.refuses(&f4, KeyTold::Repeat, true));
+        }
+        // On X11 the first repeat comes as a press: that one is refused, and no other.
+        let on_x11 = KeyTold::DownAlready { next_unmarked: true };
+        assert!(keys.refuses(&f4, on_x11, true) && keys.refuses(&f4, KeyTold::Down, true));
+        assert!(keys.refuses(&f4, KeyTold::Repeat, true) && !keys.refuses(&f4, KeyTold::Down, true));
+        assert!(keys.refuses(&f4, on_x11, true) && !keys.refuses(&f4, KeyTold::Up, true));
+        assert!(!keys.refuses(&f4, KeyTold::Down, true), "let go before it repeated");
+        // A clicker's Page Down, whose place Windows says otherwise when it was down already.
+        assert!(keys.refuses(&key(NamedKey::PageDown, KeyCode::Numpad3), already, true));
+        let page_down = key(NamedKey::PageDown, KeyCode::PageDown);
+        assert!(keys.refuses(&page_down, KeyTold::Repeat, true) && !keys.refuses(&page_down, KeyTold::Up, true));
+        assert!(!keys.refuses(&page_down, KeyTold::Repeat, true));
+        // On a Mac no key is refused.
+        assert!(!keys.refuses(&alt_f4, KeyTold::Down, false) && !keys.refuses(&f4, KeyTold::Repeat, false));
+        assert!(!keys.refuses(&f4, already, false) && !keys.refuses(&f4, KeyTold::Repeat, false));
     }
 
     #[test]

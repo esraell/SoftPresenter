@@ -3295,14 +3295,26 @@ fn alt_key_ignored(
     repeat: bool,
     f_keys: bool,
 ) -> bool {
-    let Key::Named(named) = &key.logical else { return false };
-    if !key.alt_off_a_mac(f_keys) {
+    if !matches!(key.logical, Key::Named(_)) || !key.alt_off_a_mac(f_keys) {
         return false;
     }
-    let presses =
-        matches!(named, NamedKey::Space | NamedKey::Enter) && !ctx.text_edit_focused() && state.edit_kind().is_none();
     let by_itself = Pressed { held: key.held.difference(winit::keyboard::ModifiersState::ALT), ..key.clone() };
-    presses || home_key_command(state, ctx, &by_itself, repeat, show, f_keys).is_some()
+    presses_a_control(state, ctx, key) || home_key_command(state, ctx, &by_itself, repeat, show, f_keys).is_some()
+}
+
+/// Whether a key passed to the interface would press the control that has the keyboard: Space or
+/// Enter, but for those of a text field and of the Edit view.
+fn presses_a_control(state: &home::HomeState, ctx: &egui::Context, key: &Pressed) -> bool {
+    matches!(key.logical, Key::Named(NamedKey::Space | NamedKey::Enter))
+        && !ctx.text_edit_focused()
+        && state.edit_kind().is_none()
+}
+
+/// Where a key refused as it went down (`key_table::RefusedKeys`) goes in the home window, `goes`
+/// were it not: nowhere if it would run the show, open the find box or press a control. What it
+/// types or moves in a text field it still does.
+fn refused_key_goes(goes: KeyGoes, state: &home::HomeState, ctx: &egui::Context, key: &Pressed) -> KeyGoes {
+    if goes == KeyGoes::Window && !presses_a_control(state, ctx, key) { goes } else { KeyGoes::Ignored }
 }
 
 /// The modifier keys held down after `event` in one of the app's windows, `held` before it. A
@@ -3334,7 +3346,7 @@ enum KeyGoes {
     /// (`enter_key_is_free`).
     Enter,
     /// Nowhere: the next key of a name whose field went away (`name_key_ignored`), or a key held
-    /// with Alt off a Mac (`alt_key_ignored`).
+    /// with Alt off a Mac (`alt_key_ignored`), or refused as it went down (`refused_key_goes`).
     Ignored,
     /// The window's: passed to the interface, which acts on it as it next draws.
     Window,
@@ -5350,6 +5362,8 @@ struct App {
     /// The modifier keys held down now. A letter pressed with Command or Control is a
     /// shortcut, not a jump to a group.
     held: winit::keyboard::ModifiersState,
+    /// The keys held down that run nothing until they are let go.
+    refused_keys: key_table::RefusedKeys,
     /// Testing aid: select a box once the Theme Editor has opened.
     capture_selects_box: bool,
     /// Testing aid: what SOFTPRESENTER_TYPING_IN last said (`EditDraft::typing_aid`).
@@ -21218,6 +21232,19 @@ impl App {
         self.remote.stir();
         reports::ui::window_event(&event);
         self.held = held_after(self.held, &event);
+        // A key down already as the window got the keyboard, or pressed with Alt off a Mac, runs
+        // nothing until it is let go (the home window's keys and the screens', below).
+        let key_refused = match &event {
+            WindowEvent::KeyboardInput { event: key, is_synthetic, .. } => {
+                let told = key_table::KeyTold::of(key, *is_synthetic);
+                self.refused_keys.refuses(&Pressed::of(key, self.held), told, keys::f_keys())
+            }
+            WindowEvent::Focused(false) => {
+                self.refused_keys.let_all_go();
+                false
+            }
+            _ => false,
+        };
         if matches!(event, WindowEvent::Focused(true)) {
             self.focused = Some(id);
             self.camera_window_front();
@@ -21323,10 +21350,10 @@ impl App {
                         &format!("{}: the window is covered", screen_name(&running.home_state, screen)),
                     );
                 }
-                // (Not a key already down as the window gets the keyboard, `is_synthetic`: see
-                // the home window's below.)
+                // (Not a key already down as the window gets the keyboard, `is_synthetic`, nor its
+                // repeats, `key_refused`: see the home window's below.)
                 WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
-                    if event.state == ElementState::Pressed =>
+                    if event.state == ElementState::Pressed && !key_refused =>
                 {
                     let pressed = Pressed::of(&event, self.held);
                     if !self.held.super_key()
@@ -21436,7 +21463,8 @@ impl App {
         // that runs the show acts at once, Enter puts the slide picked on screen; anything else
         // is the window's (`home_key_goes`). A key already down as the window gets the keyboard
         // (`is_synthetic`, off a Mac) was pressed in another one and runs nothing here: the F4 of
-        // an Alt+F4 that closed the window in front would clear the props.
+        // an Alt+F4 that closed the window in front would clear the props. Nor do its repeats
+        // (`key_refused`).
         if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event
             && key.state == ElementState::Pressed
             && let Some(running) = self.running.as_mut()
@@ -21445,7 +21473,9 @@ impl App {
             let goes = if name_key_ignored(&mut running.home_state, &running.egui_ctx, &pressed, Instant::now()) {
                 KeyGoes::Ignored
             } else {
-                home_key_goes(&running.home_state, &running.egui_ctx, &self.show, &pressed, key.repeat, keys::f_keys())
+                let (state, ctx) = (&running.home_state, &running.egui_ctx);
+                let goes = home_key_goes(state, ctx, &self.show, &pressed, key.repeat, keys::f_keys());
+                if key_refused { refused_key_goes(goes, state, ctx, &pressed) } else { goes }
             };
             match &goes {
                 KeyGoes::Find => {
@@ -23173,6 +23203,7 @@ fn main() -> ExitCode {
         prefs_settle_until: None,
         player: audio::Player::default(),
         held: winit::keyboard::ModifiersState::empty(),
+        refused_keys: key_table::RefusedKeys::default(),
         media_named: media_paths,
         capture_selects_box: false,
         typing_aid: None,
@@ -29081,6 +29112,24 @@ mod tests {
             keyboard.press(Key::Named(NamedKey::Space));
             assert_eq!(keyboard.live(), Some((0, 2)), "{style:?}: Space");
         }
+    }
+
+    #[test]
+    fn a_key_refused_as_it_went_down_presses_nothing_but_still_types() {
+        let keyboard = Keyboard::new(home::HomeState::default());
+        let refused = |state: &home::HomeState, key: NamedKey| {
+            let key = us(&Key::Named(key));
+            let goes = home_key_goes(state, &keyboard.ctx, &keyboard.show, &key, true, true);
+            refused_key_goes(goes, state, &keyboard.ctx, &key)
+        };
+        for key in [NamedKey::F4, NamedKey::Space, NamedKey::Enter, NamedKey::PageDown] {
+            assert_eq!(refused(&keyboard.state, key), KeyGoes::Ignored, "{key:?}");
+        }
+        assert_eq!(refused(&keyboard.state, NamedKey::Backspace), KeyGoes::Window);
+        // Settings covers the slides: its fields keep the arrows, and no key presses its controls.
+        let settings = home::HomeState { preferences_open: true, ..home::HomeState::default() };
+        assert_eq!(refused(&settings, NamedKey::ArrowRight), KeyGoes::Window);
+        assert_eq!(refused(&settings, NamedKey::Space), KeyGoes::Ignored);
     }
 
     #[test]
