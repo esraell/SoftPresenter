@@ -1560,9 +1560,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file and plays the video to its end. The
   playlist's own jobs are in the first key's menu while it is shown, under its name: **Play
   This Playlist**, which plays it round and round on the media layer, behind the words, even
-  for a playlist that last played on the Announcements layer (**Stop This Playlist** while it
+  for a playlist that last played on the Announcements layer (one set to always play there plays
+  there; **Stop This Playlist** while it
   does; greyed, with the reason, while nothing in it is on), Play on Announcements Layer,
-  **Clicks Play on Announcements Layer** (see the Announcements layer), Add
+  **Always Play on Announcements Layer** (see the Announcements layer), Add
   to Playlist, **Each Picture** (the playlist's time for all its pictures, 8 seconds until one
   is chosen), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
   a Folder… or Stop Following the Folder, and Delete. The key says under the pointer which
@@ -1797,17 +1798,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   loop), or when it is in the media playlist that follows the Canva Sync folder. One in a media
   playlist plays that playlist round, from it. A click on what the layer shows already changes
   nothing (a video isn't started again); one that a slide took off goes back over the slides.
-  **Clicks Play on Announcements Layer**, a tick in a media playlist's own menu, sends its clicks
-  there from the first one on: a click on the playlist, or on a picture or video in it while the
-  strip shows it, plays it there from that one. It is kept with the playlist (an older version
+  **Always Play on Announcements Layer**, a tick in a media playlist's own menu, has it play there
+  however it is started: Play This Playlist, `sp media-playlist play`, a click on the playlist or
+  the keys; a click on a picture or video in it while the strip shows it plays it there from that
+  one. It is kept with the playlist (an older version
   passes over it), and the playlist says so in words before anybody clicks: over its tiles
   ("Clicks here play on the Announcements layer") and on its tile in the middle ("Plays on
   Announcements"). The same picture in All Media goes where it always went. A pack doesn't carry
   the tick. Switched off, clicks go behind the words again (one while it still plays there goes
   on there). A phone's or browser's media strip says the same line and does the same.
   While a picture or video plays there, it is ringed in orange in the media strip and its
-  playlist item is lit, as on the media layer. A media playlist's Play, `sp media show` and a macro's
-  Show a Picture or Video step still put it behind the words.
+  playlist item is lit, as on the media layer. The Play of a media playlist without the tick, `sp
+  media show` and a macro's Show a Picture or Video step still put it behind the words.
 - **Media slides**: drag pictures or videos from Media into a song's slides. Near a slide's
   edge (the outer 30% of its width among the tiles, of its height in the words and table
   views) and anywhere in the room between two slides, one ink bar in the gap (a line between

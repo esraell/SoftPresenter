@@ -561,7 +561,7 @@ pub const SECTIONS: &[Section] = &[
             line(
                 "media-playlist announce NAME on|off",
                 &["media-playlist.announce"],
-                &["whether clicks in it play on the Announcements layer"],
+                &["whether it always plays on the Announcements layer"],
             ),
             line(
                 "media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes",

@@ -1497,7 +1497,7 @@ pub const CATALOG: &[Spec] = &[
     row("media-playlist.play", Media, &["media-playlist", "play"], Live, Everyone).shows()
         .room()
         .params(&[MEDIA_PLAYLIST])
-        .says("Play a media playlist behind the words.")
+        .says("Play a media playlist behind the words, or on the Announcements layer when it is set to always play there.")
         .ex(&["media-playlist play Loop"]),
     row("media-playlist.stop", Media, &["media-playlist", "stop"], Live, Everyone).shows().runs(&MEDIA_ROWS)
         .room()
@@ -2143,7 +2143,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[MEDIA_PLAYLIST, ON_OFF])
         .since(UNRELEASED)
-        .says("Clicks in a media playlist play on the Announcements layer, or behind the words.")
+        .says("Whether a media playlist always plays on the Announcements layer.")
         .ex(&["media-playlist announce Loop on"]).seen(Seen::WhenUp(Kind::MediaPlaylist)),
     row("media-playlist.follow", Media, &["media-playlist", "follow"], Configure, Computer).runs(&MEDIA_ROWS)
         .params(&[MEDIA_PLAYLIST, Param::File { key: "folder", exists: true }])

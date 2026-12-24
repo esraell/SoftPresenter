@@ -8157,6 +8157,10 @@ fn a_media_playlist_set_to_the_announcements_plays_there() {
     copy.refused(&["announce", "media-playlist", "Loop", "--from", "Other.png"], "has no Other.png");
     assert_eq!(up(), ("Loop (Two.png)".into(), Value::Null), "refused, it changes nothing");
     copy.ok(&["clear"]);
+    let played = copy.ok(&["media-playlist", "play", "Loop"]);
+    assert!(played.text.contains("on the Announcements layer"), "{}", played.text);
+    assert_eq!(up(), ("Loop (One.png)".into(), Value::Null), "by its own Play");
+    copy.ok(&["clear"]);
     copy.ok(&["media-playlist", "announce", "Loop", "off"]);
     copy.ok(&["playlist", "go", "1", "1"]);
     let (announced, behind) = up();

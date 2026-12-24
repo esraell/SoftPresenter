@@ -6259,8 +6259,21 @@ impl App {
         self.show.live().map(|at| (at, self.show.build_step(), self.show.position()))
     }
 
+    /// Plays a media playlist item after item, starting with its first: over the slides on the
+    /// Announcements layer when it is set to always play there, else behind the words. Which of
+    /// the two it was comes back.
+    fn play_media_playlist(&mut self, id: Uuid) -> Result<followed::OnLayer, String> {
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        if state.is_some_and(|state| announcements::always_announced(&state.media_playlists, id)) {
+            self.announce_clicked(announcements::Announce::MediaPlaylist(id), None)?;
+            return Ok(followed::OnLayer::Announcements);
+        }
+        self.play_behind_the_words(id)?;
+        Ok(followed::OnLayer::Media)
+    }
+
     /// Plays a media playlist item after item on the media layer, starting with its first.
-    fn play_media_playlist(&mut self, id: Uuid) -> Result<(), String> {
+    fn play_behind_the_words(&mut self, id: Uuid) -> Result<(), String> {
         self.check_folders(true);
         let Some(first) = self.playlist_media(id).first().copied() else {
             let why =
@@ -6284,7 +6297,7 @@ impl App {
     /// Starts a playing media playlist again, the item it was to show having turned out not to be
     /// one it can. With no other it stops, and isn't said to play any more.
     fn play_again_without_it(&mut self, id: Uuid) {
-        if self.play_media_playlist(id).is_err() {
+        if self.play_behind_the_words(id).is_err() {
             self.stop_media_playlist();
         }
     }
@@ -10349,7 +10362,7 @@ impl App {
             {
                 running.home_state.services.chosen = Some(item);
             }
-            return id.map_or(Ok(()), |id| self.play_media_playlist(id));
+            return id.map_or(Ok(()), |id| self.play_media_playlist(id).map(drop));
         }
         let refused = match (stops.get(item), self.running.as_ref()) {
             (Some(running::Stop::Media(Some(at))), Some(running)) => {

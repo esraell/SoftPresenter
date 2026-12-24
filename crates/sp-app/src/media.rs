@@ -137,8 +137,9 @@ pub struct Playlist {
     /// notice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub own: Vec<Own>,
-    /// A click on it, or on a picture or video in it, plays it on the Announcements layer, not
-    /// behind the words (`announcements::for_media_playlist`, `announcements::in_the_strip`).
+    /// However it is started (a click on it, or on a picture or video in it; Play This Playlist;
+    /// `media-playlist play`), it plays on the Announcements layer, not behind the words
+    /// (`announcements::always_announced`, `announcements::in_the_strip`).
     /// Missing from a playlist left as it was; a build from before it takes no notice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub announce: bool,

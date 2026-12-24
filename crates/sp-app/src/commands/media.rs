@@ -1090,8 +1090,8 @@ fn seconds_plan(seen: &Seen, list: &str, items: &[String], typed: &str) -> Resul
     Ok(playlist_planned(state, at, playlist, said.join(" "), (plan_words, data)))
 }
 
-/// `media-playlist announce NAME on|off`: whether a click on it, or on a picture or video in it,
-/// plays it on the Announcements layer.
+/// `media-playlist announce NAME on|off`: whether it always plays on the Announcements layer,
+/// however it is started.
 fn announce_plan(seen: &Seen, name: &str, on: bool) -> Result<Planned, String> {
     let at = media_playlist_named(seen, name)?;
     let state = seen.ready()?;
@@ -1100,19 +1100,19 @@ fn announce_plan(seen: &Seen, name: &str, on: bool) -> Result<Planned, String> {
     playlist.announce = on;
     let (said, plan_words) = if on {
         (
-            format!("Clicks in {list} play on the Announcements layer."),
+            format!("{list} always plays on the Announcements layer."),
             tf(
                 "control.plan.media.playlist_announce",
-                "Have clicks in the media playlist {list} play on the Announcements layer.",
+                "Have the media playlist {list} always play on the Announcements layer.",
                 &[("list", &list)],
             ),
         )
     } else {
         (
-            format!("{list} no longer sends its clicks to the Announcements layer."),
+            format!("{list} no longer always plays on the Announcements layer."),
             tf(
                 "control.plan.media.playlist_announce_off",
-                "Have the media playlist {list} no longer send its clicks to the Announcements layer.",
+                "Have the media playlist {list} no longer always play on the Announcements layer.",
                 &[("list", &list)],
             ),
         )
@@ -2114,8 +2114,8 @@ mod tests {
             ),
             (
                 &["media-playlist", "announce", "Loop", "on"],
-                "Have clicks in the media playlist Loop play on the Announcements layer.",
-                "Clicks in Loop play on the Announcements layer.",
+                "Have the media playlist Loop always play on the Announcements layer.",
+                "Loop always plays on the Announcements layer.",
             ),
             (
                 &["media-playlist", "follow", "Loop", "off"],
@@ -2470,7 +2470,7 @@ mod tests {
                 "media-playlist.announce",
                 &["media-playlist", "announce", "Loop", "off"],
                 None,
-                "Have the media playlist Loop no longer send its clicks to the Announcements layer.",
+                "Have the media playlist Loop no longer always play on the Announcements layer.",
             ),
             (
                 "media-playlist.follow",

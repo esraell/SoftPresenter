@@ -368,8 +368,8 @@ pub fn for_media(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> 
     of_media(item, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
 }
 
-/// The same for one clicked in the media strip. With a media playlist shown there whose clicks
-/// play on the Announcements layer ([`crate::media::Playlist::announce`]), it is that playlist,
+/// The same for one clicked in the media strip. With a media playlist shown there that always
+/// plays on the Announcements layer ([`crate::media::Playlist::announce`]), it is that playlist,
 /// from the item clicked. The mark counts there only, where the strip says it in words: the same
 /// picture clicked in All Media, or by itself in a playlist, goes where it always went.
 pub fn in_the_strip(state: &crate::home::HomeState, item: &sp_model::MediaItem) -> Option<(Announce, Option<Uuid>)> {
@@ -380,18 +380,24 @@ pub fn in_the_strip(state: &crate::home::HomeState, item: &sp_model::MediaItem) 
         .or_else(|| for_media(state, item))
 }
 
+/// Whether a media playlist is set to always play on the Announcements layer
+/// ([`crate::media::Playlist::announce`]): however it is started, it plays there.
+pub fn always_announced(playlists: &[crate::media::Playlist], id: Uuid) -> bool {
+    playlists.iter().any(|list| list.id == id && list.announce)
+}
+
 /// The same for a media playlist clicked in a playlist, or started by the keys: it plays round on
-/// the Announcements layer when its clicks are set to, or it belongs to the announcements;
+/// the Announcements layer when it is set to, or it belongs to the announcements;
 /// `None` for the media layer.
 pub fn for_media_playlist(state: &crate::home::HomeState, id: Uuid) -> Option<(Announce, Option<Uuid>)> {
-    if state.media_playlists.iter().any(|list| list.id == id && list.announce) {
+    if always_announced(&state.media_playlists, id) {
         return Some((Announce::MediaPlaylist(id), None));
     }
     of_playlist(id, state.announced_last, &state.macros, &state.media_playlists, &canva_folder())
 }
 
-/// A media playlist's clicks no longer go to the Announcements layer. That it played there this
-/// run would keep sending them there (see [`chosen`]), so it is forgotten, unless it plays there
+/// A media playlist no longer always plays on the Announcements layer. That it played there this
+/// run would keep sending its clicks there (see [`chosen`]), so it is forgotten, unless it plays there
 /// now: a click then goes on in what the audience sees.
 pub fn clicks_let_go(state: &mut crate::home::HomeState, id: Uuid) {
     if state.announced_last == Some(Announce::MediaPlaylist(id)) && !plays_playlist(state, id) {

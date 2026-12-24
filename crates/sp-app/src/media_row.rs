@@ -413,10 +413,15 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
     } else if empty {
         kit::menu_row_greyed(ui, true, play_words()).greyed(crate::studio::nothing_to_play());
     } else {
-        let row = kit::menu_row(ui, Some(false), None, play_words()).hint(t(
-            "media.play_playlist.hint",
-            "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
-        ));
+        let hint = if state.media_playlists[at].announce {
+            t("slides.playlist.announces.hint", "Play it on the Announcements layer, over the slides, round and round")
+        } else {
+            t(
+                "media.play_playlist.hint",
+                "Plays it behind the words, on the media layer: its pictures (each for its time) and videos (to their end, or for a time of their own) in turn, round and round",
+            )
+        };
+        let row = kit::menu_row(ui, Some(false), None, play_words()).hint(hint);
         if clicked_by_pointer(&row) {
             state.media_request = Some(MediaRequest::PlayPlaylist(Some(id)));
         }
@@ -431,12 +436,12 @@ fn playlist_jobs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, at: usiz
         ),
         empty.then_some(crate::studio::nothing_to_play()),
     );
-    // Where its clicks go from now on: kept with the playlist, and said over its tiles.
+    // Where it plays from now on, however it is started: kept with the playlist, and said over its tiles.
     let announce = state.media_playlists[at].announce;
-    if kit::menu_row(ui, Some(announce), None, t("mediarow.clicks_announce", "Clicks Play on Announcements Layer"))
+    if kit::menu_row(ui, Some(announce), None, t("mediarow.clicks_announce", "Always Play on Announcements Layer"))
         .hint(t(
             "mediarow.clicks_announce.hint",
-            "A click on this playlist, or on a picture or video in it here, plays it over the slides, not behind the words. It stays so until you switch it off",
+            "However you start it (a click on it, on a picture or video in it here, or Play This Playlist), it plays over the slides, not behind the words. It stays so until you switch it off",
         ))
         .clicked()
     {

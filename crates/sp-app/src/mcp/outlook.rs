@@ -599,7 +599,8 @@ impl crate::App {
                 let (typed, from) = split_at(parsed.rest(), "--from");
                 let typed = typed.join(" ");
                 let list = lists.get(crate::commands::ids::find("media playlist", &names, &ids, &typed).ok()?)?;
-                let layer = parsed.spec.id == "announce.media-playlist";
+                let layer = parsed.spec.id == "announce.media-playlist"
+                    || crate::announcements::always_announced(lists, list.id);
                 let items = match layer {
                     true => self.announcement_playlist_media(list.id, false),
                     false => self.playlist_media(list.id),

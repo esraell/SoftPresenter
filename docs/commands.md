@@ -222,7 +222,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `backdrop set` | `backdrop set sunrise.jpg --fill` | The backdrop: a picture file or a media bin item. | Computer | A setting |
 | `backdrop clear` | `backdrop clear` | Take the backdrop off. | Computer | A setting |
 | `media-playlist` | `media-playlist` | The media playlists; with --ids, each one's id. | Computer, Control, Buttons, Room, Read | Nothing |
-| `media-playlist play` | `media-playlist play Loop` | Play a media playlist behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
+| `media-playlist play` | `media-playlist play Loop` | Play a media playlist behind the words, or on the Announcements layer when it is set to always play there. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media-playlist stop` | `media-playlist stop` | Stop the media playlist playing. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio play` | `audio play Prelude` | Play a track. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `audio pause` | `audio pause` | Pause the track, or play it on, as the play/pause button does. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -254,7 +254,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `media-playlist on` | `media-playlist on 2 in Loop` | Switch items of a media playlist on again. | Computer, Control, Room | Something kept |
 | `media-playlist seconds` | `media-playlist seconds Loop 10` | How long a media playlist shows each picture. | Computer, Control, Room | Something kept |
 | `media-playlist item-seconds` | `media-playlist item-seconds 2 in Loop 5` | A picture's or video's own time in a media playlist. | Computer, Control, Room | Something kept |
-| `media-playlist announce` | `media-playlist announce Loop on` | Clicks in a media playlist play on the Announcements layer, or behind the words. | Computer, Control, Room | Something kept |
+| `media-playlist announce` | `media-playlist announce Loop on` | Whether a media playlist always plays on the Announcements layer. | Computer, Control, Room | Something kept |
 | `media-playlist follow` | `media-playlist follow Loop announcements` | A media playlist follows a folder: what is put in it plays. | Computer | A setting |
 | `media-playlist follow` | `media-playlist follow Loop off` | A media playlist stops following its folder. | Computer, Control | A setting |
 | `media-playlist delete` | `media-playlist delete Loop --yes` | Delete a media playlist. | Computer, Control | Deletes, or takes out of a list; nothing takes it back |

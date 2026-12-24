@@ -12506,7 +12506,7 @@ pub mod tests {
         }
     }
 
-    /// A media playlist whose clicks play on the Announcements layer says so over its tiles, at the
+    /// A media playlist that always plays on the Announcements layer says so over its tiles, at the
     /// middle column's width in the smallest window too, and nowhere else; a click on a tile asks
     /// for it there and puts nothing behind the words. Its menu's line switches that on and off.
     #[test]
@@ -12514,7 +12514,7 @@ pub mod tests {
         use crate::announcements::Announce;
         use crate::media_row::RowKey as K;
         const SAID: &str = "Clicks here play on the Announcements layer";
-        const LINE: &str = "Clicks Play on Announcements Layer";
+        const LINE: &str = "Always Play on Announcements Layer";
         crate::i18n::with_language(crate::i18n::Language::English, || {
             for wide in [456.0, 1280.0] {
                 let (show, mut state) = strip_with_a_playlist(&["b.png", "a.png"]);

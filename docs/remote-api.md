@@ -1710,7 +1710,7 @@ long it shows each picture when it plays, `off` the items switched off in it (pa
 it plays, and still in it), and `times` the pictures and videos with a time of their own (a video's is the most it is shown:
 the playlist goes on at the video's end if that comes first; a video not in `times` plays to its
 end) (`sp media-playlist items|off|on|seconds|item-seconds` read and change them).
-`announce` is true when its clicks play on the Announcements layer. While a page shows that
+`announce` is true when it always plays on the Announcements layer. While a page shows that
 playlist, a tap on a picture or video in it is then `["announce", "media-playlist", "<playlist id>",
 "--from", "<item id>"]` (it starts there; what plays there already is left as it is), and its Play
 the same without `--from`. A video input goes behind the words as ever, and so does anything tapped

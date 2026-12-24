@@ -2883,7 +2883,7 @@ Layers and controls
   media-playlist seconds NAME N|usual           how long it shows each picture (usual: 8)
   media-playlist item-seconds ITEM… in NAME N|usual   a picture's or video's own time in it
   media-playlist announce NAME on|off
-                               whether clicks in it play on the Announcements layer
+                               whether it always plays on the Announcements layer
   media-playlist follow NAME FOLDER|off | media-playlist delete NAME --yes
   voxlive                      whether VoxLive is connected, and how many screens it has
   voxlive screens              the church's VoxLive screens
@@ -6247,8 +6247,11 @@ impl crate::App {
                 if self.playlist_media(lists[at].0).is_empty() {
                     return Err(format!("The media playlist {} has nothing in it to play.", names[at]));
                 }
-                self.play_media_playlist(lists[at].0)?;
-                Ok(Reply::done(format!("Playing the media playlist {}.", names[at])))
+                let on = match self.play_media_playlist(lists[at].0)? {
+                    crate::followed::OnLayer::Media => "",
+                    crate::followed::OnLayer::Announcements => " on the Announcements layer",
+                };
+                Ok(Reply::done(format!("Playing the media playlist {}{on}.", names[at])))
             }
             // `media-playlist --ids`: each with its id too; the names as they were beside.
             Some("--ids") => {
