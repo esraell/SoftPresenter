@@ -666,6 +666,13 @@ fn set_video_volume(player: &mut sp_video::Player, volume: u8, silent: bool) {
     player.set_volume(if silent { 0.0 } else { f32::from(volume.min(100)) / 100.0 });
 }
 
+/// Plays a video that is up already from `from` again, as loud as `volume` says.
+fn start_video_again(player: &mut sp_video::Player, from: f64, volume: u8, silent: bool) {
+    set_video_volume(player, volume, silent);
+    player.seek(from);
+    player.play();
+}
+
 /// Does what the operator asked of a playing video (on the media layer or the Announcements
 /// layer), returning settings to save with its item when changed. `level` is how loud every
 /// video plays, for its sound coming back on.
@@ -3726,6 +3733,7 @@ struct NextLineAt {
     gone_on_from: Option<Uuid>,
     announced_last: Option<announcements::Announce>,
     waited_for: Option<Uuid>,
+    given_up: u128,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
     // media playlist plays past those of its own: the files and the inputs that can't be shown
     // now, each as the sum of their ids (which another in place of one changes, as a count
@@ -3789,6 +3797,7 @@ impl NextLineAt {
             live_media: show.live_media(),
             media_playing: state.media_playing,
             waited_for: state.picture_waited_for,
+            given_up: ids_sum(state.pictures_given_up.iter().copied()),
             words_cleared_over: state.words_cleared_over,
             gone_on_from: state.gone_on_from,
             announced_last: state.announced_last,
@@ -5258,6 +5267,10 @@ impl App {
         }
         if let Some(running) = self.running.as_mut() {
             running.home_state.picture_waited_for = picture_kept.as_ref().map(|kept| kept.id);
+            // Asked for again, it is waited for again.
+            if let Some(kept) = &picture_kept {
+                running.home_state.pictures_given_up.remove(&kept.id);
+            }
         }
         self.picture_show_kept = picture_kept;
         // Other media asked for: a media playlist going round stops, as it does once that is up.
@@ -5285,12 +5298,20 @@ impl App {
     /// video's first picture is. Says when to look again.
     fn tick_waited_picture(&mut self) -> Option<Instant> {
         self.let_go_of_a_picture_gone();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.pictures_given_up.retain(|id| self.bin_pictures.reading(*id));
+        }
         let due = self.picture_show_kept.as_ref()?.since + video_wait::limit();
         if Instant::now() < due {
             return Some(due);
         }
-        self.give_up_on_picture();
-        None
+        // (It may have come just now.)
+        let waited_for = self.picture_show_kept.as_ref().map(|kept| kept.id);
+        self.take_media_read();
+        if self.picture_show_kept.as_ref().map(|kept| kept.id) == waited_for {
+            self.give_up_on_picture();
+        }
+        self.picture_show_kept.as_ref().map(|kept| kept.since + video_wait::limit())
     }
 
     /// Waits no longer for a picture whose file doesn't answer (on a network drive, say), and says so:
@@ -5333,9 +5354,14 @@ impl App {
         let text = format!("{name}: {why}");
         applog::event("media", &format!("{name} is still being read after {seconds} s: it is waited for no more"));
         for held in &mut self.held_adding {
-            held.refused(kept.id, &text);
+            if next.is_some() {
+                held.wait_no_longer(kept.id);
+            } else {
+                held.refused(kept.id, &text);
+            }
         }
         if let Some(running) = self.running.as_mut() {
+            running.home_state.pictures_given_up.insert(kept.id);
             if next.is_some() {
                 // Said once, however many rounds it takes.
                 running.home_state.notices.lasting_trouble(text);
@@ -5693,12 +5719,17 @@ impl App {
             had_others: None,
             video_time: media::VideoTime::default(),
         });
+        let quiet = self.quiet();
         if self.show.live_media() != Some(shown) {
             self.apply(vec![Command::ShowMedia(shown)]);
         } else if let Some((_, player)) = self.video.as_mut() {
-            // Up still, as the one between couldn't be shown: a video starts again.
-            player.seek(self.show.media()[shown].video.starts_at.unwrap_or(0.0));
-            player.play();
+            // Up still, as the one between couldn't be shown: a video starts again, with the sound its
+            // own time in the playlist may have ended.
+            let state = self.running.as_ref().map(|running| &running.home_state);
+            let muted = state.and_then(|state| state.video_live.as_ref()).is_some_and(|live| live.muted);
+            let level = state.map_or(100, |state| state.video_level);
+            let from = self.show.media()[shown].video.starts_at.unwrap_or(0.0);
+            start_video_again(player, from, level, quiet || muted);
         }
         self.read_ahead_in_cycle();
     }
@@ -8118,8 +8149,11 @@ impl App {
             };
             // The keys never stick on an item that would be refused. A video input that isn't
             // there may be back in a moment: it is asked for all the same, and says why.
-            let refused =
-                open.is_some_and(|item| self.item_refused(item, &stops) && !self.waits_for_input(item, &stops));
+            // One whose picture wasn't read in time counts too, while it is still being read.
+            let refused = open.is_some_and(|item| {
+                self.item_refused(item, &stops) && !self.waits_for_input(item, &stops)
+                    || self.item_given_up(item, &stops)
+            });
             // A media playlist with nothing to play is one too: started, it says so.
             let empty = open.filter(|item| stops.get(*item) == Some(&running::Stop::MediaPlaylist(false)));
             if let Some(item) = empty {
@@ -8522,6 +8556,22 @@ impl App {
             return false;
         };
         self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+    }
+
+    /// Whether an item of the playlist in front is a picture that wasn't read in time and is still
+    /// being read (`give_up_on_picture`), or a media playlist of nothing else.
+    fn item_given_up(&self, item: usize, stops: &[running::Stop]) -> bool {
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        let given_up =
+            |at: &usize| self.show.media().get(*at).is_some_and(|item| state.pictures_given_up.contains(&item.id));
+        let up = match (stops.get(item), state.services.front().items.get(item)) {
+            (Some(running::Stop::Media(Some(at))), _) => given_up(at),
+            (Some(running::Stop::MediaPlaylist(true)), Some(service::Item::MediaPlaylist { id, .. })) => {
+                self.playlist_media(*id).iter().all(given_up)
+            }
+            _ => false,
+        };
+        up && self.announced_item(item, stops).is_none()
     }
 
     /// Whether an item of the playlist in front is a picture or video on the Media layer now (a
@@ -25223,6 +25273,35 @@ mod tests {
         assert_eq!(line(&show).as_ref(), Some(&shown), "Hide the Words");
         show.apply(Command::ShowAgain);
         assert_eq!(line(&show), Some(shown), "Show Again");
+    }
+
+    /// A video of a media playlist is silenced when its own time there is up. Started again, as the item
+    /// after it couldn't be shown, it has its sound again.
+    #[test]
+    fn a_video_started_again_in_a_media_playlist_has_its_sound_back() {
+        let begin = sp_video::Begin { looping: false, range: video_range(sp_model::VideoSettings::default()) };
+        let file = std::path::Path::new("/x/none.mkv");
+        let Ok(mut player) = sp_video::Player::open_with_ffmpeg(file, sp_video::Lend::Planes, begin) else {
+            println!("skipped: this computer has no FFmpeg");
+            return;
+        };
+        player.set_volume(0.0);
+        start_video_again(&mut player, 0.0, 80, false);
+        assert!((player.volume() - 0.8).abs() < 0.001, "{}", player.volume());
+        start_video_again(&mut player, 0.0, 80, true);
+        assert!(player.volume() < 0.001, "a muted one stays silent");
+    }
+
+    #[test]
+    fn the_next_line_is_worked_out_again_when_a_picture_is_given_up_on() {
+        let show = Show::new(vec![Arc::new(parse_song_text("Song", "One\n\nTwo\n"))]);
+        let mut state = home::HomeState::default();
+        let from = NextLineFrom::of(&show, &state);
+        state.picture_waited_for = Some(Uuid::new_v4());
+        assert!(!from.holds(&show, &state), "waited for");
+        let from = NextLineFrom::of(&show, &state);
+        state.pictures_given_up.extend(state.picture_waited_for);
+        assert!(!from.holds(&show, &state), "given up on");
     }
 
     #[test]

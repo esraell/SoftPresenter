@@ -194,11 +194,10 @@ impl crate::App {
                 items.iter().filter_map(|at| self.show.media().get(*at)).map(|item| item.path.clone()).collect();
             let coming = self.running.as_ref().is_some_and(|running| {
                 let playlists = &running.home_state.media_playlists;
-                playlists.iter().find(|p| p.id == from.playlist).is_some_and(|playlist| {
-                    // (One there is no memory for yet may never come: nothing is held up for it.)
-                    let notes = &self.folder_notes;
-                    notes.coming.iter().any(|(id, (path, _))| !notes.short.contains(id) && playlist.has(path))
-                })
+                playlists
+                    .iter()
+                    .find(|p| p.id == from.playlist)
+                    .is_some_and(|playlist| self.folder_notes.brings_soon(playlist))
             });
             let (open, lined_up) = self
                 .layer_player(layer)

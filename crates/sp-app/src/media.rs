@@ -536,6 +536,12 @@ pub struct FolderNotes {
 }
 
 impl FolderNotes {
+    /// Whether a file of a playlist is being read and will be there in a moment. (One there is no
+    /// memory for yet may never come: nothing is held up for it.)
+    pub fn brings_soon(&self, playlist: &Playlist) -> bool {
+        self.coming.iter().any(|(id, (path, _))| !self.short.contains(id) && playlist.has(path))
+    }
+
     /// Works out what a look at the followed folders changes. `bin` is the media bin's items,
     /// `brought` those a folder brought in, and `in_use` those used other than by a playlist (on
     /// a slide, in a playlist of the service, in a macro, or on screen). A folder that couldn't be
@@ -1851,6 +1857,17 @@ mod tests {
         // A file being read isn't asked for twice.
         notes.coming.insert(Uuid::new_v4(), (file("f.png"), at(2)));
         assert!(notes.look(&listings, &bin, &playlists, &brought, &HashSet::new()).read_new.is_empty());
+    }
+
+    #[test]
+    fn a_picture_there_is_no_memory_for_isnt_waited_for_in_a_followed_folder() {
+        let mut playlist = Playlist::new("Notices".to_owned());
+        playlist.files = vec![PathBuf::from("/notices/large.png")];
+        let (id, mut notes) = (Uuid::new_v4(), FolderNotes::default());
+        notes.coming.insert(id, (playlist.files[0].clone(), SystemTime::UNIX_EPOCH));
+        assert!(notes.brings_soon(&playlist), "being read");
+        notes.short.insert(id);
+        assert!(!notes.brings_soon(&playlist), "refused for now");
     }
 
     #[test]

@@ -45,6 +45,15 @@ impl Held {
             self.refused.push((id, problem.to_owned()));
         }
     }
+
+    /// Sends the reply as it is, if it is about this picture being shown: a media playlist has gone on
+    /// from it.
+    pub(crate) fn wait_no_longer(&mut self, id: Uuid) {
+        if self.shows == Some(id) {
+            self.shows = None;
+            self.waiting.clear();
+        }
+    }
 }
 
 /// What came of each file given to `media add`.
