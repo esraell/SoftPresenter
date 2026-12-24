@@ -6473,7 +6473,7 @@ pub fn right_column(
             let width = column.width() - 2.0 * SIDE;
             let block = Rect::from_min_size(
                 pos2(left, column.min.y + 10.0),
-                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by),
+                vec2(width, PREVIEW_HEIGHT + NEXT_LINE - short_by - form.rows_less),
             );
             // What shows, layer by layer. The screens show five of the layers; the sixth is heard.
             // A slide whose words are hidden (Hide the Words) is still held, to show again: its
@@ -6490,7 +6490,7 @@ pub fn right_column(
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
             let with_media = kit::Pace::screens(state.media_transition.duration());
-            preview_block(ui, show, state, preview, block, on_screen, with_slides);
+            preview_block(ui, show, state, preview, block, form.rows_less, on_screen, with_slides);
 
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
             // stand in the order the screens stack the layers, from the back: the media, the slide,
@@ -6690,12 +6690,19 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
 /// (the slide's number large, and beside it its group and song, or the announcements playing,
 /// with the line saying what Next will put on screen under them, [`next_line`]), and the fixed
 /// room for the video transport and its handle.
+///
+/// In a low window the block is given without some or all of that last room (`rows_less`,
+/// see `small_window::right_column`). It is empty but while a video, a video input, a test
+/// pattern or Identify is on; then its two rows stand at the block's foot all the same, in the
+/// readout's place, and the readout is not drawn for as long: the picture, and every key under
+/// the block, stay where they are when a video starts and when it ends.
 fn preview_block(
     ui: &mut egui::Ui,
     show: &Show,
     state: &mut HomeState,
     preview: crate::home::Preview,
     block: Rect,
+    rows_less: f32,
     anything_shows: bool,
     pace: kit::Pace,
 ) {
@@ -6757,7 +6764,7 @@ fn preview_block(
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room.
     let room = Rect::from_min_max(
         pos2(inner.min.x, block.min.y + 46.0),
-        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED) - NEXT_LINE),
+        pos2(inner.max.x, block.max.y - (90.0 + VIDEO_ROOM_ADDED - rows_less) - NEXT_LINE),
     );
     let tall = room.height().min(room.width() * 9.0 / 16.0);
     let picture = Rect::from_center_size(room.center(), vec2((tall * 16.0 / 9.0).round(), tall));
@@ -6810,6 +6817,13 @@ fn preview_block(
         Rect::from_min_max(pos2(inner.min.x + 3.0, room.max.y + 10.0), pos2(inner.max.x - 3.0, room.max.y + 44.0));
     // A key refused is said under the readout (see `notices::paint_cue`).
     state.notices.readout = Some(readout);
+    // In a low window, with the rows in use: they stand at the foot, where the readout would be.
+    if rows_less > 0.0 && rows_in_use(show, state) {
+        let top = block.max.y - 10.0 - VIDEO_ROOM;
+        let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
+        preview_rows(ui, show, state, row, fold);
+        return;
+    }
     let at = show.live();
     let song = at.and_then(|at| show.presentations().get(at.presentation));
     // The place in the song's play order, which an arrangement can make longer.
@@ -6962,6 +6976,22 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
+    preview_rows(ui, show, state, row, fold);
+}
+
+/// Whether the preview block's two rows under its readout have anything in them: Identify, a
+/// video or a video input and their handle, a test pattern's line, or an input's SOUND key.
+fn rows_in_use(show: &Show, state: &HomeState) -> bool {
+    state.identify
+        || row_video(state).is_some()
+        || state.input_live.is_some()
+        || state.test_pattern.is_some()
+        || show.live_media().and_then(|at| show.media().get(at)).is_some_and(|item| item.ndi.is_some())
+}
+
+/// The preview block's two rows: what plays in `row`, its handle under it, and the fold that
+/// hangs from the handle, `fold` tall, when it is open.
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32) {
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7126,7 +7156,7 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
 const VIDEO_ROW: f32 = 32.0;
 const VIDEO_GAP: f32 = 7.0;
 const VIDEO_HANDLE: f32 = 26.0;
-const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
+pub(crate) const VIDEO_ROOM: f32 = VIDEO_ROW + VIDEO_GAP + VIDEO_HANDLE;
 /// How much more the video's rows take than the one 30-point row before them.
 pub(crate) const VIDEO_ROOM_ADDED: f32 = VIDEO_ROOM - 30.0;
 const PREVIEW_HEIGHT: f32 = 316.0 + VIDEO_ROOM_ADDED;
@@ -11034,7 +11064,7 @@ pub mod tests {
             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
             let output = ctx.run_ui(input, |ui| {
                 crate::quick_help::set_on(ui.ctx(), state.quick_help);
-                preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp)
+                preview_block(ui, show, state, preview, block, 0.0, true, kit::Pace::Lamp)
             });
             drawn.clear();
             output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
@@ -11063,7 +11093,7 @@ pub mod tests {
             ..RawInput::default()
         };
         let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
-        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, true, kit::Pace::Lamp));
+        let output = ctx.run_ui(input, |ui| preview_block(ui, show, state, preview, block, 0.0, true, kit::Pace::Lamp));
         let mut drawn = Vec::new();
         output.shapes.iter().for_each(|clipped| words(&clipped.shape, &mut drawn));
         output.drop_without_applying_deltas();
@@ -13524,7 +13554,7 @@ pub mod tests {
         for low in [vec2(1369.0, 667.0), vec2(1351.0, 649.0), vec2(1171.0, 558.0)] {
             let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
             assert!(low_layers[0].height() <= layers[0].height() && low_clear.height() <= clear.height(), "{low:?}");
-            if low.y < 600.0 {
+            if low.y < 560.0 {
                 assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
             }
             assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
@@ -13536,14 +13566,18 @@ pub mod tests {
             assert!((low_tabs[0].size() - usual_tabs[0].size()).length() < 0.01, "{low:?}");
             // The picture has given up height, and keeps its least.
             let block = low_preview.expect("the preview block");
-            let least =
-                PREVIEW_HEIGHT + NEXT_LINE - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE);
+            let least = PREVIEW_HEIGHT + NEXT_LINE
+                - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE)
+                - VIDEO_ROOM;
             assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
         }
-        // 1920 × 1080 at 200%, laid out 476 points high: Clear All and the layer keys are the
-        // last to go.
-        let (low_layers, low_clear, _, _, _) = places(vec2(1022.0, 476.0));
-        assert!(low_clear.max.y <= 476.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
+        // 1920 × 1080 at 200%, laid out 476 points high: the tab keys are still whole. Lower
+        // than any display gives, Clear All and the layer keys are the last to go.
+        let (_, low_clear, low_tabs, _, _) = places(vec2(1022.0, 476.0));
+        let foot = low_tabs.iter().map(|tab| tab.max.y).fold(0.0, f32::max);
+        assert!(low_tabs[0].min.y >= low_clear.max.y && foot <= 476.0 - GAP, "the tab keys end at {foot}");
+        let (low_layers, low_clear, _, _, _) = places(vec2(1022.0, 420.0));
+        assert!(low_clear.max.y <= 420.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
     #[test]
@@ -13557,7 +13591,7 @@ pub mod tests {
         };
         let block = Rect::from_min_size(pos2(10.0, 10.0), vec2(320.0, 316.0 + NEXT_LINE));
         let output = ctx.run_ui(RawInput::default(), |ui| {
-            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, false, kit::Pace::Lamp);
+            preview_block(ui, &show, &mut state, crate::home::Preview::default(), block, 0.0, false, kit::Pace::Lamp);
             let arrow = ctx.read_response(ui.scope_id().with("look at one screen")).expect("preview arrow");
             assert_eq!(arrow.rect.size() - vec2(0.0, kit::Key::small().depth), vec2(26.0, 24.0));
             assert_eq!(arrow.rect.min.y, block.min.y + 24.0 - 13.0);

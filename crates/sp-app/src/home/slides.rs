@@ -3424,8 +3424,9 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     ui.vertical_centered(|ui| {
         // Nothing here is wider than the column: the words wrap, and the keys stand in a row as
         // wide as they are (longer names in some languages), in the middle, or in two rows
-        // where the column is narrower than that.
-        let room = ui.available_width();
+        // where the column is narrower than that. All of it keeps clear of the column's edges.
+        const MARGIN: f32 = 16.0;
+        let room = (ui.available_width() - 2.0 * MARGIN).max(0.0);
         ui.add_space((ui.available_height() * 0.3).max(40.0));
         ui.label(egui::RichText::new(title).font(semibold(20.0)).color(TEXT));
         ui.add_space(6.0);

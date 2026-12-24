@@ -13,21 +13,24 @@
 //!    points, nor under what they are at 100% ([`key_text`]).
 //! 2. **The right column gives up height** ([`right_column`]) where the layout still has less
 //!    than its least height (a laptop of 1920 × 1080 at 150% is laid out 667 points high at
-//!    90%): the preview's picture first, down to 64 points, and only then the keys, which get
-//!    lower and closer by degrees; the tool tabs keep their least room all the while, down to
-//!    a layout 600 points high.
+//!    90%): the preview's picture first, down to 64 points; then the room under the preview's
+//!    readout where a video's controls come (while a video is on they stand there all the
+//!    same, in the readout's place); and only then the keys, which get lower and closer by
+//!    degrees. The tool tabs keep their least room all the while, down to a layout 535 points
+//!    high.
 //! 3. **The window is held to 950 × 540 points** (`interface_size::HOME_SMALLEST_WINDOW`: the
 //!    least such layout, 1056 × 600, at 90%), as it is made and while its edge is dragged.
 //! 4. **A display with less room than that** (1920 × 1080 at 175% or 200%) holds a smaller
-//!    window. There the open tool tab loses height (it scrolls inside itself), and then the
-//!    tab keys are cut off. The slides, the layer keys, Clear All and the top bar's keys are
-//!    the last to go: they are whole in a layout 460 points high, a window of 414.
+//!    window. 1920 × 1080 at 175% still has all of the above; at 200% (laid out 476 high) the
+//!    open tool tab has no room, and its keys are whole. Lower still the tab keys are cut off.
+//!    The slides, the layer keys, Clear All and the top bar's keys are the last to go: they
+//!    are whole in a layout 395 points high.
 //!
 //! In a middle column of any height the media section shows as many rows as leave the slides
 //! their room (`studio::media_rows_that_fit`), and the top bar's name, then its search, give
 //! way to its keys (`studio::toolbar`).
 
-use crate::studio::VIDEO_ROOM_ADDED;
+use crate::studio::{VIDEO_ROOM, VIDEO_ROOM_ADDED};
 
 /// The least room kept for what is under Clear All (the tool tabs and the open one's
 /// contents). In a window too short for it the keys over it and the preview's picture give up
@@ -63,6 +66,9 @@ pub fn key_text(ctx: &egui::Context, size: f32) -> f32 {
 pub struct RightColumn {
     /// How much height the preview's picture gives up.
     pub picture_less: f32,
+    /// How much of the room under the preview's readout, where a video's two rows come, is
+    /// given up (`studio::preview_block` says where the rows stand then).
+    pub rows_less: f32,
     /// The room over the first row of layer keys, between the two rows, and over Clear All.
     pub over_keys: f32,
     pub between_keys: f32,
@@ -86,8 +92,10 @@ const KEYS_LESS: f32 = 35.0;
 /// with its picture whole. By height alone: a tall window has its keys at their full height;
 /// a short one has them less tall, and its picture gives up what the tools' least room needs,
 /// down to [`LEAST_PICTURE`], which is enough in any window of the least layout or more. In a
-/// window so low that it is not, the keys and the room round them give up [`KEYS_LESS`] by
-/// degrees, and only then have the tools less than their least room.
+/// window so low that it is not, the preview block gives up the room under its readout that is
+/// empty but while a video is on (all of the preview before any key: the owner's session, 23
+/// Dec); then the keys and the room round them give up [`KEYS_LESS`] by degrees; and only then
+/// have the tools less than their least room.
 pub fn right_column(window_tall: f32, column_tall: f32, block: f32) -> RightColumn {
     let (key, clear, over_tabs) = if window_tall >= SHORT_WINDOW { (44.0, 50.0, 18.0) } else { (36.0, 40.0, 12.0) };
     let (over_keys, between_keys, over_clear) = (12.0, 10.0, 13.0);
@@ -95,20 +103,22 @@ pub fn right_column(window_tall: f32, column_tall: f32, block: f32) -> RightColu
     let body_room = column_tall - RIGHT_INSET - fixed;
     // What the tools' least room lacks with everything whole. The picture gives it up first
     // (the height it would give without the video's rows: their room comes out of the page
-    // under the tab keys), then the keys.
+    // under the tab keys), then the rows' room, then the keys.
     let lacks = (LEAST_BODY - (body_room + VIDEO_ROOM_ADDED)).max(0.0);
     let picture_less = lacks.min(PICTURE - LEAST_PICTURE);
-    let keys_less = (lacks - picture_less).min(KEYS_LESS);
+    let rows_less = (lacks - picture_less).min(VIDEO_ROOM);
+    let keys_less = (lacks - picture_less - rows_less).min(KEYS_LESS);
     let part = keys_less / KEYS_LESS;
     RightColumn {
         picture_less,
+        rows_less,
         over_keys: over_keys - 4.0 * part,
         between_keys: between_keys - 4.0 * part,
         over_clear: over_clear - 5.0 * part,
         key: key - 6.0 * part,
         clear: clear - 6.0 * part,
         over_tabs: over_tabs - 4.0 * part,
-        body: body_room + picture_less + keys_less,
+        body: body_room + picture_less + rows_less + keys_less,
     }
 }
 
@@ -153,33 +163,40 @@ mod tests {
             let form = at(window as f32);
             // By degrees: a point of height never moves a key by more than a point or two.
             assert!((last.key - form.key).abs() <= 1.0 && (last.picture_less - form.picture_less).abs() <= 1.01);
+            assert!((last.rows_less - form.rows_less).abs() <= 1.01, "{window}");
             assert!((last.body - form.body).abs() <= 1.01, "{window}");
             // A key stays tall enough to press.
             assert!(form.key >= 30.0 - 0.01 && form.clear >= 34.0 - 0.01, "{window}: {form:?}");
             assert!(form.key >= crate::studio::LEAST_CLICK, "{window}");
             assert!(PICTURE - form.picture_less >= LEAST_PICTURE - 0.01, "{window}");
-            // In order: the picture is at its least before a key is any lower, and the keys at
-            // their lowest before the tools have less than their least room.
-            if form.key < 36.0 {
+            // In order: the picture is at its least before the rows' room gives anything up, all
+            // of that room is gone before a key is any lower, and the keys are at their lowest
+            // before the tools have less than their least room.
+            if form.rows_less > 0.0 {
                 assert!(PICTURE - form.picture_less <= LEAST_PICTURE + 0.01, "{window}: {form:?}");
+            }
+            if form.key < 36.0 {
+                assert!((form.rows_less - VIDEO_ROOM).abs() < 0.01, "{window}: {form:?}");
             }
             if form.body + VIDEO_ROOM_ADDED < LEAST_BODY - 0.01 {
                 assert!((form.key - 30.0).abs() < 0.01, "{window}: {form:?}");
             }
             last = form;
         }
-        // The tools keep their least room down to the least low layout, 600 points high; a
-        // laptop of 1920 × 1080 at 150%, laid out 667 high, has its keys as tall as ever and a
-        // smaller picture.
-        for window in 600..700 {
+        // The tools keep their least room down to a layout 535 points high: the least window's
+        // (600) and 1920 × 1080 at 175% (558) among them. A laptop of 1920 × 1080 at 150%, laid
+        // out 667 high, has its keys as tall as ever and a smaller picture; the least window
+        // has them as tall too, with some of the rows' room gone.
+        for window in 535..700 {
             assert!(at(window as f32).body + VIDEO_ROOM_ADDED >= LEAST_BODY - 0.01, "{window}");
         }
         assert!(at(667.0).key == 36.0 && PICTURE - at(667.0).picture_less < 112.0, "{:?}", at(667.0));
-        assert!(at(600.0).key < 30.01, "{:?}", at(600.0));
-        // Displays that hold less than the least window: 1920 × 1080 at 175% (558 high at 90%)
-        // has the tab keys whole (77 points); at 200% (476) Clear All is whole.
-        assert!(at(558.0).body >= 77.0, "{:?}", at(558.0));
-        assert!(at(476.0).body >= 0.0, "{:?}", at(476.0));
+        assert!(at(667.0).rows_less == 0.0 && at(600.0).rows_less > 0.0 && at(600.0).key == 36.0, "{:?}", at(600.0));
+        assert!(at(535.0).key < 30.01, "{:?}", at(535.0));
+        // 1920 × 1080 at 200% (476 high at 90%) has the tab keys whole (77 points); Clear All is
+        // whole down to a layout 395 high.
+        assert!(at(476.0).body >= 77.0, "{:?}", at(476.0));
+        assert!(at(395.0).body >= 0.0, "{:?}", at(395.0));
     }
 
     #[test]
