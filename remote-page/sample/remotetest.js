@@ -488,6 +488,17 @@
     state.openItem = open; REMOTE.lined = false; remoteOpen('');
     await p.up({ next: null }); ok('and what the app doesn’t know isn’t said', !says());
   }));
+  await run('All slides leads to what is on the screens', () => phoneBible(async p => {
+    const open = async () => { click('phTab:remote'); await wait(); const i = REMOTE.sent.length; click('#phRemote .phr-item'); await wait(80); return sentSince(i).filter(x => !/^slides /.test(x)).join('|'); };
+    await p.up();
+    ok('a passage that isn’t in the service opens on the Bible page, at its chapter, and nothing is shown', await open() === 'bible text John 3' && document.body.dataset.ph === 'bible' && all('#phBible .ph-b-v').length === 2);
+    await p.up({}); await p.live({ ...REMOTE.parts.live.live, song: 'Johannes 3,36-4,2' });
+    ok('one over two chapters opens the first, named as it is on the screens', await open() === 'bible text Johannes 3' && document.body.dataset.ph === 'bible');
+    await p.live({ ...REMOTE.parts.live.live, song: '1. Mose 1' }); ok('a chapter alone is named whole', await open() === 'bible text 1. Mose 1');
+    await p.up({ live_item: 4 }); ok('one that is in the service opens the Service’s slides', await open() === '' && document.body.dataset.ph === 'slides');
+    await p.live(REMOTE_FIXTURE.snapshot.parts.live.live, REMOTE_FIXTURE.snapshot.parts.live); ok('and so does a song', await open() === '' && document.body.dataset.ph === 'slides');
+    await p.live(null); ok('and nothing on the screens', await open() === '' && document.body.dataset.ph === 'slides');
+  }));
   await run('The phone’s search box finds a reference', () => phoneBible(async p => {
     click('phTab:remote'); await wait(); const find = q('#find'), i = REMOTE.sent.length;
     const type = async t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60); }, row = () => q('#found [data-a="phBFind"]');
