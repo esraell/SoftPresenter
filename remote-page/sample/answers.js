@@ -31,6 +31,8 @@
     'slides item 3': hills,
     'slides c16b96d3-0530-4151-a064-ee97477976af': hills,
     'slides item 4': slidesReply('John 3:16-18', verses(18).map((s, n) => ({ ...s, id: `7d1c0a5e-3b42-4f6a-9c10-00000000001${n + 1}` }))),      // a passage only listed has no pictures
+    'bible history': reply('No passage has been on screen yet.', [], []),
+    'bible search': { ok: false, text: 'The sample data has no words to search.' },      // the stand-in's own words too
     'bible text': { ok: false, text: 'The sample data has John 3:16 and John 3:16-18 only.' }      // the stand-in's own words, not the app's
   };
   // The passage is named in the language typed (`passage_typed` in home.rs), its slides as the first translation names them

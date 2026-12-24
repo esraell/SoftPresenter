@@ -772,7 +772,7 @@ for `hello` still applies, and state updates begin after it.
 ### snapshot
 
     {"type": "snapshot", "api": 1, "epoch": "Hk3…", "version": 41, "seq": 120, "now": 1795370000123,
-     "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room"},
+     "you": {"client": 3, "device": "Safari on an iPad", "role": "control", "room": "Youth Room", "room_box": false},
      "takes": ["cmd", "dry_run"],
      "parts": {"app": {…}, "live": {…}, "playlist": {…}, "passages": {…}, "playlists": […], "library": {…}, "bin": {…},
                "inputs": {…}, "media": {…}, "audio": {…}, "timers": […], "values": […], "messages": […], "props": […],
@@ -784,7 +784,8 @@ last [event](#events) so far (`0` before any); those after it come as they happe
 server's clock in milliseconds since 1970 when it was sent ([times](#times)).
 `you` is who this page is ([roles](#roles-and-who-you-are)). Its `room` is the room's name as
 the room's screen shows it (`sp settings set room_name=…`, or the computer's name until one is
-set): a room phone's page shows whose screens it runs. `takes` lists what a
+set): a room phone's page shows whose screens it runs. Its `room_box` is true at a Room
+box, where a room phone may [send more](#what-room-may-send) than at an ordinary computer. `takes` lists what a
 [command](#commands-and-replies) may carry that a server from before didn't take: `cmd` (the
 structured form) and `dry_run`. A server from before ignored `dry_run` and carried the command
 out, so send it only to a server whose snapshot lists it.
@@ -996,7 +997,9 @@ The app reads the words again at the Show, by the language last typed at the com
 translations and options chosen there, so without the mark it may show another psalm than the
 page lists. With it, when the words are read any other way by then, nothing goes on screen, and the reply is
 `ok: false` with the `code` `changed`: look the passage up again, and let the person see
-what it now is before they show it. Tell it by the code, not by the words. The mark is only for sending back as it
+what it now is before they show it. Tell it by the code, not by the words. A page that looks a passage
+up and shows it in one press compares the words that came with the ones the person pressed first: a mark
+just asked for is always the passage's own, so it can't tell them that it reads differently now. The mark is only for sending back as it
 came; what is in it may change with any version.
 
 `["undo"]` and `["redo"]` use the same history as the computer. A successful reply says what
@@ -1539,10 +1542,11 @@ value and fades when it changes.
 Each part is what the app already keeps, mostly the same JSON `sp` gives for the matching
 command. Numbers are counted from 1, as `sp` counts them.
 
-**`app`** — the app itself: the language its words are in, and how that language writes numbers
-and quotation marks (its `locales/<language>/format.json`):
+**`app`** — the app itself: the language its words are in, how that language writes numbers
+and quotation marks (its `locales/<language>/format.json`), and what puts a slide on screen with
+the pointer:
 
-    {"app": {"language": "es",
+    {"app": {"language": "es", "slide_click": "one",
              "format": {"decimal": ",", "group": ".", "group_from": 5, "quote_open": "“", "quote_close": "”"}}}
 
 `language` is `en`, `es`, `ru`, `uk` or `de`: the one chosen in Settings › Language, or, with
@@ -1550,6 +1554,12 @@ the setting on Automatic, the computer's (English when the computer's isn't one 
 `auto`. `group_from` is how many figures a whole number needs before it is grouped (Spanish writes
 1234 but 13.613; English 1,234). It is sent again, in the same change as every part whose words
 change with it, whenever the language changes ([above](#changes-and-versions)).
+
+`slide_click` is Settings › Keys' Show a slide with: `one`, a click on any slide, or `double`, a
+double-click (one click within the item on screen). It follows the key layout until somebody
+chooses, and every role is sent it. SoftPresenter's own page follows it for the verses of its Bible
+at a computer's width; its slides and a phone's page go by one tap either way. A page that doesn't
+find it lets one click only pick. It is only read here: `keys click` sets it, for whoever may.
 
 **`undo`** — the next step in each direction in the app's shared history, and whether a song is
 open in the Edit view at the computer:
@@ -2042,6 +2052,12 @@ act "on the open item" are told which item:
   moved to, so `--rev` isn't needed (and is ignored); if the item is no longer in the playlist in
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
+- `["next", "--going-on"]`, `["previous", "--going-on"]`, with or without an aim: Next or Previous
+  only while a slide is on the audience's layer. With none there the app refuses it (`nothing_done`)
+  and starts nothing, however late the page is told of a clear. The Bible page, on a phone and at a
+  computer's width, always sends it, because the item a bare Next would start isn't seen there. An
+  app that doesn't know the word refuses the command (`refused_here`); the page then says so, and
+  never sends a bare Next in its place.
 
 A press from a page that is a moment behind never throws the show back. When Next or Previous is
 aimed at an item whose slide was on screen in the state the page has received, or has been since,

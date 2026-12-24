@@ -240,6 +240,7 @@ input[type=range] { accent-color: var(--ink); width: 110px; }
 .transport { padding: 12px 10px 12px; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .tbtn { height: 56px; font-weight: 650; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 9px; }
 .tbtn.nextbtn { background: var(--ink); color: var(--panel); box-shadow: 0 2px 0 var(--key-edge), 0 0 0 1px var(--ink); }
+body.next-held .tbtn.nextbtn { background: linear-gradient(var(--key-hi), var(--key)); color: var(--faint); box-shadow: 0 2px 0 var(--key-edge), 0 0 0 1px var(--line); }      /* the Bible page with nothing on screen: Next only says to press Show */
 .pos { display: none; }
 .upnext { grid-column: 1 / -1; display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 11px; align-items: center; padding: 7px; background: var(--well); border-radius: var(--r-key); margin-top: 2px; }
 .upnext .thumb { border-radius: 5px; }
@@ -2174,6 +2175,16 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
 /* Bible proposal: one line at the top; the Bibles beside the passage's title */
 .bn-top { padding-bottom: 0; } .bn-head .seg { margin-left: 4px; }
 .bn-moreb.btn { gap: 6px; } .bn-addb { white-space: nowrap; }
+/* The same page with the app behind it (bible-remote.js): Look Up beside the prototype's own keys; on a narrow window they take a second line */
+.br-head { flex-wrap: wrap; } .br-keys { display: contents; } .br-keys > .btn, .br-keys > .seg { flex: none; white-space: nowrap; }
+.br-head .bi-look { flex-grow: 100; } .br-keys > .bn-addb { margin-left: auto; } .br-head .field::placeholder { font-weight: 400; text-overflow: ellipsis; } .br-head .field:placeholder-shown { text-overflow: ellipsis; }
+.br-keys > .btn[disabled], .bi-title > .btn[disabled] { opacity: .4; cursor: default; pointer-events: none; }
+.bn-top .bi-title { position: static; flex-wrap: wrap; row-gap: 6px; } .bi-title > .btn { letter-spacing: 0; white-space: nowrap; }
+/* the verse ringed (what Enter puts up) and the one on the screens: a pale ring and orange, told apart, and both on one verse too */
+#brBody .verse.cued { background: var(--well); box-shadow: inset 0 0 0 2px var(--ink); } #brBody .verse.live.cued { background: color-mix(in srgb, var(--hot) 20%, transparent); }
+#brBody .slide.live.cued .thumb { box-shadow: 0 0 0 3px var(--hot), 0 0 0 5px var(--ink) !important; } #brBody .slide.live.cued .strip .lbl, #brBody .slide.live.cued .strip .n { color: var(--hot); }
+.br-say { margin: 0; padding: 4px 12px 8px; max-width: 780px; color: var(--dim); font-size: 13px; line-height: 1.45; } .br-next { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.br-next b { margin: 0 4px; color: var(--ink); } .br-next em { font-style: normal; color: var(--faint); } #brBody { padding-top: 14px; } #brBody .verse, #brBody .slide { scroll-margin-top: 170px; }
 .bi-title .bn-bibs { vertical-align: middle; margin-left: 12px; font-size: 13px; letter-spacing: 0; font-weight: 400; }
 /* Bibles window, the list's side touched up (the owner, 26 November): one rounded panel; its heading belongs to it */
 .bb-list { background: var(--well); border-radius: 12px; padding: 0 14px 8px; }
@@ -2522,7 +2533,7 @@ body.dash-card-b .tabbody .card:last-of-type { box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .clearall, body.dash .card .btn, body.dash .card .iconbtn { transition: none; } }
 
 /* a timer's settings, folded out under its card: the card grows, as one piece */
-.tm-card { cursor: pointer; }
+.tm-card[data-a] { cursor: pointer; }
 .tm-card.over .time { min-width: 9ch; text-align: right; }      /* room for the minus sign, so the name never moves */
 .tm-fold { display: grid; gap: 6px; padding: 9px 10px 10px; margin-top: -7px; background: var(--well); border-radius: 0 0 var(--r-key) var(--r-key); overflow: hidden; }
 .tm-card.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
@@ -3289,10 +3300,10 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* The open video handle on a phone (PROPOSED 14 December, from the app's test of the page): with all its rows it left the
    slides about one row tall. On a phone it leaves out Gone and Length (the line above the handle already shows where the
-   video is) and, on the remote page, Volume (set at the computer). ?phonevid=full shows every row, as before. */
+   video is) and, on the remote page, Volume (set at the computer, unless that is a Room box). ?phonevid=full shows every row, as before. */
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body:not(.phonevid-full) .program .vd-pre .vd-line { display: none; }
-  body.rm-page:not(.phonevid-full) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
+  body.rm-page:not(.phonevid-full):not(.rm-box) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
 }
 
 /* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
@@ -3905,12 +3916,13 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-ed-h { display: flex; align-items: center; gap: 8px; min-height: 56px; position: sticky; top: 0; z-index: 2; background: var(--bg, #0c0c0d); padding: 4px 0; }
   body.ph2 .ph-ed-h b { flex: 1; min-width: 0; font: 700 20px/1.2 var(--font); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
   body.ph2 .ph-ed-h .btn { height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15px; font-weight: 700; }
-  body.ph2 .ph-ed-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px auto; align-items: center; gap: 6px; min-height: 60px; padding: 8px 8px 8px 16px; border-radius: 14px; background: var(--key); }
-  body.ph2 .ph-ed-row .t { font: 600 16px/1.25 var(--font); color: var(--ink); overflow-wrap: anywhere; }
+  /* the title, then its keys on a line of their own: each has its word (the owner: named keys, not icons alone), and a word may be long in another language */
+  body.ph2 .ph-ed-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 6px; min-height: 60px; padding: 10px 8px 8px; border-radius: 14px; background: var(--key); }
+  body.ph2 .ph-ed-row .t { grid-column: 1 / -1; padding: 0 8px; font: 600 16px/1.25 var(--font); color: var(--ink); overflow-wrap: anywhere; }
   body.ph2 .ph-ed-row.head { background: none; box-shadow: inset 0 0 0 1px var(--line); } body.ph2 .ph-ed-row.head .t { font: 700 12px/1.2 var(--mono, monospace); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
-  body.ph2 .ph-ed-row button { height: 44px; min-width: 44px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--ink); display: grid; place-items: center; font: 600 14px/1 var(--font); }
-  body.ph2 .ph-ed-row button.dn svg { transform: rotate(180deg); }
-  body.ph2 .ph-ed-row button.rm { padding: 0 12px; color: #ff8a6a; }
+  body.ph2 .ph-ed-row button { height: 44px; min-width: 44px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--ink); display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; font: 600 14px/1 var(--font); }
+  body.ph2 .ph-ed-row button b { font: inherit; }
+  body.ph2 .ph-ed-row button.rm { color: #ff8a6a; }
   body.ph2 .ph-ed-row button:disabled { opacity: .3; }
   /* Edit on the slides page */
   body.ph2 .ph-view .ph-edkey { margin-left: 6px; }
@@ -3968,7 +3980,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-show b { font: 800 20px/1 var(--font); } body.ph2 .ph-b-show span { min-width: 0; font: 600 15px/1.2 var(--font); overflow-wrap: anywhere; }
 }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
-  body.ph2 .ph-ed-row button span { font: 700 20px/1 var(--font); }
+  body.ph2 .ph-ed-row button span { flex: none; font: 700 20px/1 var(--font); }
   body.ph2 .ph-view { display: flex !important; flex-wrap: nowrap; width: auto; }
   body.ph2 .ph-view button { flex: 0 0 auto; padding: 0 12px; }
   body.ph2 .ph-view .ph-edkey { margin-left: 4px; }
@@ -4050,12 +4062,14 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
 
 .ph-word { display: none; }
+/* the chooser's New says so in a word, beside its plus */
+.sh-panel .sect-h .iconbtn:has(> .ph-word) { display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 8px; } .sh-panel .sect-h .iconbtn > .ph-word { display: inline; font: 600 12px/1 var(--font); }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body.ph2 #left .sh-panel .sect-h .iconbtn::after { content: none !important; }
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
   /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
      "done at the computer". Each comes back when the app has its command. */
-  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
 
@@ -4063,7 +4077,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 .ph-roomkey, .ph-roomband { display: none; }
 /* Buttons: runs the show and keeps nothing, so nothing that makes, edits, removes or sets is on its page */
 body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
-body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
+body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"], body.role-buttons [data-a="brAdd"] { display: none !important; }
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   /* Room: Control's page, less Settings */
   body.ph2.role-room[data-room="desk"] .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(var(--ph-bar) + 12px); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
@@ -4114,7 +4128,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2 #left .plbtn { min-width: 0; max-width: 100%; }
   /* on the real page: the sample backgrounds are added at the computer, and the cards do not look as if they open (the Add
      Media and Add Video Input tiles show, since 16 December) */
-  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
+  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app:not(.rm-box) .lv-h .iconbtn, body.ph2.ph-app.rm-box .lv-h .iconbtn:not([data-a="audioNew"]) { display: none !important; }
   /* keys a finger can hit: the sign-in page, and the cards' Off/On pair */
   /* Screen's small readout beside the preview: two short lines that are not cut at the top, and the words wrap */
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout { overflow: visible; gap: 2px; }

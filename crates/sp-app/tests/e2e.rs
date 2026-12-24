@@ -10754,9 +10754,9 @@ fn the_live_moves_answer_as_they_always_have() {
         said.push(line);
     }
     let expected: &[&str] = &[
-        "next zzz => usage: next [--aim ITEM [--rev REV]] | on screen: nothing",
-        "prev zzz => usage: prev [--aim ITEM [--rev REV]] | on screen: nothing",
-        "back zzz => usage: back [--aim ITEM [--rev REV]] | on screen: nothing",
+        "next zzz => usage: next [--aim ITEM [--rev REV]] [--going-on] | on screen: nothing",
+        "prev zzz => usage: prev [--aim ITEM [--rev REV]] [--going-on] | on screen: nothing",
+        "back zzz => usage: back [--aim ITEM [--rev REV]] [--going-on] | on screen: nothing",
         "first --aim 2 => usage: first | on screen: nothing",
         "last zzz => usage: last | on screen: nothing",
         "next --aim => failed: --aim ITEM: the item's number in the playlist in front | on screen: nothing",
@@ -20037,6 +20037,58 @@ fn next_aimed_as_the_page_aims_it_goes_through_the_playlist_and_never_back() {
     copy.ok(&["playlist", "go", "3", "1"]);
     let late = AimingPage::new(&page, &token);
     assert_eq!((late.on_screen(), late.shown()), (3, "Gamma 1".to_owned()));
+}
+
+/// `next --going-on` and `previous --going-on`, as a page's Bible sends them: with no slide on
+/// screen, whatever else is (a countdown, a message), they are refused and nothing starts, neither
+/// the item open here nor one aimed at; with one on they are Next and Previous; and right after a
+/// clear they are refused again, where a bare Next would have started the open item.
+#[test]
+fn going_on_starts_nothing_with_no_slide_on_screen() {
+    let Some(run) = Run::new("going_on_starts_nothing_with_no_slide_on_screen") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["playlist", "add", "Alpha", "to", "Evening"]);
+    copy.ok(&["playlist", "open", "Evening"]);
+    copy.ok(&["playlist", "go", "1"]);
+    copy.ok(&["timer", "new", "Walk-in", "countdown", "5:00"]);
+    copy.ok(&["timer", "start", "Walk-in"]);
+    copy.ok(&["message", "show", "--text", "Parking"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    let mut starts_nothing = |when: &str| {
+        for words in [&["next", "--going-on"][..], &["previous", "--going-on"], &["next", "--aim", "1", "--going-on"]] {
+            let said = copy.sp(words);
+            assert_eq!(
+                (said.ok, said.code.as_deref()),
+                (false, Some("nothing_done")),
+                "{when}: {words:?}: {}",
+                said.text
+            );
+            assert_eq!(said.text, "Nothing is on screen to go on from, so nothing was put on screen.");
+            id += 1;
+            let said = page.command(&mut socket, id, words);
+            assert_eq!(
+                (&said["ok"], &said["code"]),
+                (&false.into(), &"nothing_done".into()),
+                "{when}: {words:?}: {said}"
+            );
+            assert_eq!(copy.live(), None, "{when}: {words:?}");
+        }
+    };
+    starts_nothing("nothing shown yet");
+    copy.ok(&["playlist", "go", "1", "1"]);
+    copy.ok(&["next", "--going-on"]);
+    assert_eq!(copy.live(), Some(("Alpha".to_owned(), 2)));
+    copy.ok(&["previous", "--going-on"]);
+    assert_eq!(copy.live(), Some(("Alpha".to_owned(), 1)));
+    copy.ok(&["next", "--aim", "1", "--going-on"]);
+    assert_eq!(copy.live(), Some(("Alpha".to_owned(), 2)));
+    copy.ok(&["clear", "slide"]);
+    starts_nothing("right after a clear");
+    copy.ok(&["next"]);
+    assert!(copy.live().is_some(), "a bare Next still starts the open item");
 }
 
 impl AimingPage<'_> {

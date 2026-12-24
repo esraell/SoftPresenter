@@ -596,6 +596,11 @@ impl Shared {
         crate::room_screen::name_shown(&self.room_name.lock().map(|name| name.clone()).unwrap_or_default())
     }
 
+    /// Whose screens these are, as a snapshot tells its reader.
+    fn here(&self) -> Here {
+        Here { room: self.room_name(), room_box: self.is_room_box() }
+    }
+
     /// The language the app's words are in now (from the app's main thread, which sets it as
     /// it changes).
     pub fn set_language(&self, language: Language) {
@@ -3050,13 +3055,22 @@ fn late_message(id: &serde_json::Value, text: &str, now: u64) -> String {
 /// from before ignored, carrying the command out. A page sends them only when listed.
 const TAKES: &str = r#"["cmd","dry_run"]"#;
 
+/// Whose screens a page runs, as every snapshot says in `you`.
+struct Here {
+    /// The room's name as its TV shows it, for a room phone's page.
+    room: String,
+    /// Whether this is a Room box, where a room phone may send more (`Opens::room_at_a_box`), so
+    /// a page can tell which of its keys to connect. The app decides all the same.
+    room_box: bool,
+}
+
 /// The whole state as the page asked for it (`wanted`: the parts it subscribed to, all with
 /// none, of those its role is sent), with `seq`: the last event before it.
-fn snapshot_message(hub: &Hub, caller: &Caller, room: &str, wanted: Option<&[String]>, seq: u64) -> String {
-    // `room`: the room's name as its TV shows it, for a room phone's page to say whose screens
-    // it runs.
-    let you =
-        serde_json::json!({"client": caller.client, "device": caller.name, "role": caller.role.word(), "room": room});
+fn snapshot_message(hub: &Hub, caller: &Caller, here: &Here, wanted: Option<&[String]>, seq: u64) -> String {
+    let you = serde_json::json!({
+        "client": caller.client, "device": caller.name, "role": caller.role.word(),
+        "room": here.room, "room_box": here.room_box,
+    });
     format!(
         "{{\"type\":\"snapshot\",\"api\":{},\"epoch\":{},\"version\":{},\"seq\":{seq},\"now\":{},\"you\":{},\"takes\":{TAKES},\"parts\":{}}}",
         crate::showstate::API,
@@ -3348,7 +3362,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     close_with(&mut socket, close::SIGNED_OUT, "Signed out.").await;
                     break;
                 }
-                let room = shared.room_name();
+                let here = shared.here();
                 let seq = shared.engine.seq();
                 let out = {
                     let hub = shared.engine.hub();
@@ -3362,7 +3376,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                         None => {
                             state.seen.ask = true;
                             state.seq = seq;
-                            Some(snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq))
+                            Some(snapshot_message(&hub, &caller, &here, state.parts.as_deref(), seq))
                         }
                     };
                     state.version = Some(hub.version());
@@ -3407,14 +3421,14 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
                     // More came than are kept since it was last sent one: it starts again from
                     // a snapshot.
                     None => {
-                        let room = shared.room_name();
+                        let here = shared.here();
                         let seq = shared.engine.seq();
                         let hub = shared.engine.hub();
                         state.seq = seq;
                         state.seen.ask = true;
                         state.version = Some(hub.version());
                         state.epoch = hub.epoch().to_owned();
-                        vec![snapshot_message(&hub, &caller, &room, state.parts.as_deref(), seq)]
+                        vec![snapshot_message(&hub, &caller, &here, state.parts.as_deref(), seq)]
                     }
                 };
                 let mut gone = false;
@@ -3624,7 +3638,7 @@ async fn take_message(
                 let seq = resume.get("seq").and_then(serde_json::Value::as_u64);
                 Some((resume.get("epoch")?.as_str()?.to_owned(), resume.get("version")?.as_u64()?, seq))
             });
-            let room = shared.room_name();
+            let here = shared.here();
             let seq = shared.engine.seq();
             let hub = shared.engine.hub();
             // Its parts since the version it had; and the events since the seq it had, when it
@@ -3648,7 +3662,7 @@ async fn take_message(
                 None => {
                     state.seen.version = None;
                     state.seq = seq;
-                    snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq)
+                    snapshot_message(&hub, caller, &here, state.parts.as_deref(), seq)
                 }
             };
             state.seen.ask = true;
@@ -3671,13 +3685,13 @@ async fn take_message(
             if anew {
                 let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
             }
-            let room = shared.room_name();
+            let here = shared.here();
             let seq = shared.engine.seq();
             let hub = shared.engine.hub();
             state.seq = seq;
             state.version = Some(hub.version());
             state.epoch = hub.epoch().to_owned();
-            Some(snapshot_message(&hub, caller, &room, state.parts.as_deref(), seq))
+            Some(snapshot_message(&hub, caller, &here, state.parts.as_deref(), seq))
         }
         Some("command") => {
             let id = message.get("id").cloned().unwrap_or(serde_json::Value::Null);

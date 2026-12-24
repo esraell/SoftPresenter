@@ -153,8 +153,14 @@ function act(str, el, ev) {
   return A[name](args, el, ev);
 }
 
-// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true }]
-function openMenu(items, x, y) { state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
+// Whether this page runs the app (remote.js), or shows the sample
+const onApp = () => typeof REMOTE === 'object' && REMOTE.on;
+// Whether a thing's own menu (its ⋯) holds anything: on a page that runs the app only what the app takes from it (remoteLines)
+const hasMenu = kind => !onApp() || remoteHasMenu(kind);
+// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true, app: who may on a page that runs the app }]
+// (app: 'show', it runs the show; 'change', it changes what is kept; 'box', one a phone in a room may make at a Room box alone; 'password', one it may not make: see
+// remoteLines. A line without it is done at the computer, and isn't offered there.)
+function openMenu(items, x, y) { if (!items.some(Boolean)) return; state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
 function closeMenu() { if (state.menu) { state.menu = null; renderMenu(); } }
 function renderMenu() {
   const m = state.menu, el = $('menu');
@@ -178,6 +184,9 @@ A.menuPick = ([n]) => {
 };
 A.menu = ([kind, ...args], el) => { const r = el.getBoundingClientRect(); openMenu(M[kind](args), r.left, r.bottom + 4); };
 
+// What a sheet asks for can be kept: said by whoever opens it ({ app: true }), since on a page that runs the app most of what could
+// be asked for is done at the computer, and a form that can't be kept is not opened there (remote.js).
+const APP_KEEPS = { app: true };
 // A sheet: a small window over the page. { title, body, buttons: [{ t, f, primary }], wide }
 // sh.key: a sheet drawn again under the same key is the same sheet changed, so it keeps its scroll and focus
 function openSheet(sh) { const again = !!(sh.key && state.sheet && state.sheet.key === sh.key); state.sheet = sh; renderSheet(again); if (again) return; const first = $('sheet').querySelector('input, textarea, select'); if (first) first.focus(); }
@@ -196,9 +205,10 @@ function renderSheet(keep = false) {
 }
 A.sheetClose = () => closeSheet();
 A.sheetBtn = ([n]) => { const b = (state.sheet.buttons || [{ t: 'Done' }])[+n]; if (b.f && b.f() === false) return; if (!b.keep) closeSheet(); };
+// (done: what is done with the answer; false keeps the sheet open, with what was typed)
 function ask(title, label, value, done, more = {}) {
   openSheet({ title, body: html`<label class="ui-f"><span class="cap">${label}</span><input class="field" id="askVal" value="${value}" ${{ placeholder: more.placeholder || null }}></label>${more.extra || ''}`,
-    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; done(v); } }] });
+    note: more.note, buttons: [{ t: 'Cancel' }, { t: more.ok || 'OK', primary: true, f: () => { const v = $('askVal').value.trim(); if (!v && !more.allowEmpty) return false; return done(v); } }] });
 }
 // Undo covers it, so it goes at once: no question and no notice. (Only what can't be undone asks, with confirmDo.)
 const undoable = (_q, _w, _b, done) => done();
@@ -241,7 +251,7 @@ function fixState() {
   state.propsOn = state.propsOn.filter(id => byId(DOC.props, id));
   if (state.ann && !state.ann.remote && !(state.ann.song ? songById(state.ann.song) : annMedia())) state.ann = null;
   const t = state.edit.target;
-  if (t && t.type === 'slide' && !songById(t.songId)) state.edit.target = { type: 'slide', songId: DOC.songs[0].id, k: 0 };
+  if (t && t.type === 'slide' && !songById(t.songId)) state.edit.target = DOC.songs[0] ? { type: 'slide', songId: DOC.songs[0].id, k: 0 } : null;
   if (t && t.type === 'prop' && !byId(DOC.props, t.id)) state.edit.target = { type: 'prop', id: (DOC.props[0] || {}).id };
   if (t && t.type === 'layout' && !byId(DOC.stageLayouts, t.id)) state.edit.target = { type: 'layout', id: DOC.stageLayouts[0].id };
   if (!byId(DOC.themes, state.themeSel.theme)) state.themeSel = { theme: DOC.mainTheme, tpl: null };
@@ -566,6 +576,7 @@ const videoOn = () => { const m = state.mediaOn && mediaById(state.mediaOn); ret
 // Clicking what plays there (or last played there) again plays it there again, never as media.
 const annMedia = () => state.ann && state.ann.media ? mediaById(state.ann.media) : null;
 const annName = () => { if (state.ann && state.ann.remote) return state.ann.name || 'Announcements'; const a = state.ann, s = a && a.song && songById(a.song), m = annMedia(); return s ? s.title : m ? mediaLabel(m) : ''; };
+function playAnnSong(id) { const s = songById(id); if (!s || !s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render(); }
 function playAnnMedia(id) { const m = mediaById(id); if (!m) return; state.ann = { media: id }; state.annLast = id; state.annOffSlides = false;
   state.annVideo = { pos: 0, playing: !!m.video, loop: !!m.loop, mute: false }; render(); }
 // The one video row under the preview acts on the media video, or else on a video announcement
@@ -891,7 +902,8 @@ function renameInPlace(el, now, done) {
 // cell; only the current one is seen (class steady). With a cap (a class giving max-width), the longest names end in … instead.
 const keepWidth = (now, all, cls = '') => { const n = Math.max(0, now); return html`<span class="steady ${cls}">${all.map((t, i) => html`<span class="${i === n ? 'now' : 'alt'}">${t}</span>`)}</span>`; };
 const keepWidthOf = (now, all, cls) => { const list = all.includes(now) ? all : [...all, now]; return keepWidth(list.indexOf(now), list, cls); };
-const renameAt = (el, now, done, title, label = 'Name') => { if (!renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done); };
+// (On a page that runs the app always the sheet: what the app sends redraws the lists while a name is typed.)
+const renameAt = (el, now, done, title, label = 'Name', more) => { if (onApp() || !renameInPlace(typeof el === 'string' ? document.querySelector(el) : el, now, done)) ask(title, label, now, done, more); };
 
 // A media file's label in the media bin and in a playlist (the owner's README pictures, 23 November): its name without the
 // extension (the VIDEO badge and the kind's mark say what it is), unless another file in the bin has the same name in another
@@ -928,9 +940,10 @@ function versionUse(id, keep, quiet) {
 }
 A.versionUse = ([id, keep]) => versionUse(id || null, keep === 'keep');
 // The manual switch (the bar under the slides) and the item's own choice share one menu shape
-M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, f: () => versionUse(null) },
-  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
-  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, f: () => { if (state.version) { state.version.keep = !state.version.keep; render(); } } },
+function versionKeep(keep) { if (state.version) { state.version.keep = keep; render(); } }
+M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, app: 'show', f: () => versionUse(null) },
+  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, app: 'show', f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
+  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, app: 'show', f: () => state.version && versionKeep(!state.version.keep) },
   { t: 'Make or Change Versions…', f: () => { A.mode(['edit']); A.edKind(['themes']); } }];
 M.itemVersion = ([id]) => { const it = itemById(id); return [{ head: 'When this item goes on screen, show it in' }, { t: 'The usual look', on: !it.version, f: () => mutate(() => { delete it.version; delete it.versionKeep; }) },
   ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: it.version === v.id, f: () => mutate(() => { it.version = v.id; }) })), { sep: true },

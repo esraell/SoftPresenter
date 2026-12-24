@@ -235,9 +235,10 @@ fn tell_apart(group: &[&'static Spec], rest: &[String], typed: &[String]) -> Opt
         "status" => either(has("--wait"), "status.wait", "status"),
         "slides" => either(has("--full"), "slides.full", "slides"),
         "menu" => either(rest.is_empty(), "menu", "menu.choose"),
-        // `--aim ITEM [--rev REV]`, or nothing.
-        "next" => (rest.is_empty() || has("--aim")).then(|| either(has("--aim"), "next.aim", "next"))?,
-        "previous" => (rest.is_empty() || has("--aim")).then(|| either(has("--aim"), "previous.aim", "previous"))?,
+        // `--aim ITEM [--rev REV]`, `--going-on`, both or nothing.
+        "next" if has("--aim") => pick("next.aim"),
+        "previous" if has("--aim") => pick("previous.aim"),
+        "next" | "previous" => (rest.is_empty() || (rest.len() == 1 && has("--going-on"))).then(|| group[0]),
         "go" => either(has("--aim"), "go.aim", "go"),
         "pick" => match rest {
             [] => pick("pick"),
@@ -554,6 +555,8 @@ pub(crate) mod tests {
             "songbook frobnicate",
             "install-cli",
             "next --foo",
+            "next --going-on now",
+            "first --going-on",
             "pick 3 4",
             "pick sideways",
             "media foo",
@@ -584,6 +587,10 @@ pub(crate) mod tests {
             ("playlists --rev", "playlists"),
             ("prev", "previous"),
             ("back --aim 2", "previous.aim"),
+            ("next --going-on", "next"),
+            ("back --going-on", "previous"),
+            ("next --aim 2 --going-on", "next.aim"),
+            ("next --going-on --aim 2", "next.aim"),
             ("audio back", "audio.previous"),
             ("media prev", "media.previous"),
             ("pick prev", "pick.step"),

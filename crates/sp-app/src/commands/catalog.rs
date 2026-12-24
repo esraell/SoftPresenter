@@ -675,6 +675,8 @@ const ON_OFF: Param = Param::Choice { key: "on", values: &["on", "off"] };
 const SHOW_KEY: Param = Param::Name { key: "key", of: Kind::ShowKey };
 const INPUT: Param = Param::Name { key: "input", of: Kind::Input };
 const YES: Param = Param::Flag { word: "--yes" };
+/// Next or Previous only while a slide is on the audience's layer; else nothing starts.
+const GOING_ON: Param = Param::Optional(&Param::Flag { word: "--going-on" });
 /// `--ids`: a list with each thing's id beside its name.
 const IDS: Param = Param::Optional(&Param::Flag { word: "--ids" });
 const WAIT: Param = Param::Optional(&Param::Flag { word: "--wait" });
@@ -1092,8 +1094,18 @@ pub const CATALOG: &[Spec] = &[
         .says("Every slide of a song with its objects and looks, in one go.")
         .ex(&["slides \"Amazing Grace\" --full"]),
     // Running the show.
-    row("next", Show, &["next"], Live, Everyone).shows().runs(&SHOW).room().says("The next slide on screen.").ex(&["next"]),
-    row("previous", Show, &["previous"], Live, Everyone).shows().runs(&SHOW).room().says("The slide before on screen.").ex(&["previous"]),
+    row("next", Show, &["next"], Live, Everyone).shows()
+        .runs(&SHOW)
+        .room()
+        .params(&[GOING_ON])
+        .says("The next slide on screen.")
+        .ex(&["next", "next --going-on"]),
+    row("previous", Show, &["previous"], Live, Everyone).shows()
+        .runs(&SHOW)
+        .room()
+        .params(&[GOING_ON])
+        .says("The slide before on screen.")
+        .ex(&["previous", "previous --going-on"]),
     row("first", Show, &["first"], Live, Everyone).shows().runs(&SHOW).room().says("The open item's first slide on screen.").ex(&["first"]),
     row("last", Show, &["last"], Live, Everyone).shows().runs(&SHOW).room().says("The open item's last slide on screen.").ex(&["last"]),
     row("next.aim", Show, &["next"], Live, Everyone).shows()
@@ -1102,18 +1114,20 @@ pub const CATALOG: &[Spec] = &[
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
             Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
+            GOING_ON,
         ])
         .says("Next, as if that item of the playlist in front were the open one.")
-        .ex(&["next --aim 2", "next --aim 2 --rev 0123456789abcdef"]),
+        .ex(&["next --aim 2", "next --aim 2 --rev 0123456789abcdef", "next --aim 2 --going-on"]),
     row("previous.aim", Show, &["previous"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
         .params(&[
             Param::Name { key: "--aim", of: Kind::Item },
             Param::Optional(&Param::Name { key: "--rev", of: Kind::Rev }),
+            GOING_ON,
         ])
         .says("Previous, as if that item of the playlist in front were the open one.")
-        .ex(&["previous --aim 2"]),
+        .ex(&["previous --aim 2", "previous --aim 2 --going-on"]),
     row("go.aim", Show, &["go"], Live, Everyone).shows()
         .room()
         .params(&[

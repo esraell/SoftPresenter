@@ -515,7 +515,7 @@ impl Stream {
     /// one and every event since is still kept, else a snapshot.
     fn first(&mut self, last: Option<Sent>) -> Bytes {
         let shared = self.shared.clone();
-        let room = shared.room_name();
+        let here = shared.here();
         let seq = shared.engine.seq();
         let hub = shared.engine.hub();
         let resumed = last.and_then(|last| {
@@ -536,7 +536,7 @@ impl Stream {
                 frame(
                     "snapshot",
                     &self.sent.id(),
-                    &snapshot_message(&hub, &self.caller, &room, self.asked.parts.as_deref(), seq),
+                    &snapshot_message(&hub, &self.caller, &here, self.asked.parts.as_deref(), seq),
                 )
             }
         }
@@ -546,7 +546,7 @@ impl Stream {
     /// epoch changed.
     fn changes(&mut self) -> Vec<Bytes> {
         let shared = self.shared.clone();
-        let room = shared.room_name();
+        let here = shared.here();
         let seq = shared.engine.seq();
         let hub = shared.engine.hub();
         match hub.since(&self.sent.epoch, self.sent.version) {
@@ -560,7 +560,7 @@ impl Stream {
             }
             None => {
                 self.sent = Sent { epoch: hub.epoch().to_owned(), version: hub.version(), seq };
-                let snapshot = snapshot_message(&hub, &self.caller, &room, self.asked.parts.as_deref(), seq);
+                let snapshot = snapshot_message(&hub, &self.caller, &here, self.asked.parts.as_deref(), seq);
                 vec![frame("snapshot", &self.sent.id(), &snapshot)]
             }
         }
@@ -586,11 +586,11 @@ impl Stream {
                 })
                 .collect(),
             None => {
-                let room = shared.room_name();
+                let here = shared.here();
                 let seq = shared.engine.seq();
                 let hub = shared.engine.hub();
                 self.sent = Sent { epoch: hub.epoch().to_owned(), version: hub.version(), seq };
-                let snapshot = snapshot_message(&hub, &self.caller, &room, self.asked.parts.as_deref(), seq);
+                let snapshot = snapshot_message(&hub, &self.caller, &here, self.asked.parts.as_deref(), seq);
                 vec![frame("snapshot", &self.sent.id(), &snapshot)]
             }
         }

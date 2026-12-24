@@ -20,7 +20,7 @@ use sp_model::Uuid;
 use super::codes::Code;
 use super::perform::{Outcome, Plan, Refusal, Run, Step};
 use super::resolve::Parsed;
-use crate::control::{Clearing, Reply, VIEWS, aim_words, clearing, go_words, on_off, view_numbered};
+use crate::control::{Aim, Clearing, Reply, VIEWS, aim_words, clearing, go_words, on_off, view_numbered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf};
 use crate::key_table::KeyAction;
@@ -393,6 +393,24 @@ fn clearing_word(clearing: Clearing) -> String {
     }
 }
 
+/// The item Next or Previous is aimed at, of the words after it (`rest`; `word` is the command as
+/// typed). With `--going-on` it is refused here, before anything is decided, unless a slide is on
+/// the audience's layer: a page's word for a press that goes on in what is on screen, which starts
+/// nothing when a clear came before it. A picture, a video or a countdown up there is no slide.
+fn step_words(show: &Show, word: &str, rest: &[String], remote: bool) -> Result<Option<Aim>, Refusal> {
+    let refuse = |text: String| Refusal::of(text, word);
+    let (words, aim) = aim_words(rest).map_err(refuse)?;
+    let going_on = match words.as_slice() {
+        [] => false,
+        [only] if only == "--going-on" => true,
+        _ => return Err(refuse(format!("{word} [--aim ITEM [--rev REV]] [--going-on]"))),
+    };
+    if going_on && show.live().is_none() {
+        return Err(Refusal(Reply::refused(Code::NothingDone, crate::home::nothing_to_go_on_from(remote))));
+    }
+    Ok(aim)
+}
+
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let id = parsed.spec.id;
     // The command's first word as typed (`prev`, `back`), as its usage line starts with it.
@@ -407,10 +425,7 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let planned = match id {
         "next" | "next.aim" | "previous" | "previous.aim" => {
             let forward = id.starts_with("next");
-            let (words, aim) = aim_words(parsed.rest()).map_err(refuse)?;
-            if !words.is_empty() {
-                return Err(refuse(format!("{word} [--aim ITEM [--rev REV]]")));
-            }
+            let aim = step_words(&app.show, &word, parsed.rest(), app.remote_call)?;
             let aimed = aim.map(|aim| app.aimed_item(&aim)).transpose().map_err(refuse)?;
             let (aim, left) = aimed.map_or((None, false), |item| app.aim_as_seen(item));
             let decided = app.decide_step(forward, aim, left);
@@ -1166,6 +1181,40 @@ mod tests {
         // A switch, or a clear, does the same whatever the show is doing.
         state.continuous = !state.continuous;
         assert!(moved(&show, Some(&state), &Against::Nothing).is_none());
+    }
+
+    /// `--going-on` lets Next and Previous by only while a slide is on the audience's layer: refused
+    /// before anything has been shown and right after a clear, with a reply that says so and a code
+    /// of its own, where the bare words, and an aim without it, are let by as before.
+    #[test]
+    fn going_on_is_refused_unless_a_slide_is_on_screen() {
+        let read = |show: &Show, word: &str, rest: &[&str]| {
+            let rest: Vec<String> = rest.iter().map(|word| (*word).to_owned()).collect();
+            step_words(show, word, &rest, false)
+                .map_err(|Refusal(reply)| (reply.code.as_deref().unwrap_or_default().to_owned(), reply.text))
+        };
+        let nothing = "Nothing is on screen to go on from, so nothing was put on screen.";
+        let refused = Err(("nothing_done".to_owned(), nothing.to_owned()));
+        let aimed = Aim { item: "2".to_owned(), rev: None };
+        let mut show = a_show();
+        for word in ["next", "previous", "back"] {
+            show.apply(Command::Clear(sp_engine::Layer::Slides));
+            assert_eq!(read(&show, word, &["--going-on"]), refused, "{word} with nothing on screen");
+            assert_eq!(read(&show, word, &["--aim", "2", "--going-on"]), refused, "{word} aimed");
+            assert_eq!(read(&show, word, &[]), Ok(None), "{word} alone is as it was");
+            assert_eq!(read(&show, word, &["--aim", "2"]), Ok(Some(aimed.clone())), "{word} aimed alone is as it was");
+            show.apply(Command::GoTo(at(0, 1)));
+            assert_eq!(read(&show, word, &["--going-on"]), Ok(None), "{word} with a slide on screen");
+            assert_eq!(read(&show, word, &["--going-on", "--aim", "2"]), Ok(Some(aimed.clone())), "{word} aimed");
+            // The slide is still there, without its words.
+            show.apply(Command::HideWords);
+            assert_eq!(read(&show, word, &["--going-on"]), Ok(None), "{word} with the words hidden");
+        }
+        show.apply(Command::Clear(sp_engine::Layer::Slides));
+        assert_eq!(read(&show, "next", &["--going-on"]), refused, "right after a clear");
+        let usage = Err(("usage".to_owned(), "next [--aim ITEM [--rev REV]] [--going-on]".to_owned()));
+        assert_eq!(read(&show, "next", &["--going-on", "--going-on"]), usage);
+        assert_eq!(read(&show, "next", &["zzz"]), usage);
     }
 
     /// What each move is said to put on screen is what `Show::apply` then puts there, from each

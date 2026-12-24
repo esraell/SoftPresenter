@@ -4727,6 +4727,36 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   says what Next does: it goes on through the chapter and names the verse it brings, brings
   the item lined up, or changes nothing at the end. A reference typed in the phone's search box has a
   row that opens this page and looks it up, and Enter does the same.
+- **The Bible at a computer's width.** In a wide window the remote page's **Bible** view finds and
+  shows passages by the same rules and with the same mark as on a phone. A reference is looked up on
+  Enter or **Look Up**; a book's name alone opens its first chapter, and other words are searched for
+  (`bible search`), each verse found opening on a click. The passage is picked out in its whole
+  chapter, as a page or as slides. There is no Show key here: with Settings › Keys' Show a slide with on
+  One Click, a click on a verse puts it on screen. With A Double-Click, the first click only puts a ring round
+  the verse, also while that passage is on screen, and the next click on the same verse puts it up, soon or
+  late; a click on another verse moves the ring. The verse on screen takes the same clicks and is shown again, which also
+  brings it back from under announcements. The verse with the ring and the one on screen, in orange, look
+  different and can be two verses at once. The verse is looked up first and goes up by the mark of that look-up, and
+  only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
+  counts, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
+  window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
+  from the one open to it, and the verse keys at the left only look up. A verse that goes up partly or wholly out of view, at the
+  foot or the top, is scrolled just into it, unless the operator is scrolling. A passage looked up has the ring on its
+  first verse until it has gone up, and the passage open has it whenever nothing is on screen. **Enter**, and
+  the key set to Show Selected, put up the verse with the ring and do nothing without one; pressed while a verse picked in the chapter is still looked up,
+  they put it up when it is. Space and Page Down put it up only while nothing is on screen: with something there they are Next, as at the computer, so a song can be
+  finished with a reading waiting for Enter. The arrows, Previous and the Next key on the page (dim with nothing on screen) go on in what is
+  on screen and put nothing up otherwise, and no key starts the item open in Service: the app itself refuses
+  such a press unless a slide is on screen when it comes (`next --going-on`), also when a clear made elsewhere
+  hasn't reached the page yet. A Next pressed before the app has answered waits for the
+  answer and goes on from the passage, or is dropped if it isn't on screen by then, and a key held down puts the passage
+  up and stays there. A phone's Bible page has its **Show** in place of the ring and the clicks: with nothing on
+  screen, Space puts its passage up; otherwise Space is Next, by the same `--going-on`. The left column has the books,
+  chapters and verses as keys or lists, named in the language of the passage, or the history
+  (`bible history`). **Add to Playlist** puts the passage in the playlist in front, a right-click in
+  another; the words are looked up once more first, and if they name another passage by then, nothing
+  is added. How this view is laid out is the browser's own: the computer's Bible page, its
+  translations and its Slide Options stay as they are, and are changed at the computer.
 - **The same commands as `sp`**: the page sends `sp`'s commands, carried out on the app's main
   thread by the same handler, and gets the same replies. Not those that reach the computer's
   own files and folders (importing, exporting, adding media or audio from the computer's

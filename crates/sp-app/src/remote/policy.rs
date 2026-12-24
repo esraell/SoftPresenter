@@ -405,6 +405,10 @@ mod tests {
             &["previous"],
             &["next", "--aim", "item-uid"],
             &["previous", "--aim", "3", "--rev", rev],
+            &["next", "--going-on"],
+            &["previous", "--going-on"],
+            &["next", "--aim", "item-uid", "--going-on"],
+            &["previous", "--aim", "item-uid", "--going-on"],
             &["go", "1", "2"],
             &["go", "Amazing Grace", "2"],
             &["go", "--aim", "item-uid", "2"],
@@ -470,11 +474,82 @@ mod tests {
             &["notices", "answer", "3", "outside:reload"],
             &["notices", "clear"],
             &["notices", "seen"],
+            &["announce", "song-uid"],
+            &["announce", "media", "media-uid"],
+            &["version", "keep", "on"],
+            &["version", "keep", "off"],
+            // The playlists, arranged from the page
+            &["playlist", "new", "Friday Evening"],
+            &["playlist", "rename", "Friday Evening", "to", "Friday at 7"],
+            &["playlist", "rename", "4", "to", "Friday at 7", "--rev", rev],
+            &["playlist", "add", "song-uid", "at", "3"],
+            &["playlist", "add", "song-uid", "to", "Friday Evening"],
+            &["playlist", "header", "Worship", "at", "3"],
+            &["playlist", "placeholder", "Sermon slides", "in", "Friday Evening"],
+            &["playlist", "media", "media-uid", "at", "3"],
+            &["playlist", "media-playlist", "list-uid", "at", "3"],
+            &["playlist", "move", "item-uid", "to", "2"],
+            &["playlist", "move", "#item-uid", "#other-uid", "to", "2"],
+            &["playlist", "fill", "item-uid", "with", "song-uid"],
+            &["playlist", "fill", "item-uid", "with", "media", "media-uid"],
+            &["playlist", "remove", "item-uid"],
         ];
         let owned = |line: &[&str]| line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         for line in sent {
             assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
             assert_eq!(refusal(Role::Room, &owned(line)), None, "{line:?} for a room phone");
+        }
+        // Deleting a playlist: a page signed in with the password only, so a room phone isn't offered it.
+        for line in [&["playlist", "delete", "Friday Evening"][..], &["playlist", "delete", "4", "--rev", rev]] {
+            assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
+            assert!(refusal(Role::Room, &owned(line)).is_some(), "{line:?} for a room phone");
+        }
+    }
+
+    /// What the page offers only when the app says it is a Room box (`you.room_box`): the admin may
+    /// send it anywhere, and a room phone at the box. Elsewhere a room phone is refused all but
+    /// what its row gives it at any computer.
+    #[test]
+    fn the_remote_pages_commands_for_a_room_box_are_a_room_phones_there() {
+        use crate::commands::policy::{Why, refused_by_room_box};
+        let at_a_box_alone = [
+            &["video", "level"][..],
+            &["video", "level", "80"],
+            &["song", "new", "Morning Song", "--blank"],
+            &["song", "new", "Morning Song", "--words", "Wake up", "--theme", "theme-uid"],
+            &["song", "new", "Morning Song", "--words", "Wake up", "--playlist", "Sunday", "at", "2"],
+            &["song", "loop", "song-uid", "on"],
+            &["song", "loop", "song-uid", "off"],
+        ];
+        let anywhere = [
+            &["song", "new", "Morning Song", "--words", "Wake up"][..],
+            &["song", "info", "song-uid"],
+            &["song", "info", "song-uid", "author=John Newton", "ccli=22025"],
+            &["song", "theme", "song-uid", "main"],
+            &["song", "theme", "song-uid", "theme-uid"],
+            &["song", "transition", "song-uid", "fade", "0.7"],
+            &["song", "transition", "song-uid", "none"],
+            &["library", "add", "song-uid", "to", "Hymns"],
+            &["audio", "playlists"],
+            &["audio", "playlist", "new", "Walk-in"],
+            &["themes", "--ids"],
+        ];
+        let lines = at_a_box_alone.map(|line| (line, true)).into_iter().chain(anywhere.map(|line| (line, false)));
+        for (line, box_alone) in lines {
+            let sent = line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+            let at = |role, via, room_box| refused_by_room_box(role, via, room_box, &sent);
+            assert_eq!(refusal(Role::Control, &sent), None, "{line:?}");
+            assert_eq!(refusal(Role::Room, &sent), None, "{line:?} for a room phone");
+            for room_box in [true, false] {
+                assert_eq!(at(Role::Control, Via::Password, room_box), None, "{line:?} with the password");
+            }
+            assert_eq!(at(Role::Room, Via::Paired, true), None, "{line:?} for a phone at a Room box");
+            let elsewhere = at(Role::Room, Via::Paired, false).map(|refused| refused.why);
+            if box_alone {
+                assert!(matches!(elsewhere, Some(Why::RoomAtABox(_))), "{line:?} at another computer: {elsewhere:?}");
+            } else {
+                assert_eq!(elsewhere, None, "{line:?} for a phone at another computer");
+            }
         }
     }
 

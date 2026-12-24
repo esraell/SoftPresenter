@@ -164,6 +164,11 @@ pub const SECTIONS: &[Section] = &[
             )
             .at(41),
             line(
+                "next|previous [--aim ITEM [--rev REV]] --going-on",
+                &["next", "previous", "next.aim", "previous.aim"],
+                &["only while a slide is on screen; with none there, nothing starts"],
+            ),
+            line(
                 "go --aim ITEM [SLIDE] [--rev REV]",
                 &["go.aim"],
                 &[
@@ -2351,9 +2356,10 @@ mod tests {
         // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
         // --report|--undo`), and 1 for `ready`, and 1 for the
         // wall test picture, and 3 for the safety copies (`update copies|put-back|go-back`), and 1
-        // for a passage shown only as it was looked up (`bible … --expect`), less the one that
+        // for a passage shown only as it was looked up (`bible … --expect`), and 1 for a step that
+        // only goes on in what is on screen (`next --going-on`), less the one that
         // gives the general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 361, "the help's command lines");
+        assert_eq!(commands, 362, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

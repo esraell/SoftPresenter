@@ -1628,6 +1628,43 @@ mod tests {
         at..at + piece.len()
     }
 
+    /// The remote page writes the books' names and keys itself, and sends a name back to be read
+    /// as a reference: they are the app's own, and each is read as its book.
+    #[test]
+    fn the_remote_page_names_the_books_as_this_page_does() {
+        let page = include_str!("remote/page/app.js");
+        let quoted = |line: &str| -> Vec<String> {
+            let list = line.split_once('[').unwrap().1.split_once(']').unwrap().0;
+            list.split(", ").map(|name| name.trim_matches('\'').to_owned()).collect()
+        };
+        for language in ["ru", "uk", "de", "es"] {
+            let (_, after) = page.split_once(&format!("\n  {language}: {{ names: ")).expect(language);
+            let mut lines = after.lines();
+            let (names, keys) = (quoted(lines.next().unwrap()), quoted(lines.next().unwrap()));
+            assert_eq!((names.len(), keys.len()), (sp_bible::BOOKS.len(), sp_bible::BOOKS.len()), "{language}");
+            for (at, (name, key)) in names.iter().zip(&keys).enumerate() {
+                let book = &sp_bible::BOOKS[at];
+                let ours = match language {
+                    "ru" => book.russian,
+                    "uk" => book.ukrainian,
+                    "de" => book.german,
+                    _ => book.spanish,
+                };
+                assert_eq!((name.as_str(), key), (ours, &book_key(at, language)), "{language}");
+                let read = sp_bible::parse_reference_in(&format!("{name} 1"), language).unwrap();
+                assert_eq!(read.start.book, at, "{name} in {language}");
+            }
+        }
+        // English: the page's own list, whose Psalm is one.
+        let (_, after) = page.split_once("\nconst BOOKS = [").unwrap();
+        let books = after.split_once("]]").unwrap().0;
+        for (at, entry) in books.split("[").skip(1).enumerate() {
+            let name = entry.split('\'').nth(3).unwrap();
+            let read = sp_bible::parse_reference_in(&format!("{name} 1"), "en").unwrap();
+            assert_eq!(read.start.book, at, "{name}");
+        }
+    }
+
     #[test]
     fn the_words_searched_for_are_lit_in_a_found_verses_line() {
         let words = "At first, the lamp was lit, and then the room";

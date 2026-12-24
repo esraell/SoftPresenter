@@ -2887,6 +2887,16 @@ pub fn the_passage_reads_otherwise(remote: bool) -> String {
     })
 }
 
+/// Why Next or Previous sent with `--going-on` did nothing, in words for a page (in the app's
+/// language) or for the command line.
+pub fn nothing_to_go_on_from(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    with_language(if remote { current() } else { Language::English }, || {
+        t("remote.refused.nothing_to_go_on_from", "Nothing is on screen to go on from, so nothing was put on screen.")
+            .to_owned()
+    })
+}
+
 /// Said by a command that would have opened something in the window and left the window as it is
 /// ([`HomeState::unfinished`]), in words for a page (in the app's language) or for the command
 /// line; with the reference begun on the Bible page (`begun`), when that is what is unfinished.
