@@ -20958,6 +20958,34 @@ fn a_timelychurch_update_waits_for_words_typed_in_edit_words() {
     }
 }
 
+/// `timelychurch use-newer` is refused while a slide of the song that its version would take away is
+/// open in the editor at the computer, and the song stays as it is; once the editor is closed it
+/// goes through.
+#[test]
+fn timelychurchs_newer_version_waits_for_the_slide_open_in_the_editor() {
+    let Some(run) = Run::new("timelychurchs_newer_version_waits_for_the_slide_open_in_the_editor") else { return };
+    let church = SourceStandIn::serve(church_answer);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    pair_with_the_church(&run, &copy);
+    copy.ok(&["song", "words", "Quiet Harbour", "[Verse 1]\nOur own line"]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "never offered", &|| copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour"));
+    copy.ok(&["select", "Quiet Harbour"]);
+    copy.ok(&["menu", "EditView"]);
+    wait_for(&run, "no Edit view", &|| copy.sp(&["redo"]).text.contains("Edit view"));
+    let refused =
+        copy.refused(&["timelychurch", "use-newer", "Quiet Harbour"], "Slide 1 of Quiet Harbour is open in the editor");
+    assert_eq!(refused.code.as_deref(), Some("editing_at_computer"));
+    assert!(song_says(&copy, "Quiet Harbour", "Our own line"), "{}", run.context());
+    assert!(copy.ok(&["timelychurch", "newer"]).text.contains("Quiet Harbour"), "still offered");
+    copy.ok(&["view", "service"]);
+    copy.ok(&["timelychurch", "use-newer", "Quiet Harbour"]);
+    assert!(song_says(&copy, "Quiet Harbour", "The newer line"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// Once Edit Words lets go of a song with nothing changed, the update that waited comes in by
 /// itself, in the same run.
 #[test]
