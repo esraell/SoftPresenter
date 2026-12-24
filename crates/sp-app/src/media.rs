@@ -1001,6 +1001,20 @@ impl Unavailable {
 /// How long the media bin waits between looks for the files of items that are missing.
 pub const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// When the bin is next to be gone through for its missing items' files; `None` while none is known to
+/// be `missing`. `looked` is when that was last done, and `out` says that that look hasn't answered (a
+/// drive or share that keeps it waiting past its time): it is asked about again a second from now, never
+/// at once over and over.
+pub fn missing_due(
+    missing: bool,
+    out: bool,
+    looked: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<std::time::Instant> {
+    let due = looked + MISSING_LOOK_EVERY;
+    missing.then(|| if out { due.max(now + std::time::Duration::from_secs(1)) } else { due })
+}
+
 /// The notice for the media bin's items that can't be shown now: how many. Nothing for none.
 pub fn unavailable_told(count: usize) -> Option<String> {
     (count > 0).then(|| {
@@ -1286,6 +1300,29 @@ pub fn read_small(path: &Path, first: bool, wanted: &Wanted) -> Result<(Picture,
 mod tests {
 
     use super::*;
+
+    /// The bin is gone through for its missing items once in five seconds while there are any, and never
+    /// while there are none, however often the window's loop passes (25 times a second with a mixer on).
+    #[test]
+    fn the_bin_is_gone_through_for_missing_files_only_when_some_are_and_its_time_has_come() {
+        let start = std::time::Instant::now();
+        let walks = |missing: bool, out: bool| {
+            let mut looked = start;
+            let passes = (1..=500).map(|pass| start + std::time::Duration::from_millis(40 * pass));
+            passes
+                .filter(|now| {
+                    let walk = missing_due(missing, out, looked, *now).is_some_and(|due| due <= *now);
+                    if walk {
+                        looked = *now;
+                    }
+                    walk
+                })
+                .count()
+        };
+        assert_eq!(walks(false, false), 0, "none missing: 20 seconds, 500 passes");
+        assert_eq!(walks(true, false), 4);
+        assert_eq!(walks(true, true), 0, "a look that hasn't answered isn't begun again");
+    }
 
     /// Files sent from pages that nothing uses are found, and nothing else is: no other kind of
     /// file, no folder, and no link, which would name a file somewhere else.

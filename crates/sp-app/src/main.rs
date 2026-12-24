@@ -6413,8 +6413,12 @@ impl App {
                 }
             }
         }
-        let running = self.running.as_ref()?;
-        let files = &running.home_state.files;
+        let files = &self.running.as_ref()?.home_state.files;
+        let now = Instant::now();
+        let due = media::missing_due(files.any_missing(), self.missing_look.is_some(), self.missing_looked, now)?;
+        if now < due {
+            return Some(due);
+        }
         let missing: Vec<(Uuid, std::path::PathBuf)> = self
             .show
             .media()
@@ -6423,19 +6427,11 @@ impl App {
             .filter(|item| !self.bin_pictures.reading(item.id))
             .map(|item| (item.id, item.path.clone()))
             .collect();
+        self.missing_looked = now;
+        // (Those there are are being read already.)
         if missing.is_empty() {
-            return None;
+            return Some(now + media::MISSING_LOOK_EVERY);
         }
-        let due = self.missing_looked + media::MISSING_LOOK_EVERY;
-        // A look still out (a drive or share that keeps it waiting past its time): asked about
-        // again a second from now, never at once over and over.
-        if self.missing_look.is_some() {
-            return Some(due.max(Instant::now() + Duration::from_secs(1)));
-        }
-        if Instant::now() < due {
-            return Some(due);
-        }
-        self.missing_looked = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         let waker = self.waker.clone();
         let started = std::thread::Builder::new().name("missing media".to_owned()).spawn(move || {
