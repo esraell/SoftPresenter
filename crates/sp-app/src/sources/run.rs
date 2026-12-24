@@ -24,7 +24,8 @@ pub struct Limits {
     pub idle: Duration,
     /// A WebSocket quiet for this long is pinged.
     pub ping: Duration,
-    /// How often a WebSocket looks whether it was stopped, and a file whether it changed.
+    /// How often a stream looks whether it was stopped, and says that its values still hold; and
+    /// how often a file is looked at.
     pub poll: Duration,
     /// A stream that lasted this long, or brought something, starts its backoff afresh.
     pub settled: Duration,
@@ -135,6 +136,21 @@ impl Backoff {
     }
 }
 
+/// Why the values a source sent before still hold: every reason there is ([`Ctx::vouch`]). A
+/// stream only opened is none: a server may take each connection and close it at once, its own
+/// source gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Why {
+    /// A document came, a new one or the same as the last.
+    Document,
+    /// A stream said something it could use: an event, a message.
+    Message,
+    /// Heard from it without values: a stream's comment, a ping answered.
+    Heard,
+    /// A stream open and quiet, and heard since it opened.
+    Quiet,
+}
+
 /// A source's thread's own: its settings, where it sends, and what it last sent.
 pub struct Ctx {
     pub config: SourceConfig,
@@ -152,6 +168,9 @@ pub struct Ctx {
     missing: usize,
     /// When they were last said to hold.
     said_good: Option<Instant>,
+    /// Whether anything was heard on the stream open now: one only opened says nothing of the
+    /// values sent before it.
+    spoke: bool,
 }
 
 impl Ctx {
@@ -174,6 +193,7 @@ impl Ctx {
             holding: Paths::default(),
             missing: 0,
             said_good: None,
+            spoke: false,
         }
     }
 
@@ -187,7 +207,7 @@ impl Ctx {
     }
 
     /// Values picked: sent unless they are the same as the last sent.
-    pub fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
+    fn values(&mut self, batch: Vec<(String, serde_json::Value)>) {
         let now = self.clock.wall();
         self.state.last_contact = Some(now);
         let stream = matches!(self.config.kind, Kind::Sse | Kind::Websocket);
@@ -207,19 +227,44 @@ impl Ctx {
         self.gate.emit(|| sink.set_many(name, batch));
     }
 
-    /// Heard from it (a `304`, a file unchanged, a stream opened, a ping answered), without new
-    /// values. While all is well with it, those it sent still hold.
+    /// Heard from it without new values: a stream's comment, a ping answered.
     pub fn heard(&mut self) {
         self.state.last_contact = Some(self.clock.wall());
-        if self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_))) {
-            self.still_good();
-        }
+        self.vouch(Why::Heard);
     }
 
-    /// Says that the values it sent still hold, so that they don't go stale for not changing.
-    fn still_good(&mut self) {
+    /// A stream opened. Nothing is said of the values sent before.
+    pub fn opened(&mut self) {
+        self.state.last_contact = Some(self.clock.wall());
+        self.spoke = false;
+        self.live(None);
+    }
+
+    /// A stream open and quiet, not yet for so long that it is opened again ([`Limits::idle`]).
+    pub fn quiet(&mut self) {
+        self.vouch(Why::Quiet);
+    }
+
+    /// Whether it sent any values since it started.
+    pub fn has_sent(&self) -> bool {
+        !self.holding.is_empty()
+    }
+
+    /// Says that the values it sent still hold, so that they don't go stale for not changing. The
+    /// one place that does, and only while all is well with the source: a document it couldn't
+    /// read, or a wait to try again, says nothing of them.
+    fn vouch(&mut self, why: Why) {
+        match why {
+            // A server sends when something changes: a quiet stream is as good as what was last
+            // heard on this very connection.
+            Why::Quiet if !self.spoke => return,
+            Why::Quiet => {}
+            Why::Document | Why::Message | Why::Heard => self.spoke = true,
+        }
+        let well = self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_)));
         let now = self.clock.now();
-        if self.holding.is_empty() || self.said_good.is_some_and(|at| now.duration_since(at) < SAY_GOOD_EVERY) {
+        let said = self.said_good.is_some_and(|at| now.duration_since(at) < SAY_GOOD_EVERY);
+        if !well || said || self.holding.is_empty() {
             return;
         }
         self.said_good = Some(now);
@@ -227,22 +272,35 @@ impl Ctx {
         self.gate.emit(|| sink.still_good(name, &self.holding, at));
     }
 
-    /// A whole document, mapped: its values, and trouble if fields weren't in it. (A stream's
-    /// messages may each carry a part, so there a field missing is no trouble.)
+    /// A whole document, mapped: its values, and trouble if fields weren't in it.
     pub fn document(&mut self, picked: Picked) {
         self.missing = picked.missing.len();
         self.values(picked.batch);
         self.answers();
     }
 
-    /// The same document as the last.
-    pub fn not_modified(&mut self) {
-        self.heard();
+    /// The same document as the last read: any fields missing still are.
+    pub fn same_document(&mut self) {
+        self.state.last_contact = Some(self.clock.wall());
         self.answers();
     }
 
     fn answers(&mut self) {
         self.live((self.missing > 0).then_some(Trouble::Missing(self.missing)));
+        self.vouch(Why::Document);
+    }
+
+    /// A stream's event or message, mapped. Each may carry a part, so a field missing is no
+    /// trouble there.
+    pub fn message(&mut self, picked: Picked) {
+        self.values(picked.batch);
+        self.live(None);
+        self.vouch(Why::Message);
+    }
+
+    /// The connection is fine, but what came on it couldn't be read.
+    pub fn unreadable(&mut self, trouble: Trouble) {
+        self.live(Some(trouble));
     }
 
     pub fn connecting(&mut self) {
@@ -251,12 +309,11 @@ impl Ctx {
     }
 
     /// Answering, with `trouble` if what it sent last couldn't be used (its values are kept).
-    pub fn live(&mut self, trouble: Option<Trouble>) {
+    fn live(&mut self, trouble: Option<Trouble>) {
         self.state.phase = Phase::Live;
         self.state.error = trouble;
         if matches!(trouble, None | Some(Trouble::Missing(_))) {
             self.state.failures = 0;
-            self.still_good();
         }
         self.send_state();
     }

@@ -127,7 +127,7 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Config, Option<Unre
     let (mut config, unread) = whole_file::read_or_default(path, What::Atem, |text| {
         serde_json::from_str::<Config>(text).map_err(|error| error.to_string())
     });
-    let here = here::load(path, computer);
+    let here = here::load::<Here>(path, computer);
     config.elsewhere = here.is_none() && !config.address.is_empty();
     config.connect = here.unwrap_or_default().connect;
     (config, unread)
@@ -139,7 +139,7 @@ pub fn save(path: Option<&Path>, config: &Config, computer: Option<&str>) -> Res
     let json = serde_json::to_string_pretty(config).unwrap_or_default();
     let saved = whole_file::save_now(path, What::Atem, json.as_bytes());
     let here = Here { connect: config.connect, automations: false };
-    saved.and(here::keep(path, What::Atem, computer, here))
+    saved.and(here::keep(path, What::Atem, computer, &here))
 }
 
 /// The switcher's address from what was typed: an IP address, with a port after a colon if it
@@ -204,7 +204,7 @@ impl Atem {
     pub fn take_elsewhere(&mut self) -> bool {
         let elsewhere = std::mem::take(&mut self.config.elsewhere);
         if elsewhere && let Some(path) = &self.path {
-            let kept = here::keep(path, What::Atem, self.computer.as_deref(), Here::default());
+            let kept = here::keep(path, What::Atem, self.computer.as_deref(), &Here::default());
             if let Err(problem) = kept {
                 (self.log)(&problem);
             }

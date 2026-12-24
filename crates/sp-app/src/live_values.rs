@@ -667,7 +667,7 @@ impl LiveValues {
             let Some(stored) = self.entries.get_mut(at) else { continue };
             let kept = &mut stored.reading;
             if differs {
-                kept.set_at = data.as_ref().map(|_| now);
+                (kept.set_at, kept.good_at) = (data.as_ref().map(|_| now), None);
                 // A list's timer starts again when its current item moves, not when its items
                 // change: a source updating the list often doesn't stop it moving on.
                 let current = |data: &Option<Datum>| match data {
@@ -682,7 +682,7 @@ impl LiveValues {
                 any = true;
             } else if kept.data.is_some() && stored.definition.stale_after.is_some() {
                 // The same again keeps it fresh: drawn again only if it was stale, never saved.
-                kept.set_at = Some(now);
+                kept.good_at = Some(now);
                 self.dirty = true;
             }
         }
@@ -693,13 +693,16 @@ impl LiveValues {
     }
 
     /// What was set at `paths` still held at `at`: as fresh as if it had been set again, and no
-    /// change. An older word than the last takes nothing back.
+    /// change; when it was set stays as it was. An older word than the last takes nothing back.
     pub fn still_holds(&mut self, paths: &[String], at: u64) {
         for path in paths {
             let Some(place) = values::parse_path(path).ok().and_then(|path| self.find(path.name)) else { continue };
             let Entry { definition, reading } = &mut self.entries[place];
-            if definition.stale_after.is_some() && reading.data.is_some() && reading.set_at.is_none_or(|set| set < at) {
-                reading.set_at = Some(at);
+            if definition.stale_after.is_some()
+                && reading.data.is_some()
+                && reading.set_at.max(reading.good_at) < Some(at)
+            {
+                reading.good_at = Some(at);
                 self.dirty = true;
             }
         }
@@ -1776,6 +1779,8 @@ pub mod tests {
         assert!(store.refresh(start + Duration::from_secs(7), 7000, Language::English).shown.is_none());
         store.still_holds(&["score".to_owned()], 5000);
         assert!(!store.any_stale(7000), "an older word takes nothing back");
+        let status = store.entries[0].status(7000, Language::English, true);
+        assert_eq!((&status["set_at"], &status["stale"]), (&json!(1000), &json!(false)), "set when it became 3");
         store.entries[0].definition.when_stale = WhenStale::Hide;
         store.changed();
         let hidden = store.refresh(start + Duration::from_secs(9), 9000, Language::English).shown.unwrap();
@@ -1853,7 +1858,7 @@ pub mod tests {
             assert!(options(&mut entry.clone(), &settings, false).is_err(), "{settings:?}");
         }
         // What it holds must fit a new kind.
-        entry.reading = ValueReading { data: Some(Datum::Text("Ann".into())), set_at: Some(1), moved_at: None };
+        entry.reading = ValueReading { data: Some(Datum::Text("Ann".into())), set_at: Some(1), ..Default::default() };
         assert!(options(&mut entry.clone(), &["kind=number".to_owned()], false).unwrap_err().contains("Clear"));
         assert!(options(&mut entry, &["name=y".to_owned()], false).is_err(), "a rename only in edit");
     }

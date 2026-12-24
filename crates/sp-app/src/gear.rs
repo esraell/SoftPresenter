@@ -26,7 +26,8 @@
 //!     made while no connection to the desk was wanted (never connected, or let go) is not made
 //!     up for: connecting sends nothing until the next cut.
 //!   - Cuts made while the switcher's connection was down are never made up for: the camera found
-//!     on program as it comes back is only noted.
+//!     on program as it comes back is only noted. If its row would have moved a mic, the notices
+//!     say so ([`Gear::cut_missed`]).
 //!   - While automations are off the cuts are only watched, and none is made up for later.
 //! - **One built-in rule, kept apart.** There is no general triggers table yet; when there is,
 //!   [`Gear::follow_program`] is what moves into it.
@@ -89,6 +90,8 @@ pub struct Gear {
     followed: Option<u16>,
     /// The camera cut to since, not acted on yet, and when that was seen.
     cut: Option<(u16, Instant)>,
+    /// While the switcher is away: the camera the mics were last left for.
+    left_for: Option<u16>,
     /// [`MAKE_UP_FOR`]; tests make it short.
     make_up_for: Duration,
     /// Mixer automations as they stood at the last tick, to see them turned on.
@@ -98,6 +101,9 @@ pub struct Gear {
     /// Mutes the desk was sent and answered it hasn't got, for the window's notices: each strip as
     /// replies show it, and whether the desk has it muted.
     pub not_taken: Vec<(String, bool)>,
+    /// The switcher came back with another camera on program, whose row wasn't followed: for the
+    /// window's notices, once.
+    pub cut_missed: bool,
 }
 
 impl Gear {
@@ -119,10 +125,12 @@ impl Gear {
             atem,
             followed: None,
             cut: None,
+            left_for: None,
             make_up_for: MAKE_UP_FOR,
             was_armed,
             told: None,
             not_taken: Vec::new(),
+            cut_missed: false,
         }
     }
 
@@ -134,11 +142,16 @@ impl Gear {
     /// What the notices say, once, of gear set up with this library that nobody has connected at
     /// this computer.
     pub fn take_elsewhere(&mut self) -> Vec<&'static str> {
-        let mixer = self.mixer.take_elsewhere().then(|| {
-            t(
+        let rules = !self.mixer.settings.follow.is_empty();
+        let mixer = self.mixer.take_elsewhere().then(|| match rules {
+            true => t(
+                "notices.mixer.not_here_rules",
+                "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer. The rule that opens and closes microphones with the cameras is off here too: turn on Mixer automations there.",
+            ),
+            false => t(
                 "notices.mixer.not_here",
                 "This library has a mixer set up, but nobody has connected to it at this computer, so SoftPresenter leaves it alone here. To connect to it from this computer too, open Settings › Integrations › Mixer.",
-            )
+            ),
         });
         let atem = self.atem.take_elsewhere().then(|| {
             t(
@@ -168,7 +181,7 @@ impl Gear {
     pub fn tick(&mut self) -> Tick {
         if !self.mixer.open_or_trying() && self.atem.known().is_none() {
             self.told = None;
-            (self.followed, self.cut) = (None, None);
+            (self.followed, self.cut, self.left_for) = (None, None, None);
             return Tick::default();
         }
         self.mixer.tick();
@@ -210,9 +223,23 @@ impl Gear {
         let turned_on = armed && !std::mem::replace(&mut self.was_armed, armed);
         // The switcher away: whatever is on program when it is back is no cut seen here.
         let Some(program) = self.program() else {
+            self.left_for = self.followed.or(self.left_for);
             (self.followed, self.cut) = (None, None);
             return;
         };
+        let left_for = self.left_for.take().filter(|was| *was != program);
+        if left_for.is_some()
+            && armed
+            && !turned_on
+            && self.mixer.open_or_trying()
+            && !mixer::follow::on_program(program, &self.mixer.settings.follow).is_empty()
+        {
+            self.cut_missed = true;
+            crate::applog::event(
+                "mixer",
+                &format!("input {program} came on program while the ATEM was away: the mics are left as they are"),
+            );
+        }
         // Only noted: the first camera seen; any while the rule is off, or just turned on (the
         // next cut is the first acted on); and any while no desk connection is wanted (never
         // connected, or let go), so that connecting later opens no mic by itself.
@@ -734,6 +761,14 @@ mod tests {
         assert!(until(&mut gear, |gear| gear.program() == Some(2)));
         a_while(&mut gear);
         assert_eq!(desk.changes(), vec![], "nothing is sent for a cut nobody saw");
+        assert!(std::mem::take(&mut gear.cut_missed), "and the notices say so");
+        // Away and back with the same camera: nothing to say.
+        gear.atem_command(&words("atem off")).expect("off");
+        a_while(&mut gear);
+        gear.atem_command(&words("atem on")).expect("on");
+        assert!(until(&mut gear, |gear| gear.program() == Some(2)));
+        a_while(&mut gear);
+        assert!(!gear.cut_missed);
         atem.push(&[switcher::program(0, 3)]);
         assert!(until(&mut gear, |_| desk.changes().len() == 3), "{:?}", desk.changes());
         assert_eq!(desk.changes(), vec![mute(3, false), mute(1, true), mute(2, true)]);
@@ -850,7 +885,9 @@ mod tests {
         // nothing touches the gear, there or at its next start, whatever is set there.
         for (start, said) in [("the first", 2), ("the next", 0)] {
             let mut gear = open_at("office");
-            assert_eq!(gear.take_elsewhere().len(), said, "{start}: told once");
+            let told = gear.take_elsewhere();
+            assert_eq!(told.len(), said, "{start}: told once");
+            assert_eq!(told.iter().any(|told| told.contains("Mixer automations")), said > 0, "{start}: {told:?}");
             gear.start();
             assert_eq!(gear.tick().again, None, "{start}: nothing runs");
             assert!(!gear.mixer.armed, "{start}: no rule acts");

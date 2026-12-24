@@ -7504,6 +7504,13 @@ impl App {
             };
             self.with_state(|state| state.notices.trouble(said));
         }
+        if std::mem::take(&mut self.gear.cut_missed) {
+            let said = crate::i18n::t(
+                "notices.atem.cut_missed",
+                "The camera changed while the ATEM was disconnected, so the microphones didn't follow it: check them on the mixer. They follow again from the next cut.",
+            );
+            self.with_state(|state| state.notices.trouble(said));
+        }
         for said in whole_file::take_unsaid() {
             self.with_state(|state| state.notices.trouble(said));
         }
@@ -19421,6 +19428,19 @@ impl App {
                 // The studio's gear of a library synced from another computer is off here.
                 for said in self.gear.take_elsewhere() {
                     running.home_state.notices.info(said);
+                }
+                // So are its sources and outputs.
+                if self.live_feed.as_ref().is_some_and(live_feed::LiveFeed::take_elsewhere) {
+                    running.home_state.notices.info(i18n::t(
+                        "notices.sources.not_here",
+                        "This library has sources for live values set up, but nobody has switched them on at this computer, so they are paused here. To run one here too: sp source resume NAME",
+                    ));
+                }
+                if self.outputs.as_mut().is_some_and(|outputs| std::mem::take(&mut outputs.elsewhere)) {
+                    running.home_state.notices.info(i18n::t(
+                        "notices.outputs.not_here",
+                        "This library has outputs to other programs set up, but nobody has switched them on at this computer, so they are paused here and send nothing. To run one here too: sp output resume ID",
+                    ));
                 }
                 // Song files that couldn't be read: listed, marked, and said once.
                 running.home_state.unreadable_songs = std::mem::take(&mut self.unreadable_songs);

@@ -869,7 +869,7 @@ still has that many items.
   when it has spaces, as in `'suffix= raised'`.
 - `stale=SECONDS` is how long a value counts as fresh after it was last set, or after its source
   last said the same again (the same answer, "not modified", an unchanged file, or a stream still
-  open); `stale=off` is the default. Then `when_stale=keep` (the default) keeps showing it, `when_stale=hide` shows
+  open, once anything was heard on that connection); `stale=off` is the default. Then `when_stale=keep` (the default) keeps showing it, `when_stale=hide` shows
   nothing in its fields, and `when_stale=text:…` shows up to 100 characters of your own in each.
   Setting a value to what it holds again counts as fresh.
 - `pictures=FIELD,…` names the fields of a record (or of a list's records) that hold pictures,
@@ -901,7 +901,7 @@ change at once, and at most 30 times a second while changes keep coming, the lat
 What a value is set to is left out of SoftPresenter's log.
 
 `values --json` and `status --json` give each value's `name`, `kind`, `shown`, `stale`,
-`set_at` (milliseconds since 1970, or `null`) and `value` (what it holds, as JSON). A list adds
+`set_at` (when it was set to what it holds, in milliseconds since 1970, or `null`) and `value` (what it holds, as JSON). A list adds
 `count` and `current` (from 1); `status` gives only its current item as `value`, `values` the
 whole list. `value set-many` answers with the paths that changed, and `value next`, `prev` and
 `current` with the item now current and how many there are.
@@ -930,8 +930,11 @@ is the whole guide.
 | `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
 | `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
 | `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
-| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
+| `source pause NAME`, `source resume NAME` | Pauses it at this computer, or runs it here. A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
 | `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
+
+A source runs only at a computer where it was added or resumed. With a library synced or copied to
+a second computer, it is paused there until `source resume`, and a notice says so the first time.
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck
 or an AI assistant, as a source reads any address or file it is given; their list has each
@@ -960,7 +963,7 @@ Home Assistant or a church's own system.
 | `output add webhook URL [--events NAME,…\|all] [--paused]` | Sends each event as a signed POST. Its secret is shown once, in the reply |
 | `output set ID key=value…` | Changes its settings, all of them or none (below) |
 | `output remove ID` | Removes it (a webhook's secret is forgotten with it) |
-| `output pause ID`, `output resume ID` | A paused output sends nothing |
+| `output pause ID`, `output resume ID` | Pauses it at this computer, or runs it here. A paused output sends nothing |
 | `output test ID` | Sends one sample now and says what happened (below) |
 
 An output's id is its kind and a number (`osc-1`, `files-1`, `webhook-2`), given when it is
@@ -986,6 +989,10 @@ use (100.64–127.x), this computer, or a name with no dot or ending `.local`, `
 or `.home.arpa`. A webhook's address is `https` anywhere, or `http` to the local network only, so
 song words and notices never cross the internet unencrypted. A user name and password can't be
 put in a webhook's address.
+
+**Where they run.** An output runs only at a computer where it was added or resumed. With a
+library synced or copied to a second computer, it is paused there and sends nothing until `output
+resume`, and a notice says so the first time. Its settings are the library's, the same at each.
 
 **Who sets them up.** A files output names a folder on this computer, so it is added, changed,
 paused and removed at the computer only. OSC and webhooks are set up at the computer or from a
@@ -2235,7 +2242,7 @@ for a test on a real desk.
 | `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute, and answered as they are |
 | `mixer level STRIP [main\|outN\|fxN] DB\|up\|down\|off` | A level, never above the ceiling (0 dB) |
 | `mixer pan STRIP main\|outN left\|right\|centre\|-100..100` | A pan |
-| `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone). Every mute and level is read again after it; until then a toggle or a step up is refused, and `mute`, `unmute` and an exact level are sent |
+| `mixer softkey N [tap\|press\|release]`, `mixer scene N --yes` | A soft key; a scene recalled (it replaces the desk's gains and mutes, and can't be undone). Every mute and level is read again after either, twice, over some seven seconds. Until a mute is read a toggle of it is refused, and until a level is read the second time so is a step up or down; `mute`, `unmute` and an exact level are sent |
 | `mixer allow mutes\|levels\|pan\|softkeys\|scenes\|masters on\|off` | What may be sent to the desk at all. Each is off until turned on |
 | `mixer ceiling [DB]` | The highest level ever sent to the desk, whoever asks: read, or set from -89 to 10. 0 dB unless set |
 | `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start on this computer. Off stops them at once |

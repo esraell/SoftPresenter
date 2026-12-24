@@ -229,6 +229,12 @@ impl LiveFeed {
         self.sources.take_unread()
     }
 
+    /// Whether the library has sources that nobody switched on or off at this computer
+    /// (`Sources::take_elsewhere`).
+    pub fn take_elsewhere(&self) -> bool {
+        self.sources.take_elsewhere()
+    }
+
     /// What came since the last look, after the batches that couldn't be set yet (to try
     /// again); replies of tests that finished are sent.
     pub fn take(&mut self) -> Taken {

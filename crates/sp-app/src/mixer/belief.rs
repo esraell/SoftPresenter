@@ -1,0 +1,424 @@
+//! What SoftPresenter takes the desk's mutes, levels and pans to be, and whether it is sure of
+//! each: one map, for what is shown and for what a step counts from.
+//!
+//! Every value is there with where it comes from ([`Source`]): said by the desk, sent and not yet
+//! read back, or doubtful. A doubtful one is still shown, as the last that is known. Only a sure
+//! one is ever counted from: the guards are handed [`Sure`], which gives nothing else, so that a
+//! toggle or a step up or down can't be worked out from a memory by forgetting to ask.
+//!
+//! **When a value is sure after a scene** (or a soft key, which may recall one). A mute as soon as
+//! it is read again: a toggle made from the one before the scene sends what the window shows, at
+//! worst what the desk has already. A level only when it was asked for after the desk's settling
+//! time, the last of `Timing::scene` (6 s): on 18 Dec the studio's desk answered a get sent at once
+//! with the value from before, and one sent six seconds later with the new one. Two readings that
+//! agree would not do: both may be from before the scene, and "down" from the old level throws the
+//! fader up to just under it.
+//!
+//! **Steps are numbered**, and the worker says how far it has come ([`Beliefs::done`]). What it
+//! found before it came to a step says nothing about a value that step changes, however late the
+//! window reads it.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use super::guard::Refused;
+use super::worker::By;
+use super::{Fader, Param, State, Strip, Value};
+
+/// Where a value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Source {
+    /// The desk said it.
+    Desk,
+    /// SoftPresenter sent it, and the desk hasn't been heard on it since.
+    Sent,
+    /// The desk may have another by now.
+    Doubtful(Doubt),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Doubt {
+    /// A scene or a soft key came after it.
+    Scene,
+    /// The connection was lost, or a step on it was dropped or never answered for.
+    Unsaid,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Belief {
+    /// None: never read, and nothing sent (or a mute group's or DCA's mute, which is never kept).
+    value: Option<Value>,
+    /// A level's 14 bits, as the desk has them.
+    raw: u16,
+    source: Source,
+    /// The desk has said it on this connection: it is shown.
+    said: bool,
+    /// When it was last changed on the desk itself.
+    changed: Option<Instant>,
+    /// The last step that may have changed it.
+    step: u64,
+}
+
+impl Belief {
+    const NONE: Belief =
+        Belief { value: None, raw: 0, source: Source::Doubtful(Doubt::Unsaid), said: false, changed: None, step: 0 };
+
+    fn doubt(&mut self, doubt: Doubt) {
+        if self.source != Source::Doubtful(Doubt::Scene) {
+            self.source = Source::Doubtful(doubt);
+        }
+    }
+}
+
+/// Every value, by what it is.
+#[derive(Clone, Debug, Default)]
+pub struct Beliefs {
+    held: BTreeMap<Param, Belief>,
+    /// The number of the last step handed to the worker, and of the last it is done with.
+    steps: u64,
+    done: u64,
+}
+
+impl Beliefs {
+    /// A connection was read: what the desk said on it, and nothing from before.
+    pub(super) fn read(&mut self, state: &State) {
+        let mutes = state.mutes.iter().map(|(strip, on)| (Param::Mute(*strip), Value::Mute(*on), u16::from(*on)));
+        let levels = state.levels.iter().map(|(fader, db)| {
+            (Param::Level(*fader), Value::Level(*db), state.level_raws.get(fader).copied().unwrap_or_default())
+        });
+        let pans = state.pans.iter().map(|(fader, at)| (Param::Pan(*fader), Value::Pan(*at), 0));
+        self.held = mutes
+            .chain(levels)
+            .chain(pans)
+            .map(|(param, value, raw)| {
+                (param, Belief { value: Some(value), raw, source: Source::Desk, said: true, ..Belief::NONE })
+            })
+            .collect();
+    }
+
+    /// The number of the next step handed to the worker.
+    pub(super) fn next_step(&mut self) -> u64 {
+        self.steps += 1;
+        self.steps
+    }
+
+    /// The worker is done with every step up to this one: written, or dropped.
+    pub(super) fn done(&mut self, step: u64) {
+        self.done = self.done.max(step);
+    }
+
+    /// `step` was handed over, which sets a value.
+    pub(super) fn sent(&mut self, param: Param, raw: u16, value: Value, step: u64) {
+        if !kept(param) {
+            return;
+        }
+        let belief = self.held.entry(param).or_insert(Belief::NONE);
+        (belief.value, belief.raw, belief.step) = (Some(value), raw, step);
+        // After a scene it may be the scene that has the last word.
+        if belief.source != Source::Doubtful(Doubt::Scene) {
+            belief.source = Source::Sent;
+        }
+    }
+
+    /// The worker heard a value.
+    pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) {
+        let belief = self.held.entry(param).or_insert(Belief::NONE);
+        if by == By::Desk {
+            belief.changed = Some(now);
+        } else if self.done < belief.step {
+            // From before a step that changes it.
+            return;
+        }
+        if !kept(param) {
+            return;
+        }
+        (belief.value, belief.raw, belief.said) = (Some(value), raw, true);
+        let scene = belief.source == Source::Doubtful(Doubt::Scene);
+        belief.source = match by {
+            _ if scene && (matches!(param, Param::Level(_)) || self.done < belief.step) => belief.source,
+            By::Us => Source::Sent,
+            By::Answer | By::Desk => Source::Desk,
+        };
+    }
+
+    /// What was heard last of a level was asked for once a scene had settled.
+    pub(super) fn settled(&mut self, param: Param) {
+        if let Some(belief) = self.held.get_mut(&param)
+            && self.done >= belief.step
+        {
+            belief.source = Source::Desk;
+        }
+    }
+
+    /// A scene, or a soft key, by `step` (0: heard of from the worker): none of them is sure.
+    pub(super) fn scene(&mut self, step: u64) {
+        self.doubt_all(Doubt::Scene);
+        for belief in self.held.values_mut() {
+            belief.step = belief.step.max(step);
+        }
+    }
+
+    /// The connection ended: none of them is sure.
+    pub(super) fn lost(&mut self) {
+        self.doubt_all(Doubt::Unsaid);
+    }
+
+    fn doubt_all(&mut self, doubt: Doubt) {
+        self.held.values_mut().for_each(|belief| belief.doubt(doubt));
+    }
+
+    /// Steps were dropped, and it isn't said which: none of those sent is sure until it is read.
+    pub(super) fn dropped(&mut self) {
+        for belief in self.held.values_mut().filter(|belief| belief.source == Source::Sent) {
+            belief.doubt(Doubt::Unsaid);
+        }
+    }
+
+    /// The desk never answered for a value sent. One it has never said is as unknown as before.
+    pub(super) fn unanswered(&mut self, param: Param) {
+        if let Some(belief) = self.held.get_mut(&param)
+            && self.done >= belief.step
+        {
+            belief.doubt(Doubt::Unsaid);
+            belief.value = belief.value.filter(|_| belief.said);
+        }
+    }
+
+    /// When a value was last changed on the desk itself.
+    pub(super) fn changed(&self, param: Param) -> Option<Instant> {
+        self.held.get(&param)?.changed
+    }
+
+    /// The values a step may count from.
+    pub(super) fn sure(&self) -> Sure<'_> {
+        Sure(self)
+    }
+
+    /// What is shown for a value: the last known, if the desk has ever said it.
+    fn shown(&self, param: Param) -> Option<&Belief> {
+        self.held.get(&param).filter(|belief| belief.said)
+    }
+
+    /// A mute as it is shown, sure or not.
+    pub fn muted(&self, strip: Strip) -> Option<bool> {
+        match self.shown(Param::Mute(strip))?.value? {
+            Value::Mute(on) => Some(on),
+            _ => None,
+        }
+    }
+
+    /// A level as it is shown, sure or not.
+    pub fn level(&self, fader: Fader) -> Option<f32> {
+        match self.shown(Param::Level(fader))?.value? {
+            Value::Level(db) => Some(db),
+            _ => None,
+        }
+    }
+
+    /// The 14 bits of the level shown.
+    pub fn level_raw(&self, fader: Fader) -> Option<u16> {
+        self.shown(Param::Level(fader)).map(|belief| belief.raw)
+    }
+
+    /// Every mute shown, in the strips' order.
+    pub fn mutes(&self) -> impl Iterator<Item = (Strip, bool)> + '_ {
+        self.held.keys().filter_map(|param| match param {
+            Param::Mute(strip) => self.muted(*strip).map(|on| (*strip, on)),
+            _ => None,
+        })
+    }
+}
+
+/// A mute group's or DCA's mute is told as it changes and never kept: a CQ answers "off" for
+/// them whatever they are.
+fn kept(param: Param) -> bool {
+    !matches!(param, Param::Mute(Strip::MuteGroup(_) | Strip::Dca(_)))
+}
+
+/// What the desk surely has: the only values the guards are given.
+#[derive(Clone, Copy)]
+pub struct Sure<'a>(&'a Beliefs);
+
+impl Sure<'_> {
+    pub fn muted(self, strip: Strip) -> Result<bool, Refused> {
+        match self.value(Param::Mute(strip))? {
+            Value::Mute(on) => Ok(on),
+            _ => Err(Refused::NotRead),
+        }
+    }
+
+    /// `None` for a level never read and never sent.
+    pub fn level(self, fader: Fader) -> Result<Option<f32>, Refused> {
+        let param = Param::Level(fader);
+        if self.0.held.get(&param).is_none_or(|belief| belief.value.is_none()) {
+            return Ok(None);
+        }
+        match self.value(param)? {
+            Value::Level(db) => Ok(Some(db)),
+            _ => Err(Refused::NotRead),
+        }
+    }
+
+    fn value(self, param: Param) -> Result<Value, Refused> {
+        let belief = self.0.held.get(&param).ok_or(Refused::NotRead)?;
+        match belief.source {
+            Source::Doubtful(Doubt::Scene) => Err(Refused::AfterScene),
+            Source::Doubtful(Doubt::Unsaid) => Err(Refused::NotRead),
+            Source::Desk | Source::Sent => belief.value.ok_or(Refused::NotRead),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CH1: Strip = Strip::Input(1);
+
+    fn fader() -> Fader {
+        Fader::of(CH1)
+    }
+
+    /// Read on connecting: ch1 muted, at -5 dB.
+    fn read() -> Beliefs {
+        let mut desk = Beliefs::default();
+        let state = State { mutes: [(CH1, true)].into(), levels: [(fader(), -5.0)].into(), ..State::default() };
+        desk.read(&state);
+        desk
+    }
+
+    fn level(desk: &mut Beliefs, db: f32, by: By) {
+        desk.heard(Param::Level(fader()), 0, Value::Level(db), by, Instant::now());
+    }
+
+    fn mute(desk: &mut Beliefs, on: bool, by: By) {
+        desk.heard(Param::Mute(CH1), u16::from(on), Value::Mute(on), by, Instant::now());
+    }
+
+    /// A scene handed over and sent.
+    fn scene(desk: &mut Beliefs) {
+        let step = desk.next_step();
+        desk.scene(step);
+        desk.done(step);
+        desk.scene(0);
+    }
+
+    fn both(desk: &Beliefs) -> (Result<bool, Refused>, Result<Option<f32>, Refused>) {
+        (desk.sure().muted(CH1), desk.sure().level(fader()))
+    }
+
+    const NEITHER: (Result<bool, Refused>, Result<Option<f32>, Refused>) =
+        (Err(Refused::AfterScene), Err(Refused::AfterScene));
+
+    #[test]
+    fn after_a_scene_a_mute_is_sure_once_read_and_a_level_once_settled() {
+        let mut desk = read();
+        scene(&mut desk);
+        assert_eq!(both(&desk), NEITHER);
+        assert_eq!((desk.muted(CH1), desk.level(fader())), (Some(true), Some(-5.0)), "still shown");
+        // The first reading may be from before the scene, and so may a second that agrees.
+        for _ in 0..2 {
+            mute(&mut desk, true, By::Answer);
+            level(&mut desk, -5.0, By::Answer);
+            assert_eq!(both(&desk), (Ok(true), Err(Refused::AfterScene)));
+        }
+        level(&mut desk, -30.0, By::Answer);
+        assert_eq!(desk.level(fader()), Some(-30.0), "shown as it is read");
+        desk.settled(Param::Level(fader()));
+        assert_eq!(both(&desk), (Ok(true), Ok(Some(-30.0))));
+    }
+
+    #[test]
+    fn a_value_never_answered_for_after_a_scene_stays_in_doubt() {
+        let mut desk = read();
+        scene(&mut desk);
+        let other = Param::Level(Fader::of(Strip::Input(2)));
+        desk.heard(other, 0, Value::Level(0.0), By::Answer, Instant::now());
+        desk.settled(other);
+        assert_eq!(both(&desk), NEITHER, "another's answer says nothing of it");
+    }
+
+    #[test]
+    fn what_was_said_before_a_second_scene_settles_nothing() {
+        let mut desk = read();
+        scene(&mut desk);
+        // The second is handed over while what the worker found after the first still waits.
+        let step = desk.next_step();
+        desk.scene(step);
+        mute(&mut desk, false, By::Answer);
+        level(&mut desk, -30.0, By::Answer);
+        desk.settled(Param::Level(fader()));
+        assert_eq!(both(&desk), NEITHER);
+        desk.done(step);
+        desk.scene(0);
+        mute(&mut desk, true, By::Answer);
+        level(&mut desk, -12.0, By::Answer);
+        desk.settled(Param::Level(fader()));
+        assert_eq!(both(&desk), (Ok(true), Ok(Some(-12.0))));
+    }
+
+    /// Steps pressed quickly count from the last one sent, not from an answer to an earlier one
+    /// that the window reads later.
+    #[test]
+    fn an_answer_from_before_a_step_says_nothing_of_what_it_set() {
+        let mut desk = read();
+        let steps: Vec<u64> = (0..2).map(|_| desk.next_step()).collect();
+        desk.sent(Param::Level(fader()), 0, Value::Level(-4.0), steps[0]);
+        desk.sent(Param::Level(fader()), 0, Value::Level(-3.0), steps[1]);
+        level(&mut desk, -5.0, By::Answer);
+        desk.done(steps[0]);
+        level(&mut desk, -4.0, By::Us);
+        assert_eq!(desk.sure().level(fader()), Ok(Some(-3.0)));
+        desk.done(steps[1]);
+        level(&mut desk, -3.0, By::Us);
+        level(&mut desk, -5.0, By::Answer);
+        assert_eq!(desk.sure().level(fader()), Ok(Some(-5.0)), "the desk didn't take it");
+        // The engineer's own move counts at once.
+        let step = desk.next_step();
+        desk.sent(Param::Level(fader()), 0, Value::Level(-4.0), step);
+        level(&mut desk, -20.0, By::Desk);
+        assert_eq!(desk.sure().level(fader()), Ok(Some(-20.0)));
+        assert!(desk.changed(Param::Level(fader())).is_some());
+    }
+
+    #[test]
+    fn a_step_dropped_or_never_answered_for_is_not_counted_from() {
+        for dropped in [true, false] {
+            let mut desk = read();
+            let step = desk.next_step();
+            desk.sent(Param::Level(fader()), 0, Value::Level(-20.0), step);
+            desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+            assert_eq!(both(&desk), (Ok(false), Ok(Some(-20.0))));
+            desk.done(step);
+            match dropped {
+                true => desk.dropped(),
+                false => {
+                    desk.unanswered(Param::Level(fader()));
+                    desk.unanswered(Param::Mute(CH1));
+                }
+            }
+            assert_eq!(both(&desk), (Err(Refused::NotRead), Err(Refused::NotRead)));
+            level(&mut desk, -5.0, By::Answer);
+            mute(&mut desk, true, By::Answer);
+            assert_eq!(both(&desk), (Ok(true), Ok(Some(-5.0))));
+        }
+        // One the desk has never said is not shown, and not known after.
+        let mut desk = Beliefs::default();
+        let step = desk.next_step();
+        desk.sent(Param::Level(fader()), 0, Value::Level(-20.0), step);
+        assert_eq!((desk.level(fader()), desk.sure().level(fader())), (None, Ok(Some(-20.0))));
+        desk.done(step);
+        desk.unanswered(Param::Level(fader()));
+        assert_eq!(desk.sure().level(fader()), Ok(None));
+    }
+
+    #[test]
+    fn a_lost_connection_leaves_nothing_sure_until_it_is_read_again() {
+        let mut desk = read();
+        desk.lost();
+        assert_eq!(both(&desk), (Err(Refused::NotRead), Err(Refused::NotRead)));
+        desk.read(&State { levels: [(fader(), -8.0)].into(), ..State::default() });
+        assert_eq!(both(&desk), (Err(Refused::NotRead), Ok(Some(-8.0))));
+        assert_eq!(desk.muted(CH1), None, "nothing is kept from the last connection");
+    }
+}

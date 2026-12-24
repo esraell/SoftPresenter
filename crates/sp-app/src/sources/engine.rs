@@ -5,12 +5,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::config::{self, MOST_SOURCES, SourceConfig};
 use super::run::{self, Clock, Gate, Limits, RealClock};
 use super::{Phase, SourceState, ValueSink};
+use crate::gear::here::{self, Running, Saver};
 use crate::i18n::tf;
+use crate::whole_file::What;
 
 pub struct Sources {
     sink: Arc<Tracker>,
@@ -19,6 +22,9 @@ pub struct Sources {
     inner: Mutex<Inner>,
     saver: Saver,
     unread: Mutex<Option<crate::whole_file::Unread>>,
+    /// Sources are set up with this library, and none was ever switched on or off at this
+    /// computer: for the notices, once.
+    elsewhere: AtomicBool,
 }
 
 struct Inner {
@@ -27,36 +33,42 @@ struct Inner {
 }
 
 impl Sources {
-    /// The sources saved in the data folder `folder`, each started unless paused, sending to
-    /// `sink`.
+    /// The sources saved in the data folder `folder`, sending to `sink`. The folder may be synced
+    /// to other computers, and a source runs only at one where it was added or resumed
+    /// (`gear::here`); at any other it is paused.
     pub fn start(folder: PathBuf, sink: Arc<dyn ValueSink>) -> Sources {
-        Sources::start_with(folder, sink, Arc::new(RealClock), Limits::USUAL)
+        Sources::start_at(folder, sink, crate::mcp::this_computer())
     }
 
-    pub(super) fn start_with(
-        folder: PathBuf,
-        sink: Arc<dyn ValueSink>,
-        clock: Arc<dyn Clock>,
-        limits: Limits,
-    ) -> Sources {
+    /// [`Sources::start`], at the computer named.
+    pub(super) fn start_at(folder: PathBuf, sink: Arc<dyn ValueSink>, computer: Option<String>) -> Sources {
+        let clock: Arc<dyn Clock> = Arc::new(RealClock);
         let loaded = config::load(&folder);
+        let settings = config::path_in(&folder);
+        let here: Option<Running> = here::load(&settings, computer.as_deref());
+        let elsewhere = here.is_none() && !loaded.sources.is_empty();
+        let here = here.unwrap_or_default();
         let sources = Sources {
             sink: Arc::new(Tracker { out: sink, clock: clock.clone(), states: Mutex::new(HashMap::new()) }),
             clock,
-            limits,
+            limits: Limits::USUAL,
             inner: Mutex::new(Inner { configs: Vec::new(), gates: HashMap::new() }),
-            saver: Saver::new(folder),
+            saver: Saver::new(settings, What::Sources, computer, config::write),
             unread: Mutex::new(loaded.unread),
+            elsewhere: AtomicBool::new(elsewhere),
         };
         {
             let mut inner = sources.lock();
-            for config in loaded.sources {
+            for mut config in loaded.sources {
+                config.paused = !here.has(&config.name);
                 sources.launch(&mut inner, &config);
                 inner.configs.push(config);
             }
             // What was left out is kept beside the file: the sources running take its place.
             if loaded.left_out {
                 sources.save(&inner);
+            } else if elsewhere {
+                sources.save_running(&inner);
             }
         }
         sources
@@ -65,6 +77,12 @@ impl Sources {
     /// The settings file, if it was there and couldn't be read: for the notices, once.
     pub fn take_unread(&self) -> Option<crate::whole_file::Unread> {
         self.unread.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// Whether the library has sources that nobody switched on or off at this computer: true the
+    /// first time only, as from then on it is kept that none runs here.
+    pub fn take_elsewhere(&self) -> bool {
+        self.elsewhere.swap(false, Ordering::AcqRel)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -135,7 +153,8 @@ impl Sources {
         Ok(())
     }
 
-    /// Pauses or resumes a source. A paused source keeps its values and sends nothing.
+    /// Pauses or resumes a source at this computer. A paused source keeps its values and sends
+    /// nothing.
     pub fn set_paused(&self, name: &str, paused: bool) -> Result<(), String> {
         let mut inner = self.lock();
         let at = find(&inner, name)?;
@@ -146,7 +165,7 @@ impl Sources {
         let config = inner.configs[at].clone();
         halt(&mut inner, &config.name);
         self.launch(&mut inner, &config);
-        self.save(&inner);
+        self.save_running(&inner);
         Ok(())
     }
 
@@ -181,7 +200,12 @@ impl Sources {
     }
 
     fn save(&self, inner: &Inner) {
-        self.saver.save(config::to_bytes(&inner.configs));
+        self.saver.save(Some(config::to_bytes(&inner.configs)), running(inner));
+    }
+
+    /// Only which run here: the settings, which other computers may share, aren't written again.
+    fn save_running(&self, inner: &Inner) {
+        self.saver.save(None, running(inner));
     }
 }
 
@@ -189,6 +213,11 @@ impl Drop for Sources {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// The sources that run at this computer.
+fn running(inner: &Inner) -> Running {
+    Running { on: inner.configs.iter().filter(|config| !config.paused).map(|config| config.name.clone()).collect() }
 }
 
 fn has_room_for(inner: &Inner, name: &str) -> Result<(), String> {
@@ -278,69 +307,5 @@ impl ValueSink for Tracker {
 
     fn still_good(&self, source: &str, paths: &super::Paths, at: std::time::SystemTime) {
         self.out.still_good(source, paths, at);
-    }
-}
-
-/// Writes the settings on a thread of its own: the latest asked for, after the one being
-/// written.
-struct Saver {
-    folder: PathBuf,
-    shared: Arc<(Mutex<Pending>, Condvar)>,
-}
-
-#[derive(Default)]
-struct Pending {
-    bytes: Option<Vec<u8>>,
-    writing: bool,
-}
-
-impl Saver {
-    fn new(folder: PathBuf) -> Saver {
-        Saver { folder, shared: Arc::new((Mutex::new(Pending::default()), Condvar::new())) }
-    }
-
-    fn save(&self, bytes: Vec<u8>) {
-        if crate::whole_file::save_refused(&config::path_in(&self.folder), crate::whole_file::What::Sources) {
-            return;
-        }
-        let (lock, _) = &*self.shared;
-        let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        pending.bytes = Some(bytes);
-        if pending.writing {
-            return;
-        }
-        pending.writing = true;
-        let (shared, folder) = (self.shared.clone(), self.folder.clone());
-        let started = std::thread::Builder::new().name("sources save".to_owned()).spawn(move || {
-            let (lock, done) = &*shared;
-            loop {
-                let bytes = {
-                    let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    match pending.bytes.take() {
-                        Some(bytes) => bytes,
-                        None => {
-                            pending.writing = false;
-                            done.notify_all();
-                            return;
-                        }
-                    }
-                };
-                if let Err(e) = config::write(&folder, &bytes) {
-                    crate::applog::event("sources", &format!("{} couldn't be saved: {}", config::FILE_NAME, e.kind()));
-                }
-            }
-        });
-        if let Err(e) = started {
-            pending.writing = false;
-            crate::applog::event("sources", &format!("{} couldn't be saved: {}", config::FILE_NAME, e.kind()));
-        }
-    }
-
-    fn wait(&self) {
-        let (lock, done) = &*self.shared;
-        let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        while pending.writing {
-            pending = done.wait(pending).unwrap_or_else(PoisonError::into_inner);
-        }
     }
 }

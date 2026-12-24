@@ -5,6 +5,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -430,6 +431,180 @@ fn an_sse_stream_is_opened_again_with_the_last_event_id() {
     assert_eq!(clock.waits(), [Duration::from_secs(1); 2], "a stream that brought events starts its backoff afresh");
 }
 
+/// A clock that moves only when it is asked or waited on: a quarter of a second each time it is
+/// asked, so a quiet stream's look takes half a second of it at most.
+struct SteppedClock {
+    start: (Instant, SystemTime),
+    steps: AtomicU32,
+}
+
+impl SteppedClock {
+    const STEP: Duration = Duration::from_millis(250);
+
+    fn new() -> Arc<SteppedClock> {
+        Arc::new(SteppedClock { start: (Instant::now(), SystemTime::now()), steps: AtomicU32::new(0) })
+    }
+
+    fn passed(&self) -> Duration {
+        SteppedClock::STEP * self.steps.load(Ordering::SeqCst)
+    }
+}
+
+impl Clock for SteppedClock {
+    fn now(&self) -> Instant {
+        self.steps.fetch_add(1, Ordering::SeqCst);
+        self.start.0 + self.passed()
+    }
+    fn wall(&self) -> SystemTime {
+        self.start.1 + self.passed()
+    }
+    fn wait(&self, time: Duration, gate: &Gate) -> bool {
+        self.steps.fetch_add(u32::try_from(time.as_millis() / 250).unwrap_or(u32::MAX), Ordering::SeqCst);
+        gate.running()
+    }
+}
+
+/// Notes when values were set, or said to hold still, and each trouble.
+struct Fresh {
+    to: Mutex<Sender<Result<SystemTime, Trouble>>>,
+    clock: Arc<SteppedClock>,
+}
+
+impl Fresh {
+    fn say(&self, said: Result<SystemTime, Trouble>) {
+        let _ = self.to.lock().expect("the notes").send(said);
+    }
+}
+
+impl ValueSink for Fresh {
+    fn set_many(&self, _source: &str, _batch: Vec<(String, Value)>) {
+        self.say(Ok(self.clock.wall()));
+    }
+    fn source_state(&self, _source: &str, state: SourceState) {
+        if let Some(trouble) = state.error {
+            self.say(Err(trouble));
+        }
+    }
+    fn still_good(&self, _source: &str, _paths: &super::Paths, at: SystemTime) {
+        self.say(Ok(at));
+    }
+}
+
+/// Runs a stream whose server sends `{"raised": 1520}`, on a [`SteppedClock`].
+fn run_stepped(mut config: SourceConfig) -> (Arc<Gate>, Receiver<Result<SystemTime, Trouble>>) {
+    config.map = vec![rule("raised", "fund.raised")];
+    let clock = SteppedClock::new();
+    let (to, said) = mpsc::channel();
+    let sink = Arc::new(Fresh { to: Mutex::new(to), clock: clock.clone() });
+    // A ping has a second of the test's own time to be answered in: 25 of the clock's.
+    let limits = Limits { poll: Duration::from_millis(20), ..Limits::USUAL };
+    (super::run::spawn(config, sink, clock, limits).expect("started"), said)
+}
+
+/// One value, and then nothing new for forty of the clock's seconds: it is never five seconds
+/// old, so one hidden once that old never leaves the screens.
+fn never_stale_in_forty_seconds(config: SourceConfig) {
+    let (gate, said) = run_stepped(config);
+    let next = || said.recv_timeout(PATIENCE).expect("set, or said to hold, in time").expect("no trouble");
+    let set = next();
+    let mut last = set;
+    while last.duration_since(set).unwrap_or_default() < Duration::from_secs(40) {
+        let at = next();
+        let age = at.duration_since(last).unwrap_or_default();
+        assert!(age < Duration::from_secs(5), "{age:?} old, {:?} after it was set", at.duration_since(set));
+        last = at;
+    }
+    gate.stop();
+}
+
+/// One value on the first connection, and every other one closed as soon as it opens: nothing
+/// says any more that the value holds.
+fn not_renewed_by_opening(config: SourceConfig) {
+    let (gate, said) = run_stepped(config);
+    let next = || said.recv_timeout(PATIENCE).expect("something said in time");
+    assert!(next().is_ok(), "the value set");
+    while next().is_ok() {}
+    // Each try says its trouble twice at most: waiting, and connecting again.
+    for _ in 0..12 {
+        let said = next();
+        assert!(said.is_err(), "said to hold, and nothing was heard");
+    }
+    gate.stop();
+}
+
+/// A WebSocket server that hands each connection, its handshake done, to `serve` with its number
+/// (from 0).
+fn websocket(serve: impl Fn(usize, &mut tungstenite::WebSocket<std::net::TcpStream>) + Send + 'static) -> SourceConfig {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().flatten().enumerate() {
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            if let Ok(mut socket) = tungstenite::accept(stream) {
+                serve(n, &mut socket);
+            }
+        }
+    });
+    SourceConfig::new("fund", Kind::Websocket, &format!("ws://127.0.0.1:{port}/"))
+}
+
+/// The same for an SSE stream, its request read.
+fn event_stream(serve: impl Fn(usize, &mut std::net::TcpStream) + Send + 'static) -> SourceConfig {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("its address").port();
+    std::thread::spawn(move || {
+        for (n, mut stream) in listener.incoming().flatten().enumerate() {
+            let _ = stream.set_read_timeout(Some(PATIENCE));
+            let mut head = Vec::new();
+            let mut byte = [0_u8];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).is_ok_and(|read| read == 1) {
+                head.push(byte[0]);
+            }
+            serve(n, &mut stream);
+        }
+    });
+    SourceConfig::new("fund", Kind::Sse, &format!("http://127.0.0.1:{port}/stream"))
+}
+
+const STREAM: &str = "Content-Type: text/event-stream\r\n";
+const RAISED: &str = r#"{"raised": 1520}"#;
+
+#[test]
+fn a_websockets_value_never_goes_stale_while_it_only_answers_pings() {
+    never_stale_in_forty_seconds(websocket(|_, socket| {
+        let _ = socket.send(tungstenite::Message::text(RAISED));
+        // Each read answers the ping that came.
+        while socket.read().is_ok() {}
+    }));
+}
+
+#[test]
+fn an_sse_streams_value_never_goes_stale_while_nothing_new_comes() {
+    never_stale_in_forty_seconds(event_stream(|_, stream| {
+        let _ = stream.write_all(&until_closed(STREAM, format!("data: {RAISED}\n\n").as_bytes()));
+        // Held open, saying nothing, until the source lets go of it.
+        let mut byte = [0_u8];
+        while stream.read(&mut byte).is_ok_and(|read| read == 1) {}
+    }));
+}
+
+#[test]
+fn a_websocket_that_opens_and_closes_doesnt_keep_its_value_fresh() {
+    not_renewed_by_opening(websocket(|n, socket| {
+        if n == 0 {
+            let _ = socket.send(tungstenite::Message::text(RAISED));
+        }
+    }));
+}
+
+#[test]
+fn an_sse_stream_that_opens_and_closes_doesnt_keep_its_value_fresh() {
+    not_renewed_by_opening(event_stream(|n, stream| {
+        let body = if n == 0 { format!("data: {RAISED}\n\n") } else { String::new() };
+        let _ = stream.write_all(&until_closed(STREAM, body.as_bytes()));
+    }));
+}
+
 #[test]
 fn an_sse_event_over_256_kilobytes_is_refused() {
     let mut body = b"data: ".to_vec();
@@ -620,6 +795,58 @@ fn a_link_given_as_a_file_sources_path_is_noted_as_chosen() {
     assert!(!follows("plain"), "chosen by an edit that kept its path");
     sources.wait_saved();
     drop(sources);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The library synced to another computer: its sources are there, paused, until one is resumed
+/// there; and what is switched there changes nothing at the first.
+#[test]
+fn a_source_runs_only_at_a_computer_it_was_switched_on_at() {
+    let folder = temp_folder("per-computer");
+    let data = folder.join("live.json");
+    std::fs::write(&data, br#"{"raised": 5}"#).expect("written");
+    let at = |computer: Option<&str>| {
+        let (sink, seen) = recorder();
+        (super::Sources::start_at(folder.clone(), sink, computer.map(str::to_owned)), seen)
+    };
+    let phase = |sources: &super::Sources| sources.list()[0].1.phase;
+    let run = |sources: &super::Sources, line: &[&str]| {
+        let reply = super::command(sources, &line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert!(reply.ok, "{line:?}: {}", reply.text);
+        sources.wait_saved();
+    };
+    {
+        let (church, seen) = at(Some("church"));
+        run(&church, &["add", "Fund", "file", data.to_str().expect("a path"), "--into", "fundraiser"]);
+        next_values(&seen);
+    }
+    for told in [true, false] {
+        let (office, _seen) = at(Some("office"));
+        assert_eq!(phase(&office), Phase::Paused, "never switched on there");
+        assert_eq!((office.take_elsewhere(), office.take_elsewhere()), (told, false), "said once");
+        office.wait_saved();
+    }
+    let (office, seen) = at(Some("office"));
+    run(&office, &["edit", "fund", "--into", "raised"]);
+    assert_eq!(phase(&office), Phase::Paused, "a change made there doesn't switch it on");
+    run(&office, &["resume", "fund"]);
+    assert_eq!(next_values(&seen)[0].0, "raised");
+    run(&office, &["pause", "fund"]);
+    drop(office);
+    let shared = std::fs::read_to_string(super::config::path_in(&folder)).expect("saved");
+    assert!(!shared.contains("paused"), "not for every computer: {shared}");
+    let (church, seen) = at(Some("church"));
+    assert!(!church.take_elsewhere());
+    assert_eq!(next_values(&seen)[0].0, "raised", "still on at the first, with the change");
+    drop(church);
+    // A computer that can't be told from others: on until it quits.
+    {
+        let (unknown, seen) = at(None);
+        assert_eq!(phase(&unknown), Phase::Paused);
+        run(&unknown, &["resume", "fund"]);
+        next_values(&seen);
+    }
+    assert_eq!(phase(&at(None).0), Phase::Paused);
     let _ = std::fs::remove_dir_all(&folder);
 }
 

@@ -1,7 +1,8 @@
 //! `websocket`: a WebSocket held open. Each text or binary message is a document in the source's
 //! format. The `subscribe` message is sent each time it connects. A message or frame bigger
-//! than [`Limits::message`] ends the connection; a quiet one is pinged every [`Limits::ping`],
-//! and one that says nothing at all for [`Limits::idle`] is opened again. `wss` is TLS checked
+//! than [`Limits::message`] ends the connection; a quiet one is pinged every [`Limits::ping`]
+//! (and one opened again at once, so that its answer says that the values still hold), and one
+//! that says nothing at all for [`Limits::idle`] is opened again. `wss` is TLS checked
 //! against the same roots the app's other downloads use (webpki-roots), never less.
 //!
 //! The socket waits at most [`Limits::poll`] for each read, so a stopped source notices within
@@ -51,8 +52,10 @@ fn session(ctx: &mut Ctx) -> (Trouble, bool) {
         Ok(socket) => socket,
         Err(trouble) => return (trouble, false),
     };
-    ctx.heard();
-    ctx.live(None);
+    ctx.opened();
+    if ctx.has_sent() && socket.send(Message::Ping(Default::default())).is_err() {
+        return (Trouble::Closed, false);
+    }
     let mut heard = false;
     let mut last_heard = ctx.clock.now();
     let mut last_ping = last_heard;
@@ -83,6 +86,7 @@ fn session(ctx: &mut Ctx) -> (Trouble, bool) {
                 if now.duration_since(last_heard) >= ctx.limits.idle {
                     return (Trouble::Idle, heard);
                 }
+                ctx.quiet();
                 if now.duration_since(last_heard) >= ctx.limits.ping && now.duration_since(last_ping) >= ctx.limits.ping
                 {
                     last_ping = now;
@@ -101,10 +105,9 @@ fn take(ctx: &mut Ctx, bytes: &[u8]) {
     match mapping::read(ctx.config.format, bytes) {
         Ok(document) => {
             let picked = mapping::apply(ctx.config.target(), &ctx.config.map, &document, None);
-            ctx.values(picked.batch);
-            ctx.live(None);
+            ctx.message(picked);
         }
-        Err(trouble) => ctx.live(Some(trouble)),
+        Err(trouble) => ctx.unreadable(trouble),
     }
 }
 

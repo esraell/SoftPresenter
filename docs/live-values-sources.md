@@ -34,6 +34,11 @@ should send a comment line (`: keep-alive`) every 15 to 30 s.
 message is a document in the source's format. A quiet connection is pinged every 20 s, and one
 that says nothing for 45 s is opened again.
 
+A value with `stale=` stays fresh while its stream is open, even when nothing new comes. After a
+drop it does so again once anything is heard on the new connection (an event, a comment, a
+message, a ping's answer): a server that only takes connections and closes them keeps nothing
+fresh.
+
 **file.** For programs that write their data into a file: scoreboards, streaming tools. A file
 that can't be read, half-written say, is tried again at the next look. It must be a plain file:
 a folder, a device or a pipe is refused, and so is a link put in the file's place, unless the
@@ -119,6 +124,11 @@ source added before its values starts showing once they are made. [`docs/example
 a file.
 
 A paused source keeps its values and fetches nothing until resumed.
+
+A source runs only at a computer where it was added or resumed. With a library synced or copied to
+a second computer, it is paused there until `source resume NAME`, and a notice says so the first
+time. Which ones run is kept for each computer in a file of its own beside `sources.json`
+(`sources-on-….json`).
 
 ## Limits and safety
 

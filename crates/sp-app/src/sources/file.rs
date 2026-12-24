@@ -38,7 +38,7 @@ pub fn run(mut ctx: Ctx) {
                     Err(trouble) => ctx.trouble(trouble, ctx.limits.poll),
                 }
             }
-            Ok(_) => ctx.heard(),
+            Ok(_) => ctx.same_document(),
         }
         if !ctx.wait(ctx.limits.poll) {
             break;

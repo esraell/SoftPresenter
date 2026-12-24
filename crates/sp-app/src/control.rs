@@ -1654,7 +1654,7 @@ fn without_clocks(status: &serde_json::Value) -> serde_json::Value {
     if let Some(audio) = said.get_mut("audio").and_then(serde_json::Value::as_object_mut) {
         audio.remove("seconds");
     }
-    // A value set to what it holds again is fresh again, and no change.
+    // When a value was set is a clock too.
     if let Some(values) = said.get_mut("values").and_then(serde_json::Value::as_array_mut) {
         for value in values.iter_mut().filter_map(serde_json::Value::as_object_mut) {
             value.remove("set_at");
