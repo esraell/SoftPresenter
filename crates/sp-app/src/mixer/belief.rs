@@ -176,15 +176,13 @@ impl Beliefs {
             By::Desk => true,
             // Nothing tells a hand from a late answer or a scene, and the engineer is to win.
             By::LateOrDesk => new,
-            // A hand on a value that is just being asked for is taken for the answer, as the desk
-            // marks neither. So something new is a hand here too, but not what is asked for because
-            // of a scene: that is the scene's.
-            By::Answer => new && since && belief.source != Source::Doubtful(Doubt::Scene),
-            By::Us => false,
+            // What is new in an answer is a scene's. A hand taken for the answer to a get still open
+            // is said again by the answer itself, unasked, so it is the desk's then.
+            By::Answer | By::Us => false,
         };
         if by_hand {
             belief.changed = Some(now);
-            belief.perhaps = by != By::Desk && !belief.answered;
+            belief.perhaps = by == By::LateOrDesk && !belief.answered;
         } else if !since {
             return false;
         }
@@ -509,33 +507,18 @@ mod tests {
         assert!(changed(&desk), "shut at the desk since");
     }
 
-    /// A hand on a mute that is just being asked for comes as the answer: what is new in it is the
-    /// engineer's, unless a scene is why it was asked for, or a step went out since.
+    /// A scene's mutes are read twice, and the first reading may be from before the scene: neither
+    /// is a hand. One made while a get is open is said twice, and the second time it is the desk's.
     #[test]
-    fn something_new_in_an_answer_is_a_hand_but_after_a_scene() {
+    fn something_new_in_an_answer_is_no_hand() {
         let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
-        let perhaps = |desk: &Beliefs| desk.perhaps_no_hand(Param::Mute(CH1));
-        let mut desk = read();
-        mute(&mut desk, true, By::Answer);
-        assert!(!changed(&desk), "as it was");
-        mute(&mut desk, false, By::Answer);
-        assert!(changed(&desk) && !perhaps(&desk), "opened at the desk");
-
-        let mut desk = Beliefs::default();
-        mute(&mut desk, false, By::Answer);
-        assert!(changed(&desk) && perhaps(&desk), "never said before: a hand, or its first answer");
-
         let mut desk = read();
         scene(&mut desk);
-        mute(&mut desk, false, By::Answer);
-        assert!(!changed(&desk), "the scene's");
-
-        let mut desk = read();
-        let step = desk.next_step();
-        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
-        desk.done(step);
         mute(&mut desk, true, By::Answer);
-        assert!(!changed(&desk), "the step wasn't taken");
+        mute(&mut desk, false, By::Answer);
+        assert!(!changed(&desk) && desk.sure().muted(CH1) == Ok(false), "the scene's");
+        mute(&mut desk, false, By::Desk);
+        assert!(changed(&desk), "opened at the desk");
     }
 
     #[test]

@@ -1029,6 +1029,34 @@ fn a_slow_desks_answer_is_not_the_engineers_hand() {
     assert!(matches!(by_rule(&mut mixer, 2, false), Err(Refused::DeskWins { .. })), "the engineer's");
 }
 
+/// A slow desk's scene: the first reading is from before it, the second brings its mutes. They are
+/// the scene's, not the engineer's, so a camera's rule still moves those mics.
+#[test]
+fn a_slow_scenes_own_mutes_are_no_hand() {
+    let fake = Fake::start(Mode::Answer);
+    let mic = |n: u8| (0x00, n - 1);
+    fake.set(0x00, 0x00, 0x00, 0x01); // ch1 muted, ch2 open
+    fake.desk().slow_scenes = true;
+    fake.desk().scenes.insert(2, vec![(mic(1), (0x00, 0x00)), (mic(2), (0x00, 0x01))]);
+    // Never given up on, however slow the computer is.
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_secs(5), ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.mutes) = (true, true);
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    let all_read = |fake: &Fake| fake.desk().heard.len() == 3 * 64;
+    assert!(until(&mut mixer, &mut seen, |mixer| all_read(&fake) && mixer.read_through()), "{:?}", mixer.status);
+    mixer.arm(true);
+    seen.clear();
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    let brought = |mixer: &Connection| mixer.muted(ch(1)) == Some(false) && mixer.muted(ch(2)) == Some(true);
+    assert!(until(&mut mixer, &mut seen, brought), "what the scene brings");
+    let old = Heard::Value { param: Param::Mute(ch(1)), raw: 1, value: Value::Mute(true), by: By::Answer };
+    assert!(seen.contains(&old), "read once as it was before: {seen:?}");
+    for step in [Action::Mute { strip: ch(1), on: true }, Action::Mute { strip: ch(2), on: false }] {
+        assert_eq!(mixer.act(step, Origin::Automation { because: None }), Ok(step));
+    }
+}
+
 /// The engineer opens a mic while its mute is just being asked for, and the desk doesn't answer that
 /// (it never does for some): what he did looks like the answer, and a rule still leaves his mic alone.
 #[test]

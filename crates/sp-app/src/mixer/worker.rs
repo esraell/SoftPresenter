@@ -34,6 +34,8 @@
 //!   remembered for a while ([`Timing::late`]), and what the desk says of its value until then is
 //!   taken to be as old as that get, so it settles no level a scene may have changed since, and is
 //!   no change made by hand unless it says something new ([`By::LateOrDesk`]).
+//! - **A mute the desk didn't answer for on connecting** may be one it never does. What it says of
+//!   it while a get is open is taken the same way: no answer will follow to tell a hand by.
 //! - **A connection opened counts as a scene.** One may have been recalled just before: at the desk
 //!   while nobody was connected, or here before the line dropped, the desk was let go or the app
 //!   was started again. So what is read on connecting is shown, and asked for again the same way
@@ -172,7 +174,8 @@ pub enum By {
     Us,
     /// A change made on the desk, or in an app connected to it.
     Desk,
-    /// Either of those: said unasked, while an answer given up on may still come.
+    /// Either of those: said unasked, while an answer given up on may still come; or said of a
+    /// mute the desk didn't answer for on connecting, and may never.
     LateOrDesk,
 }
 
@@ -523,6 +526,7 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
                     trace,
                     opened,
                     known: HashSet::new(),
+                    silent: HashSet::new(),
                     given_up: HashMap::new(),
                     recalled: opened,
                 };
@@ -607,6 +611,9 @@ struct Session<'a> {
     opened: Instant,
     /// The values the desk has said on this connection.
     known: HashSet<Param>,
+    /// The mutes it didn't answer for as this connection was read. It may never do so (the second of
+    /// a stereo-linked pair), so what it says of one may be a hand on it even while a get is open.
+    silent: HashSet<Param>,
     /// When the gets were sent that weren't answered in time, and whose answers may still come,
     /// oldest first ([`Timing::late`]).
     given_up: HashMap<Param, VecDeque<Instant>>,
@@ -798,6 +805,9 @@ impl Session<'_> {
                 return Ended::As(Status::Silent);
             } else {
                 self.given_up.entry(param).or_default().push_back(sent);
+                if matches!(param, Param::Mute(_)) {
+                    self.silent.insert(param);
+                }
             }
             if !self.timing.pace.is_zero() {
                 std::thread::sleep(self.timing.pace);
@@ -1051,7 +1061,8 @@ impl Session<'_> {
                                             continue;
                                         }
                                     }
-                                    By::Answer
+                                    // Not known to answer for it: an answer, or a hand on it.
+                                    if self.silent.contains(&param) { By::LateOrDesk } else { By::Answer }
                                 }
                                 None if sent
                                     .iter()
