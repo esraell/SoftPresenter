@@ -41,8 +41,8 @@ const MOST_BOXES: usize = 5_000;
 /// a group names one, so a small document could otherwise name its slides hundreds of thousands
 /// of times. A song has tens, a long presentation a few hundred.
 pub const MOST_PRO_SLIDES: usize = 2_000;
-/// The most slides read from one document, and the most groups and arrangements; any more are
-/// passed over.
+/// The most slides a document may have, and the most groups and arrangements: one of more is
+/// refused. No song comes near it.
 const MOST_READ: usize = 20_000;
 /// The most text, in bytes, in the slides made from one document: each slide made has its own
 /// copy of its words, notes and names, however often one slide is named. Over it, the document
@@ -319,6 +319,9 @@ pub struct ProDocument {
     /// The name the document carries inside it (or its CCLI title), empty when it has none.
     /// Songs used to be named by it; see [`read_pro_file`] for why the file's name comes first.
     pub own_name: String,
+    /// How much text, in bytes, its slides hold, each slide's own copy counted: what many
+    /// documents read together are held to.
+    pub text: usize,
 }
 
 /// Reads a song from a `.pro` document. `file_title` is the title its file's name gives (its
@@ -362,7 +365,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         match number {
             3 => name = text_of(&value),
             10 => selected = first_text(bytes_of(&value), 1)?,
-            11 if arrangements.len() < MOST_READ => {
+            11 => {
                 let (mut id, mut arrangement_name, mut ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -374,7 +377,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 arrangements.push((id, arrangement_name, ids));
             }
-            12 if groups.len() < MOST_READ => {
+            12 => {
                 let (mut id, mut group_name, mut cue_ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -393,7 +396,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 groups.push((id, group_name, cue_ids));
             }
-            13 if cue_order.len() < MOST_READ => {
+            13 => {
                 let (id, cue) = read_cue(bytes_of(&value))?;
                 cue_order.push(id.clone());
                 cues.insert(id, cue);
@@ -412,6 +415,9 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
             }
             _ => {}
+        }
+        if arrangements.len().max(groups.len()).max(cue_order.len()) > MOST_READ {
+            return Err(Reason::DocumentTooLarge);
         }
     }
     // The slides to be made, as they are below: those the groups name, then those in no group.
@@ -520,7 +526,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         transition: None,
         catalog: None,
     };
-    Ok(ProDocument { song, media, boxes, left_out, own_name })
+    Ok(ProDocument { song, media, boxes, left_out, own_name, text })
 }
 
 /// A box's place on SoftPresenter's slide, from its place on the document's slide of `size`:
@@ -922,7 +928,11 @@ fn read_element(message: &[u8], cue: &mut Cue) -> Result<(), Reason> {
     if hidden {
         return Ok(());
     }
-    if let Some(rtf) = rtf {
+    // The words are looked for in the first ones: each is looked at beside every other, for every
+    // slide made.
+    if let Some(rtf) = rtf
+        && cue.words.len() < MOST_BOXES_ON_A_SLIDE
+    {
         cue.words.push((rtf_to_text(rtf), rtf_largest_font(rtf)));
     }
     if timer {
@@ -1632,14 +1642,37 @@ mod tests {
     }
 
     #[test]
-    fn slides_past_the_most_read_are_not_read() {
-        let ids: Vec<String> = (0..=MOST_READ).map(|n| n.to_string()).collect();
-        let mut doc = field(12, &group("g", "Verse", &[ids[0].as_str(), ids[MOST_READ].as_str()]));
-        for id in &ids {
-            doc.extend(field(13, &cue(id, &[r"{\rtf1 Words}"], "", true)));
-        }
-        let song = read_pro_document(&doc, "x").unwrap().song;
-        assert_eq!(song.groups[0].slides.len(), 1, "the group's second slide is the one past the most");
+    fn a_document_of_more_slides_than_one_may_have_is_refused() {
+        let of = |count: usize| {
+            let mut doc = field(12, &group("g", "Verse", &["0"]));
+            for n in 0..count {
+                doc.extend(field(13, &cue(&n.to_string(), &[r"{\rtf1 Words}"], "", true)));
+            }
+            doc
+        };
+        assert_eq!(read_pro_document(&of(MOST_READ + 1), "x").err(), Some(Reason::DocumentTooLarge));
+        assert!(read_pro_document(&of(MOST_READ), "x").is_ok());
+        // Nor of more groups, or arrangements.
+        let words = field(13, &cue("a", &[r"{\rtf1 Words}"], "", true));
+        let groups = [words.clone(), field(12, &group("g", "", &["a"])).repeat(MOST_READ + 1)].concat();
+        assert_eq!(read_pro_document(&groups, "x").err(), Some(Reason::DocumentTooLarge));
+        let arrangements = [words, field(11, &field(2, b"Short")).repeat(MOST_READ + 1)].concat();
+        assert_eq!(read_pro_document(&arrangements, "x").err(), Some(Reason::DocumentTooLarge));
+    }
+
+    /// The boxes of a slide are looked through again for each slide made, each beside every other:
+    /// thousands on one slide would hold up the app. The words are looked for in the first ones.
+    #[test]
+    fn text_boxes_past_the_most_on_a_slide_are_not_read() {
+        let of = |before: usize| {
+            let mut boxes = vec![r"{\rtf1 \fs20 Small}"; before];
+            boxes.push(r"{\rtf1 \fs90 Large}");
+            let doc = [field(12, &group("g", "", &["a"])), field(13, &cue("a", &boxes, "", true))].concat();
+            let song = read_pro_document(&doc, "x").unwrap().song;
+            song.groups[0].slides[0].text_for(&Role::primary()).unwrap_or_default().to_owned()
+        };
+        assert_eq!(of(MOST_BOXES_ON_A_SLIDE - 1), "Large");
+        assert_eq!(of(MOST_BOXES_ON_A_SLIDE), "Small", "the largest is one past the most");
     }
 
     #[test]
