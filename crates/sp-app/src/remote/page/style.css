@@ -3711,7 +3711,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 @media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) {
   body.ph2 .ph-back { position: fixed; z-index: 40; top: calc(8px + env(safe-area-inset-top)); left: 10px; margin: 0; max-width: var(--ph-free, calc(100vw - 280px)); }
   body.ph2 .ph-back button { height: 44px; max-width: 100%; padding: 0 12px 0 8px; gap: 4px; }
-  body.ph2 .ph-back button b { font: 700 15px/1 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.ph2 .ph-back button b { font: 700 15px/1.3 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2:has(.findwrap:focus-within) .ph-back, body.ph2:not([data-ph="live"]) .ph-back, body.ph2:has(#pgFoot > .vd-handle.open) .ph-back { display: none; }
   body.ph2.ph-list.ph-sec[data-ph="live"] .ph-live { padding: 0; min-height: 0; }
   body.ph2.ph-list.ph-sec[data-ph="live"] .tabbody { padding-top: 4px; }
@@ -4236,6 +4236,10 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
    and more; the keys stay at least 44 px. */
 @media (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px) and (max-height: 340px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px) and (max-height: 340px) {
   body.ph2 .top { height: 52px; min-height: 52px; }
+  body.ph2 .ph-back { top: calc(4px + env(safe-area-inset-top)); }
+  /* such a phone is 568 px wide: "Johannes 3,16-18" whole in the field, and on one line in its key */
+  body.ph2 .ph-b-find .field { padding: 0 10px; } body.ph2 .ph-b-find .btn { padding: 0 14px; }
+  body.ph2 .ph-b-up { padding: 0 12px; } body.ph2 .ph-b-up b { font-size: 16px; }
   body.ph2 #phRemote > .phr-now, body.ph2 #phRemote > .phr-next { padding: 10px 12px; gap: 4px; }
   body.ph2 .mobilebar { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
   body.ph2 .mobilebar > .tbtn { height: 52px; min-height: 52px; }

@@ -10171,6 +10171,7 @@ const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hol
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
 // again: why the page looks it up by itself, said beside what comes
 function phBAsk(ref, again = '') {
+  if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
   const m = phBR(), f = $('phBRef'), w = m.want = { ref, again }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBibleDraw(); }, NO_ANSWER);
   phBSend(m);

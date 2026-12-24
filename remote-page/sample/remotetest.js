@@ -381,6 +381,7 @@
     const i = REMOTE.sent.length; click(p.show()); await wait(80);
     ok('refused, it is looked up again, and nothing else is sent', sentSince(i).join('|') === 'bible Псалом 22 --show --expect PSA.22|bible text Псалом 22');
     ok('the page says why, and shows what the words now name', q('#phBible .ph-b-why') && q('#phBible .ph-b-why').textContent === WHY && q('#phBRef').value === 'Псалтирь 21:1-2' && /Псалтирь 21:1-2/.test(q('#phBible .ph-b-up b').textContent));
+    ok('and says it once, not over the tabs as well', !q('#hint.on'));
     { const k = REMOTE.sent.length; A.phBShow([]); ok('the second tap of a double tap doesn’t put that up', !p.show() && sentSince(k).length === 0); }
     ok('Show comes back a moment later', await until(() => !!p.show()) && /Псалтирь 21:1-2/.test(p.show().textContent));
     p.shown = () => ({ ok: true, text: '' }); const j = REMOTE.sent.length; click(p.show()); await wait();
