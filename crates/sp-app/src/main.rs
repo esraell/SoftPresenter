@@ -7151,6 +7151,13 @@ impl App {
             };
             self.with_state(|state| state.notices.trouble(said));
         }
+        if std::mem::take(&mut self.gear.cut_missed) {
+            let said = crate::i18n::t(
+                "notices.atem.cut_missed",
+                "The camera changed while the ATEM was disconnected, so the microphones didn't follow it: check them on the mixer. They follow again from the next cut.",
+            );
+            self.with_state(|state| state.notices.trouble(said));
+        }
         for said in whole_file::take_unsaid() {
             self.with_state(|state| state.notices.trouble(said));
         }
