@@ -20231,6 +20231,11 @@ impl App {
     /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
     /// long it may sleep.
     fn pass(&mut self, el: &dyn Host) {
+        // The app has left, and its loop makes one more pass before it ends: the rest of a Quit is
+        // not made after an end the system asked for (it would put a waiting update in).
+        if self.left {
+            return;
+        }
         // Woken before its time, and no event came (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`):
         // nothing has changed and nothing is due, so the loop sleeps on to the time it set at
         // its last pass, which the window library keeps, without making this one.
