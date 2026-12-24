@@ -181,10 +181,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   saved in the meantime is kept beside the file before a later try goes over it, except the
   mixer's: each computer has its own settings of its desk.
   When a disk or a network folder doesn't answer at all, a quit closes the screens first, then waits
-  ten seconds for these four, together; after that the app goes without those changes, and the next
-  start says which file they were to ("could not save your last changes to: outputs"). Nothing can be
-  kept in "Not saved" then, as it is in the same folder. The library's other files are waited for
-  until they are written, however long that takes.
+  until these are saved, so no change is lost; after ten seconds the log says which it still waits for.
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and
   media playlists, the audio playlists, the macros, the timers, the messages, the props, the

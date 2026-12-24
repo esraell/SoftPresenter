@@ -1827,12 +1827,14 @@ fn outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later() {
     assert!(std::fs::read_to_string(kept.path()).expect("read").contains("Piano"));
 }
 
-/// In a folder that doesn't answer (SOFTPRESENTER_STANDS_STILL: three saves and the try for room never
-/// come back), a quit closes the screens' windows without waiting for any of it, then waits for the
-/// saves together, ten seconds, and goes. The next start says once which changes weren't saved.
+/// In a folder that doesn't answer (SOFTPRESENTER_STANDS_STILL: three saves and the try for room), a
+/// quit closes the screens' windows without waiting for any of it. The app stays until the changes are
+/// saved, says once in the log what it waits for, and goes by itself once the folder answers. The next
+/// start has the changes, and names none as lost.
 #[test]
-fn a_quit_closes_the_screens_and_goes_though_saves_stand_still() {
-    let Some(run) = Run::new("a_quit_closes_the_screens_and_goes_though_saves_stand_still") else { return };
+fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
+    let name = "a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still";
+    let Some(run) = Run::new(name) else { return };
     let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer,room")]);
     copy.ok(&["screen", "add", "audience", "Cover", "on", "window"]);
     let feed = run.file("feed.json");
@@ -1845,28 +1847,33 @@ fn a_quit_closes_the_screens_and_goes_though_saves_stand_still() {
     ] {
         assert_eq!(copy.ok(change).data["applied"], true, "the reply says it isn't saved{}", run.context());
     }
+    let files = [("outputs", "127.0.0.1"), ("sources", "feed.json"), ("mixer", "Pastor")];
+    let has = |(name, words): &(&str, &str)| {
+        std::fs::read_to_string(run.data.join(format!("{name}.json"))).is_ok_and(|text| text.contains(words))
+    };
     let began = Instant::now();
     copy.ok(&["menu", "Quit"]);
     wait_until(&run, "the screens' windows closed", Duration::from_secs(8), || {
         run.log().contains("closed the screens' windows")
     });
-    let closed = began.elapsed();
-    assert!(copy.wait_exit(Duration::from_millis(500)).is_none(), "the saves are still waited for{}", run.context());
-    let quitted = copy.wait_for_quit(QUIT_WITHIN);
-    let gone = began.elapsed();
-    say(&format!("the screens' windows closed after {closed:?}, the app gone after {gone:?}"));
-    // Two seconds for the room, ten for the saves; one after another they would take thirty.
-    assert!(gone >= Duration::from_secs(10) && gone < Duration::from_secs(28), "gone after {gone:?}{}", run.context());
-    assert!(quitted.status.success() && !quitted.log.contains("[crash]"), "{}{}", quitted.status, run.context());
-    let told = |notices: &str| notices.contains("could not save your last changes to:");
+    say(&format!("the screens' windows closed {:?} after Quit", began.elapsed()));
+    assert!(copy.wait_exit(Duration::from_secs(13)).is_none(), "gone with changes not saved{}", run.context());
+    assert!(!files.iter().any(has), "the saves stood still{}", run.context());
+    for (name, _) in &files {
+        let said = run.log().matches(&format!("quitting still waits for {name}:")).count();
+        assert_eq!(said, 1, "{name}: said once{}", run.context());
+    }
+    std::fs::write(run.data.join("answers"), "").expect("the folder answers");
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    assert!(files.iter().all(has), "all three are saved{}", run.context());
     let copy = run.start(&[]);
     let notices = copy.ok(&["notices"]).text;
-    let named = ["outputs", "sources", "mixer"].iter().all(|name| notices.contains(name));
-    assert!(told(&notices) && named, "{notices}{}", run.context());
+    assert!(!notices.contains("could not save"), "{notices}{}", run.context());
+    let status = copy.status();
+    assert_eq!(status["sources"][0]["name"], "feed", "{status}{}", run.context());
+    assert_eq!(copy.ok(&["outputs"]).data[0]["paused"], true, "{}", run.context());
     copy.quit().assert_clean(&run);
-    let copy = run.start(&[]);
-    assert!(!told(&copy.ok(&["notices"]).text), "said once{}", run.context());
-    copy.quit().assert_clean(&run);
+    assert!(files.iter().all(has), "and still there{}", run.context());
 }
 
 /// Which videos' scaling was chosen is a file of its own beside the media list: a save of it that

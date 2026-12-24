@@ -11722,11 +11722,12 @@ impl App {
         }
     }
 
-    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, for
-    /// `gear::here::LEAVE_WITHIN` at most from when the quit first asked them to end, and before what
-    /// they had to tell is kept for the next start (`whole_file::keep_untold`).
+    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, and
+    /// before what they had to tell is kept for the next start (`whole_file::keep_untold`).
     fn wait_for_savers(&self) {
         self.savers().for_each(gear::here::Saver::leave);
+        // (Each that takes long is in the log before one is waited for to its end.)
+        self.savers().for_each(gear::here::Saver::wait_a_while);
         self.savers().for_each(gear::here::Saver::wait);
     }
 
@@ -18860,15 +18861,11 @@ impl App {
         self.say_saving_to_windows();
         self.finish_saves();
         self.wait_for_saves();
-        let until = Instant::now() + gear::here::LEAVE_WITHIN;
-        let failed = self.savers().filter(|saver| saver.wait_tried(until) != Some(Ok(()))).count() > 0;
-        let failed = failed || self.retries.any();
         self.stop_saying_saving_to_windows();
         applog::event(
             "quit",
             &format!(
-                "{}, in {:.0} ms; SoftPresenter stays open, as the screens may be in use",
-                if failed { "what couldn't be saved is tried again" } else { "everything is saved" },
+                "everything is saved, in {:.0} ms; SoftPresenter stays open, as the screens may be in use",
                 began.elapsed().as_secs_f64() * 1000.0
             ),
         );
@@ -19202,10 +19199,9 @@ impl App {
         // never missed between the two.
         let idle = self.writer.is_idle();
         self.finish_saves();
-        // The settings files saved apart from it too: each is tried once more, then kept aside. One that
-        // stands still isn't waited for without end (`wait_for_savers` says it at the next start).
+        // The settings files saved apart from it too: each is tried once more, then kept aside.
         self.savers().for_each(gear::here::Saver::leave);
-        let apart = self.savers().filter(|saver| saver.worth_waiting()).count();
+        let apart = self.savers().filter(|saver| saver.holds_quit()).count();
         // (Taking it in may have handed over one more: `save_settled_fits`.)
         if !idle || !self.writer.is_idle() || apart > 0 {
             static SAVING_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
