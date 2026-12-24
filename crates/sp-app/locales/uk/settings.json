@@ -311,6 +311,7 @@
   "settings.find.caution.older_database": "Стара бібліотека ProPresenter. На цьому компʼютері знайдено новішу, з версії 22. SoftPresenter не може її прочитати: експортуйте її з ProPresenter у папку, потім виконайте пошук у цій папці",
   "settings.find.caution.older": "Стара бібліотека ProPresenter. На цьому компʼютері знайдено новішу: шукайте в {folder}",
   "settings.find.caution.other": "На цьому компʼютері знайдено ще одну бібліотеку ProPresenter. Переконайтеся, що ваша церква користується саме цією",
+  "settings.find.caution.not_all_looked": "Пошук бібліотек ProPresenter закінчився завчасно, тому на цьому компʼютері може бути новіша. Переконайтеся, що ваша церква користується саме цією",
   "settings.find.choose_songs": "Вибрати пісні…",
   "settings.find.choosing": "Позначено нових пісень: {n} з {all}",
   "settings.find.untick_all": "Зняти всі",

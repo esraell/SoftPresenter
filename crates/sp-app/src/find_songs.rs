@@ -694,7 +694,7 @@ pub fn never_listed() -> Vec<PathBuf> {
 pub fn start(
     id: u64,
     places: Vec<Looked>,
-    programs: Vec<which_library::Place>,
+    programs: which_library::Asked,
     library: Library,
     skip: Vec<PathBuf>,
     after: Option<std::thread::JoinHandle<()>>,
@@ -708,7 +708,7 @@ pub fn start(
 struct Begin {
     id: u64,
     places: Vec<Looked>,
-    programs: Vec<which_library::Place>,
+    programs: which_library::Asked,
     library: Library,
     skip: Vec<PathBuf>,
     limits: Limits,
@@ -734,9 +734,7 @@ fn start_with(stop: Arc<AtomicBool>, begin: Begin, wake: impl Fn() + Send + 'sta
             // the app, and never as if it had looked everywhere.
             let began = Instant::now();
             let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let until = || stopped.load(Ordering::Relaxed);
-                let now = std::time::SystemTime::now();
-                let survey = which_library::look(&programs, which_library::LIMITS, now, marks, &until);
+                let survey = which_library::look_apart(programs, marks, &stopped, which_library::WAIT);
                 if !survey.is_empty() {
                     let _ = tx.send((id, Found::Libraries(survey.clone())));
                     wake();
@@ -1936,7 +1934,7 @@ pub(crate) mod tests {
 
     /// Runs a search through these places to its end and gives what it found.
     pub(crate) fn search(places: Vec<Looked>, library: Library, skip: Vec<PathBuf>) -> Vec<Source> {
-        let search = start(1, places, Vec::new(), library, skip, None, || {}).unwrap();
+        let search = start(1, places, which_library::Asked::default(), library, skip, None, || {}).unwrap();
         let (found, ended) = listen(&search);
         assert_eq!(ended, Ended::Everywhere);
         found
@@ -1969,7 +1967,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 7,
             places,
-            programs: Vec::new(),
+            programs: which_library::Asked::default(),
             library: Library::default(),
             skip: Vec::new(),
             limits,
@@ -1991,7 +1989,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 9,
             places,
-            programs: Vec::new(),
+            programs: which_library::Asked::default(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2501,7 +2499,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 10,
             places: at(&tree, &["Downloads"]),
-            programs: Vec::new(),
+            programs: which_library::Asked::default(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2621,7 +2619,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 8,
             places: at(&tree, &["Downloads"]),
-            programs: Vec::new(),
+            programs: which_library::Asked::default(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2693,8 +2691,9 @@ pub(crate) mod tests {
         std::fs::File::options().write(true).open(song).unwrap().set_modified(old).unwrap();
         tree.write("Documents/Kept/Lantern.pro", &sp_model::pro_example::document());
         tree.write("Support/RenewedVision/ProPresenter/Workspaces/registry-v1.sqlite3", b"never opened");
-        let programs =
+        let places =
             which_library::usual_places(&[tree.0.join("Documents")], Some(&tree.0.join("Support")), cfg!(windows));
+        let programs = which_library::Asked { places, ..which_library::Asked::default() };
         let search = start(1, at(&tree, &["Documents"]), programs, Library::default(), Vec::new(), None, || {});
         let (mut found, mut libraries, mut ended) = (Vec::new(), Vec::new(), None);
         let (search, began) = (search.unwrap(), Instant::now());

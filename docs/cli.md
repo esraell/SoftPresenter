@@ -1247,13 +1247,16 @@ names and times: it opens no file, and brings nothing in.
   `songs_only` means that only the folder of songs was there.
 - `needs_export`: true for a database. SoftPresenter can't read it: export it from ProPresenter to a
   folder, then give that folder with `--in`.
-- `beside`: `older` (a newer one, at `beside_path`, is on this computer) or `unsure` (another is
-  there, and only the church can tell which it uses: this one was changed since, or is a folder
-  given, which may be the other's export).
+- `beside`: `older` (left behind for the one at `beside_path`: that one is a newer kind, in a place
+  that is `sure`, with songs or a database in it, and was changed at least 14 days later, and this
+  one was seen whole) or `unsure` (another is there and any of that isn't so: only the church can
+  tell which it uses).
 - What wasn't looked at: `not_read` (folders that couldn't be read), `links` (never followed),
   `folders_in_cloud`, `too_deep`, and `cut` when the look ended before all of it was counted. The
-  look goes through 200,000 files and folders or takes 20 seconds at most, before the search for
-  songs; `ended` says how it ended, and `not_read` beside it names places that couldn't be read.
+  look goes through 200,000 files and folders at most, and the search for songs waits 20 seconds
+  at most for it, then starts without it (a drive that doesn't answer can't hold it); `ended` says
+  how it ended, and `not_read` beside it names places that couldn't be read. When it ended early,
+  songs from song documents say that a newer library may be there.
 
 New and imported songs go into the library shown in the song list, and the reply says which;
 `--library NAME` or `--library none` chooses. The first opens when the song list shows it; while a

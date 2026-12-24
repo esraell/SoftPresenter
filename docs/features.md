@@ -577,7 +577,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
-  to version 22 leaves the old folder where it was; for version 22, which SoftPresenter can't
+  to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
+  they say to make sure; for version 22, which SoftPresenter can't
   read, they say to export it to a folder first. `sp songs find` lists every such library with its
   kind, when it was last changed and how much is in it (`which_library.rs`). It opens no file.
 - **Bringing a library across from ProPresenter 7.** Import Folder… (in the chooser under the

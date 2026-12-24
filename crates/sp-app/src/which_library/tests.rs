@@ -148,6 +148,94 @@ fn every_workspace_is_listed_the_newest_first_and_none_is_called_old() {
     assert!(caution.contains("Youth"), "{caution}");
 }
 
+/// A library as a look would give it, with one song when it is kept as files.
+fn one(kind: Kind, changed: u64) -> Library {
+    Library {
+        kind,
+        name: None,
+        path: PathBuf::from(format!("{kind:?}")),
+        sure: true,
+        usual: true,
+        changed: Some(day(changed)),
+        counts: (kind != Kind::Database).then(|| Counts { songs: 1, ..Counts::default() }),
+        songs_only: false,
+        unseen: Unseen::default(),
+        cut: false,
+    }
+}
+
+/// How the first of these two stands to the second.
+fn stands(this: Library, other: Library) -> Option<Beside> {
+    Survey { libraries: vec![this, other], ..Survey::default() }.beside(0)
+}
+
+#[test]
+fn a_library_is_called_older_only_two_weeks_behind_a_newer_kind() {
+    let old = || one(Kind::Folder, 100);
+    for newer in [Kind::Workspace, Kind::Database] {
+        assert_eq!(stands(old(), one(newer, 114)), Some(Beside::Older(1)), "{newer:?}");
+        // The new version tried once, or a church moving this week.
+        assert_eq!(stands(old(), one(newer, 113)), Some(Beside::Unsure(1)), "{newer:?}");
+        assert_eq!(stands(old(), one(newer, 90)), Some(Beside::Unsure(1)), "{newer:?}");
+    }
+    assert_eq!(stands(one(Kind::Workspace, 100), one(Kind::Database, 114)), Some(Beside::Older(1)));
+}
+
+#[test]
+fn a_newer_kind_with_no_song_or_unread_doesnt_make_a_library_older() {
+    let old = || one(Kind::Folder, 100);
+    let empty = Library { counts: Some(Counts::default()), ..one(Kind::Workspace, 300) };
+    assert_eq!(stands(old(), empty), Some(Beside::Unsure(1)));
+    let unread = Library { counts: None, changed: None, ..one(Kind::Workspace, 300) };
+    assert_eq!(stands(old(), unread), Some(Beside::Unsure(1)));
+}
+
+#[test]
+fn a_time_not_known_on_either_side_doesnt_make_a_library_older() {
+    let undated = |library: Library| Library { changed: None, ..library };
+    let (old, new) = (one(Kind::Folder, 100), one(Kind::Database, 300));
+    assert_eq!(stands(undated(old.clone()), new.clone()), Some(Beside::Unsure(1)));
+    assert_eq!(stands(old, undated(new)), Some(Beside::Unsure(1)));
+}
+
+#[test]
+fn a_place_not_sure_doesnt_make_a_library_older() {
+    let found = Library { sure: false, ..one(Kind::Workspace, 300) };
+    assert_eq!(stands(one(Kind::Folder, 100), found), Some(Beside::Unsure(1)));
+}
+
+#[test]
+fn of_two_documents_folders_neither_is_called_older() {
+    // The one with the later dates may be a backup.
+    let (own, copy) = (one(Kind::Folder, 100), one(Kind::Folder, 300));
+    assert_eq!(stands(own.clone(), copy.clone()), Some(Beside::Unsure(1)));
+    assert_eq!(stands(copy, own), Some(Beside::Unsure(1)));
+}
+
+#[test]
+fn a_library_not_seen_whole_isnt_called_older() {
+    let with = |unseen: Unseen| Library { unseen, ..one(Kind::Folder, 100) };
+    let cases = [
+        ("cut", Library { cut: true, ..one(Kind::Folder, 100) }),
+        ("closed", with(Unseen { closed: vec![PathBuf::from("Shut")], ..Unseen::default() })),
+        ("cloud", with(Unseen { in_cloud: 1, ..Unseen::default() })),
+        ("deeper", with(Unseen { deeper: 1, ..Unseen::default() })),
+        ("links", with(Unseen { links: 1, ..Unseen::default() })),
+    ];
+    for (case, this) in cases {
+        assert_eq!(stands(this, one(Kind::Database, 300)), Some(Beside::Unsure(1)), "{case}");
+    }
+}
+
+#[test]
+fn a_new_workspace_with_settings_and_no_song_is_left_to_the_church() {
+    let tree = Tree::new("which-settings");
+    files(&tree, "Documents/ProPresenter", 100);
+    put(&tree, "Support/RenewedVision/ProPresenter/LocalWorkspaces/Main/Configuration/Workspace", 300);
+    let survey = survey(&usual(&tree, true));
+    assert_eq!((survey.libraries[0].kind, survey.beside(1)), (Kind::Workspace, Some(Beside::Unsure(0))));
+}
+
 #[test]
 fn a_new_empty_workspace_doesnt_make_the_folder_in_use_an_old_one() {
     let tree = Tree::new("which-empty");
@@ -262,6 +350,117 @@ fn a_look_ends_when_stopped_and_at_its_limits_and_says_so() {
     put(&tree, &format!("Documents/ProPresenter/Libraries/{deep}/Deep.pro"), 100);
     let survey = survey(&places);
     assert_eq!((survey.libraries[0].counts.unwrap().songs, survey.libraries[0].unseen.deeper), (3, 1));
+}
+
+#[test]
+fn a_look_stopped_inside_a_folder_hands_on_no_more_of_its_files() {
+    let tree = Tree::new("which-inside");
+    for n in 0..10 {
+        put(&tree, &format!("Songs/{n}.pro"), 100);
+    }
+    let given = std::cell::Cell::new(0);
+    let stop = || given.get() >= 3;
+    let mut look = Look {
+        limits: LIMITS,
+        now: day(TODAY),
+        marks: by_name,
+        stop: &stop,
+        began: Instant::now(),
+        entries: 0,
+        survey: Survey::default(),
+    };
+    look.through(&tree.0, &mut Unseen::default(), &mut |one, _, _| given.set(given.get() + usize::from(!one.folder)));
+    assert_eq!(given.get(), 3);
+}
+
+#[test]
+fn a_look_that_runs_out_has_looked_in_the_newest_places_first() {
+    let tree = Tree::new("which-first");
+    files(&tree, "Documents/ProPresenter", 100);
+    store(&tree, 300);
+    let places = usual(&tree, true);
+    let kinds: Vec<Holds> = places.iter().map(|place| place.holds).collect();
+    assert_eq!(kinds, [Holds::Databases, Holds::Workspaces { sure: true }, Holds::Library]);
+    // Enough for the store, and not for the old folder.
+    let few = look(&places, Limits { entries: 8, ..LIMITS }, day(TODAY), by_name, &|| false);
+    assert_eq!(few.ended, Ended::TooMany);
+    assert!(few.libraries.iter().any(|library| library.kind == Kind::Database), "{few:#?}");
+    // Songs in a folder it never got to say that it doesn't know.
+    let nothing = Survey { ended: Ended::TooMany, ..Survey::default() };
+    let caution = with_language(Language::English, || nothing.caution_for(&tree.0)).unwrap();
+    assert!(caution.contains("ended early") && !nothing.is_empty(), "{caution}");
+    assert!(in_english(&nothing).contains("ended early"));
+}
+
+#[test]
+fn a_drive_that_doesnt_answer_holds_neither_the_search_nor_a_second_thread() {
+    static HELD: AtomicBool = AtomicBool::new(true);
+    static ASKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    // The first folder asked about hangs until the test lets it go (half a minute at most).
+    fn hangs(_: &DirEntry) -> Marks {
+        ASKED.fetch_add(1, Ordering::SeqCst);
+        let began = Instant::now();
+        while HELD.load(Ordering::SeqCst) && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Marks::default()
+    }
+    let tree = Tree::new("which-hangs");
+    files(&tree, "Documents/ProPresenter", 100);
+    let asked = Asked { places: usual(&tree, true), busy: Arc::default() };
+    // A look whose thread hangs, for certain, is stopped, and its caller goes on.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (of_first, stop_first) = (asked.clone(), stop.clone());
+    let first = std::thread::spawn(move || look_apart(of_first, hangs, &stop_first, Duration::from_secs(60)));
+    until(|| ASKED.load(Ordering::SeqCst) == 1);
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(first.join().unwrap().ended, Ended::Stopped);
+    assert!(asked.busy.load(Ordering::SeqCst), "its thread hangs");
+    // Another look starts no thread, and Stop ends its wait.
+    let go = Arc::new(AtomicBool::new(false));
+    let second = look_apart(asked.clone(), hangs, &go, WAIT);
+    assert_eq!((second.libraries.len(), second.ended), (0, Ended::TooLong));
+    assert_eq!(look_apart(asked.clone(), hangs, &stop, WAIT).ended, Ended::Stopped);
+    assert_eq!(ASKED.load(Ordering::SeqCst), 1, "one thread only");
+    // Nobody stops this one: it is waited for only so long.
+    let other = Asked { busy: Arc::default(), ..asked.clone() };
+    assert_eq!(look_apart(other.clone(), hangs, &go, Duration::ZERO).ended, Ended::TooLong);
+    HELD.store(false, Ordering::SeqCst);
+    until(|| !asked.busy.load(Ordering::SeqCst) && !other.busy.load(Ordering::SeqCst));
+    let again = look_apart(asked, by_name, &go, Duration::from_secs(60));
+    assert_eq!((again.libraries.len(), again.ended), (1, Ended::Everywhere));
+}
+
+/// Waits until this is so, half a minute at most.
+fn until(so: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !so() {
+        assert!(began.elapsed() < Duration::from_secs(30), "it took too long");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_look_that_goes_wrong_says_so_and_leaves_the_next_free() {
+    let tree = Tree::new("which-wrong");
+    files(&tree, "Documents/ProPresenter", 100);
+    let asked = Asked { places: usual(&tree, true), busy: Arc::default() };
+    let go = Arc::new(AtomicBool::new(false));
+    let wrong = |_: &DirEntry| -> Marks { panic!("a folder the look couldn't take (a test)") };
+    assert_eq!(look_apart(asked.clone(), wrong, &go, Duration::from_secs(30)).ended, Ended::Failed);
+    until(|| !asked.busy.load(Ordering::SeqCst));
+    assert_eq!(look_apart(asked, by_name, &go, Duration::from_secs(30)).ended, Ended::Everywhere);
+}
+
+#[test]
+fn signs_that_hide_or_turn_text_round_are_left_out_of_names() {
+    let name = "Ma\u{202e}in\u{200b}\u{1b}";
+    let library = Library { name: Some(name.to_owned()), path: PathBuf::from(name), ..one(Kind::Folder, 100) };
+    let survey = Survey { libraries: vec![library], ..Survey::default() };
+    assert_eq!(survey.json()["libraries"][0]["name"], "Main");
+    assert_eq!(survey.json()["libraries"][0]["path"], "Main");
+    let said = in_english(&survey);
+    assert!(said.contains("Main") && !said.contains(['\u{202e}', '\u{200b}', '\u{1b}']), "{said}");
 }
 
 #[test]

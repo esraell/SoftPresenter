@@ -323,6 +323,7 @@
   "settings.find.caution.older_database": "Una biblioteca antigua de ProPresenter. En este ordenador se encontró una más reciente, de la versión 22. SoftPresenter no puede leerla: expórtala desde ProPresenter a una carpeta y luego busca en esa carpeta",
   "settings.find.caution.older": "Una biblioteca antigua de ProPresenter. En este ordenador se encontró una más reciente: busca mejor en {folder}",
   "settings.find.caution.other": "En este ordenador se encontró también otra biblioteca de ProPresenter. Comprueba que esta sea la que usa tu iglesia",
+  "settings.find.caution.not_all_looked": "La búsqueda de bibliotecas de ProPresenter terminó antes de tiempo, así que puede haber una más reciente en este ordenador. Comprueba que esta sea la que usa tu iglesia",
   "settings.find.choose_songs": "Elegir canciones…",
   "settings.find.choosing": "{n} de {all} canciones nuevas marcadas",
   "settings.find.untick_all": "Desmarcar todas",

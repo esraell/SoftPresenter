@@ -35,6 +35,9 @@ pub struct Finding {
     /// The thread of the search last stopped, which the next search waits for: two never look at
     /// once.
     stopping: Option<std::thread::JoinHandle<()>>,
+    /// Whether a look for ProPresenter's libraries still has its thread, which may hang on a drive
+    /// that doesn't answer after the search has gone on without it.
+    libraries_busy: Arc<AtomicBool>,
     /// The last search's number.
     searches: u64,
     importing: Option<Importing>,
@@ -225,7 +228,10 @@ impl crate::App {
         let Some(running) = self.running.as_ref() else { return Err("The window isn't open yet.".to_owned()) };
         let card = &running.home_state.find_songs;
         let places = find_songs::places(&card.added);
-        let programs = find_songs::program_places(&card.added);
+        let programs = crate::which_library::Asked {
+            places: find_songs::program_places(&card.added),
+            busy: self.finding.libraries_busy.clone(),
+        };
         let library = find_songs::Library {
             songs: self.import_compares_with().into_iter().map(|(_, song)| song).collect(),
             ids: self.import_ids(),

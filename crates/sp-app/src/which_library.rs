@@ -12,21 +12,34 @@
 //! one file that holds them, anything in a database) is said as not known, never as none. Where
 //! each version keeps its library was learnt as `docs/licences/song-documents.md` says.
 //!
-//! The look runs on the thread that asks (`find_songs`' own), can be stopped, and is bounded in
-//! files, depth and time. No link is followed (but for the place itself being one), and a folder
+//! The look can be stopped and is bounded in files, depth and time. One call to a drive that
+//! doesn't answer can't be stopped, so it has a thread of its own ([`look_apart`]), which the
+//! search for songs waits for only so long. No link is followed (but for the place itself being one), and a folder
 //! that is only in the cloud isn't opened, which could have it fetched.
 
 use std::collections::HashSet;
 use std::fs::DirEntry;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::find_songs::{Ended, Limits, MOST_DEPTH, Marks};
 use crate::i18n::{count, t, tf};
 
-/// How far the look goes, at most.
-pub const LIMITS: Limits = Limits { entries: 200_000, time: Duration::from_secs(20) };
+/// How far the look goes, at most: it ends by itself before it is waited for no longer.
+pub const LIMITS: Limits = Limits { entries: 200_000, time: Duration::from_secs(18) };
+/// How long the look is waited for, at most.
+pub const WAIT: Duration = Duration::from_secs(20);
+/// How long a look waits for the one before it to end, at most.
+const BEFORE: Duration = Duration::from_secs(1);
+/// How often a wait looks whether it was stopped.
+const TURN: Duration = Duration::from_millis(20);
+/// How much later the newer kind of library was changed for the older one to be left behind: a
+/// church that tried the new version once, or is moving this week, may still use the old one.
+const LEFT_BEHIND: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// How many folders down from a chosen one a library is looked for.
 const MOST_DOWN: usize = 3;
 /// How far ahead of this computer's clock a file's time may be and still count.
@@ -94,17 +107,18 @@ pub struct Place {
 
 /// The places the program keeps its library in: in the Documents folders, and in the folder where
 /// programs keep their data (`support`: Application Support on a Mac, `%APPDATA%` on Windows).
+/// The newest version's first, so a look that runs out has missed the old library, not the new.
 pub fn usual_places(documents: &[PathBuf], support: Option<&Path>, windows: bool) -> Vec<Place> {
-    let mut places: Vec<Place> = documents
-        .iter()
-        .map(|documents| Place { folder: documents.join("ProPresenter"), holds: Holds::Library })
-        .collect();
+    let mut places = Vec::new();
     if let Some(support) = support {
         let program = support.join("RenewedVision").join("ProPresenter");
         let (workspaces, sure) = if windows { (WINDOWS_WORKSPACES, true) } else { (MAC_WORKSPACES, false) };
-        places.push(Place { folder: program.join(workspaces), holds: Holds::Workspaces { sure } });
         places.push(Place { folder: program.join("Workspaces"), holds: Holds::Databases });
+        places.push(Place { folder: program.join(workspaces), holds: Holds::Workspaces { sure } });
     }
+    places.extend(
+        documents.iter().map(|documents| Place { folder: documents.join("ProPresenter"), holds: Holds::Library }),
+    );
     places
 }
 
@@ -195,10 +209,9 @@ pub struct Library {
 /// How a library stands to another on this computer, by its place in [`Survey::libraries`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Beside {
-    /// That one is newer: this one was left behind.
+    /// That one is newer, for sure: this one was left behind.
     Older(usize),
-    /// Both are there, and only the church can tell: this one is a folder chosen (which may be the
-    /// other's own export), or was changed after the newer kind was.
+    /// Both are there, and only the church can tell which it uses.
     Unsure(usize),
 }
 
@@ -213,42 +226,49 @@ pub struct Survey {
 }
 
 impl Survey {
-    /// Nothing to say: no library, and no place that couldn't be looked in.
+    /// Nothing to say: no library, no place that couldn't be looked in, and all looked at.
     pub fn is_empty(&self) -> bool {
-        self.libraries.is_empty() && self.unseen.closed.is_empty()
+        self.libraries.is_empty() && self.unseen.closed.is_empty() && self.ended == Ended::Everywhere
     }
 
-    /// How the library at this place stands to a newer one on this computer, if there is one.
+    /// How the library at this place stands to another on this computer that may be the one in use.
     /// Workspaces of one version side by side are all in use, so nothing is said of them.
+    ///
+    /// `Older` tells a church to leave a library alone, so it takes proof ([`left_behind`]);
+    /// anything less is `Unsure`.
     pub fn beside(&self, at: usize) -> Option<Beside> {
         let this = self.libraries.get(at)?;
-        let newer = |other: &Library| match (other.changed, this.changed) {
-            (Some(other), Some(this)) => other >= this,
-            // One that was read and has no file with a time is empty; of one that couldn't be
-            // read, its kind is all there is to go by.
-            (None, Some(_)) => other.counts.is_none(),
-            (_, None) => true,
-        };
         let (other, library) = self
             .libraries
             .iter()
             .enumerate()
             .filter(|(place, other)| *place != at && other.usual)
+            // Of two Documents folders (the person's, the shared one, OneDrive's) either may be a
+            // copy, whatever its dates: both say so.
             .filter(|(_, other)| {
-                let folders = this.kind == Kind::Folder && other.kind == Kind::Folder;
-                other.kind > this.kind || (folders && this.usual && other.changed > this.changed)
+                other.kind > this.kind || (this.usual && this.kind == Kind::Folder && other.kind == this.kind)
             })
-            .max_by_key(|(_, other)| (newer(other), other.kind, other.changed))?;
-        Some(if this.usual && newer(library) { Beside::Older(other) } else { Beside::Unsure(other) })
+            .max_by_key(|(_, other)| (left_behind(this, other), other.kind, other.changed))?;
+        Some(if left_behind(this, library) { Beside::Older(other) } else { Beside::Unsure(other) })
     }
 
     /// What to say of songs found in this folder, when it is in a library with a newer one, or
-    /// perhaps a newer one, beside it: in the language set, for the row's line of caution.
+    /// perhaps a newer one, beside it, or when the look ended before it could tell: in the
+    /// language set, for the row's line of caution.
     pub fn caution_for(&self, folder: &Path) -> Option<String> {
         let at = (0..self.libraries.len())
             .filter(|at| folder.starts_with(&self.libraries[*at].path))
-            .max_by_key(|at| self.libraries[*at].path.components().count())?;
-        Some(self.words(self.beside(at)?))
+            .max_by_key(|at| self.libraries[*at].path.components().count());
+        if let Some(beside) = at.and_then(|at| self.beside(at)) {
+            return Some(self.words(beside));
+        }
+        (self.ended != Ended::Everywhere).then(|| {
+            t(
+                "settings.find.caution.not_all_looked",
+                "Looking for ProPresenter libraries ended early, so a newer one may be on this computer. Make sure this is the one your church uses",
+            )
+            .to_owned()
+        })
     }
 
     fn words(&self, beside: Beside) -> String {
@@ -332,7 +352,7 @@ impl Survey {
                 };
                 serde_json::json!({
                     "kind": library.kind.word(),
-                    "name": library.name,
+                    "name": library.name.as_deref().map(clean),
                     "path": shown(&library.path),
                     "sure": library.sure,
                     "usual_place": library.usual,
@@ -404,9 +424,23 @@ fn many(n: usize, one: &str, other: &str) -> String {
     format!("{} {}", count(n as u64), if n == 1 { one } else { other })
 }
 
-/// A name as it can be printed: a folder's name may hold signs a terminal obeys.
+/// A name as it can be shown: a folder's name may hold signs a terminal obeys, or that turn the
+/// text round them or hide in it.
 fn clean(name: &str) -> String {
-    name.chars().filter(|letter| !letter.is_control()).collect()
+    name.chars().filter(|letter| !letter.is_control() && !crate::mcp::formats_text(*letter)).collect()
+}
+
+/// Whether `this` library was surely left behind for `other`: a newer kind, in a place known to be
+/// the program's, with something in it, changed well after `this`, which was seen whole (its own
+/// newest file may otherwise be one not seen).
+fn left_behind(this: &Library, other: &Library) -> bool {
+    let holds = other.kind == Kind::Database || other.counts.is_some_and(|counts| counts.songs > 0);
+    let whole = !this.cut && this.unseen == Unseen::default();
+    let later = match (this.changed, other.changed) {
+        (Some(this), Some(other)) => other.duration_since(this).is_ok_and(|later| later >= LEFT_BEHIND),
+        _ => false,
+    };
+    this.usual && other.usual && other.sure && other.kind > this.kind && holds && whole && later
 }
 
 /// A path as a person writes it.
@@ -431,6 +465,73 @@ fn newest(changed: &mut Option<SystemTime>, entry: &DirEntry, now: SystemTime) {
     if let Some(at) = at.filter(|at| at.duration_since(now).is_ok_and(|ahead| ahead <= AHEAD) || *at <= now) {
         *changed = (*changed).max(Some(at));
     }
+}
+
+/// What a look on a thread of its own is asked: where to look, and whether the thread of a look
+/// before it is still at work (kept by the asker, one for all its looks).
+#[derive(Clone, Debug, Default)]
+pub struct Asked {
+    pub places: Vec<Place>,
+    pub busy: Arc<AtomicBool>,
+}
+
+/// Says that a look's thread is at work until it is dropped, however the thread ends.
+struct Busy(Arc<AtomicBool>);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+/// [`look`]s on a thread of its own and waits for it, `wait` at most: a place on a server that
+/// doesn't answer holds that thread, not the caller. While such a thread hangs no second one is
+/// started. A look not waited for, stopped or gone wrong gives no library, and how it ended.
+pub fn look_apart(asked: Asked, marks: fn(&DirEntry) -> Marks, stop: &Arc<AtomicBool>, wait: Duration) -> Survey {
+    let Asked { places, busy } = asked;
+    if places.is_empty() {
+        return Survey::default();
+    }
+    let without = |ended: Ended| Survey { ended, ..Survey::default() };
+    let began = Instant::now();
+    // One just stopped needs a moment to end.
+    while busy.swap(true, Ordering::AcqRel) {
+        if stop.load(Ordering::Relaxed) {
+            return without(Ended::Stopped);
+        }
+        if began.elapsed() >= BEFORE {
+            return without(Ended::TooLong);
+        }
+        std::thread::sleep(TURN);
+    }
+    let working = Busy(busy);
+    let given_up = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel();
+    let (stopped, late) = (stop.clone(), given_up.clone());
+    let thread = std::thread::Builder::new().name("find libraries".to_owned()).spawn(move || {
+        let _working = working;
+        let until = || stopped.load(Ordering::Relaxed) || late.load(Ordering::Relaxed);
+        // A panic is in the log; the songs are looked for all the same.
+        let looked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            look(&places, LIMITS, SystemTime::now(), marks, &until)
+        }));
+        let _ = tx.send(looked.unwrap_or_else(|_| Survey { ended: Ended::Failed, ..Survey::default() }));
+    });
+    if thread.is_err() {
+        return without(Ended::Failed);
+    }
+    let began = Instant::now();
+    let survey = loop {
+        match rx.recv_timeout(TURN) {
+            Ok(survey) => break survey,
+            Err(RecvTimeoutError::Disconnected) => break without(Ended::Failed),
+            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Relaxed) => break without(Ended::Stopped),
+            Err(RecvTimeoutError::Timeout) if began.elapsed() >= wait => break without(Ended::TooLong),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+    };
+    given_up.store(true, Ordering::Relaxed);
+    survey
 }
 
 /// Looks in these places and says which libraries are there. `marks` is what the system says of a
@@ -596,6 +697,10 @@ impl Look<'_> {
                 }
             };
             for one in &inside {
+                // Each may cost a question to the drive, so not only between folders.
+                if self.cut() {
+                    return;
+                }
                 each(one, &folder, depth);
                 if one.folder && depth < MOST_DEPTH {
                     waiting.push((one.entry.path(), depth + 1));
