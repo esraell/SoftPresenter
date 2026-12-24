@@ -140,6 +140,7 @@ start with `_` (`"_note"`) are comments.
 | `mcp` | Settings › AI assistants (MCP): how much an assistant may do, the tiles that add SoftPresenter to each company's assistant apps (Add, Replace, Remove, Copy setup, where it stands, why a settings file was left alone) (what `sp mcp` says to an assistant, and the replies of `sp mcp connect`, stay English, as `sp` does); app names stay as they are |
 | `quickhelp` | Quick Help's hints: one plain sentence for each control saying what it does, keyed by area and what the control does (`quickhelp.inspector.width`) |
 | `room` | SoftPresenter Room's waiting screen on a room's TV: what to do under the code, the lines under the room's name, phone control off, no network, attaching (the design's drafts of 15 December 2026, not yet reviewed in any language) |
+| `pack` | taking a service to another computer in a song pack, and bringing one in: what is told, asked and chosen |
 | `common` | words several areas share |
 | `format` | numbers and quotation marks (not words) |
 

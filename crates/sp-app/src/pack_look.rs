@@ -1,0 +1,1128 @@
+//! What a song pack brings, against what this computer has, looked at before any of it comes in.
+//!
+//! The thread that opens the pack looks ([`Here::look`]), at the library as it was when the
+//! opening was asked for ([`App::pack_here`]): the contents count, not the ids alone. A song is
+//! new here, the same (an export names each picture anew, so pictures and videos are compared by
+//! what is in them), or different, and then what comes of it is chosen song by song: both are
+//! kept unless it is said otherwise, the one from home as "Amazing Grace (from home)". So for a
+//! theme and a media playlist that is different here: the one here stays, and the one from home
+//! comes in beside it, for what the pack brings. What the pack needs and this computer hasn't
+//! got is named ([`Look::told`]).
+//!
+//! When it can't be told whether two are the same, they are different: a song taken for the same
+//! would show the wrong words, and one kept twice shows nothing wrong.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sp_model::{Announced, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
+
+use crate::i18n::{t, tf, tn};
+use crate::pack::{self, MEDIA_PREFIX, Opened, Same, shown};
+use crate::service::Item;
+use crate::{App, media};
+
+/// How many names a sentence gives before it counts the rest.
+const NAMED: usize = 6;
+
+/// What a slide or a playlist asks of the computer it is on, by its id, that a pack doesn't hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Thing {
+    Message,
+    Prop,
+    Timer,
+    Macro,
+    /// A theme's version a playlist item is shown in.
+    Look,
+}
+
+impl Thing {
+    /// The thing in a sentence: "the message Welcome".
+    pub(crate) fn said(self, name: &str) -> String {
+        let name = [("name", name)];
+        match self {
+            Thing::Message => tf("pack.thing.message", "the message {name}", &name),
+            Thing::Prop => tf("pack.thing.prop", "the prop {name}", &name),
+            Thing::Timer => tf("pack.thing.timer", "the timer {name}", &name),
+            Thing::Macro => tf("pack.thing.macro", "the macro {name}", &name),
+            Thing::Look => tf("pack.thing.look", "the theme version {name}", &name),
+        }
+    }
+
+    /// The same, for one whose name isn't known.
+    fn unnamed(self) -> &'static str {
+        match self {
+            Thing::Message => t("pack.thing.a_message", "a message"),
+            Thing::Prop => t("pack.thing.a_prop", "a prop"),
+            Thing::Timer => t("pack.thing.a_timer", "a timer"),
+            Thing::Macro => t("pack.thing.a_macro", "a macro"),
+            Thing::Look => t("pack.thing.a_look", "a theme version"),
+        }
+    }
+}
+
+/// The messages, props, timers, macros and theme versions these songs and items ask for, once each.
+pub(crate) fn things_of(songs: &[Presentation], items: &[Item]) -> Vec<(Thing, Uuid)> {
+    let mut all = Vec::new();
+    for (_, slide) in songs.iter().flat_map(Presentation::slides) {
+        all.extend(slide.macros.iter().map(|id| (Thing::Macro, *id)));
+        all.extend(slide.actions.iter().filter_map(|action| match action {
+            ShowAction::Message { id, .. } => Some((Thing::Message, *id)),
+            ShowAction::Prop { id, .. } => Some((Thing::Prop, *id)),
+            ShowAction::Timer { id, .. } => Some((Thing::Timer, *id)),
+            ShowAction::Version { id: Some(id), .. } => Some((Thing::Look, *id)),
+            _ => None,
+        }));
+    }
+    all.extend(items.iter().filter_map(|item| Some((Thing::Look, item.show_with()?.version))));
+    let mut seen = HashSet::new();
+    all.retain(|thing| seen.insert(*thing));
+    all
+}
+
+/// The Bibles these items show passages from, by their short names, once each.
+pub(crate) fn bibles_of(items: &[Item]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::new();
+    for item in items {
+        let Item::Passage(passage) = item else { continue };
+        for row in &passage.rows {
+            if !all.contains(&row.bible) {
+                all.push(row.bible.clone());
+            }
+        }
+    }
+    all
+}
+
+/// The fonts a song is drawn with, under its own theme; without one, those its words are given
+/// by themselves, as the main theme is the computer's.
+pub(crate) fn fonts_of(song: &Presentation, theme: Option<&Theme>) -> Vec<String> {
+    if let Some(theme) = theme {
+        return sp_model::fonts_used(song, theme);
+    }
+    let mut all: Vec<String> = Vec::new();
+    for object in song.slides().flat_map(|(_, slide)| &slide.objects) {
+        let own = object.text_style().and_then(|style| style.font_family.as_ref());
+        let words = object.spans().iter().filter_map(|span| span.style.font_family.as_ref());
+        for family in own.into_iter().chain(words) {
+            if !all.contains(family) {
+                all.push(family.clone());
+            }
+        }
+    }
+    all
+}
+
+/// Names in a sentence: the first few, and how many more.
+pub(crate) fn listed(names: &[String]) -> String {
+    let first = names.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    match names.len().saturating_sub(NAMED) {
+        0 => first,
+        more => {
+            tf("pack.names.more", "{names} and {n} more", &[("names", &first), ("n", &crate::i18n::count(more as u64))])
+        }
+    }
+}
+
+/// What this computer has, for a pack to be compared with.
+#[derive(Default)]
+pub(crate) struct Here {
+    pub(crate) songs: Vec<Arc<Presentation>>,
+    /// The songs known by something else than their ids, as a "go to song" action names them.
+    pub(crate) keys: HashMap<String, Uuid>,
+    /// The library's songs whose files can't be read: they stay as they are.
+    pub(crate) unreadable: Vec<Uuid>,
+    pub(crate) themes: Vec<Theme>,
+    pub(crate) media: Vec<(Uuid, PathBuf)>,
+    pub(crate) lists: Vec<media::Playlist>,
+    pub(crate) fonts: Arc<Vec<String>>,
+    pub(crate) bibles: Vec<String>,
+    /// The messages, props, timers and macros.
+    pub(crate) things: HashSet<Uuid>,
+}
+
+/// What a pack's song is to this computer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Found {
+    New,
+    /// The song of this id here is the same.
+    Same(Uuid),
+    Differs(Differs),
+    /// It is here, and its file can't be read: it stays as it is.
+    Unreadable,
+}
+
+/// A song that is here, but isn't the same.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Differs {
+    /// The one here.
+    pub(crate) with: Uuid,
+    /// Only the title is the same: it was typed on both computers.
+    pub(crate) by_title: bool,
+    /// What the one from home is called, kept beside it.
+    pub(crate) kept_as: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SongLook {
+    pub(crate) id: Uuid,
+    pub(crate) title: String,
+    pub(crate) found: Found,
+}
+
+/// A theme or a media playlist that is different here: the one from home comes in beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Beside {
+    id: Uuid,
+    pub(crate) name: String,
+    /// Its id here, and its name. (It may be here from the last time the pack came.)
+    here: Uuid,
+    kept_as: String,
+}
+
+/// What a pack brings, against what this computer has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) file: String,
+    pub(crate) playlist: Option<String>,
+    pub(crate) songs: Vec<SongLook>,
+    pub(crate) themes: Vec<Beside>,
+    pub(crate) lists: Vec<Beside>,
+    /// Fonts, Bibles and other things it needs that aren't on this computer.
+    pub(crate) fonts: Vec<String>,
+    pub(crate) bibles: Vec<String>,
+    pub(crate) missing: Vec<String>,
+    /// Some of it is shown with the main theme, which is this computer's.
+    pub(crate) main_theme: bool,
+    /// The sites its slides open.
+    pub(crate) sites: Vec<String>,
+    /// How many slides clear the screens or switch the Audience screens by themselves.
+    pub(crate) acts: usize,
+    /// What of it couldn't be read, or isn't known.
+    pub(crate) damaged: Vec<String>,
+}
+
+/// What is to come of a pack's songs that are here already.
+pub(crate) enum How {
+    /// The same for every one of them, whatever is in them: a command's own words.
+    All(Same),
+    /// Song by song, as it was chosen.
+    Each(Choices),
+}
+
+/// What was chosen for a pack: for its songs, and for its themes and media playlists that are
+/// different here.
+#[derive(Default)]
+pub(crate) struct Choices {
+    songs: HashMap<Uuid, Choice>,
+    themes: HashMap<Uuid, (Uuid, String)>,
+    lists: HashMap<Uuid, (Uuid, String)>,
+}
+
+struct Choice {
+    same: Same,
+    with: Uuid,
+    kept_as: Option<String>,
+}
+
+impl How {
+    fn each(&self) -> Option<&Choices> {
+        match self {
+            How::All(_) => None,
+            How::Each(choices) => Some(choices),
+        }
+    }
+
+    /// What is to come of the pack's song `id`, when it is here. (One that has come here since it
+    /// was looked for is left as it is.)
+    pub(crate) fn of(&self, id: Uuid) -> Same {
+        match self {
+            How::All(same) => *same,
+            How::Each(choices) => choices.songs.get(&id).map_or(Same::Skip, |choice| choice.same),
+        }
+    }
+
+    /// The song here that the pack's song `id` is compared with.
+    pub(crate) fn with(&self, id: Uuid) -> Uuid {
+        self.each().and_then(|choices| choices.songs.get(&id)).map_or(id, |choice| choice.with)
+    }
+
+    /// What the pack's song is called when both are kept, if that isn't its own title.
+    pub(crate) fn kept_as(&self, id: Uuid) -> Option<&str> {
+        self.each()?.songs.get(&id)?.kept_as.as_deref()
+    }
+
+    /// The id a theme of the pack has here, and its name when it isn't its own.
+    pub(crate) fn theme(&self, id: Uuid) -> (Uuid, Option<&str>) {
+        let beside = self.each().and_then(|choices| choices.themes.get(&id));
+        beside.map_or((id, None), |(here, name)| (*here, Some(name)))
+    }
+
+    /// The same for a media playlist of the pack.
+    pub(crate) fn list(&self, id: Uuid) -> (Uuid, Option<&str>) {
+        let beside = self.each().and_then(|choices| choices.lists.get(&id));
+        beside.map_or((id, None), |(here, name)| (*here, Some(name)))
+    }
+}
+
+impl Look {
+    /// What comes of the songs: `picked` for those that are different, and both kept for one it
+    /// doesn't name.
+    pub(crate) fn choices(&self, picked: &HashMap<Uuid, Same>) -> Choices {
+        let songs = self.songs.iter().filter_map(|song| {
+            let choice = match &song.found {
+                Found::New | Found::Unreadable => return None,
+                Found::Same(with) => Choice { same: Same::Skip, with: *with, kept_as: None },
+                Found::Differs(differs) => Choice {
+                    same: picked.get(&song.id).copied().unwrap_or(Same::KeepBoth),
+                    with: differs.with,
+                    kept_as: Some(differs.kept_as.clone()),
+                },
+            };
+            Some((song.id, choice))
+        });
+        let beside = |all: &[Beside]| all.iter().map(|one| (one.id, (one.here, one.kept_as.clone()))).collect();
+        Choices { songs: songs.collect(), themes: beside(&self.themes), lists: beside(&self.lists) }
+    }
+
+    /// The titles of the songs that are different here; with `by_title`, of those that only have
+    /// the title of one here.
+    pub(crate) fn different(&self, by_title: bool) -> Vec<String> {
+        let differs = |song: &&SongLook| matches!(&song.found, Found::Differs(it) if it.by_title == by_title);
+        self.songs.iter().filter(differs).map(|song| song.title.clone()).collect()
+    }
+
+    /// What there is to know before it comes in, a sentence for each thing.
+    pub(crate) fn told(&self) -> Vec<String> {
+        let mut said = self.songs_told();
+        said.extend(self.rest_told());
+        said
+    }
+
+    /// How its songs stand to the ones here.
+    pub(crate) fn songs_told(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        let count = |of: fn(&Found) -> bool| self.songs.iter().filter(|song| of(&song.found)).count() as u64;
+        let new = count(|found| matches!(found, Found::New));
+        if new > 0 {
+            said.push(tn("pack.look.new", new, "{n} song is new.", "{n} songs are new.", &[]));
+        }
+        let same = count(|found| matches!(found, Found::Same(_)));
+        if same > 0 {
+            said.push(tn("pack.look.same", same, "{n} is the same here.", "{n} are the same here.", &[]));
+        }
+        let differ = self.different(false);
+        if !differ.is_empty() {
+            said.push(tn(
+                "pack.look.different",
+                differ.len() as u64,
+                "{n} is different here: {names}.",
+                "{n} are different here: {names}.",
+                &[("names", &listed(&differ))],
+            ));
+        }
+        let titled = self.different(true);
+        if !titled.is_empty() {
+            said.push(tn(
+                "pack.look.title",
+                titled.len() as u64,
+                "{n} has the title of another song here: {names}.",
+                "{n} have the titles of other songs here: {names}.",
+                &[("names", &listed(&titled))],
+            ));
+        }
+        let stay: Vec<String> =
+            (self.songs.iter()).filter(|song| song.found == Found::Unreadable).map(|song| song.title.clone()).collect();
+        if !stay.is_empty() {
+            said.push(tf(
+                "pack.look.unreadable",
+                "Stays as it is here, as its file can't be read: {names}.",
+                &[("names", &listed(&stay))],
+            ));
+        }
+        said
+    }
+
+    /// What else there is to know: what is different here, what is missing here, and what the
+    /// slides do by themselves.
+    pub(crate) fn rest_told(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        let names = |all: &[Beside]| listed(&all.iter().map(|one| one.name.clone()).collect::<Vec<_>>());
+        if !self.themes.is_empty() {
+            said.push(tn(
+                "pack.look.themes",
+                self.themes.len() as u64,
+                "The theme {names} is different here. Songs that come in use the one from home; yours stays as it is.",
+                "The themes {names} are different here. Songs that come in use the ones from home; yours stay as they are.",
+                &[("names", &names(&self.themes))],
+            ));
+        }
+        if !self.lists.is_empty() {
+            said.push(tn(
+                "pack.look.lists",
+                self.lists.len() as u64,
+                "The media playlist {names} is different here. The one from home comes in beside it.",
+                "The media playlists {names} are different here. The ones from home come in beside them.",
+                &[("names", &names(&self.lists))],
+            ));
+        }
+        said.extend(self.lacking_told());
+        if !self.missing.is_empty() {
+            said.push(tf("pack.look.missing", "Not on this computer: {names}.", &[("names", &listed(&self.missing))]));
+        }
+        if self.main_theme {
+            said.push(
+                t(
+                    "pack.look.main_theme",
+                    "The main theme stays this computer's: Bible passages, and songs with no theme of their own, are shown in it.",
+                )
+                .to_owned(),
+            );
+        }
+        if !self.sites.is_empty() {
+            said.push(tf(
+                "pack.look.sites",
+                "Its slides open web pages from {names}.",
+                &[("names", &listed(&self.sites))],
+            ));
+        }
+        if self.acts > 0 {
+            said.push(tn(
+                "pack.look.acts",
+                self.acts as u64,
+                "{n} slide clears the screens or switches the Audience screens by itself.",
+                "{n} slides clear the screens or switch the Audience screens by themselves.",
+                &[],
+            ));
+        }
+        if !self.damaged.is_empty() {
+            said.push(tf(
+                "pack.look.damaged",
+                "Damaged or not known, so left out: {names}.",
+                &[("names", &listed(&self.damaged))],
+            ));
+        }
+        said
+    }
+
+    /// The fonts and Bibles it needs that aren't here.
+    fn lacking_told(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        if !self.fonts.is_empty() {
+            said.push(tn(
+                "pack.look.fonts",
+                self.fonts.len() as u64,
+                "The font {names} is not on this computer, so its words are shown in another.",
+                "The fonts {names} are not on this computer, so their words are shown in another.",
+                &[("names", &listed(&self.fonts))],
+            ));
+        }
+        if !self.bibles.is_empty() {
+            said.push(tn(
+                "pack.look.bibles",
+                self.bibles.len() as u64,
+                "The Bible {names} is not on this computer. Add it in the Bible view, under Bibles.",
+                "The Bibles {names} are not on this computer. Add them in the Bible view, under Bibles.",
+                &[("names", &listed(&self.bibles))],
+            ));
+        }
+        said
+    }
+
+    /// What is said once it is in, where it wasn't seen before it came: what `how` left as it was
+    /// though it is different, and what is missing here.
+    pub(crate) fn told_after(&self, how: &How) -> Vec<String> {
+        let mut said = Vec::new();
+        let differ = self.different(false);
+        if matches!(how, How::All(Same::Skip)) && !differ.is_empty() {
+            said.push(tn(
+                "pack.look.left",
+                differ.len() as u64,
+                "{n} is different here, and stays as it is: {names}.",
+                "{n} are different here, and stay as they are: {names}.",
+                &[("names", &listed(&differ))],
+            ));
+        }
+        match how {
+            How::All(_) => said.extend(self.lacking_told()),
+            How::Each(_) => said.extend(self.rest_told()),
+        }
+        said
+    }
+}
+
+/// What something from home is called beside the church's own: "Sunday (from home)", or
+/// "Sunday (from home 2)" when that is taken.
+fn from_home(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    home_names(name).find(|name| !taken(name)).unwrap_or_else(|| name.to_owned())
+}
+
+/// The names [`from_home`] gives, in turn.
+fn home_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    (1..1000_u64).map(move |n| match n {
+        1 => tf("pack.from_home", "{name} (from home)", &[("name", name)]),
+        n => tf("pack.from_home_again", "{name} (from home {n})", &[("name", name), ("n", &crate::i18n::count(n))]),
+    })
+}
+
+fn clean(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// A title as two are told to be the same by.
+fn key(title: &str) -> String {
+    title.trim().to_lowercase()
+}
+
+/// Takes out of a slide what an export or an import would: a pack's song has been through both by
+/// the time it is here.
+fn plain_objects(objects: &mut Vec<Object>, of: Option<&Opened>) {
+    objects.retain(|object| match &object.kind {
+        ObjectKind::Web { url } => !crate::voxlive_web_address(url) && sp_video::web::allowed(url),
+        ObjectKind::Image { file, .. } => of.is_none_or(|opened| pack::would_bring(file, opened)),
+        _ => true,
+    });
+}
+
+fn plain_song(mut song: Presentation, of: Option<&Opened>) -> Presentation {
+    song.catalog = None;
+    song.title = clean(&song.title);
+    for slide in song.groups.iter_mut().flat_map(|group| &mut group.slides) {
+        plain_objects(&mut slide.objects, of);
+    }
+    song
+}
+
+fn plain_theme(mut theme: Theme, of: Option<&Opened>) -> Theme {
+    for template in theme.all_templates_mut() {
+        plain_objects(&mut template.objects, of);
+    }
+    if theme.background_picture.as_ref().is_some_and(|file| of.is_some_and(|opened| !pack::would_bring(file, opened))) {
+        theme.background_picture = None;
+    }
+    if theme.background_picture.is_none() {
+        theme.background_picture_name = None;
+    }
+    theme
+}
+
+/// Gives a song's parts their places for ids, so that two typed (or installed) apart can be told
+/// to be the same.
+fn numbered(song: &mut Presentation) {
+    let (mut next, mut new) = (0_u128, HashMap::new());
+    let mut number = |id: &mut Uuid| {
+        next += 1;
+        new.insert(*id, Uuid::from_u128(next));
+        *id = Uuid::from_u128(next);
+    };
+    number(&mut song.id);
+    for group in &mut song.groups {
+        number(&mut group.id);
+        for slide in &mut group.slides {
+            number(&mut slide.id);
+            slide.objects.iter_mut().for_each(|object| number(&mut object.id));
+        }
+    }
+    song.arrangements.iter_mut().for_each(|arrangement| number(&mut arrangement.id));
+    for id in song.arrangements.iter_mut().flat_map(|arrangement| &mut arrangement.groups).chain(&mut song.arrangement)
+    {
+        if let Some(new) = new.get(id) {
+            *id = *new;
+        }
+    }
+}
+
+/// A pack being compared with what is here.
+struct Comparing<'a> {
+    opened: &'a Opened,
+    here: &'a Here,
+    /// Files compared already: a picture behind forty slides is read once.
+    files: HashMap<(PathBuf, PathBuf), bool>,
+}
+
+impl Comparing<'_> {
+    fn same_file(&mut self, home: &Path, here: &Path) -> bool {
+        let both = (home.to_owned(), here.to_owned());
+        if let Some(same) = self.files.get(&both) {
+            return *same;
+        }
+        let size = |file: &Path| std::fs::metadata(file).ok().map(|meta| meta.len());
+        let same = size(home).is_some_and(|home| size(here) == Some(home)) && pack::same_contents(home, here);
+        self.files.insert(both, same);
+        same
+    }
+
+    /// Whether a picture or video named in the pack is the one named here. A video that was left
+    /// out of the pack is known by its size.
+    fn same_picture(&mut self, home: &str, here: &str) -> bool {
+        let Some(here) = crate::images::resolve(here) else { return false };
+        let opened = self.opened;
+        let video = home.strip_prefix(MEDIA_PREFIX);
+        let packed = video.map_or_else(|| opened.pictures.get(home), |name| opened.videos.get(name));
+        match (packed, video) {
+            (Some(packed), _) => self.same_file(packed, &here),
+            (None, Some(name)) => {
+                let size = opened.left_out.get(name);
+                size.is_some() && std::fs::metadata(here).ok().map(|meta| meta.len()).as_ref() == size
+            }
+            (None, None) => false,
+        }
+    }
+
+    /// What is shown here is named as the pack names it, where it is the same.
+    fn settle_objects(&mut self, home: &[Object], here: &mut [Object]) {
+        for (home, here) in home.iter().zip(here) {
+            if let (ObjectKind::Image { file: home, .. }, ObjectKind::Image { file: here, .. }) =
+                (&home.kind, &mut here.kind)
+            {
+                // (Never the pack's word for it: a file of the same name isn't the same file.)
+                *here = if self.same_picture(home, here) { home.clone() } else { String::from("?") };
+            }
+        }
+    }
+
+    fn settle_slide(&mut self, home: &Slide, here: &mut Slide) {
+        self.settle_objects(&home.objects, &mut here.objects);
+        for (home, here) in home.actions.iter().zip(&mut here.actions) {
+            match (home, here) {
+                (ShowAction::Song { .. }, ShowAction::Song { key })
+                | (
+                    ShowAction::Announce { what: Announced::Song { .. } },
+                    ShowAction::Announce { what: Announced::Song { key } },
+                ) => {
+                    if let Some(id) = self.here.keys.get(key) {
+                        *key = id.to_string();
+                    }
+                }
+                (ShowAction::Media { id: home }, ShowAction::Media { id: here })
+                | (
+                    ShowAction::Announce { what: Announced::Media { id: home } },
+                    ShowAction::Announce { what: Announced::Media { id: here } },
+                ) => {
+                    if self.same_item(*home, *here) {
+                        *here = *home;
+                    }
+                }
+                (
+                    ShowAction::Announce { what: Announced::MediaPlaylist { id: home } },
+                    ShowAction::Announce { what: Announced::MediaPlaylist { id: here } },
+                ) => {
+                    let church = self.here;
+                    let list = church.lists.iter().find(|list| list.id == *here);
+                    if home != here && list.is_some_and(|list| self.same_list(*home, list)) {
+                        *here = *home;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether an item of the media bin at home and one here are the same.
+    fn same_item(&mut self, home: Uuid, here: Uuid) -> bool {
+        let church = self.here;
+        let path = church.media.iter().find(|(id, _)| *id == here).map(|(_, path)| path);
+        home == here || path.is_some_and(|path| self.same_media(home, path))
+    }
+
+    /// Whether an item of the media bin at home is this file.
+    fn same_media(&mut self, home: Uuid, here: &Path) -> bool {
+        let opened = self.opened;
+        let entry = opened.media_items.iter().find(|entry| entry.id == home);
+        entry.and_then(|entry| pack::media_file(entry, opened)).is_some_and(|file| self.same_file(file, here))
+    }
+
+    /// Whether a media playlist of the pack has the same pictures and videos as one here.
+    fn same_list(&mut self, home: Uuid, here: &media::Playlist) -> bool {
+        let (opened, church) = (self.opened, self.here);
+        let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == home) else { return false };
+        let same = entry.items.len() == here.files.len();
+        same && entry.items.iter().zip(&here.files).all(|(item, file)| {
+            let known = church.media.iter().any(|(id, path)| id == item && path == file);
+            known || self.same_media(*item, file)
+        })
+    }
+
+    /// Whether a theme of the pack is as one here, whatever each is called.
+    fn same_theme(&mut self, home: &Theme, here: &Theme) -> bool {
+        let home = plain_theme(home.clone(), Some(self.opened));
+        // (Read as the pack's was.)
+        let here = Theme::from_json(&here.to_json()).unwrap_or_else(|_| here.clone());
+        let mut here = plain_theme(here, None);
+        (here.id, here.name) = (home.id, home.name.clone());
+        let templates = home.all_templates().map(|template| &template.objects);
+        for (home, here) in templates.zip(here.all_templates_mut().map(|template| &mut template.objects)) {
+            self.settle_objects(home, here);
+        }
+        if let (Some(home), Some(here)) = (&home.background_picture, &mut here.background_picture) {
+            *here = if self.same_picture(home, here) { home.clone() } else { String::from("?") };
+        }
+        home == here
+    }
+
+    /// Two songs made ready to be compared slide by slide: what is the same in them is named the
+    /// same. `apart`: they were typed or installed apart, or one is a copy of the other, so their
+    /// ids say nothing.
+    fn side_by_side(&mut self, home: &Presentation, here: &Presentation, apart: bool) -> [Presentation; 2] {
+        let mut home = plain_song(home.clone(), Some(self.opened));
+        // (Read as the pack's was.)
+        let here = sp_model::from_json(&sp_model::to_json(here)).unwrap_or_else(|_| here.clone());
+        let mut here = plain_song(here, None);
+        if let (Some(at_home), Some(id)) = (home.theme, here.theme)
+            && at_home != id
+        {
+            let (opened, church) = (self.opened, self.here);
+            let themes = (opened.themes.get(&at_home), church.themes.iter().find(|theme| theme.id == id));
+            if let (Some(one), Some(other)) = themes
+                && self.same_theme(one, other)
+            {
+                here.theme = home.theme;
+            }
+        }
+        let slides = here.groups.iter_mut().flat_map(|group| &mut group.slides);
+        for ((_, home), here) in home.slides().zip(slides) {
+            self.settle_slide(home, here);
+        }
+        if apart {
+            numbered(&mut home);
+            numbered(&mut here);
+        }
+        [home, here]
+    }
+
+    fn same_song(&mut self, home: &Presentation, here: &Presentation, apart: bool) -> bool {
+        let slides = |song: &Presentation| song.slides().count();
+        if slides(home) != slides(here) {
+            return false;
+        }
+        let [home, mut here] = self.side_by_side(home, here, apart);
+        if apart {
+            here.title.clone_from(&home.title);
+        }
+        home == here
+    }
+}
+
+impl Here {
+    /// Compares an opened pack with what is here.
+    pub(crate) fn look(&self, opened: &Opened) -> Look {
+        let mut comparing = Comparing { opened, here: self, files: HashMap::new() };
+        let items = opened.playlist.as_ref().map_or(&[][..], |playlist| playlist.items.as_slice());
+        let by_id: HashMap<Uuid, &Arc<Presentation>> = self.songs.iter().rev().map(|song| (song.id, song)).collect();
+        let mut by_title: HashMap<String, Vec<&Arc<Presentation>>> = HashMap::new();
+        for song in &self.songs {
+            by_title.entry(key(&song.title)).or_default().push(song);
+        }
+        let of_pack: HashSet<Uuid> = opened.songs.iter().map(|song| song.id).collect();
+        let mut names: HashSet<String> = by_title.keys().cloned().collect();
+        // A song here stands for one of the pack's by its title only once.
+        let mut stood = HashSet::new();
+        let mut songs = Vec::new();
+        for song in &opened.songs {
+            let title = clean(&song.title);
+            let mut beside = |by_title: bool, with: Uuid| {
+                let kept_as = from_home(&title, |name| names.contains(&key(name)));
+                names.insert(key(&kept_as));
+                Found::Differs(Differs { with, by_title, kept_as })
+            };
+            let found = if self.unreadable.contains(&song.id) {
+                Found::Unreadable
+            } else if let Some(have) = by_id.get(&song.id) {
+                // The same, or the copy kept beside it the last time the pack came.
+                let mut copies = home_names(&title).map_while(|name| by_title.get(&key(&name))).flatten();
+                if comparing.same_song(song, have, false) {
+                    Found::Same(song.id)
+                } else if let Some(copy) = copies.find(|copy| comparing.same_song(song, copy, true)) {
+                    Found::Same(copy.id)
+                } else {
+                    beside(false, song.id)
+                }
+            } else {
+                let titled = by_title.get(&key(&title)).map_or(&[][..], Vec::as_slice);
+                let mut titled = titled.iter().filter(|have| !of_pack.contains(&have.id));
+                if let Some(same) = titled.clone().find(|have| comparing.same_song(song, have, true)) {
+                    Found::Same(same.id)
+                } else if let Some(have) = titled.find(|have| !stood.contains(&have.id)) {
+                    stood.insert(have.id);
+                    beside(true, have.id)
+                } else {
+                    Found::New
+                }
+            };
+            songs.push(SongLook { id: song.id, title: shown(&title), found });
+        }
+        let themes = self.themes_beside(&mut comparing, &songs);
+        let lists = self.lists_beside(&mut comparing);
+        let mut look = Look {
+            file: shown(&opened.name),
+            playlist: opened.playlist.as_ref().map(|playlist| shown(&playlist.name)),
+            songs,
+            themes,
+            lists,
+            damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
+            ..Look::default()
+        };
+        self.needs(&mut look, opened, items);
+        look
+    }
+
+    /// The themes of the songs that come in (`songs`: how each stands) that are different here.
+    fn themes_beside(&self, comparing: &mut Comparing<'_>, songs: &[SongLook]) -> Vec<Beside> {
+        let opened = comparing.opened;
+        let mut used: Vec<&Theme> = Vec::new();
+        let coming = opened.songs.iter().zip(songs);
+        let coming = coming.filter(|(_, look)| matches!(look.found, Found::New | Found::Differs(_)));
+        for theme in coming.filter_map(|(song, _)| opened.themes.get(&song.theme?)) {
+            if !used.iter().any(|have| have.id == theme.id) {
+                used.push(theme);
+            }
+        }
+        let mut names: Vec<String> = self.themes.iter().map(|theme| theme.name.clone()).collect();
+        let mut beside = Vec::new();
+        for theme in used.into_iter().filter(|theme| theme.id != crate::theme_store::BLANK_THEME_ID) {
+            let Some(have) = self.themes.iter().find(|have| have.id == theme.id) else { continue };
+            if comparing.same_theme(theme, have) {
+                continue;
+            }
+            let copy = self.themes.iter().find(|have| have.id != theme.id && comparing.same_theme(theme, have));
+            let (here, kept_as) = match copy {
+                Some(copy) => (copy.id, copy.name.clone()),
+                None => (Uuid::new_v4(), from_home(&clean(&theme.name), |name| names.iter().any(|have| have == name))),
+            };
+            names.push(kept_as.clone());
+            beside.push(Beside { id: theme.id, name: shown(&theme.name), here, kept_as });
+        }
+        beside
+    }
+
+    /// The pack's media playlists that are different here.
+    fn lists_beside(&self, comparing: &mut Comparing<'_>) -> Vec<Beside> {
+        let mut names: Vec<String> = self.lists.iter().map(|list| list.name.clone()).collect();
+        let mut beside: Vec<Beside> = Vec::new();
+        for entry in &comparing.opened.media_playlists {
+            let Some(have) = self.lists.iter().find(|have| have.id == entry.id) else { continue };
+            if beside.iter().any(|done| done.id == entry.id) || comparing.same_list(entry.id, have) {
+                continue;
+            }
+            let copy = self.lists.iter().find(|have| have.id != entry.id && comparing.same_list(entry.id, have));
+            let (here, kept_as) = match copy {
+                Some(copy) => (copy.id, copy.name.clone()),
+                None => (Uuid::new_v4(), from_home(&clean(&entry.name), |name| names.iter().any(|have| have == name))),
+            };
+            names.push(kept_as.clone());
+            beside.push(Beside { id: entry.id, name: shown(&entry.name), here, kept_as });
+        }
+        beside
+    }
+
+    /// What the pack needs that isn't here, and what its slides do by themselves.
+    fn needs(&self, look: &mut Look, opened: &Opened, items: &[Item]) {
+        let slides = || opened.songs.iter().flat_map(Presentation::slides).map(|(_, slide)| slide);
+        // (None installed: they haven't been listed.)
+        if !self.fonts.is_empty() {
+            let of = |song: &Presentation| fonts_of(song, song.theme.and_then(|id| opened.themes.get(&id)));
+            let fonts = once(opened.songs.iter().flat_map(of));
+            look.fonts = sp_model::missing_fonts(&fonts, &self.fonts).iter().map(|font| shown(font)).collect();
+        }
+        let bibles = bibles_of(items).into_iter().filter(|bible| !self.bibles.contains(bible));
+        look.bibles = bibles.map(|bible| shown(&bible.to_uppercase())).collect();
+        let version = |id: Uuid| self.themes.iter().chain(opened.themes.values()).any(|theme| theme.has_version(id));
+        let missing = things_of(&opened.songs, items).into_iter().filter(|(thing, id)| match thing {
+            Thing::Look => !version(*id),
+            _ => !self.things.contains(id),
+        });
+        look.missing = once(missing.map(|(thing, id)| match opened.names.get(&id) {
+            Some(name) => thing.said(&shown(name)),
+            None => thing.unnamed().to_owned(),
+        }));
+        look.main_theme = opened.songs.iter().any(|song| song.theme.is_none())
+            || items.iter().any(|item| matches!(item, Item::Passage(_)));
+        let on_themes = opened.themes.values().flat_map(Theme::all_templates).flat_map(|template| &template.objects);
+        let objects = slides().flat_map(|slide| &slide.objects).chain(on_themes);
+        look.sites = once(objects.filter_map(|object| match &object.kind {
+            ObjectKind::Web { url } if sp_video::web::allowed(url) => Some(shown(crate::web_host(&url.to_lowercase()))),
+            _ => None,
+        }));
+        let acts = |slide: &&Slide| {
+            slide.actions.iter().any(|action| matches!(action, ShowAction::Clear { .. } | ShowAction::Audience { .. }))
+        };
+        look.acts = slides().filter(acts).count();
+    }
+}
+
+/// Each of them once, in their order.
+fn once(all: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    all.filter(|one| seen.insert(one.clone())).collect()
+}
+
+impl App {
+    /// What a message, prop, timer, macro or theme version of this computer is called.
+    pub(crate) fn thing_name(&self, thing: Thing, id: Uuid) -> Option<String> {
+        let state = &self.running.as_ref()?.home_state;
+        let name = match thing {
+            Thing::Message => &state.messages.iter().find(|one| one.id == id)?.name,
+            Thing::Prop => &state.props.iter().find(|one| one.id == id)?.name,
+            Thing::Timer => &state.timers.iter().find(|one| one.id == id)?.name,
+            Thing::Macro => &state.macros.iter().find(|one| one.id == id)?.name,
+            Thing::Look => &self.themes.iter().flat_map(|theme| &theme.versions).find(|one| one.id == id)?.name,
+        };
+        Some(name.clone())
+    }
+
+    /// What this computer has, for a pack to be compared with on a thread: the songs are shared,
+    /// not copied. `None` with no window yet.
+    pub(crate) fn pack_here(&self) -> Option<Here> {
+        let state = &self.running.as_ref()?.home_state;
+        let songs = self.import_compares_with();
+        let own_keys = songs.iter().filter_map(|(at, song)| {
+            let key = state.song_keys.get(*at).filter(|key| Uuid::parse_str(key).is_err())?;
+            Some((key.clone(), song.id))
+        });
+        let things = (state.messages.iter().map(|one| one.id))
+            .chain(state.props.iter().map(|one| one.id))
+            .chain(state.timers.iter().map(|one| one.id))
+            .chain(state.macros.iter().map(|one| one.id));
+        Some(Here {
+            keys: own_keys.collect(),
+            songs: songs.into_iter().map(|(_, song)| song).collect(),
+            unreadable: self.unreadable_song_ids(),
+            themes: self.themes.clone(),
+            media: self.show.media().iter().map(|item| (item.id, item.path.clone())).collect(),
+            lists: state.media_playlists.clone(),
+            fonts: state.fonts.clone(),
+            bibles: state.bible.shelf.bibles.iter().map(|bible| bible.id.clone()).collect(),
+            things: things.collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Language, with_language};
+    use crate::pack::{Export, PlaylistFile};
+    use crate::whole_file::tests::TestDir;
+
+    fn song(title: &str) -> Presentation {
+        sp_model::parse_song_text(title, "Light rises over the bay\n\nEvening falls on the quiet water\n")
+    }
+
+    /// The song with other words on its first slide.
+    fn reworded(song: &Presentation) -> Presentation {
+        let mut song = song.clone();
+        for object in &mut song.groups[0].slides[0].objects {
+            if let ObjectKind::Text { text, .. } = &mut object.kind {
+                *text = "Light rises over the hill".to_owned();
+            }
+        }
+        song
+    }
+
+    fn church(songs: Vec<Presentation>, themes: Vec<Theme>) -> Here {
+        Here { songs: songs.into_iter().map(Arc::new).collect(), themes, ..Here::default() }
+    }
+
+    /// The songs packed at home, and opened again.
+    fn packed(dir: &Path, songs: Vec<Presentation>, themes: &[Theme], items: Vec<Item>) -> Opened {
+        let list = PlaylistFile { name: "Sunday".to_owned(), items };
+        reopened(dir, &Export::plan(songs, themes, Some(list), |_| None, &|_| None, |_| None))
+    }
+
+    fn reopened(dir: &Path, export: &Export) -> Opened {
+        let file = dir.join("Sunday.sppack");
+        export.write(&file).unwrap();
+        pack::open(&file, &dir.join(Uuid::new_v4().to_string())).unwrap()
+    }
+
+    fn in_english<T>(work: impl FnOnce() -> T) -> T {
+        with_language(Language::English, work)
+    }
+
+    #[test]
+    fn a_song_is_the_same_only_when_all_of_it_is() {
+        let dir = TestDir::new("look-same");
+        let picture = dir.0.join("Bay.png");
+        std::fs::write(&picture, b"the bay").unwrap();
+        let other = dir.0.join("Hill.png");
+        std::fs::write(&other, b"thehill").unwrap();
+        let mut home = song("River Song");
+        let behind = Object::image(picture.to_string_lossy().into_owned(), "Bay".to_owned(), 4, 3);
+        home.groups[0].slides[0].objects.push(behind);
+        let look = |here: &Presentation| {
+            let opened = packed(&dir.0, vec![home.clone()], &[], Vec::new());
+            in_english(|| church(vec![here.clone()], Vec::new()).look(&opened))
+        };
+        // The pack names the picture anew: it is the same all the same.
+        assert_eq!(look(&home).songs[0].found, Found::Same(home.id));
+        // Another picture of the same size, a word, a note, an order: each is a difference.
+        let mut shown = home.clone();
+        if let Some(ObjectKind::Image { file, .. }) = shown.groups[0].slides[0].objects.last_mut().map(|o| &mut o.kind)
+        {
+            *file = other.to_string_lossy().into_owned();
+        }
+        let mut noted = home.clone();
+        noted.groups[0].slides[0].notes = Some("Softly".to_owned());
+        let mut turned = home.clone();
+        turned.groups[0].slides.reverse();
+        for here in [shown, noted, turned, reworded(&home)] {
+            let look = look(&here);
+            let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
+            assert_eq!((differs.with, differs.by_title), (home.id, false));
+            assert_eq!(differs.kept_as, "River Song (from home)");
+        }
+        let none =
+            in_english(|| church(Vec::new(), Vec::new()).look(&packed(&dir.0, vec![home.clone()], &[], Vec::new())));
+        assert_eq!(none.songs[0].found, Found::New);
+    }
+
+    #[test]
+    fn both_are_kept_unless_it_is_chosen_otherwise_and_the_same_pack_again_adds_nothing() {
+        let dir = TestDir::new("look-both");
+        let home = song("River Song");
+        let opened = packed(&dir.0, vec![home.clone()], &[], Vec::new());
+        let here = reworded(&home);
+        let look = in_english(|| church(vec![here.clone()], Vec::new()).look(&opened));
+        let how = How::Each(look.choices(&HashMap::new()));
+        assert!(how.of(home.id) == Same::KeepBoth && how.with(home.id) == home.id);
+        assert_eq!(how.kept_as(home.id), Some("River Song (from home)"));
+        let how = How::Each(look.choices(&HashMap::from([(home.id, Same::Replace)])));
+        assert!(how.of(home.id) == Same::Replace);
+        // One that came here after the look is left as it is.
+        assert!(how.of(Uuid::new_v4()) == Same::Skip);
+        // The copy that was kept stands for it the next time.
+        let mut copy = home.clone();
+        (copy.id, copy.title) = (Uuid::new_v4(), "River Song (from home)".to_owned());
+        let look = in_english(|| church(vec![here.clone(), copy.clone()], Vec::new()).look(&opened));
+        assert_eq!(look.songs[0].found, Found::Same(copy.id));
+        // Changed at home since, it comes beside both.
+        copy = reworded(&copy);
+        copy.groups[0].slides[0].notes = Some("Softly".to_owned());
+        let look = in_english(|| church(vec![here, copy], Vec::new()).look(&opened));
+        let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
+        assert_eq!(differs.kept_as, "River Song (from home 2)");
+    }
+
+    #[test]
+    fn a_title_typed_on_both_computers_is_told_and_the_same_words_are_the_same_song() {
+        let dir = TestDir::new("look-title");
+        let (home, here) = (song("River Song"), song("river song "));
+        let opened = packed(&dir.0, vec![home.clone()], &[], Vec::new());
+        let look = in_english(|| church(vec![here.clone()], Vec::new()).look(&opened));
+        assert_eq!(look.songs[0].found, Found::Same(here.id));
+        let here = reworded(&here);
+        let look = in_english(|| church(vec![here.clone()], Vec::new()).look(&opened));
+        let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
+        assert!(differs.by_title && differs.with == here.id);
+        assert_eq!(in_english(|| look.songs_told()), ["1 has the title of another song here: River Song."]);
+    }
+
+    #[test]
+    fn a_theme_that_is_different_here_comes_in_beside_it() {
+        let dir = TestDir::new("look-theme");
+        let mut theme = Theme::builtin();
+        (theme.id, theme.name) = (Uuid::new_v4(), "Evening".to_owned());
+        let mut home = song("River Song");
+        home.theme = Some(theme.id);
+        let opened = packed(&dir.0, vec![home.clone()], std::slice::from_ref(&theme), Vec::new());
+        let look =
+            |here: Vec<Presentation>, theme: &Theme| in_english(|| church(here, vec![theme.clone()]).look(&opened));
+        assert!(look(Vec::new(), &theme).themes.is_empty());
+        let mut other = theme.clone();
+        other.templates.pop();
+        let told = look(Vec::new(), &other);
+        let how = How::Each(told.choices(&HashMap::new()));
+        let (into, name) = how.theme(theme.id);
+        assert!(into != theme.id && name == Some("Evening (from home)"));
+        assert!(in_english(|| told.rest_told()).iter().any(|said| said.starts_with("The theme Evening is different")));
+        // Nothing that comes in uses it: it isn't told, and stays away.
+        assert!(look(vec![home.clone()], &other).themes.is_empty());
+    }
+
+    #[test]
+    fn what_is_missing_here_is_named() {
+        let dir = TestDir::new("look-missing");
+        let (welcome, gone) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut home = song("River Song");
+        let slide = &mut home.groups[0].slides[0];
+        slide.actions = vec![
+            ShowAction::Message { id: welcome, show: true },
+            ShowAction::Timer { id: gone, act: sp_model::TimerDo::Start },
+            ShowAction::Clear { what: sp_model::ClearWhat::All },
+        ];
+        slide.objects.push(Object::web("https://example.com/clock".to_owned()));
+        for object in &mut slide.objects {
+            if let Some(style) = object.text_style_mut() {
+                style.font_family = Some("Harbour Script".to_owned());
+            }
+        }
+        let mut export = Export::plan(vec![home], &[], None, |_| None, &|_| None, |_| None);
+        export.things = vec![(Thing::Message, welcome, "Wel\u{7}come".to_owned())];
+        let opened = reopened(&dir.0, &export);
+        let mut here = church(Vec::new(), Vec::new());
+        // No fonts listed yet: none is called missing.
+        assert!(in_english(|| here.look(&opened)).fonts.is_empty());
+        here.fonts = Arc::new(vec!["Arial".to_owned()]);
+        let look = in_english(|| here.look(&opened));
+        assert_eq!((look.fonts.as_slice(), look.acts), (&["Harbour Script".to_owned()][..], 1));
+        assert_eq!(
+            (look.missing.join(", "), look.sites.join(", ")),
+            ("the message Welcome, a timer".to_owned(), "example.com".to_owned())
+        );
+        assert!(look.main_theme);
+        here.things = HashSet::from([welcome, gone]);
+        assert!(in_english(|| here.look(&opened)).missing.is_empty());
+    }
+
+    #[test]
+    fn a_video_left_out_is_told_by_its_size() {
+        let dir = TestDir::new("look-video");
+        let (clip, longer) = (dir.0.join("Bay.mp4"), dir.0.join("Hill.mp4"));
+        std::fs::write(&clip, vec![7u8; 5000]).unwrap();
+        std::fs::write(&longer, vec![7u8; 5001]).unwrap();
+        let showing = |file: &Path, of: &Presentation| {
+            let mut song = of.clone();
+            let video = Object::image(file.to_string_lossy().into_owned(), "Video".to_owned(), 4, 3);
+            song.groups[0].slides[0].objects.push(Object { id: Uuid::from_u128(1), ..video });
+            song
+        };
+        let plain = song("River Song");
+        let home = showing(&clip, &plain);
+        let mut export = Export::plan(vec![home.clone()], &[], None, |_| None, &|_| None, |_| None);
+        export.leave_out_videos();
+        let opened = reopened(&dir.0, &export);
+        let found =
+            |here: Presentation| in_english(|| church(vec![here], Vec::new()).look(&opened)).songs[0].found.clone();
+        assert_eq!(found(home), Found::Same(plain.id));
+        assert!(matches!(found(showing(&longer, &plain)), Found::Differs(_)));
+    }
+
+    #[test]
+    fn a_media_playlist_a_slide_announces_goes_in_the_pack() {
+        let dir = TestDir::new("look-list");
+        let picture = dir.0.join("Bay.png");
+        std::fs::write(&picture, b"the bay").unwrap();
+        let (list, member) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut home = song("River Song");
+        home.groups[0].slides[0].actions = vec![ShowAction::Announce { what: Announced::MediaPlaylist { id: list } }];
+        let bin = |id: Uuid| {
+            (id == member).then(|| ("Bay".to_owned(), picture.clone(), sp_model::ImageFit::default(), false))
+        };
+        let lists = |id: Uuid| (id == list).then(|| ("Welcome".to_owned(), vec![member]));
+        let opened = reopened(&dir.0, &Export::plan(vec![home.clone()], &[], None, |_| None, &bin, lists));
+        assert_eq!(opened.media_playlists.len(), 1);
+        assert!(pack::media_file(&opened.media_items[0], &opened).is_some());
+        // The same pictures here are the same playlist, whatever their ids; others are another.
+        let mut here = church(vec![home], Vec::new());
+        let mut have = media::Playlist::new("Welcome".to_owned());
+        (have.id, have.files) = (list, vec![picture]);
+        here.lists = vec![have];
+        let look = in_english(|| here.look(&opened));
+        assert!(look.lists.is_empty() && matches!(look.songs[0].found, Found::Same(_)));
+        here.lists[0].files.clear();
+        let look = in_english(|| here.look(&opened));
+        let how = How::Each(look.choices(&HashMap::new()));
+        assert!(how.list(list).0 != list && how.list(list).1 == Some("Welcome (from home)"));
+    }
+}

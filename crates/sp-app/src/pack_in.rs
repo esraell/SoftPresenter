@@ -16,6 +16,7 @@ use sp_model::{ShowAction, Uuid};
 
 use crate::coming_in::{Coming, Pace, part_in};
 use crate::pack_keep::{Kept, Step, Waiting};
+use crate::pack_look::How;
 use crate::put_song::{Change, Kind};
 use crate::{App, MediaItem, applog, load, media, outside, pack, service, studio, theme_store, writer};
 
@@ -25,6 +26,8 @@ use crate::{App, MediaItem, applog, load, media, outside, pack, service, studio,
 struct PackMedia {
     came: HashMap<Uuid, Option<Uuid>>,
     added: usize,
+    /// How many media playlists it added.
+    lists: usize,
 }
 
 /// How far a pack's songs are in.
@@ -87,11 +90,17 @@ impl App {
     /// A pack whose files are in the library and whose songs to go over are copied comes in, after
     /// the imports before it. With no window yet, there is nothing to keep going: in one go.
     pub(crate) fn pack_comes_in(&mut self, mut waiting: Waiting) -> Step {
-        if !std::mem::replace(&mut waiting.going.started, true) && waiting.same == Some(pack::Same::KeepBoth) {
+        if !std::mem::replace(&mut waiting.going.started, true) {
             let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
-            let here = waiting.opened.songs.iter().map(|song| song.id);
-            let here = here.filter(|id| places.contains_key(id) && !unreadable.contains(id));
-            waiting.going.renamed = here.map(|id| (id, Uuid::new_v4())).collect();
+            let how = &waiting.how;
+            let new_id = |id: Uuid| match (how.of(id), how.with(id)) {
+                (pack::Same::KeepBoth, _) if places.contains_key(&id) => Some((id, Uuid::new_v4())),
+                (pack::Same::KeepBoth, _) => None,
+                // The song here stands for it, or takes its words.
+                (_, with) => (with != id && places.contains_key(&with)).then_some((id, with)),
+            };
+            let here = waiting.opened.songs.iter().map(|song| song.id).filter(|id| !unreadable.contains(id));
+            waiting.going.renamed = here.filter_map(new_id).collect();
         }
         if self.running.is_some() {
             self.coming_in.push_back(Coming::Pack(Box::new(waiting)));
@@ -190,9 +199,10 @@ impl App {
             return false;
         };
         let dir = dir.as_path();
-        let Waiting { opened, same, library, kept, brought, going, .. } = waiting;
+        let Waiting { opened, how, library, kept, brought, going, .. } = waiting;
         let brought = brought.get_or_insert_default();
         let opened: &pack::Opened = opened;
+        let how: &How = how;
         let Progress {
             left,
             again,
@@ -215,28 +225,33 @@ impl App {
         let song = &opened.songs[n];
         // A song whose file can't be read is skipped as here already: never a second copy, and
         // never written over that file.
-        if self.unreadable_song_ids().contains(&song.id) {
+        // `with`: the one here it is compared with, by its id, or by its title.
+        let with = how.with(song.id);
+        if self.unreadable_song_ids().iter().any(|id| *id == song.id || *id == with) {
             skipped.push(song.title.clone());
             return more;
         }
-        let mut here = places.get(&song.id).copied().filter(|_| !mine.contains(&song.id));
+        let mut here = places.get(&with).copied().filter(|_| !mine.contains(&with));
+        let mut kept_as = None;
         if let Some(at) = here {
-            // As asked (the window asks first, `pack_songs_to_ask`), else skipped.
-            match same.unwrap_or(pack::Same::Skip) {
+            match how.of(song.id) {
                 pack::Same::Skip => {
                     skipped.push(song.title.clone());
                     return more;
                 }
                 pack::Same::KeepBoth => {
-                    renamed.entry(song.id).or_insert_with(Uuid::new_v4);
+                    if with == song.id {
+                        renamed.entry(song.id).or_insert_with(Uuid::new_v4);
+                    }
+                    kept_as = how.kept_as(song.id);
                     here = None;
                 }
-                pack::Same::Replace if self.pack_song_to_copy(kept, song.id, at).is_some() => {
+                pack::Same::Replace if self.pack_song_to_copy(kept, with, at).is_some() => {
                     again.push_back(n);
                     return more;
                 }
                 // No copy could be made of it: it stays as it is.
-                pack::Same::Replace if !kept.has(song.id) => {
+                pack::Same::Replace if !kept.has(with) => {
                     not_kept.push(song.title.clone());
                     return more;
                 }
@@ -246,6 +261,9 @@ impl App {
         let mut song = song.clone();
         if let Some(new) = renamed.get(&song.id) {
             song.id = *new;
+        }
+        if let Some(title) = kept_as {
+            title.clone_into(&mut song.title);
         }
         let remap = |key: &mut String| {
             if let Some(new) = Uuid::parse_str(key).ok().and_then(|id| renamed.get(&id)) {
@@ -287,6 +305,15 @@ impl App {
                                 None => false,
                             }
                         }
+                        ShowAction::Announce { what: sp_model::Announced::MediaPlaylist { id } } => {
+                            match self.pack_list_here(*id, opened, how, dir, brought, media) {
+                                Some(here) => {
+                                    *id = here;
+                                    true
+                                }
+                                None => false,
+                            }
+                        }
                         _ => true,
                     };
                     *lost_actions += usize::from(!found);
@@ -299,10 +326,16 @@ impl App {
             Some(theme_store::BLANK_THEME_ID) => song.theme,
             Some(id) if themes_in.contains_key(&id) => themes_in.get(&id).copied(),
             // A theme this computer has (the same id) is used as it is here, never changed or
-            // added again; one it doesn't have comes in, under its own id.
-            Some(id) if self.themes.iter().any(|have| have.id == id) => Some(id),
+            // added again; one it doesn't have comes in, under its own id. One that is different
+            // here comes in beside it, for the pack's songs (`pack_look`).
+            Some(id) if self.themes.iter().any(|have| have.id == how.theme(id).0) => Some(how.theme(id).0),
             Some(id) => opened.themes.get(&id).map(|theme| {
                 let mut theme = theme.clone();
+                let (into, name) = how.theme(id);
+                theme.id = into;
+                if let Some(name) = name {
+                    name.clone_into(&mut theme.name);
+                }
                 theme.name.retain(|c| !c.is_control());
                 pack::bring_theme_files(&mut theme, opened, dir, brought);
                 let base = theme.name.clone();
@@ -313,9 +346,9 @@ impl App {
                 }
                 self.themes.push(theme);
                 self.write_theme(self.themes.len() - 1, false);
-                themes_in.insert(id, id);
+                themes_in.insert(id, into);
                 *new_themes += 1;
-                id
+                into
             }),
             None => None,
         };
@@ -398,7 +431,7 @@ impl App {
         let Some(dir) = crate::bible_store::data_dir() else {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
         };
-        let Waiting { opened, kept, brought, going, .. } = waiting;
+        let Waiting { opened, how, look, kept, brought, going, .. } = waiting;
         let mut brought = brought.unwrap_or_default();
         let came = going.came();
         let Progress {
@@ -424,7 +457,6 @@ impl App {
         // The playlist's pictures and videos, and its media playlists (with theirs), come into the
         // media bin and the media playlists, and the items point at them.
         let mut playlist = opened.playlist.clone();
-        let mut new_media_playlists: Vec<media::Playlist> = Vec::new();
         for item in playlist.iter_mut().flat_map(|playlist| playlist.items.iter_mut()) {
             match item {
                 service::Item::Song { key, .. } => remap(key),
@@ -436,28 +468,8 @@ impl App {
                 }
                 service::Item::MediaPlaylist { id, name } => {
                     name.retain(|c| !c.is_control());
-                    let have = self
-                        .running
-                        .as_ref()
-                        .is_some_and(|r| r.home_state.media_playlists.iter().any(|playlist| playlist.id == *id));
-                    // One this computer has (the same id) is used as it is here; one it doesn't
-                    // comes in, with the pictures and videos the pack has of it.
-                    if !have
-                        && !new_media_playlists.iter().any(|made| made.id == *id)
-                        && let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == *id)
-                    {
-                        let mut files = Vec::new();
-                        for member in &entry.items {
-                            if let Some(here) = self.pack_media_here(*member, &opened, &dir, &mut brought, &mut media)
-                                && let Some(item) = self.show.media().iter().find(|item| item.id == here)
-                            {
-                                files.push(item.path.clone());
-                            }
-                        }
-                        let mut made = media::Playlist::new(entry.name.chars().filter(|c| !c.is_control()).collect());
-                        made.id = entry.id;
-                        made.files = files;
-                        new_media_playlists.push(made);
+                    if let Some(here) = self.pack_list_here(*id, &opened, &how, &dir, &mut brought, &mut media) {
+                        *id = here;
                     }
                 }
                 service::Item::Header { name } | service::Item::Placeholder { name } => {
@@ -469,22 +481,7 @@ impl App {
         if media.added > media_saved {
             self.save_media_list();
         }
-        let media_playlists_added = new_media_playlists.len();
-        if let Some(running) = self.running.as_mut()
-            && !new_media_playlists.is_empty()
-        {
-            let state = &mut running.home_state;
-            for mut made in new_media_playlists {
-                let base = made.name.clone();
-                let mut n = 2;
-                while state.media_playlists.iter().any(|have| have.name == made.name) {
-                    made.name = format!("{base} ({n})");
-                    n += 1;
-                }
-                state.media_playlists.push(made);
-            }
-            state.media_playlists_changed = true;
-        }
+        let media_playlists_added = media.lists;
         self.save_unsaved();
         self.refresh_playlist_song_titles();
         // The playlist, as a new playlist.
@@ -644,6 +641,7 @@ impl App {
                 &[("names", &list(&opened.ignored))],
             ));
         }
+        parts.extend(look.iter().flat_map(|look| look.told_after(&how)));
         // Nothing usable in the pack (only things left out) is a failure; songs skipped because
         // they are here already are not.
         let anything =
@@ -672,6 +670,47 @@ impl App {
         }
         let ms = end.as_millis();
         applog::event("songs", &format!("{came} songs of a pack came in: {}, and {ms} ms at the end", pace.said()));
+    }
+
+    /// Where a media playlist a pack names is here: the one of its id (or, when that is different
+    /// here, the one from home beside it, `pack_look`), which comes in now if it isn't here yet,
+    /// with the pictures and videos the pack has of it. `None` if the pack doesn't have it.
+    fn pack_list_here(
+        &mut self,
+        id: Uuid,
+        opened: &pack::Opened,
+        how: &How,
+        dir: &std::path::Path,
+        brought: &mut pack::Brought,
+        seen: &mut PackMedia,
+    ) -> Option<Uuid> {
+        let (into, name) = how.list(id);
+        if self.running.as_ref()?.home_state.media_playlists.iter().any(|have| have.id == into) {
+            return Some(into);
+        }
+        let entry = opened.media_playlists.iter().find(|entry| entry.id == id)?;
+        let mut files = Vec::new();
+        for member in &entry.items {
+            if let Some(here) = self.pack_media_here(*member, opened, dir, brought, seen)
+                && let Some(item) = self.show.media().iter().find(|item| item.id == here)
+            {
+                files.push(item.path.clone());
+            }
+        }
+        let base: String = name.unwrap_or(&entry.name).chars().filter(|c| !c.is_control()).collect();
+        let mut made = media::Playlist::new(base.clone());
+        made.id = into;
+        made.files = files;
+        let state = &mut self.running.as_mut()?.home_state;
+        let mut n = 2;
+        while state.media_playlists.iter().any(|have| have.name == made.name) {
+            made.name = format!("{base} ({n})");
+            n += 1;
+        }
+        state.media_playlists.push(made);
+        state.media_playlists_changed = true;
+        seen.lists += 1;
+        Some(into)
     }
 
     /// Where a media bin item a pack names (by the id it had on the computer it came from) is in

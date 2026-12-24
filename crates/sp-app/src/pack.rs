@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sp_model::{Object, ObjectKind, Presentation, ShowAction, Theme, Uuid};
 
 use crate::i18n::{t, tf, tn};
+use crate::pack_look::Thing;
 use crate::service::Item;
 
 /// A song pack's file ending.
@@ -106,6 +107,9 @@ pub struct Export {
     pub media_playlists: Vec<MediaPlaylistEntry>,
     /// Pictures and videos the songs use that aren't on this computer.
     pub missing: usize,
+    /// What the slides and the playlist ask of this computer that a pack doesn't hold (a message,
+    /// say), with its name here, so that it can be named where it is missing.
+    pub(crate) things: Vec<(Thing, Uuid, String)>,
 }
 
 impl Export {
@@ -133,6 +137,7 @@ impl Export {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let mut named: HashMap<PathBuf, String> = HashMap::new();
         let key_out = |key: &str| -> String {
@@ -164,6 +169,10 @@ impl Export {
                             ShowAction::Media { id }
                             | ShowAction::Announce { what: sp_model::Announced::Media { id } } => {
                                 export.carry_media(*id, media_of);
+                            }
+                            // And a media playlist a slide puts there, with what is in it.
+                            ShowAction::Announce { what: sp_model::Announced::MediaPlaylist { id } } => {
+                                export.carry_list(*id, media_of, &media_playlist_of);
                             }
                             _ => {}
                         }
@@ -197,15 +206,7 @@ impl Export {
                     Item::Media { id, .. } => {
                         export.carry_media(*id, media_of);
                     }
-                    Item::MediaPlaylist { id, .. } => match media_playlist_of(*id) {
-                        Some(_) if export.media_playlists.iter().any(|have| have.id == *id) => {}
-                        Some((name, members)) => {
-                            let items =
-                                members.into_iter().filter(|member| export.carry_media(*member, media_of)).collect();
-                            export.media_playlists.push(MediaPlaylistEntry { id: *id, name, items });
-                        }
-                        None => export.missing += 1,
-                    },
+                    Item::MediaPlaylist { id, .. } => export.carry_list(*id, media_of, &media_playlist_of),
                     Item::Passage(_) | Item::Header { .. } | Item::Placeholder { .. } => {}
                 }
             }
@@ -222,6 +223,24 @@ impl Export {
             .flat_map(|playlist| &playlist.items)
             .any(|item| matches!(item, Item::Media { .. } | Item::MediaPlaylist { .. } | Item::Placeholder { .. }));
         if newer { VERSION } else { 1 }
+    }
+
+    /// Puts a media playlist in the pack, once, with the pictures and videos in it.
+    fn carry_list(
+        &mut self,
+        id: Uuid,
+        media_of: &MediaOf,
+        media_playlist_of: impl Fn(Uuid) -> Option<(String, Vec<Uuid>)>,
+    ) {
+        if self.media_playlists.iter().any(|have| have.id == id) {
+            return;
+        }
+        let Some((name, members)) = media_playlist_of(id) else {
+            self.missing += 1;
+            return;
+        };
+        let items = members.into_iter().filter(|member| self.carry_media(*member, media_of)).collect();
+        self.media_playlists.push(MediaPlaylistEntry { id, name, items });
     }
 
     /// Puts a media bin item in the pack, once: its file (with the pictures, or the videos) and
@@ -340,6 +359,12 @@ impl Export {
         let words = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         // Pictures and videos are compressed already.
         let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        // The videos left out, by the names the slides have for them, with their sizes; and the names
+        // of what isn't in it. (An older SoftPresenter passes over both.)
+        let left_out: HashMap<&String, u64> = (self.videos_left_out.iter())
+            .filter_map(|(name, path)| Some((name, std::fs::metadata(path).ok()?.len())))
+            .collect();
+        let names: HashMap<Uuid, &String> = self.things.iter().map(|(_, id, name)| (*id, name)).collect();
         let manifest = serde_json::json!({
             "format": FORMAT,
             "version": self.version(),
@@ -351,6 +376,8 @@ impl Export {
             "playlist": self.playlist.as_ref().map(|playlist| playlist.name.clone()),
             "media_items": self.media_items,
             "media_playlists": self.media_playlists,
+            "videos_left_out": left_out,
+            "names": names,
         });
         let mut put = |name: String, text: String| -> Result<(), String> {
             zip.start_file(name, words).map_err(|e| e.to_string())?;
@@ -523,6 +550,10 @@ pub struct Opened {
     pub media_playlists: Vec<MediaPlaylistEntry>,
     /// What was left out, and why.
     pub ignored: Vec<String>,
+    /// The videos its makers left out, by the names its slides have for them, with their sizes.
+    pub left_out: HashMap<String, u64>,
+    /// The names of what its slides and playlist ask for that a pack doesn't hold.
+    pub names: HashMap<Uuid, String>,
     /// The folder the pictures and videos were put in, removed once the pack is in.
     pub staging: PathBuf,
 }
@@ -622,6 +653,8 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         media_items: Vec::new(),
         media_playlists: Vec::new(),
         ignored,
+        left_out: HashMap::new(),
+        names: HashMap::new(),
         staging: staging.to_path_buf(),
         name: name.clone(),
     };
@@ -716,6 +749,9 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         .get("media_playlists")
         .and_then(|lists| serde_json::from_value::<Vec<MediaPlaylistEntry>>(lists.clone()).ok())
         .unwrap_or_default();
+    opened.left_out =
+        manifest.get("videos_left_out").and_then(|sizes| HashMap::deserialize(sizes).ok()).unwrap_or_default();
+    opened.names = manifest.get("names").and_then(|names| HashMap::deserialize(names).ok()).unwrap_or_default();
     Ok(opened)
 }
 
@@ -1058,16 +1094,30 @@ fn fill(from: &mut impl Read, buffer: &mut [u8]) -> Option<usize> {
     Some(filled)
 }
 
+/// Whether a song or a theme of the pack keeps the object that names this file ([`bring_file`]).
+pub(crate) fn would_bring(file: &str, opened: &Opened) -> bool {
+    match file.strip_prefix(MEDIA_PREFIX) {
+        Some(name) => plain(name).is_some(),
+        None => opened.pictures.contains_key(file),
+    }
+}
+
+/// The file the pack holds for one of its media bin items.
+pub(crate) fn media_file<'a>(entry: &MediaEntry, opened: &'a Opened) -> Option<&'a PathBuf> {
+    let (folder, name) = entry.file.split_once('/')?;
+    match folder {
+        "images" => opened.pictures.get(plain(name)?),
+        "media" => opened.videos.get(plain(name)?),
+        _ => None,
+    }
+}
+
 /// A media bin item from a pack: its file (only one the pack holds) put in the library's Media
 /// folder, or the file there with the same contents. Returns where it is.
 pub fn bring_media_item(entry: &MediaEntry, opened: &Opened, library: &Path, brought: &mut Brought) -> Option<PathBuf> {
+    let from = media_file(entry, opened)?;
     let (folder, name) = entry.file.split_once('/')?;
-    let name = plain(name)?;
-    let (from, video) = match folder {
-        "images" => (opened.pictures.get(name)?, false),
-        "media" => (opened.videos.get(name)?, true),
-        _ => return None,
-    };
+    let video = folder == "media";
     let dir = library.join("Media");
     place(from, name, &dir, brought, video).map(|placed| dir.join(placed))
 }
@@ -1293,6 +1343,8 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             ignored: Vec::new(),
+            left_out: HashMap::new(),
+            names: HashMap::new(),
             staging: staging.clone(),
             name: String::new(),
         };
@@ -1337,7 +1389,10 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             ignored: Vec::new(),
+            left_out: HashMap::new(),
+            names: HashMap::new(),
             staging,
+            name: String::new(),
         };
         let mut brought = Brought::default();
         assert_eq!(bring_file("x.png", &opened, &library, &mut brought).as_deref(), Some("mine.png"));
@@ -1387,6 +1442,7 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let pack = dir.join("Sunday.sppack");
         assert!(export.write(&pack).unwrap().contains("1 song"));
@@ -1436,6 +1492,7 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let pack = dir.join("Sunday.sppack");
         export.write(&pack).unwrap();

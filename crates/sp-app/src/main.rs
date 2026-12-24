@@ -111,6 +111,7 @@ mod outside_changes;
 mod pack;
 mod pack_in;
 mod pack_keep;
+mod pack_look;
 mod picture_reading;
 mod pictures;
 mod placing;
@@ -1835,7 +1836,9 @@ enum PackJob {
     },
     Opened {
         job: u64,
-        result: Box<Result<pack::Opened, String>>,
+        /// The pack, and how it stands to what is here.
+        result: Box<Result<(pack::Opened, pack_look::Look), String>>,
+        /// What is to come of songs here already, when it was said.
         same: Option<pack::Same>,
         library: Option<Uuid>,
     },
@@ -13223,14 +13226,19 @@ impl App {
                 (playlist.name.clone(), members)
             })
         };
-        Ok(pack::Export::plan(
+        let items = playlist_file.as_ref().map_or(&[][..], |list| list.items.as_slice());
+        let things = pack_look::things_of(&songs, items).into_iter();
+        let things = things.filter_map(|(thing, id)| Some((thing, id, self.thing_name(thing, id)?))).collect();
+        let mut export = pack::Export::plan(
             songs,
             &self.themes,
             playlist_file,
             |key| self.song_id_for_key(key),
             &media_of,
             media_playlist_of,
-        ))
+        );
+        export.things = things;
+        Ok(export)
     }
 
     /// Writes a planned pack on a thread of its own; the window says when it is done. Returns
@@ -13314,8 +13322,10 @@ impl App {
         self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
     }
 
-    /// Opens a song pack on a thread of its own, and returns that it is under way. `same` says what to do with songs the
-    /// library has already; `None` asks. Songs go into `library`, if one is named.
+    /// Opens a song pack on a thread of its own, where it is compared with what is here
+    /// (`pack_look`), and returns that it is under way. `same` says what to do with songs the
+    /// library has already, whatever is in them; with `None`, the same ones aren't added again and
+    /// both are kept of the others. Songs go into `library`, if one is named.
     fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
@@ -13326,24 +13336,30 @@ impl App {
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // With no window yet, there is nothing to keep going.
-        if self.running.is_none() {
+        let Some(here) = self.pack_here() else {
             let opened = pack::open(&path, &staging).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
-                Ok(opened) => self.bring_in_pack(opened, same, library, None),
+                Ok(opened) => {
+                    let how = pack_look::How::All(same.unwrap_or(pack::Same::Skip));
+                    self.bring_in_pack(opened, how, None, library, None)
+                }
                 Err(problem) => Done(Err(problem)),
             };
             if let Done(Ok(said) | Err(said)) = &step {
                 applog::event("pack", said);
             }
             return step;
-        }
+        };
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
         std::thread::spawn(move || {
-            let result = pack::open(&path, &staging);
+            let result = pack::open(&path, &staging).map(|opened| {
+                let look = here.look(&opened);
+                (opened, look)
+            });
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
@@ -13408,15 +13424,17 @@ impl App {
             let (job, result) = match done {
                 PackJob::Wrote { job, result } => (job, result),
                 PackJob::Opened { job, result, same, library } => match *result {
-                    // Some of its songs are here already: the job ends with the answer.
-                    Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
-                        self.ask_pack_same(opened, library, Some(job), already);
-                        continue;
+                    Ok((opened, look)) => {
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        let how = same.map_or_else(
+                            || pack_look::How::Each(look.choices(&std::collections::HashMap::new())),
+                            pack_look::How::All,
+                        );
+                        match self.bring_in_pack(opened, how, Some(look), library, Some(job)) {
+                            pack_keep::Step::Done(said) => (job, said),
+                            pack_keep::Step::Copying(_) => continue,
+                        }
                     }
-                    Ok(opened) => match self.bring_in_pack(opened, same, library, Some(job)) {
-                        pack_keep::Step::Done(said) => (job, said),
-                        pack_keep::Step::Copying(_) => continue,
-                    },
                     Err(problem) => (job, Err(problem)),
                 },
                 PackJob::Kept(waiting) => {
@@ -13438,17 +13456,6 @@ impl App {
             running.home_state.notices.outcome(result);
             running.home_window.request_redraw();
         }
-    }
-
-    /// How many of an opened pack's songs the library has already, when it isn't said what to
-    /// do with them and the window is there to ask; `None` when there is nothing to ask.
-    fn pack_songs_to_ask(&self, opened: &pack::Opened, same: Option<pack::Same>) -> Option<usize> {
-        if self.running.is_none() || same.is_some() || self.quitting.is_some() {
-            return None;
-        }
-        let here = self.places_by_id();
-        let already = opened.songs.iter().filter(|song| here.contains_key(&song.id)).count();
-        (already > 0).then_some(already)
     }
 
     /// Makes the new song that was asked for, and gives a song the title just typed for it.
