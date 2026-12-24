@@ -12,6 +12,7 @@ use sp_model::{Slide, Theme, Uuid};
 use crate::capture_frames::{self, FramePixels};
 use sp_ndi::NdiOutput;
 
+mod debt;
 mod decklink;
 mod gpu_memory;
 mod held;
@@ -19,6 +20,7 @@ mod next_picture;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
+use debt::{Debt, GIVEN_UP_AGAIN_AFTER, Pace, Why};
 use held::{For, Happened, Held, Part, Totals};
 use next_picture::{Next, NextPicture};
 use sp_render::{
@@ -790,22 +792,6 @@ fn unanswered_words(why: Unanswered, waited: Duration, there: bool, more: u32) -
 /// painter gave back.
 const GPU_LOOK_AGAIN: Duration = Duration::from_millis(20);
 
-/// After a drawing of the screens in which the GPU was too slow to work a picture out, they
-/// are drawn again this long after, up to this many times one after another. Each try may
-/// itself wait four tenths of a second for the GPU (more on a slow one, which is seen to
-/// finish what it was given: see `Painter::paint`), so that is up to about three seconds in
-/// all on a Mac, with the picture before on the screens meanwhile.
-const DRAW_AGAIN_AFTER: Duration = Duration::from_millis(150);
-const DRAW_AGAIN_TRIES: u8 = 5;
-
-/// After those tries the screens are given up on for now and the operator is told, and they
-/// are drawn again this often for as long as the picture is still wanted: a GPU that was stuck
-/// may answer again. Each such try holds the thread for one wait of four tenths of a second
-/// at most. They are not the only drawings, though: with a stage screen showing the time, the
-/// stage screens are drawn at the start of every second, so behind a GPU that stays stuck the
-/// thread waits four tenths of every second.
-const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
-
 /// How long the thread waits after a drawing in which a picture could not be painted and
 /// nothing was shown in any window. Showing a picture waits for the screen's next refresh,
 /// which is what paces a fade, a build or scrolling words; without it they would spin. About
@@ -846,63 +832,26 @@ impl Undrawn {
     }
 }
 
-/// How one drawing of the screens (every window, NDI and the live preview) ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ended {
-    /// No picture was given up for a slow GPU. (One may still have been refused as too heavy.)
-    Drawn,
-    /// The GPU was too slow with a picture: the screens are drawn again shortly.
-    TryAgain,
-    /// The GPU was too slow again, after every try allowed: the operator is told, and the
-    /// screens are drawn again now and then.
-    GivenUp,
-}
-
-/// What became of the pictures painted in one drawing of the screens, and what follows from
-/// the drawings before it. One drawing paints many pictures, each of which may wait for the
-/// GPU; this is what keeps a GPU that is stuck from holding the thread once for each of them,
-/// what counts the tries, and what says when to draw again. A drawing is any of them: every
-/// screen, a step of a fade, the stage screens at the start of a second.
+/// What became of the pictures painted in one drawing of the screens: any drawing, of every
+/// screen, a step of a fade, or the stage screens at the start of a second. One drawing paints
+/// many pictures, each of which may wait for the GPU: this is what keeps a GPU that is stuck from
+/// holding the thread once for each of them. What each screen owes after it is its own
+/// ([`Debt`]).
 #[derive(Debug, Default)]
 struct Round {
     /// True once the GPU has been too slow with a picture of this drawing: the pictures after
     /// it are not asked for.
     slow: bool,
-    /// True once a display has refused a picture of this drawing (`Round::refusal`): it is drawn
-    /// again as after a slow GPU, but the pictures of the other screens are still asked for.
-    refused: bool,
-    /// The screen whose display refused a picture of this drawing for another reason than being
-    /// busy: it may take one plane where it won't take two (`step_never_drawn`).
-    unfit: Option<usize>,
-    /// True when any picture of this drawing was not painted.
+    /// True when any picture of this drawing was not painted, or not taken by its display.
     failed: bool,
     /// True when a picture of this drawing was shown in a window.
     presented: bool,
-    /// True when this drawing is of some of the screens only, or of the NDI picture alone.
-    part: bool,
-    /// How many drawings one after another have been tried again for a slow GPU.
-    tries: u8,
-    /// When to draw the screens again, if nothing else draws them first.
-    again_at: Option<Instant>,
 }
 
 impl Round {
-    /// A drawing begins: whatever was to be drawn again is being drawn now.
+    /// A drawing begins.
     fn begin(&mut self) {
-        *self = Round { tries: self.tries, ..Round::default() };
-    }
-
-    /// A drawing of some of what is drawn begins (the stage screens at the start of a second,
-    /// an NDI picture that had to wait for the one before it): the time set for drawing
-    /// everything again stands, and so does the count of tries, however this drawing goes
-    /// well. It says nothing of the screens it did not draw.
-    fn begin_part(&mut self) {
-        *self = Round { part: true, tries: self.tries, again_at: self.again_at, ..Round::default() };
-    }
-
-    /// The picture on the screens is another one: it gets all its tries.
-    fn new_picture(&mut self) {
-        self.tries = 0;
+        *self = Round::default();
     }
 
     /// Notes how painting one picture went.
@@ -912,91 +861,11 @@ impl Round {
             self.slow |= error.worth_trying_again();
         }
     }
-
-    /// A display would not take a picture painted for it. Whatever its reason, the screen would
-    /// keep the picture before until something else is drawn, a Clear's too: it is tried again.
-    /// `busy`: it was still taking the one before, and nothing else was wrong.
-    fn refusal(&mut self, screen: usize, busy: bool) {
-        self.failed = true;
-        self.refused = true;
-        if !busy {
-            self.unfit = Some(screen);
-        }
-    }
-
-    /// The drawing is over. After one the GPU was too slow in, or in which a display refused a
-    /// picture, a time is always set to draw again, whatever the screens are doing: a fade or a
-    /// build that draws them sooner begins a drawing of its own, which takes the place of that
-    /// one.
-    fn end(&mut self, now: Instant) -> Ended {
-        if !self.slow && !self.refused {
-            if !self.part {
-                self.tries = 0;
-            }
-            return Ended::Drawn;
-        }
-        let (ended, after) = if self.tries >= DRAW_AGAIN_TRIES {
-            (Ended::GivenUp, GIVEN_UP_AGAIN_AFTER)
-        } else {
-            self.tries += 1;
-            (Ended::TryAgain, DRAW_AGAIN_AFTER)
-        };
-        // A drawing of part of the screens never puts off the time already set for all of
-        // them: stage screens drawn every second would put it off for good.
-        let at = now + after;
-        self.again_at = Some(self.again_at.filter(|_| self.part).map_or(at, |set| set.min(at)));
-        ended
-    }
-}
-
-/// Whether one thing the thread draws (a window, the NDI picture, the live preview) shows what
-/// it was last asked to.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Shown {
-    /// Why it does not, when the operator is to be told.
-    undrawn: Option<Undrawn>,
-    /// True while its picture is to be tried again after a slow GPU.
-    waiting: bool,
-}
-
-impl Shown {
-    /// Its picture was painted.
-    fn painted(&mut self) {
-        *self = Shown::default();
-    }
-
-    /// Its picture was not painted.
-    fn failed(&mut self, error: &sp_render::PaintError) {
-        match error {
-            sp_render::PaintError::TooHeavy => *self = Shown { undrawn: Some(Undrawn::TooMuch), waiting: false },
-            sp_render::PaintError::Failed(_) => *self = Shown { undrawn: Some(Undrawn::Failed), waiting: false },
-            // Too slow: to be tried again. What the operator was told before still holds.
-            sp_render::PaintError::NotNow(_) => self.waiting = true,
-        }
-    }
-
-    /// Its picture was not asked for, the GPU having been too slow with one just before.
-    fn skipped(&mut self) {
-        self.waiting = true;
-    }
-
-    /// No picture is asked of it any more (the NDI sources, once nobody is watching any of
-    /// them): nothing is owed, whatever went wrong before, and nothing is waited for.
-    fn not_asked(&mut self) {
-        *self = Shown::default();
-    }
-
-    /// The tries are used up: a picture still waiting is not coming for now.
-    fn given_up(&mut self) {
-        if std::mem::take(&mut self.waiting) {
-            self.undrawn = Some(Undrawn::NotInTime);
-        }
-    }
 }
 
 /// The worst of what the things drawn are not showing, for telling the operator.
-fn worst_undrawn(shown: impl IntoIterator<Item = Shown>) -> Option<Undrawn> {
-    shown.into_iter().filter_map(|shown| shown.undrawn).max()
+fn worst_undrawn(told: impl IntoIterator<Item = Option<Undrawn>>) -> Option<Undrawn> {
+    told.into_iter().flatten().max()
 }
 
 /// Testing aid: SOFTPRESENTER_GPU_TOO_SLOW=N (or N@S) has the output's painter give up the next
@@ -1150,8 +1019,9 @@ enum Which<'a> {
     MovingAndStage,
     /// The stage screens alone, for the time on them.
     Stage,
-    /// Just the screens showing a live value whose words changed.
-    Values { screens: &'a HashSet<Uuid>, audience: bool, stage: bool },
+    /// Just these screens and previews: those showing a live value whose words changed, or those
+    /// that owe their picture (`Output::pay_debts`).
+    Only { screens: &'a HashSet<Uuid>, audience: bool, stage: bool },
 }
 
 impl Which<'_> {
@@ -1163,24 +1033,24 @@ impl Which<'_> {
             Which::Moving => moving,
             Which::MovingAndStage => moving || stage,
             Which::Stage => stage,
-            Which::Values { .. } => false,
+            Which::Only { .. } => false,
         }
     }
 
     fn takes_screen(self, id: Uuid, moving: bool, stage: bool) -> bool {
         match self {
-            Which::Values { screens, .. } => screens.contains(&id),
+            Which::Only { screens, .. } => screens.contains(&id),
             _ => self.takes(moving, stage),
         }
     }
 }
 
-/// A drawing as [`Owed`] keeps it: [`Which`], with the screens of a drawing for live values
-/// its own.
+/// A drawing as [`Owed`] keeps it: [`Which`], with the screens of a drawing of just some its
+/// own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum OwedWhich {
     Of(Which<'static>),
-    Values { screens: HashSet<Uuid>, audience: bool, stage: bool },
+    Only { screens: HashSet<Uuid>, audience: bool, stage: bool },
 }
 
 impl OwedWhich {
@@ -1190,32 +1060,28 @@ impl OwedWhich {
             Which::Moving => OwedWhich::Of(Which::Moving),
             Which::MovingAndStage => OwedWhich::Of(Which::MovingAndStage),
             Which::Stage => OwedWhich::Of(Which::Stage),
-            Which::Values { screens, audience, stage } => {
-                OwedWhich::Values { screens: screens.clone(), audience, stage }
-            }
+            Which::Only { screens, audience, stage } => OwedWhich::Only { screens: screens.clone(), audience, stage },
         }
     }
 
     fn which(&self) -> Which<'_> {
         match self {
             OwedWhich::Of(which) => *which,
-            OwedWhich::Values { screens, audience, stage } => {
-                Which::Values { screens, audience: *audience, stage: *stage }
-            }
+            OwedWhich::Only { screens, audience, stage } => Which::Only { screens, audience: *audience, stage: *stage },
         }
     }
 
-    /// The drawing that draws what this one and `other` do: two for live values draw the
-    /// screens of both; one for live values with any other draws every screen.
+    /// The drawing that draws what this one and `other` do: two of just some screens draw the
+    /// screens of both; one of just some with any other draws every screen.
     fn with(self, other: OwedWhich) -> OwedWhich {
         match (self, other) {
             (OwedWhich::Of(one), OwedWhich::Of(other)) => OwedWhich::Of(one.with(other)),
             (
-                OwedWhich::Values { mut screens, audience, stage },
-                OwedWhich::Values { screens: more, audience: and_audience, stage: and_stage },
+                OwedWhich::Only { mut screens, audience, stage },
+                OwedWhich::Only { screens: more, audience: and_audience, stage: and_stage },
             ) => {
                 screens.extend(more);
-                OwedWhich::Values { screens, audience: audience || and_audience, stage: stage || and_stage }
+                OwedWhich::Only { screens, audience: audience || and_audience, stage: stage || and_stage }
             }
             _ => OwedWhich::Of(Which::All),
         }
@@ -1227,8 +1093,8 @@ impl Which<'static> {
     fn with(self, other: Which<'static>) -> Which<'static> {
         match (self, other) {
             (Which::All, _) | (_, Which::All) => Which::All,
-            // (Those for live values are joined as `OwedWhich`.)
-            (Which::Values { .. }, _) | (_, Which::Values { .. }) => Which::All,
+            // (Those of just some screens are joined as `OwedWhich`.)
+            (Which::Only { .. }, _) | (_, Which::Only { .. }) => Which::All,
             (one, other) if one == other => one,
             _ => Which::MovingAndStage,
         }
@@ -1440,8 +1306,8 @@ impl Lost {
     /// What the operator is told: nothing of a picture that is being drawn once more; that
     /// NDI is not showing what it was asked to, from when that one is lost too until a
     /// drawing has come back whole and been handed over.
-    fn shown(&self) -> Shown {
-        Shown { undrawn: (self.drawings >= 2).then_some(Undrawn::Failed), waiting: false }
+    fn told(&self) -> Option<Undrawn> {
+        (self.drawings >= 2).then_some(Undrawn::Failed)
     }
 
     /// True, once, when it is time to draw the pictures again.
@@ -2548,6 +2414,19 @@ enum Draw<'a> {
 }
 
 impl Fade {
+    /// Lets go of the pictures the fade kept: it goes on from its two slides, painted. Where the
+    /// one it starts from shows a video that has left (its last picture was on a plane of its own,
+    /// never painted), it goes on with the new picture, whole: painted, that video would be black,
+    /// or an old picture of itself.
+    fn let_go(&mut self) {
+        let kept_below = self.over.take().is_some_and(|over| over.kept_below.is_some());
+        let video_left = self.leaves.take().is_some() || kept_below;
+        self.cache = None;
+        if video_left {
+            self.from = self.to.clone();
+        }
+    }
+
     /// The two textures and weights to blend, for a cached fade whose kind is a plain sum of its
     /// two pictures (`sp_render::blend_weights`); `None` when the renderer must draw it.
     fn blend(
@@ -2846,13 +2725,12 @@ struct OverVideoRoad {
     same_video: bool,
 }
 
-/// Whether a step of a fade failed for good: it was not shown, and not for want of time (a
-/// step the display or the GPU was too slow for is tried again). Its kept pictures are then
-/// let go and the fade goes on from its two slides, one picture on one plane; so it does where
-/// the display refused the step's planes for more than being busy (`unfit`). A fade all of
-/// whose steps fail so is paced, not spun.
-fn step_never_drawn(painted: bool, undrawn: Option<Undrawn>, unfit: bool) -> bool {
-    !painted && (unfit || undrawn == Some(Undrawn::Failed))
+/// Whether a step of a fade failed for good: the renderer could not draw it, or its display would
+/// not take its planes. (One the display or the GPU was too slow for is tried again.) The fade's
+/// kept pictures are then let go and it goes on from its two slides, one picture on one plane. A
+/// fade all of whose steps fail so is paced, not spun.
+fn step_never_drawn(drawn: Result<(), Why>) -> bool {
+    matches!(drawn, Err(Why::Failed | Why::Refused))
 }
 
 /// Whether the slide's part over a video is painted ahead while the video opens
@@ -2883,6 +2761,9 @@ enum Onto {
     /// With no window system: on the display hardware's own planes (`output/planes.rs`).
     #[cfg(target_os = "linux")]
     Planes(Box<planes::OnPlanes>),
+    /// For the tests: a display that refuses the next pictures, for these reasons.
+    #[cfg(test)]
+    Aid(std::collections::VecDeque<Why>),
 }
 
 impl Onto {
@@ -2892,6 +2773,8 @@ impl Onto {
             Onto::Window(window) => Some(window),
             #[cfg(target_os = "linux")]
             Onto::Planes(_) => None,
+            #[cfg(test)]
+            Onto::Aid(_) => None,
         }
     }
 
@@ -2935,8 +2818,8 @@ struct Target {
     /// A picture for this window that could not be drawn: said in the log once while it lasts,
     /// not for every picture.
     trouble: crate::applog::Lasting,
-    /// Whether the window shows what it was last asked to.
-    state: Shown,
+    /// What it owes, when it doesn't show what it was last asked to.
+    debt: Debt,
     /// Since when the window has been passed over, its next picture not having come in time
     /// (see `output/next_picture.rs`), and whether the log has been told: it is, once the
     /// picture is as late as a display keeping up never is.
@@ -2948,9 +2831,6 @@ struct Target {
     close_shown: Option<crate::close_button::Drawn>,
     /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
     close_tries: u8,
-    /// The window was uncovered while a fade was under way: it is shown again the picture it
-    /// has (see `Output::uncovered`).
-    uncovered: bool,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
     /// panics with this window's next picture in hand.
     pretend_panic: bool,
@@ -2963,7 +2843,7 @@ impl Target {
     /// True when the window shows the picture it was last given: painted, and its window set up
     /// and not passed over. A drawing that leaves it out then leaves it right.
     fn up_to_date(&self) -> bool {
-        self.configured && self.passed_over.is_none() && self.state == Shown::default() && self.shown.is_some()
+        self.configured && self.passed_over.is_none() && !self.debt.owes() && self.shown.is_some()
     }
 
     /// Whether `texture` holds the picture the screen shows: always for a window; for a screen
@@ -2975,6 +2855,8 @@ impl Target {
             Onto::Window(_) => true,
             #[cfg(target_os = "linux")]
             Onto::Planes(planes) => planes.in_texture,
+            #[cfg(test)]
+            Onto::Aid(_) => true,
         }
     }
 }
@@ -3520,9 +3402,6 @@ struct Output {
     steady_before: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
-    /// A screen's window was uncovered, or a picture or a font was read, while a fade was under
-    /// way: every screen is drawn again once it has ended (see `uncovered`, `picture_read`).
-    draw_when_faded: bool,
     /// Blends the textures of a cached fade (see `Draw`).
     blend: sp_render::FadeBlend,
     /// The NDI sources that are switched on, and the texture their picture is drawn into.
@@ -3643,11 +3522,11 @@ struct Output {
     /// An NDI picture that could not be drawn: said in the log once while it lasts, not for
     /// every picture. (Each window has its own.)
     ndi_trouble: crate::applog::Lasting,
-    /// Whether the NDI picture and the live preview show what they were last asked to.
-    ndi_state: Shown,
-    preview_state: Shown,
-    /// The drawing of the screens under way or just done: what became of its pictures, and
-    /// when to draw again after a slow GPU (the old picture stays up meanwhile).
+    /// What the pictures for NDI and DeckLink owe, and each of the operator's two previews: the
+    /// audience's, and that of the stage screen it looks at.
+    ndi_debt: Debt,
+    preview_debts: [Debt; 2],
+    /// The drawing of the screens under way or just done: what became of its pictures.
     round: Round,
     /// Testing aids: pictures to give up as if the GPU were too slow, and when the thread
     /// started.
@@ -4542,7 +4421,7 @@ impl Output {
         // picture sent again does not: that would put off for good the telling of
         // the operator.
         if going.new_slide || going.words || going.new_media || !same_video {
-            self.round.new_picture();
+            self.new_tries();
         }
         self.look = going.look;
         self.frame = frame;
@@ -4576,7 +4455,7 @@ impl Output {
         // A new announcement goes on over what is there by the transition set, and
         // gets all its tries.
         if !same {
-            self.round.new_picture();
+            self.new_tries();
             self.look = announcement_look(&self.frame);
             new = true;
         }
@@ -4711,8 +4590,8 @@ impl Output {
             look: sp_model::Transition::of(sp_model::TransitionKind::Cut),
             cuts_only: false,
             ndi_trouble: crate::applog::Lasting::default(),
-            ndi_state: Shown::default(),
-            preview_state: Shown::default(),
+            ndi_debt: Debt::default(),
+            preview_debts: [Debt::default(); 2],
             round: Round::default(),
             // Testing aid: SOFTPRESENTER_GPU_TOO_SLOW (see `PretendSlow`).
             pretend_slow: crate::testing_aids::var("SOFTPRESENTER_GPU_TOO_SLOW")
@@ -4730,7 +4609,6 @@ impl Output {
             steady: Vec::new(),
             steady_before: Vec::new(),
             fade_drawn: None,
-            draw_when_faded: false,
             blend: sp_render::FadeBlend::new(&device),
             started: Instant::now(),
             timing: crate::applog::Timing::new("screen drawings"),
@@ -4834,7 +4712,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     // The picture that was waiting may be painted now: a drawing of its own,
                     // so that one the GPU is too slow with is drawn again, and the operator is
                     // told of one that cannot be drawn, or that all is well again.
-                    output.round.begin_part();
+                    output.round.begin();
                     output.finish_ndi();
                     output.end_round();
                     if output.plays_video() && output.take_video_picture() {
@@ -4875,7 +4753,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => {
-                    // Woken for that picture: it redraws every screen, the time included.
+                    // Woken for that picture: it draws the time too (`pay_debts`).
                     if values_first || output.draw_again_if_due() {
                         continue;
                     }
@@ -4949,11 +4827,6 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
             if output.fading.is_some() {
                 output.step_fade();
-                // A window was uncovered during the fade: now that it has ended, every screen
-                // is drawn again (see `Output::uncovered`).
-                if output.fading.is_none() && std::mem::take(&mut output.draw_when_faded) {
-                    output.draw(false);
-                }
                 // With no window to wait for (only NDI or DeckLink fade), a pause paces the
                 // steps, as a covered window's does.
                 if output.targets.is_empty() {
@@ -5137,7 +5010,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         && own_end_look_changed(&output.themes, &themes);
                     output.themes = themes;
                     if mark_looks_new {
-                        output.round.new_picture();
+                        output.new_tries();
                         output.look = words_look();
                         new_picture = true;
                     }
@@ -5179,6 +5052,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     // not drawn meanwhile, is drawn now.
                     let again = screen.is_some_and(|id| output.is_stage(id));
                     if output.preview_screen != screen || again {
+                        // What the screen looked at before owed is nobody's now.
+                        output.preview_debts = [Debt::default(); 2];
                         output.preview_screen = screen;
                         preview_again = true;
                     }
@@ -5226,7 +5101,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // Only the NDI pictures are drawn, and only if the change of count asks for it.
             // Drawing the windows too would cut short a fade under way in them, for something
             // the audience in the room has no part in.
-            let owed = output.ndi_state != Shown::default() || output.ndi_lost.owed();
+            let owed = output.ndi_debt.owes() || output.ndi_lost.owed();
             if ndi_or_preview && ndi_count_needs_drawing(&output.ndi_seen(), &output.ndi_drawn_for, owed) {
                 output.draw_ndi();
             }
@@ -5254,7 +5129,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 // The old scenes and fade textures include the prop's resolved timer text.
                 // Replace them in a whole drawing, even if a Show in this batch asked to fade.
                 output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
-                output.round.new_picture();
+                output.new_tries();
                 new_picture = true;
             }
             output.take_capture_pictures();
@@ -5793,10 +5668,9 @@ impl Output {
             fade: None,
             configured,
             trouble: crate::applog::Lasting::default(),
-            state: Shown::default(),
+            debt: Debt::default(),
             passed_over: None,
             passed_over_said: false,
-            uncovered: false,
             pretend_panic: false,
             picture_in_hand: false,
             close: None,
@@ -5990,10 +5864,9 @@ impl Output {
                 fade: None,
                 configured: false,
                 trouble: crate::applog::Lasting::default(),
-                state: Shown::default(),
+                debt: Debt::default(),
                 passed_over,
                 passed_over_said,
-                uncovered: false,
                 pretend_panic: false,
                 picture_in_hand: false,
                 close,
@@ -6130,7 +6003,7 @@ impl Output {
     /// Nothing is read back for NDI or DeckLink any more: whatever such picture could not be
     /// drawn is no longer owed.
     fn forget_readbacks(&mut self) {
-        self.ndi_state = Shown::default();
+        self.ndi_debt = Debt::default();
         self.ndi_trouble = crate::applog::Lasting::default();
         self.ndi_target = None;
         self.ndi_pending.clear();
@@ -6732,14 +6605,10 @@ impl Output {
         let settled = ndi_settled(
             &seen,
             &self.ndi_drawn_for,
-            self.ndi_state == Shown::default()
-                && !self.ndi_lost.owed()
-                && self.ndi_dirty.is_none()
-                && self.ndi_after_fade.is_none(),
+            !self.ndi_debt.owes() && !self.ndi_lost.owed() && self.ndi_dirty.is_none() && self.ndi_after_fade.is_none(),
         );
-        let value_only =
-            matches!(which, Which::Values { .. }) && self.ndi_state == Shown::default() && !self.ndi_lost.owed();
-        let which = if settled || value_only { which } else { Which::All };
+        let only_some = matches!(which, Which::Only { .. }) && !self.ndi_debt.owes() && !self.ndi_lost.owed();
+        let which = if settled || only_some { which } else { Which::All };
         // A whole drawing is the one owed after a fade, now or once the picture on its way
         // back is here.
         if which == Which::All {
@@ -6753,7 +6622,7 @@ impl Output {
         let mut forget = ndi_out_of_date(&seen, changed);
         if which != Which::All {
             forget.retain(|id| {
-                let of = if matches!(which, Which::Values { .. }) { self.ndi_fill(*id).unwrap_or(*id) } else { *id };
+                let of = if matches!(which, Which::Only { .. }) { self.ndi_fill(*id).unwrap_or(*id) } else { *id };
                 which.takes_screen(of, self.drawing_motion().ndi_moves(*id), self.is_stage(*id))
             });
         }
@@ -6777,7 +6646,7 @@ impl Output {
             self.ndi_drawn_for.clear();
             self.ndi_shown.clear();
             self.ndi_fades.clear();
-            self.ndi_state.not_asked();
+            self.ndi_debt = Debt::default();
             self.ndi_trouble = crate::applog::Lasting::default();
             self.ndi_lost = Lost::default();
             self.ndi_lost_trouble = crate::applog::Lasting::default();
@@ -6805,7 +6674,7 @@ impl Output {
             self.ndi_shown.retain(|(of, _)| groups.iter().any(|group| group.of == *of));
         }
         let drawn = seen.iter().filter(|source| source.wanted).map(|source| (source.id, source.arrivals));
-        if let Which::Values { screens, .. } = which {
+        if let Which::Only { screens, .. } = which {
             let selected: HashSet<_> = seen
                 .iter()
                 .filter(|source| screens.contains(&source.key_of.unwrap_or(source.id)))
@@ -6819,14 +6688,13 @@ impl Output {
         let (w, h) = NDI_SIZE;
         let mut all_painted = true;
         let mut groups = groups.into_iter().enumerate().filter(|(_, group)| match which {
-            Which::Values { screens, .. } => screens.contains(&group.of),
+            Which::Only { screens, .. } => screens.contains(&group.of),
             _ => true,
         });
         while let Some((place, group)) = groups.next() {
             // Not asked for after a picture the GPU was too slow with: it waits for the next
             // try, and so do the pictures after it, which their sources count as not drawn.
             if self.round.slow {
-                self.ndi_state.skipped();
                 all_painted = false;
                 for (_, group) in std::iter::once((place, group)).chain(groups.by_ref()) {
                     self.ndi_note(&group.fills, sp_ndi::Before::NotDrawn);
@@ -6875,7 +6743,10 @@ impl Output {
                     crate::applog::problem("output", &message);
                 }
                 // The other sources' pictures are still drawn, unless the GPU was too slow.
-                self.ndi_state.failed(&e);
+                // (One it was too slow with is noted below, once for all of them.)
+                if !self.round.slow {
+                    self.ndi_debt.hear(Err(Why::of(&e)), Pace::Whole, Instant::now());
+                }
                 self.ndi_note(&group.fills, sp_ndi::Before::NotDrawn);
                 self.ndi_note(&group.keys, sp_ndi::Before::NotDrawn);
                 all_painted = false;
@@ -6937,10 +6808,13 @@ impl Output {
             self.ndi_pending.push(readback);
         }
         if !all_painted {
+            if self.round.slow {
+                self.ndi_debt.hear(Err(Why::Slow), Pace::Whole, Instant::now());
+            }
             return;
         }
         // Every picture was drawn: whatever went wrong before is over.
-        self.ndi_state.painted();
+        self.ndi_debt = Debt::default();
         if let Some(more) = self.ndi_trouble.over() {
             crate::applog::event("output", &format!("The NDI picture is drawn again, after {more} more not drawn"));
         }
@@ -7045,11 +6919,11 @@ impl Output {
     /// the picture before it): one the GPU is too slow with is drawn again, and the operator
     /// is told of one that cannot be drawn, or that all is well again.
     fn draw_ndi(&mut self) {
-        self.round.begin_part();
+        self.round.begin();
         let frame = self.frame.clone();
         // The picture is the one last asked for. If that could not be drawn, though, the
         // sources still have the one before it, which is out of date for any nobody watches.
-        let owed = if self.ndi_state == Shown::default() { NdiChange::Nothing } else { NdiChange::Any };
+        let owed = if self.ndi_debt.owes() { NdiChange::Any } else { NdiChange::Nothing };
         self.send_ndi(&frame, owed);
         self.end_round();
     }
@@ -7204,7 +7078,7 @@ impl Output {
             } else if !self.ndi_live_values_owed.is_empty() {
                 let owed = std::mem::take(&mut self.ndi_live_values_owed);
                 let frame = self.frame.clone();
-                let which = Which::Values { screens: &owed, audience: false, stage: false };
+                let which = Which::Only { screens: &owed, audience: false, stage: false };
                 self.send_ndi_of(&frame, NdiChange::Any, which, &[]);
             }
         }
@@ -7353,11 +7227,11 @@ impl Output {
     fn draw_owed(&mut self) {
         match self.owed.as_ref().map(|owed| &owed.which) {
             None => {}
-            // One for live values is made as it was asked for: joined with any other drawing, it
-            // would be one of every screen.
-            Some(values @ OwedWhich::Values { .. }) => {
-                let values = values.clone();
-                self.draw_with(false, values.which());
+            // One of just some screens is made as it was asked for: joined with any other
+            // drawing, it would be one of every screen.
+            Some(only @ OwedWhich::Only { .. }) => {
+                let only = only.clone();
+                self.draw_with(false, only.which());
             }
             Some(OwedWhich::Of(_)) => self.draw_with(false, Which::Moving),
         }
@@ -7457,9 +7331,9 @@ impl Output {
             if self.window_fill(id).is_some() {
                 continue;
             }
-            // (A drawing for live values paints only the screens that show them, as `draw_now`.)
+            // (A drawing of just some screens paints only those, as `draw_now`.)
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Values { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
             {
                 continue;
             }
@@ -7729,7 +7603,7 @@ impl Output {
             }
             // A picture that was not painted is not the one the preview shows.
             before => {
-                let painted = self.paint_live_preview(Draw::Scene(&scene));
+                let painted = self.paint_live_preview(Draw::Scene(&scene), Pace::Whole);
                 self.preview_shown = if painted { Some(scene) } else { before };
             }
         }
@@ -7745,8 +7619,8 @@ impl Output {
             // (Two slides kept over a video end on the new one's texture over the video, which
             // is then the slide kept there: the slide is not drawn again.)
             let painted = match fade.over_ended() {
-                Some(ended) => self.paint_live_preview(ended),
-                None => self.paint_live_preview(Draw::Scene(&fade.to)),
+                Some(ended) => self.paint_live_preview(ended, Pace::Whole),
+                None => self.paint_live_preview(Draw::Scene(&fade.to), Pace::Whole),
             };
             let Fade { from, to, over, .. } = fade;
             if painted && let Some(over) = over {
@@ -7758,28 +7632,28 @@ impl Output {
         let (w, h) = self.preview_size();
         let look = self.fading.map_or(sp_model::Transition::default(), |(_, look)| look);
         if let Some(plain) = fade.plain(look, amount) {
-            self.paint_live_preview(plain);
+            self.paint_live_preview(plain, Pace::Step);
         } else {
             let mixing = Instant::now();
             let mixed = fade.mixed(look, amount, w, h);
             self.held.since(Part::Scene, For::Preview, mixing);
-            self.paint_live_preview(Draw::Scene(&mixed));
+            self.paint_live_preview(Draw::Scene(&mixed), Pace::Step);
         }
         self.preview_fade = Some(fade);
     }
 
     /// Paints a picture into the back texture and tells Remote Control and the operator's window
     /// when they are listening for new pictures. Returns true when the picture was painted.
-    fn paint_live_preview(&mut self, draw: Draw<'_>) -> bool {
-        self.paint_preview_of(draw, false)
+    fn paint_live_preview(&mut self, draw: Draw<'_>, pace: Pace) -> bool {
+        self.paint_preview_of(draw, false, pace)
     }
 
     /// The same, into the audience's pair of textures, or with `stage` into the pair after it,
     /// which holds the picture of the stage screen the operator's preview looks at.
-    fn paint_preview_of(&mut self, draw: Draw<'_>, stage: bool) -> bool {
+    fn paint_preview_of(&mut self, draw: Draw<'_>, stage: bool, pace: Pace) -> bool {
         self.previewed_at = Instant::now();
         if self.round.slow {
-            self.preview_state.skipped();
+            self.preview_debts[usize::from(stage)].hear(Err(Why::Slow), pace, Instant::now());
             return false;
         }
         let (w, h) = self.preview_size();
@@ -7805,10 +7679,10 @@ impl Output {
             Draw::Leave(_, to, _) => self.paint(to.scene(), &view, w, h, false, For::Preview),
         };
         if let Err(e) = painted {
-            self.preview_state.failed(&e);
+            self.preview_debts[usize::from(stage)].hear(Err(Why::of(&e)), pace, Instant::now());
             return false;
         }
-        self.preview_state.painted();
+        self.preview_debts[usize::from(stage)].hear(Ok(()), pace, Instant::now());
         let (_, wake) = self.live_preview.painted(back, stage, stage == self.previews_stage());
         // Whatever moved (a video, a build, scrolling words, a timer), the window that shows
         // the preview is woken for each picture of it (see `LivePreview::painted`).
@@ -7860,7 +7734,7 @@ impl Output {
         };
         let (w, h) = self.preview_size();
         let scene = self.scene_for(id, frame, w, h);
-        self.paint_preview_of(Draw::Scene(&scene), true);
+        self.paint_preview_of(Draw::Scene(&scene), true, Pace::Whole);
     }
 
     /// Whether a drawing of the screens starts a fade in a window, from what the window shows
@@ -7895,21 +7769,14 @@ impl Output {
         if new_picture {
             self.painter.something_new();
         }
-        // A drawing of the screens a video changes says nothing of the others.
-        if which == Which::All {
-            self.round.begin();
-        } else {
-            self.round.begin_part();
-        }
+        self.round.begin();
         // Cheap copies: the picture and the slide are shared, not duplicated.
         let frame = self.frame.clone();
         // A whole drawing is made for anything that could change a slide: the slides kept over
-        // a video are made again from what is shown now. It is the drawing a window uncovered
-        // during a fade was owed, too.
+        // a video are made again from what is shown now.
         // (Those kept until now are what a fade to the next slide starts from.)
         if which == Which::All {
             self.steady_before = std::mem::take(&mut self.steady);
-            self.draw_when_faded = false;
         }
         #[cfg(target_os = "linux")]
         if which == Which::All {
@@ -7924,7 +7791,7 @@ impl Output {
         // window is about to fade is the one that fade starts from (`screen_pictures`), which
         // the fade's steps then take through the mix, as they do a stage screen's window.
         let ndi_fading = which == Which::All && self.begin_ndi_fades(&frame, new_picture, amount);
-        if let Which::Values { screens, .. } = which {
+        if let Which::Only { screens, .. } = which {
             if !screens.is_empty() {
                 if self.ndi_waiting() {
                     self.ndi_live_values_owed.extend(screens.iter().copied());
@@ -7963,7 +7830,7 @@ impl Output {
                 continue;
             }
             if !which.takes_screen(id, self.drawing_motion().shows_video(id), self.is_stage(id))
-                && (matches!(which, Which::Values { .. }) || self.targets[index].up_to_date())
+                && (matches!(which, Which::Only { .. }) || self.targets[index].up_to_date())
             {
                 continue;
             }
@@ -8057,7 +7924,7 @@ impl Output {
                     let draw = if laid { Draw::Laid(&scene) } else { Draw::Scene(&scene) };
                     #[cfg(target_os = "linux")]
                     let asked_before = self.planes_asked(index);
-                    let painted = self.present_draw(index, draw);
+                    let painted = self.present_draw(index, draw, Pace::Whole).is_ok();
                     // (On a display's planes: a new picture cut in, for its line in the log
                     // once the display says when it showed it; the first screen's only. A
                     // drawing of what the display shows already asks the display for nothing,
@@ -8077,8 +7944,8 @@ impl Output {
         // The preview follows, fading if the screens do.
         // (With the audience screens off no screen shows the video, and the preview still does.)
         let off_plays = !frame.enabled && self.plays_video();
-        let value_frame = matches!(which, Which::Values { .. });
-        let (audience, stage) = if let Which::Values { audience, stage, .. } = which {
+        let only_some = matches!(which, Which::Only { .. });
+        let (audience, stage) = if let Which::Only { audience, stage, .. } = which {
             (audience, stage)
         } else {
             let audience =
@@ -8092,8 +7959,8 @@ impl Output {
         if audience || stage {
             // (A drawing that draws the stage screens for the time is for the time here too.)
             let for_time = which != Which::Moving;
-            let ask = PreviewAsk { new_picture: new_picture || value_frame, audience, stage, for_time };
-            self.draw_live_preview(&frame, ask, which == Which::All || value_frame);
+            let ask = PreviewAsk { new_picture: new_picture || only_some, audience, stage, for_time };
+            self.draw_live_preview(&frame, ask, which == Which::All || only_some);
         }
         // The slides kept before this drawing that no fade took are let go.
         self.steady_before.clear();
@@ -8311,23 +8178,14 @@ impl Output {
         made.ok()
     }
 
-    /// Ends a drawing, of all the screens or some: sets them to be drawn again if the GPU was
-    /// too slow, tells the operator's window when something is not showing what it should, and
-    /// keeps a drawing in which nothing could be shown from being followed by the next at once.
+    /// Ends a drawing, of all the screens or some: tells the operator's window when something is
+    /// not showing what it should, and keeps a drawing in which nothing could be shown from being
+    /// followed by the next at once.
     fn end_round(&mut self) {
         #[cfg(target_os = "linux")]
         self.hand_over_for_planes();
-        // Given up: the pictures that were waiting for another try are not coming for now.
-        if self.round.end(Instant::now()) == Ended::GivenUp {
-            self.targets.iter_mut().for_each(|target| target.state.given_up());
-            self.ndi_state.given_up();
-            self.preview_state.given_up();
-        }
-        let worst = worst_undrawn(self.targets.iter().map(|target| target.state).chain([
-            self.ndi_state,
-            self.ndi_lost.shown(),
-            self.preview_state,
-        ]));
+        let debts = self.targets.iter().map(|target| target.debt).chain([self.ndi_debt]).chain(self.preview_debts);
+        let worst = worst_undrawn(debts.map(Debt::told).chain([self.ndi_lost.told()]));
         let code = worst.map_or(0, |undrawn| undrawn as u8);
         if self.live_preview.undrawn.swap(code, std::sync::atomic::Ordering::AcqRel) != code {
             let told = worst.map_or("Every screen shows what it was asked to again.", Undrawn::in_words);
@@ -8729,7 +8587,7 @@ impl Output {
         }
         self.trace_values_came(&changed);
         self.steady.retain(|steady| !(screens.contains(&steady.id) || (audience && steady.id == preview_screen)));
-        self.draw_with(false, Which::Values { screens: &screens, audience, stage });
+        self.draw_with(false, Which::Only { screens: &screens, audience, stage });
         true
     }
 
@@ -9071,7 +8929,7 @@ impl Output {
         let due = self.ndi_fade_due.is_none_or(|due| due <= now);
         let since_video = self.video_came_at.map(|came| now.saturating_duration_since(came));
         self.ndi_fade_owed |= fade_owes_ndi(moved, since_video, due);
-        let well = self.ndi_state == Shown::default() && !self.round.slow;
+        let well = !self.ndi_debt.owes() && !self.round.slow;
         if !self.ndi_fade_owed || !self.ndi_pending.is_empty() || !well {
             return false;
         }
@@ -9085,7 +8943,7 @@ impl Output {
         if let Some(drawn) = &mut self.fade_drawn {
             drawn.sent += u32::from(!self.ndi_pending.is_empty());
         }
-        amount >= 1.0 && self.ndi_state == Shown::default()
+        amount >= 1.0 && !self.ndi_debt.owes()
     }
 
     /// Ends the fades of the NDI pictures with the windows': each picture is now the one it
@@ -9126,7 +8984,7 @@ impl Output {
 
     /// Draws the stage screens again, for the time, leaving the others as they are.
     fn draw_stage(&mut self) {
-        self.round.begin_part();
+        self.round.begin();
         let frame = self.frame.clone();
         for index in 0..self.targets.len() {
             let (id, w, h) = {
@@ -9137,7 +8995,7 @@ impl Output {
                 continue;
             }
             let scene = self.scene_for(id, &frame, w, h);
-            if self.present(index, &scene) {
+            if self.present(index, &scene, Pace::Whole).is_ok() {
                 self.targets[index].shown = Some(scene);
             }
         }
@@ -9310,18 +9168,19 @@ impl Output {
                 // A see-through screen's on a display's planes is the new picture's pixels,
                 // which a plane shows already.
                 //
-                // The new picture gets all its tries: steps a display refused have used them up,
-                // and the picture before would stay for seconds more, after a Clear too.
-                self.round.new_picture();
+                // With a picture or a font read since the fade began, what is kept is older than
+                // the slide, which is painted.
                 let whole = match self.step_road_of(index, &fade) {
+                    _ if self.targets[index].debt.changed() => None,
                     StepRoad::Painted => None,
                     StepRoad::Planes => fade.clear_step(look, 1.0),
                     StepRoad::Kept => fade.over_ended().or_else(|| fade.plain(look, 1.0)),
                 };
                 let painted = match whole {
-                    Some(whole) => self.present_draw(index, whole),
-                    None => self.present(index, &fade.to),
-                };
+                    Some(whole) => self.present_draw(index, whole, Pace::Whole),
+                    None => self.present(index, &fade.to, Pace::Whole),
+                }
+                .is_ok();
                 let Fade { from, to, over, .. } = fade;
                 if painted && let Some(over) = over {
                     self.keep_steady(over.to);
@@ -9346,23 +9205,24 @@ impl Output {
                     StepRoad::Planes => fade.clear_step(look, amount),
                     StepRoad::Kept => fade.plain(look, amount),
                 };
-                let painted = if let Some(plain) = plain {
-                    let painted = self.present_draw(index, plain);
+                let drawn = if let Some(plain) = plain {
+                    let drawn = self.present_draw(index, plain, Pace::Step);
                     // A step that cannot be drawn from the pictures kept (they are not what the
                     // window draws from) never will be: the fade goes on drawn from its two
                     // slides. Left as it was, every step failed at once, with nothing to wait
                     // for: tens of thousands of them in a 0.4 s fade, and none shown.
-                    let unfit = self.round.unfit == Some(index);
-                    if step_never_drawn(painted, self.targets[index].state.undrawn, unfit) {
-                        (fade.cache, fade.over, fade.leaves) = (None, None, None);
+                    if step_never_drawn(drawn) {
+                        fade.let_go();
                     }
                     // (A dissolve from another video kept on a plane of its own has shown its
                     // first step: the next ones mix its two slides.)
                     #[cfg(target_os = "linux")]
-                    if painted && let Some(kept) = fade.over.as_mut().and_then(|over| over.kept_below.as_mut()) {
+                    if drawn.is_ok()
+                        && let Some(kept) = fade.over.as_mut().and_then(|over| over.kept_below.as_mut())
+                    {
                         kept.begun = true;
                     }
-                    painted
+                    drawn
                 } else {
                     let mixing = Instant::now();
                     let scene = if self.see_through(id).is_some() {
@@ -9371,10 +9231,10 @@ impl Output {
                         fade.mixed(look, amount, w, h)
                     };
                     self.held.since(Part::Scene, For::Window(id), mixing);
-                    self.present(index, &scene)
+                    self.present(index, &scene, Pace::Step)
                 };
-                failed |= step_never_drawn(painted, self.targets[index].state.undrawn, self.round.unfit == Some(index));
-                stepped.extend(painted.then_some(index));
+                failed |= step_never_drawn(drawn);
+                stepped.extend(drawn.is_ok().then_some(index));
                 self.targets[index].fade = Some(fade);
             }
         }
@@ -9385,7 +9245,8 @@ impl Output {
             };
             let frame = self.frame.clone();
             let scene = self.scene_for(id, &frame, w, h);
-            if self.present(index, &scene) {
+            // (One that can't be shown at the last step is shown once the fade has ended.)
+            if self.present(index, &scene, Pace::Step).is_ok() {
                 self.targets[index].shown = Some(scene);
             }
         }
@@ -9445,16 +9306,7 @@ impl Output {
             #[cfg(target_os = "linux")]
             self.left.clear();
             self.end_ndi_fades(whole, followed_on_ndi);
-            // An NDI picture that could not be drawn as the fade began, or during it, had no
-            // drawing to be tried again in: a fade's steps give NDI nothing more once one of
-            // its pictures could not be drawn, and the time set for another try is dropped
-            // while a fade runs (whether it was still being tried or had been given up for
-            // now). It is tried now, as part of this drawing, which sets a time for the next
-            // try if it must.
-            if self.ndi_state != Shown::default() {
-                let frame = self.frame.clone();
-                self.send_ndi(&frame, NdiChange::Any);
-            }
+            // (What a screen, a preview or NDI owes now is drawn next: `draw_again_if_due`.)
         }
     }
 
@@ -9535,14 +9387,61 @@ impl Output {
     /// from it, or the NDI pictures owed after a fade are due to be drawn, if any are.
     fn draw_again_in(&self) -> Option<Duration> {
         let owed = self.owed.as_ref().map(|owed| owed.since + OWED_MOST);
-        let at =
-            [self.round.again_at, self.ndi_lost.again_at, self.ndi_after_fade, owed].into_iter().flatten().min()?;
+        let at = [self.debt_due_at(), self.ndi_lost.again_at, self.ndi_after_fade, owed].into_iter().flatten().min()?;
         Some(at.saturating_duration_since(Instant::now()))
     }
 
-    /// Draws the screens again if a picture the GPU was too slow with is due another try, and
-    /// says whether it did. During a fade it does not: the fade's own steps draw the screens,
-    /// and a drawing of the whole picture would cut the fade short.
+    /// When the first of the screens that owe a picture is to be drawn again. (NDI's is drawn once
+    /// the pictures on their way back from the GPU are here.)
+    fn debt_due_at(&self) -> Option<Instant> {
+        let ndi = (!self.ndi_waiting()).then_some(self.ndi_debt);
+        let debts = self.targets.iter().map(|target| target.debt).chain(ndi).chain(self.preview_debts);
+        debts.filter_map(Debt::again_at).min()
+    }
+
+    /// Another picture is asked for: every screen gets all its tries with it.
+    fn new_tries(&mut self) {
+        self.targets.iter_mut().for_each(|target| target.debt.new_picture());
+        self.ndi_debt.new_picture();
+        self.preview_debts.iter_mut().for_each(Debt::new_picture);
+    }
+
+    /// Draws the screens that owe their picture and are due another try, and no others: what one
+    /// of them can't show costs the others nothing. Where the time is shown, the screens that show
+    /// it are drawn too: this may be the drawing made as a second begins.
+    fn pay_debts(&mut self, now: Instant) {
+        let mut screens = HashSet::new();
+        for index in 0..self.targets.len() {
+            if self.targets[index].debt.take_due(now) {
+                let id = self.targets[index].id;
+                // (A key in a window is drawn with its fill, from that picture.)
+                screens.insert(self.window_fill(id).map_or(id, |fill| self.targets[fill].id));
+            }
+        }
+        let [audience, stage] = &mut self.preview_debts;
+        let (audience, mut stage) = (audience.take_due(now), stage.take_due(now));
+        if !self.ndi_waiting() && self.ndi_debt.take_due(now) {
+            self.draw_ndi();
+        }
+        if screens.is_empty() && !audience && !stage {
+            return;
+        }
+        if self.audience_ticks() {
+            self.draw(false);
+            return;
+        }
+        if self.ticks() {
+            let ids = self.targets.iter().map(|target| target.id).chain(self.ndi.iter().map(|(id, _)| *id));
+            screens.extend(ids.chain(self.decklink.iter().map(|(id, _)| *id)).filter(|id| self.is_stage(*id)));
+            stage |= self.stage_preview_ticks();
+        }
+        self.draw_with(false, Which::Only { screens: &screens, audience, stage });
+    }
+
+    /// Draws again what is owed and due (a picture that couldn't be shown, NDI pictures lost, the
+    /// NDI pictures owed after a fade), and says whether it did. During a fade it does not: the
+    /// fade's own steps draw the screens, and a drawing of the whole picture would cut the fade
+    /// short. What is owed then is drawn as soon as the fade has ended.
     fn draw_again_if_due(&mut self) -> bool {
         // A drawing put off for its pictures to be painted has waited long enough.
         if self.owed.as_ref().is_some_and(|owed| owed.since.elapsed() >= OWED_MOST) {
@@ -9550,12 +9449,11 @@ impl Output {
             return true;
         }
         if self.fading.is_some() {
-            self.round.again_at = None;
             return false;
         }
         let now = Instant::now();
-        if self.round.again_at.is_some_and(|at| at <= now) {
-            self.draw(false);
+        if self.debt_due_at().is_some_and(|at| at <= now) {
+            self.pay_debts(now);
             return true;
         }
         // NDI pictures lost on their way back are drawn again alone: the windows are well.
@@ -9581,23 +9479,33 @@ impl Output {
         fed.then(|| self.held.began() + next_picture::FED_WAIT)
     }
 
-    /// Paints a picture and shows it in one window; true when it was painted. A picture that
-    /// cannot be painted leaves the one before it on the screen, and is said in the log once
-    /// for as long as that lasts. (Too heavy stays too heavy; too slow may pass, and the end
-    /// of the drawing sets the screens to be drawn again.)
-    fn present(&mut self, index: usize, scene: &vello::Scene) -> bool {
-        self.present_draw(index, Draw::Scene(scene))
+    /// Paints a picture and shows it on one screen; why not, when it was not painted or its
+    /// display would not take it: the picture before then stays on the screen, which is said in
+    /// the log once for as long as it lasts. (Too heavy stays too heavy; anything else may pass,
+    /// and the screen is drawn again: [`Debt`].)
+    fn present(&mut self, index: usize, scene: &vello::Scene, pace: Pace) -> Result<(), Why> {
+        self.present_draw(index, Draw::Scene(scene), pace)
     }
 
-    /// Paints or blends a picture and shows it in one window, as `present` says.
-    fn present_draw(&mut self, index: usize, draw: Draw<'_>) -> bool {
-        let Some(target) = self.targets.get(index) else { return false };
+    /// Paints or blends a picture and shows it on one screen, as `present` says.
+    fn present_draw(&mut self, index: usize, draw: Draw<'_>, pace: Pace) -> Result<(), Why> {
+        let shown = self.show_draw(index, draw, pace);
+        if let Some(target) = self.targets.get_mut(index) {
+            target.debt.hear(shown, pace, Instant::now());
+        }
+        // A window given no picture to draw into owes one, but has it painted: what the next fade
+        // starts from is in its texture.
+        if shown == Err(Why::NoPicture) { Ok(()) } else { shown }
+    }
+
+    /// `present_draw`'s work: whether the screen shows the picture now, or why it owes it.
+    fn show_draw(&mut self, index: usize, draw: Draw<'_>, pace: Pace) -> Result<(), Why> {
+        let target = &self.targets[index];
         let (id, w, h) = (target.id, target.config.width, target.config.height);
         // Not asked for after a picture the GPU was too slow with: it waits for the next try,
         // and nothing is said of it, since nothing went wrong with it.
         if self.round.slow {
-            self.targets[index].state.skipped();
-            return false;
+            return Err(Why::Slow);
         }
         // A see-through screen is painted on clear, and shown solid as its alpha says.
         let see_through = self.see_through(id);
@@ -9606,31 +9514,29 @@ impl Output {
         #[cfg(target_os = "linux")]
         let on_planes = self.present_on_planes(index, &draw, see_through);
         #[cfg(not(target_os = "linux"))]
-        let on_planes: Option<Result<(), sp_render::PaintError>> = None;
+        let on_planes: Option<Result<(), (Why, String)>> = None;
         let shown_already = on_planes.is_some();
         let view = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let noted = |painted: Result<(), sp_render::PaintError>| painted.map_err(|e| (Why::of(&e), e.to_string()));
         let painted = match (on_planes, draw) {
             (Some(shown), _) => shown,
             (None, Draw::Scene(scene) | Draw::Laid(scene)) => {
-                self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id))
+                noted(self.paint(scene, &view, w, h, see_through.is_some(), For::Window(id)))
             }
             (None, Draw::Blend(from, to, weights)) => {
                 let blending = Instant::now();
                 let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture);
                 self.held.since(Part::Paint, For::Window(id), blending);
-                if drawn {
-                    Ok(())
-                } else {
-                    Err(sp_render::PaintError::Failed("the fade's pictures are not this window's size".to_owned()))
-                }
+                let why = "the fade's pictures are not this window's size";
+                if drawn { Ok(()) } else { Err((Why::Failed, why.to_owned())) }
             }
             (None, Draw::Over(from, to, weights, ..)) => {
                 let texture = self.targets[index].texture.clone();
-                self.paint_over_video(from, to, weights, &texture, For::Window(id))
+                noted(self.paint_over_video(from, to, weights, &texture, For::Window(id)))
             }
             // The planes would not show the step: the new picture, whole, at once.
             (None, Draw::Leave(_, to, _)) => {
-                self.paint(to.scene(), &view, w, h, see_through.is_some(), For::Window(id))
+                noted(self.paint(to.scene(), &view, w, h, see_through.is_some(), For::Window(id)))
             }
         };
         let until = self.windows_until();
@@ -9640,42 +9546,47 @@ impl Output {
         }
         let Output { device, queue, targets, round, held, .. } = self;
         let target = &mut targets[index];
-        if let Err(e) = painted {
-            let message = format!("The output could not draw a frame, and keeps what it shows: {e}");
+        if let Err((why, words)) = painted {
+            round.failed = true;
+            let message = format!("The output could not draw a frame, and keeps what it shows: {words}");
             if target.trouble.is_news(&message) {
                 crate::applog::problem("output", &message);
             }
-            target.state.failed(&e);
-            return false;
+            return Err(why);
         }
-        target.state.painted();
+        // (One shown already has no keys, and the phone pages were given its pixels:
+        // `present_on_planes`.)
+        let shown = if shown_already {
+            Handed::Shown
+        } else {
+            show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until)
+        };
+        // (A picture painted into the texture and not taken by its display was seen by nobody: no
+        // fade starts from it.)
+        let refused = shown.owed().is_err() && target.onto.on_planes();
+        #[cfg(target_os = "linux")]
+        if let Onto::Planes(planes) = &mut target.onto {
+            planes.in_texture = !shown_already && !refused;
+        }
+        round.presented |= shown == Handed::Shown;
+        if refused {
+            // (Its keys stay as they are too, showing the picture before, as the screen does.)
+            round.failed = true;
+            return shown.owed();
+        }
         if let Some(more) = target.trouble.over() {
             crate::applog::event("output", &format!("The output draws again, after {more} more frames not drawn"));
         }
-        #[cfg(target_os = "linux")]
-        if let Onto::Planes(planes) = &mut target.onto {
-            planes.in_texture = !shown_already;
+        if !shown_already {
+            // The keys of this picture, made from it now, so they never show another moment. (A
+            // picture not painted leaves its keys as they are, showing the picture before, as this
+            // window does.)
+            self.present_keys_of(index, pace);
+            if copies_preview() {
+                self.copy_preview_from(index);
+            }
         }
-        if shown_already {
-            // (It has no keys, and the phone pages were given its pixels: `present_on_planes`.)
-            round.presented = true;
-            return true;
-        }
-        if show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until) {
-            round.presented = true;
-        } else if target.onto.on_planes() {
-            // (Its keys stay as they are too, showing the picture before, as the screen does.)
-            not_taken(target, round, index);
-            return false;
-        }
-        // The keys of this picture, made from it now, so they never show another moment. (A
-        // picture not painted leaves its keys as they are, showing the picture before, as this
-        // window does.)
-        self.present_keys_of(index);
-        if copies_preview() {
-            self.copy_preview_from(index);
-        }
-        true
+        shown.owed()
     }
 
     /// In a screens-only copy (`copies_preview`): the picture just painted for the window at
@@ -9707,7 +9618,7 @@ impl Output {
         self.queue.submit([encoder.finish()]);
         self.held.since(Part::Paint, For::Preview, copying);
         self.previewed_at = Instant::now();
-        self.preview_state.painted();
+        self.preview_debts[0] = Debt::default();
         // (No window shows it: only the phone pages are told.)
         self.live_preview.painted(back, false, false);
     }
@@ -9729,18 +9640,16 @@ impl Output {
     /// With no fade under way every screen is drawn again, as for any change. While one is under
     /// way that would cut it short, in every window and on NDI, for something nobody watching has
     /// any part in: it was cut so whenever another window came or went over a screen's. Instead
-    /// the windows it runs in are shown its next step anyway, every other window is shown again
-    /// the picture it has (`show_windows_again`), and every screen is drawn again once it ends.
+    /// the windows it runs in are shown its next step anyway, and every other window is shown
+    /// again the picture it has (`show_windows_again`): now or, if it can't be, once the fade ends.
     fn uncovered(&mut self) {
         if self.fading.is_none() {
             self.draw(false);
             return;
         }
-        for target in &mut self.targets {
-            target.uncovered = true;
-        }
+        let now = Instant::now();
+        self.targets.iter_mut().for_each(|target| target.debt.owe(Why::Uncovered, now));
         self.show_windows_again();
-        self.draw_when_faded = true;
     }
 
     /// A picture or a font the screens didn't have yet has been read (`OutputMsg::PictureRead`):
@@ -9750,7 +9659,8 @@ impl Output {
     /// NDI and DeckLink: the first slide showing a theme's picture cut on instead of dissolving,
     /// as the slides after it do. Instead the fade goes on to the new picture drawn again with
     /// it, as it goes on to a playing video's newest picture (the sides a cached fade drew
-    /// before are let go), and every screen is drawn again once it has ended.
+    /// before are let go), and every screen owes its picture anew: those that fade are shown it by
+    /// the fade's last step, the others once the fade has ended.
     fn picture_read(&mut self) {
         if self.fading.is_none() {
             self.draw(false);
@@ -9789,7 +9699,12 @@ impl Output {
                 fade.to = fresh;
             }
         }
-        self.draw_when_faded = true;
+        // The slides kept over a video were drawn without it.
+        self.steady.clear();
+        let now = Instant::now();
+        let debts = self.targets.iter_mut().map(|target| &mut target.debt).chain(&mut self.preview_debts);
+        debts.for_each(|debt| debt.owe(Why::Changed, now));
+        self.ndi_after_fade = Some(now);
     }
 
     /// Shows again, in each window that is owed it, the picture it already has: one copy into
@@ -9807,10 +9722,10 @@ impl Output {
         self.close_again_at = None;
         let until = self.windows_until();
         for index in 0..self.targets.len() {
-            let uncovered = std::mem::take(&mut self.targets[index].uncovered);
             let target = &self.targets[index];
+            let has_picture = target.debt.owes() && !target.debt.unpainted();
             let close_due = target.close != target.close_shown && target.close_tries < CLOSE_TRIES;
-            if !(close_due || uncovered || target.passed_over.is_some()) || target.fade.is_some() {
+            if !(close_due || has_picture || target.passed_over.is_some()) || target.fade.is_some() {
                 continue;
             }
             // A key shows its fill's picture as a key; any other window its own picture, solid
@@ -9821,17 +9736,19 @@ impl Output {
                 None => (index, self.see_through(id).map(solid_fill)),
             };
             let Some(source) = self.targets.get(from) else { continue };
-            if source.shown.is_none() || source.state != Shown::default() {
+            if source.shown.is_none() || source.debt.unpainted() {
                 continue;
             }
             let picture = source.texture.create_view(&wgpu::TextureViewDescriptor::default());
             let Output { device, queue, targets, held, close_again_at, .. } = self;
             let target = &mut targets[index];
             // (One still waiting for its next picture costs no try: it is shown when that comes.)
-            if !show_in_window(device, queue, target, &picture, solid, held, until)
-                && close_due
-                && target.passed_over.is_none()
-            {
+            let shown = show_in_window(device, queue, target, &picture, solid, held, until);
+            if shown == Handed::Shown {
+                if !target.debt.unpainted() {
+                    target.debt = Debt::default();
+                }
+            } else if close_due && target.passed_over.is_none() {
                 target.close_tries += 1;
                 if target.close_tries < CLOSE_TRIES {
                     *close_again_at = Some(Instant::now() + CLOSE_AGAIN_AFTER);
@@ -9843,7 +9760,7 @@ impl Output {
     /// Shows, in the windows of the screens that are its key, the key of the picture just
     /// painted for the window at `fill`: how solid each of its pixels is, as a grey, made from
     /// that very picture on the GPU (scaled, should their sizes differ).
-    fn present_keys_of(&mut self, fill: usize) {
+    fn present_keys_of(&mut self, fill: usize, pace: Pace) {
         let keys: Vec<usize> = (0..self.targets.len())
             .filter(|key| *key != fill && self.window_fill(self.targets[*key].id) == Some(fill))
             .collect();
@@ -9855,21 +9772,12 @@ impl Output {
         let Output { device, queue, targets, round, held, .. } = self;
         for key in keys {
             let target = &mut targets[key];
-            target.state.painted();
-            if show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until) {
-                round.presented = true;
-            } else if target.onto.on_planes() {
-                not_taken(target, round, key);
-            }
+            let shown = show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until);
+            round.presented |= shown == Handed::Shown;
+            round.failed |= shown.owed().is_err() && target.onto.on_planes();
+            target.debt.hear(shown.owed(), pace, Instant::now());
         }
     }
-}
-
-/// A display on planes would not take a picture read back from the GPU (the log has why): tried
-/// again, and not counted as shown.
-fn not_taken(target: &mut Target, round: &mut Round, index: usize) {
-    target.state.failed(&sp_render::PaintError::NotNow("the display did not take the picture".to_owned()));
-    round.refusal(index, false);
 }
 
 /// What a fade cut short by a new picture is followed from: the whole picture nearer to what the
@@ -9992,12 +9900,31 @@ fn see_through_content(content: Content, stands_in: bool, mut plain: impl FnMut(
     (media.filter(|_| stands_in), slide, overlay, plain(&theme), announcement)
 }
 
-/// Shows a painted picture in a screen's window: through a solid pass when `solid` asks (a
-/// see-through picture, which a window shows solid, or a key), else as it is. True when it
-/// reached the window; false when the window could not take it this time (its surface is set
-/// up again, it is hidden, or its next picture has not come), and the next picture tries
-/// again. `until` is how long this pass may wait for its windows' next pictures while NDI or
-/// DeckLink are drawn for too (`Output::windows_until`).
+/// What became of a painted picture handed to a screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Handed {
+    Shown,
+    /// Its window keeps the picture it has for now, and nothing is to be tried again: it is
+    /// covered, or its next picture is late and is shown when it comes.
+    Kept,
+    /// It is to be tried again.
+    Not(Why),
+}
+
+impl Handed {
+    /// Why the screen owes the picture still, if it does.
+    fn owed(self) -> Result<(), Why> {
+        match self {
+            Handed::Shown | Handed::Kept => Ok(()),
+            Handed::Not(why) => Err(why),
+        }
+    }
+}
+
+/// Shows a painted picture on a screen: through a solid pass when `solid` asks (a see-through
+/// picture, which a window shows solid, or a key), else as it is. `until` is how long this pass
+/// may wait for its windows' next pictures while NDI or DeckLink are drawn for too
+/// (`Output::windows_until`).
 fn show_in_window(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -10006,13 +9933,32 @@ fn show_in_window(
     solid: Option<Solid>,
     held: &mut Held,
     until: Option<Instant>,
-) -> bool {
+) -> Handed {
+    #[cfg(test)]
+    if let Onto::Aid(display) = &mut target.onto {
+        return display.pop_front().map_or(Handed::Shown, Handed::Not);
+    }
+    #[cfg(target_os = "linux")]
+    if matches!(target.onto, Onto::Planes(_)) {
+        let shown = planes::show_texture(device, queue, target, picture, solid, held);
+        held.window_shown(shown.is_ok());
+        return match shown {
+            Ok(()) => Handed::Shown,
+            Err(why) => {
+                crate::reports::stats::bump(NotShown::SetUp.count());
+                Handed::Not(why)
+            }
+        };
+    }
     let shown = show_in_window_timed(device, queue, target, picture, solid, held, until);
     held.window_shown(shown.is_ok());
-    if let Err(why) = shown {
-        crate::reports::stats::bump(why.count());
+    match shown {
+        Ok(()) => Handed::Shown,
+        Err(why) => {
+            crate::reports::stats::bump(why.count());
+            Why::not_shown(why).map_or(Handed::Kept, Handed::Not)
+        }
     }
-    shown.is_ok()
 }
 
 /// [`show_in_window`]'s work, each step timed for the log.
@@ -10026,11 +9972,6 @@ fn show_in_window_timed(
     until: Option<Instant>,
 ) -> Result<(), NotShown> {
     let window = For::Window(target.id);
-    #[cfg(target_os = "linux")]
-    if matches!(target.onto, Onto::Planes(_)) {
-        let shown = planes::show_texture(device, queue, target, picture, solid, held);
-        return if shown { Ok(()) } else { Err(NotShown::SetUp) };
-    }
     let Some(InWindow { next: asked, blitter, close_mark }) = target.onto.window() else {
         return Err(NotShown::SetUp);
     };
@@ -10063,7 +10004,8 @@ fn show_in_window_timed(
         held.since(Part::Setup, window, setting_up);
     }
     // A lost or outdated surface is set up again and tried once more; anything else
-    // (hidden window, timeout) skips this frame and the next message redraws.
+    // (hidden window, timeout) skips this frame: it is drawn again when it is uncovered, or in a
+    // moment ([`Debt`]).
     for attempt in 0..2 {
         // The window's next picture comes from its own thread, waited for a short while at
         // most: one that doesn't come (the window system isn't taking the window's pictures
@@ -10425,15 +10367,13 @@ mod tests {
 
     #[test]
     fn a_fade_step_that_can_never_be_drawn_is_told_from_one_that_was_late() {
-        assert!(step_never_drawn(false, Some(Undrawn::Failed), false));
+        assert!(step_never_drawn(Err(Why::Failed)));
         // A display that won't take the step's planes: painted from here on, unless it was busy.
-        assert!(step_never_drawn(false, Some(Undrawn::NotInTime), true));
-        assert!(!step_never_drawn(true, None, true));
+        assert!(step_never_drawn(Err(Why::Refused)));
         // Shown, or only late (to be tried again), or too much to draw: the fade keeps its pictures.
-        assert!(!step_never_drawn(true, Some(Undrawn::Failed), false));
-        assert!(!step_never_drawn(false, Some(Undrawn::NotInTime), false));
-        assert!(!step_never_drawn(false, Some(Undrawn::TooMuch), false));
-        assert!(!step_never_drawn(false, None, false));
+        for drawn in [Ok(()), Err(Why::Busy), Err(Why::Slow), Err(Why::TooMuch)] {
+            assert!(!step_never_drawn(drawn), "{drawn:?}");
+        }
     }
 
     #[test]
@@ -10871,7 +10811,7 @@ mod tests {
         assert!(!layout_reads_values(&slide, &theme, None, &HashSet::from(["OTHER".to_owned()])));
         let screen = Uuid::new_v4();
         let affected = HashSet::from([screen]);
-        let draw = Which::Values { screens: &affected, audience: true, stage: false };
+        let draw = Which::Only { screens: &affected, audience: true, stage: false };
         assert!(draw.takes_screen(screen, false, false));
         assert!(!draw.takes_screen(Uuid::new_v4(), true, true));
     }
@@ -10938,16 +10878,16 @@ mod tests {
     fn a_drawing_for_live_values_put_off_keeps_its_screens() {
         let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
         let first = HashSet::from([one]);
-        let values = Which::Values { screens: &first, audience: true, stage: false };
+        let values = Which::Only { screens: &first, audience: true, stage: false };
         // Kept as it was asked for, its screens its own.
         let kept = OwedWhich::of(values);
         assert_eq!(kept.which(), values);
         assert_eq!(OwedWhich::of(Which::Moving).which(), Which::Moving);
         // Two put off one after the other draw the screens of both.
         let second = HashSet::from([two]);
-        let both = kept.clone().with(OwedWhich::of(Which::Values { screens: &second, audience: false, stage: true }));
+        let both = kept.clone().with(OwedWhich::of(Which::Only { screens: &second, audience: false, stage: true }));
         let all = HashSet::from([one, two]);
-        assert_eq!(both.which(), Which::Values { screens: &all, audience: true, stage: true });
+        assert_eq!(both.which(), Which::Only { screens: &all, audience: true, stage: true });
         // With any other drawing, every screen is drawn: none is left out.
         for other in [Which::All, Which::Moving, Which::MovingAndStage, Which::Stage] {
             assert_eq!(kept.clone().with(OwedWhich::of(other)).which(), Which::All, "{other:?}");
@@ -11772,179 +11712,170 @@ mod tests {
         assert!(Arc::ptr_eq(&stage_with, &layout), "a stage screen keeps its layout, with no words");
     }
 
-    fn slow() -> Result<(), sp_render::PaintError> {
-        Err(sp_render::PaintError::NotNow("too slow".to_owned()))
-    }
-
-    /// One drawing in which the GPU was too slow with a picture, and how it ended.
-    fn slow_drawing(round: &mut Round, now: Instant) -> Ended {
-        round.begin();
-        round.note(&slow());
-        round.end(now)
-    }
-
     #[test]
-    fn a_slow_gpu_holds_a_drawing_for_one_picture_and_is_tried_again_a_few_times() {
+    fn a_slow_gpu_holds_a_drawing_for_one_picture() {
         let mut round = Round::default();
-        let now = Instant::now();
-        // A drawing in which nothing was slow: every picture is asked for, nothing follows.
         round.begin();
         round.note(&Ok(()));
-        assert!(!round.slow);
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!(round.again_at, None);
-        // Too heavy is not too slow: the other pictures are still asked for, and nothing is
-        // tried again.
-        round.begin();
+        assert!(!round.slow && !round.failed);
+        // Too heavy is not too slow: the other pictures are still asked for.
         round.note(&Err(sp_render::PaintError::TooHeavy));
         assert!(!round.slow && round.failed);
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!(round.again_at, None);
-        // The GPU too slow with one picture: the rest of that drawing's are not asked for, and
-        // the drawing counts as one try however many pictures it had.
-        for tried in 1..=DRAW_AGAIN_TRIES {
-            round.begin();
-            assert!(!round.slow, "a new drawing asks again");
-            round.note(&slow());
-            assert!(round.slow, "the pictures after it are not asked for");
-            assert_eq!(round.end(now), Ended::TryAgain);
-            assert_eq!(round.tries, tried);
-            assert_eq!(round.again_at, Some(now + DRAW_AGAIN_AFTER));
-        }
-        // Slow again after every try: given up, and drawn again only now and then, for as long
-        // as it goes on.
-        for _ in 0..3 {
-            assert_eq!(slow_drawing(&mut round, now), Ended::GivenUp);
-            assert_eq!(round.again_at, Some(now + GIVEN_UP_AGAIN_AFTER));
-        }
-        // The same picture sent again does not get new tries; another picture does.
-        assert_eq!(slow_drawing(&mut round, now), Ended::GivenUp);
-        round.new_picture();
-        assert_eq!(slow_drawing(&mut round, now), Ended::TryAgain);
-        assert_eq!(round.again_at, Some(now + DRAW_AGAIN_AFTER));
-        // And a drawing that went well ends the count.
+        // The GPU too slow with one picture: the rest of that drawing's are not asked for.
+        round.note(&Err(sp_render::PaintError::NotNow("too slow".to_owned())));
+        assert!(round.slow);
         round.begin();
-        round.note(&Ok(()));
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!((round.tries, round.again_at), (0, None));
+        assert!(!round.slow && !round.failed, "a new drawing asks again");
     }
 
-    /// A display that won't take a picture is tried again as a slow GPU is, for as long as it
-    /// refuses, and holds no other screen's picture back.
-    #[test]
-    fn a_picture_a_display_refuses_is_tried_again_until_it_is_taken() {
-        let mut round = Round::default();
-        let now = Instant::now();
-        for tried in 0..DRAW_AGAIN_TRIES + 3 {
-            round.begin();
-            round.refusal(1, tried % 2 == 0);
-            assert!(!round.slow, "the other screens are still drawn");
-            assert_eq!(round.unfit, (tried % 2 == 1).then_some(1), "a busy display takes its planes later");
-            round.note(&Ok(()));
-            let (ended, after) = match tried < DRAW_AGAIN_TRIES {
-                true => (Ended::TryAgain, DRAW_AGAIN_AFTER),
-                false => (Ended::GivenUp, GIVEN_UP_AGAIN_AFTER),
-            };
-            assert_eq!((round.end(now), round.again_at), (ended, Some(now + after)));
-        }
-        // Another picture (a Clear) gets all its tries, and one taken ends them.
-        round.new_picture();
-        round.begin();
-        round.refusal(0, true);
-        assert_eq!((round.end(now), round.again_at), (Ended::TryAgain, Some(now + DRAW_AGAIN_AFTER)));
-        round.begin();
-        assert_eq!((round.end(now), round.again_at, round.tries), (Ended::Drawn, None, 0));
-    }
-
-    #[test]
-    fn a_drawing_given_up_in_a_fade_or_at_the_end_of_a_build_is_still_drawn_again() {
-        let mut round = Round::default();
-        let now = Instant::now();
-        // Steps of a fade, each a drawing of its own, the GPU too slow in every one: each
-        // takes the place of the one set before it, and the last one, tried or given up,
-        // leaves a time set, though nothing is moving any more to draw the screens.
-        for step in 0..12 {
-            let ended = slow_drawing(&mut round, now);
-            let after = if step < DRAW_AGAIN_TRIES { DRAW_AGAIN_AFTER } else { GIVEN_UP_AGAIN_AFTER };
-            assert_eq!(ended == Ended::GivenUp, step >= DRAW_AGAIN_TRIES, "step {step}");
-            assert_eq!(round.again_at, Some(now + after), "step {step}");
-        }
-        // The last picture of a build, the first the GPU is slow with: the same.
-        let mut round = Round::default();
-        assert_eq!(slow_drawing(&mut round, now), Ended::TryAgain);
-        assert_eq!(round.again_at, Some(now + DRAW_AGAIN_AFTER));
-        // Any drawing of all the screens begun is that drawing again...
-        round.begin();
-        assert_eq!(round.again_at, None);
-        // ...but one of the stage screens alone, at the start of a second, is not: the time
-        // set stands, and the tries are not counted afresh for its having gone well.
-        assert_eq!(slow_drawing(&mut round, now), Ended::TryAgain);
-        let tries = round.tries;
-        round.begin_part();
-        round.note(&Ok(()));
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!((round.again_at, round.tries), (Some(now + DRAW_AGAIN_AFTER), tries));
-        // So stage screens that go on drawing do not keep the operator from being told: five
-        // tries of all the screens with a stage drawing after each, then given up, and then
-        // one try every five seconds, not five quick ones.
-        let mut round = Round::default();
-        for step in 0..8 {
-            let ended = slow_drawing(&mut round, now);
-            assert_eq!(ended == Ended::GivenUp, step >= DRAW_AGAIN_TRIES, "step {step}");
-            round.begin_part();
-            round.note(&Ok(()));
-            assert_eq!(round.end(now), Ended::Drawn);
-        }
-        assert_eq!(round.again_at, Some(now + GIVEN_UP_AGAIN_AFTER));
-        // Nor do stage screens the GPU is too slow with, second after second, put off the
-        // time set for all the screens.
-        let later = now + Duration::from_secs(1);
-        for _ in 0..4 {
-            round.begin_part();
-            round.note(&slow());
-            assert_eq!(round.end(later), Ended::GivenUp);
-            assert_eq!(round.again_at, Some(now + GIVEN_UP_AGAIN_AFTER));
+    /// A screen on a display that refuses its next pictures for these reasons.
+    fn screen_that_refuses(device: &wgpu::Device, name: &str, refuses: impl IntoIterator<Item = Why>) -> Target {
+        let (width, height) = (64, 36);
+        Target {
+            id: Uuid::new_v4(),
+            name: name.to_owned(),
+            onto: Onto::Aid(refuses.into_iter().collect()),
+            config: wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+            },
+            pass: None,
+            texture: target_texture(device, width, height),
+            shown: None,
+            fade: None,
+            configured: true,
+            trouble: crate::applog::Lasting::default(),
+            debt: Debt::default(),
+            passed_over: None,
+            passed_over_said: false,
+            close: None,
+            close_shown: None,
+            close_tries: 0,
+            pretend_panic: false,
+            picture_in_hand: false,
         }
     }
 
-    /// An NDI picture painted between two drawings of the screens (it had to wait for the one
-    /// before it to come back from the GPU) is a drawing of its own.
-    #[test]
-    fn an_ndi_picture_painted_between_drawings_is_tried_again_and_told_like_any_other() {
-        let now = Instant::now();
-        // The GPU too slow with it: a time is set to draw again, where nothing else would.
-        let (mut round, mut ndi) = (Round::default(), Shown::default());
-        round.begin_part();
-        let painted = slow();
-        round.note(&painted);
-        ndi.failed(&painted.unwrap_err());
-        assert_eq!(round.end(now), Ended::TryAgain);
-        assert_eq!(round.again_at, Some(now + DRAW_AGAIN_AFTER));
-        assert_eq!(worst_undrawn([ndi]), None, "not said while it is being tried");
-        // Too heavy: the operator is told at the end of that drawing, and nothing is set.
-        let (mut round, mut ndi) = (Round::default(), Shown::default());
-        round.begin_part();
-        let too_heavy = sp_render::PaintError::TooHeavy;
-        ndi.failed(&too_heavy);
-        round.note(&Err(too_heavy));
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!((round.again_at, worst_undrawn([ndi])), (None, Some(Undrawn::TooMuch)));
-        // Painted there after it was given up: nothing is left to tell, and the count of tries
-        // for all the screens is as it was.
-        let mut round = Round::default();
-        for _ in 0..=DRAW_AGAIN_TRIES {
-            slow_drawing(&mut round, now);
+    fn refusals_left(output: &Output, index: usize) -> usize {
+        match &output.targets[index].onto {
+            Onto::Aid(refuses) => refuses.len(),
+            _ => 0,
         }
-        ndi = Shown::default();
-        ndi.skipped();
-        ndi.given_up();
-        assert_eq!(worst_undrawn([ndi]), Some(Undrawn::NotInTime));
-        round.begin_part();
-        round.note(&Ok(()));
-        ndi.painted();
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!(worst_undrawn([ndi]), None);
-        assert_eq!(round.tries, DRAW_AGAIN_TRIES);
+    }
+
+    /// Draws what is owed once it is due, as the thread does, and says how many times it drew.
+    fn pay(output: &mut Output, most: Duration) -> usize {
+        let began = Instant::now();
+        let mut drew = 0;
+        while began.elapsed() < most && output.targets.iter().any(|target| target.debt.owes()) {
+            drew += usize::from(output.draw_again_if_due());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        drew
+    }
+
+    fn fade_to_its_end(output: &mut Output) {
+        let began = Instant::now();
+        while output.fading.is_some() {
+            output.step_fade();
+            assert!(began.elapsed() < Duration::from_secs(20), "the fade ends");
+        }
+    }
+
+    /// Two screens: one's display refuses a picture that cuts in while the other fades. It keeps
+    /// the old picture for the fade's time only, whatever the other shows meanwhile, and the
+    /// drawing that pays it draws no other screen.
+    #[test]
+    fn a_picture_refused_while_another_screen_fades_is_shown_once_the_fade_has_ended() {
+        let test = "a_picture_refused_while_another_screen_fades_is_shown_once_the_fade_has_ended";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets =
+            vec![screen_that_refuses(&device, "Refuses", [Why::Refused]), screen_that_refuses(&device, "Fades", [])];
+        output.targets[1].shown = Some(vello::Scene::new());
+        output.look = sp_model::Transition { seconds: 0.1, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.targets[0].debt.owes() && output.targets[0].shown.is_none());
+        assert!(output.fading.is_some() && !output.draw_again_if_due(), "a fade isn't cut short for it");
+        fade_to_its_end(&mut output);
+        assert!(output.targets[0].debt.owes() && !output.targets[1].debt.owes());
+        // Were the other drawn too, its display would take this refusal off its list.
+        output.targets[1].onto = Onto::Aid([Why::Busy].into());
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
+        assert!(output.targets[0].shown.is_some());
+        assert_eq!(refusals_left(&output, 1), 1, "only the screen that owed was drawn");
+    }
+
+    /// Every step of a fade refused, and its last picture: the steps have used up none of that
+    /// picture's tries, it is shown a moment later, and the operator is told nothing.
+    #[test]
+    fn a_last_step_refused_has_all_its_tries() {
+        let Some((mut output, device)) = with_no_screens("a_last_step_refused_has_all_its_tries") else { return };
+        const MANY: usize = 100_000;
+        output.targets = vec![screen_that_refuses(&device, "Refuses", vec![Why::Refused; MANY])];
+        output.targets[0].shown = Some(vello::Scene::new());
+        output.look = sp_model::Transition { seconds: 0.2, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.targets[0].fade.as_ref().is_some_and(|fade| fade.cache.is_none()), "painted from here on");
+        fade_to_its_end(&mut output);
+        assert!(MANY - refusals_left(&output, 0) > usize::from(debt::DRAW_AGAIN_TRIES), "steps enough");
+        let owed = output.targets[0].debt;
+        assert_eq!(owed.told(), None);
+        assert!(owed.again_at().is_some_and(|at| at <= Instant::now() + debt::DRAW_AGAIN_AFTER));
+        output.targets[0].onto = Onto::Aid([Why::Busy].into());
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
+    }
+
+    /// A video leaves in a dissolve and its display won't take a step of it: the fade goes on with
+    /// the new picture. Painted, the video that has left would be black, or an old picture.
+    #[test]
+    fn a_dissolve_a_video_leaves_in_goes_on_with_the_new_picture_when_its_step_is_refused() {
+        let test = "a_dissolve_a_video_leaves_in_goes_on_with_the_new_picture_when_its_step_is_refused";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let filled = |color| {
+            let mut scene = vello::Scene::new();
+            let all = vello::kurbo::Rect::new(0.0, 0.0, 64.0, 36.0);
+            scene.fill(vello::peniko::Fill::NonZero, vello::kurbo::Affine::IDENTITY, color, None, &all);
+            scene
+        };
+        let from = filled(vello::peniko::Color::from_rgba8(200, 0, 0, 255));
+        let to = filled(vello::peniko::Color::from_rgba8(0, 0, 200, 255));
+        assert_ne!(from.encoding().draw_data, to.encoding().draw_data);
+        let queue = output.queue.clone();
+        let mut side = |scene| output.painter.cache_whole(&device, &queue, scene, 64, 36).expect("a side");
+        let leaves = Some((side(&from), side(&to)));
+        let mut screen = screen_that_refuses(&device, "Refuses", [Why::Refused]);
+        screen.fade = Some(Fade { from, to, cache: None, over: None, leaves, waits_for_video: false });
+        output.targets = vec![screen];
+        let look = sp_model::Transition { seconds: 5.0, ..sp_model::Transition::default() };
+        output.set_fading(Some((Instant::now(), look)));
+        output.step_fade();
+        let fade = output.targets[0].fade.as_ref().expect("the fade goes on");
+        assert!(fade.leaves.is_none());
+        assert_eq!(fade.from.encoding().draw_data, fade.to.encoding().draw_data);
+    }
+
+    /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
+    #[test]
+    fn a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it() {
+        let test = "a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Cuts", []), screen_that_refuses(&device, "Fades", [])];
+        output.targets[1].shown = Some(vello::Scene::new());
+        output.look = sp_model::Transition { seconds: 0.1, ..sp_model::Transition::default() };
+        output.draw(true);
+        output.picture_read();
+        assert!(output.fading.is_some(), "the fade isn't cut short");
+        fade_to_its_end(&mut output);
+        assert!(output.targets[0].debt.owes(), "drawn before the picture was read");
+        assert!(!output.targets[1].debt.owes(), "its last step has the picture");
+        assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
     }
 
     fn seen(wanted: bool, alone: bool) -> NdiSeen {
@@ -12113,10 +12044,10 @@ mod tests {
         // A picture lost: drawn once more at once, and nothing said yet (it is being put right).
         assert!(ndi_drawing(&mut lost, true, now));
         assert!(lost.owed());
-        assert_eq!((worst_undrawn([lost.shown()]), lost.again_at), (None, None));
+        assert_eq!((worst_undrawn([lost.told()]), lost.again_at), (None, None));
         // Lost again: the operator is told, and it is drawn again in five seconds, not now.
         assert!(!ndi_drawing(&mut lost, true, now));
-        assert_eq!(worst_undrawn([lost.shown()]), Some(Undrawn::Failed));
+        assert_eq!(worst_undrawn([lost.told()]), Some(Undrawn::Failed));
         assert_eq!(lost.again_at, Some(now + GIVEN_UP_AGAIN_AFTER));
         assert!(!lost.take_due(now + GIVEN_UP_AGAIN_AFTER / 2));
         assert!(lost.take_due(now + GIVEN_UP_AGAIN_AFTER));
@@ -12124,7 +12055,7 @@ mod tests {
         // Painting again (that try, or a new slide) does not take the warning away: only a
         // picture handed over does.
         lost.painting();
-        assert_eq!(worst_undrawn([lost.shown()]), Some(Undrawn::Failed));
+        assert_eq!(worst_undrawn([lost.told()]), Some(Undrawn::Failed));
         // The drawing comes back whole: all is well, and the next loss is drawn once more.
         assert!(!lost.drawing_back(now));
         assert_eq!(lost, Lost::default());
@@ -12144,7 +12075,7 @@ mod tests {
         let mut lost = Lost::default();
         let at_once = (0..100).filter(|_| ndi_drawing(&mut lost, true, now)).count();
         assert_eq!(at_once, 1, "drawn once more at once, and never again at once");
-        assert_eq!(worst_undrawn([lost.shown()]), Some(Undrawn::Failed), "the operator is told throughout");
+        assert_eq!(worst_undrawn([lost.told()]), Some(Undrawn::Failed), "the operator is told throughout");
         assert_eq!(lost.again_at, Some(now + GIVEN_UP_AGAIN_AFTER), "and it is drawn again now and then");
     }
 
@@ -12690,81 +12621,6 @@ mod tests {
         assert!(ndi_groups(&[]).is_empty());
     }
 
-    /// With nobody watching, a drawing asks for no NDI picture (as `send_ndi` does when
-    /// `ndi_groups` is empty): that is neither undrawn nor waited for.
-    #[test]
-    fn ndi_nobody_is_watching_is_not_undrawn_and_owes_nothing_from_before() {
-        let now = Instant::now();
-        // A drawing of the windows with the NDI sources unwatched: no picture of theirs is
-        // noted, nothing is said, and nothing is set to be drawn again.
-        let (mut round, mut ndi) = (Round::default(), Shown::default());
-        round.begin();
-        round.note(&Ok(()));
-        ndi.not_asked();
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!((round.again_at, round.failed, worst_undrawn([ndi])), (None, false, None));
-        // Refused as too heavy while someone watched, then the last receiver leaves: the
-        // operator is no longer told of a picture nobody is owed.
-        ndi.failed(&sp_render::PaintError::TooHeavy);
-        assert_eq!(worst_undrawn([ndi]), Some(Undrawn::TooMuch));
-        ndi.not_asked();
-        assert_eq!(worst_undrawn([ndi]), None);
-        // Too slow and given up, then unwatched: the same.
-        ndi.failed(&slow().unwrap_err());
-        ndi.given_up();
-        assert_eq!(worst_undrawn([ndi]), Some(Undrawn::NotInTime));
-        ndi.not_asked();
-        assert_eq!(ndi, Shown::default());
-        // Still waiting for another try when the receiver left: it is not waited for any
-        // more, so when the tries of the windows' drawing are used up, nothing is said of NDI.
-        ndi.skipped();
-        ndi.not_asked();
-        ndi.given_up();
-        assert_eq!(worst_undrawn([ndi]), None);
-    }
-
-    /// A receiver comes back and the picture drawn for it (a drawing of the NDI pictures
-    /// alone, as `draw_ndi` makes) cannot be painted: tried again and told like any other.
-    #[test]
-    fn an_ndi_picture_drawn_for_a_receiver_that_came_back_is_tried_again_and_told() {
-        let now = Instant::now();
-        let (mut round, mut ndi) = (Round::default(), Shown::default());
-        ndi.not_asked();
-        // The GPU too slow with it: a time is set for another try, and nothing said yet.
-        round.begin_part();
-        let painted = slow();
-        round.note(&painted);
-        ndi.failed(&painted.unwrap_err());
-        assert_eq!(round.end(now), Ended::TryAgain);
-        assert_eq!(round.again_at, Some(now + DRAW_AGAIN_AFTER));
-        assert_eq!(worst_undrawn([ndi]), None);
-        // The tries that follow are drawings of everything; slow every time, it is given up
-        // and the operator told, and it goes on being tried now and then.
-        let mut ended = Ended::TryAgain;
-        while ended == Ended::TryAgain {
-            round.begin();
-            round.note(&slow());
-            ndi.skipped();
-            ended = round.end(now);
-        }
-        ndi.given_up();
-        assert_eq!(worst_undrawn([ndi]), Some(Undrawn::NotInTime));
-        assert_eq!(round.again_at, Some(now + GIVEN_UP_AGAIN_AFTER));
-        // Painted at last: nothing is left to tell.
-        round.begin();
-        round.note(&Ok(()));
-        ndi.painted();
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!((worst_undrawn([ndi]), round.again_at), (None, None));
-        // Too heavy for the receiver that came back: told at the end of that drawing.
-        round.begin_part();
-        let too_heavy = sp_render::PaintError::TooHeavy;
-        ndi.failed(&too_heavy);
-        round.note(&Err(too_heavy));
-        assert_eq!(round.end(now), Ended::Drawn);
-        assert_eq!(worst_undrawn([ndi]), Some(Undrawn::TooMuch));
-    }
-
     #[test]
     fn only_the_ndi_pictures_that_may_have_changed_are_out_of_date_for_whoever_was_not_watching() {
         // Receivers coming and going change no picture.
@@ -12791,34 +12647,23 @@ mod tests {
 
     #[test]
     fn the_operator_is_told_the_worst_of_what_is_not_shown_and_only_while_it_lasts() {
-        let mut window = Shown::default();
-        let mut ndi = Shown::default();
-        let told = |window: Shown, ndi: Shown| worst_undrawn([window, ndi]);
+        let now = Instant::now();
+        let (mut window, mut ndi) = (Debt::default(), Debt::default());
+        let told = |window: Debt, ndi: Debt| worst_undrawn([window.told(), ndi.told()]);
         assert_eq!(told(window, ndi), None);
         // Too slow: nothing is said while it is still being tried, then that it was not in time.
-        window.failed(&slow().unwrap_err());
-        ndi.skipped();
-        assert_eq!(told(window, ndi), None);
-        window.given_up();
-        ndi.given_up();
-        assert_eq!((window.undrawn, ndi.undrawn), (Some(Undrawn::NotInTime), Some(Undrawn::NotInTime)));
-        // Giving up again changes nothing for one that was not waiting.
-        let mut drawn = Shown::default();
-        drawn.given_up();
-        assert_eq!(drawn, Shown::default());
+        for _ in 0..debt::DRAW_AGAIN_TRIES {
+            window.hear(Err(Why::Slow), Pace::Whole, now);
+            assert_eq!(told(window, ndi), None);
+        }
+        window.hear(Err(Why::Slow), Pace::Whole, now);
+        assert_eq!(told(window, ndi), Some(Undrawn::NotInTime));
         // Too heavy is said at once, and is worse.
-        ndi.failed(&sp_render::PaintError::TooHeavy);
+        ndi.hear(Err(Why::TooMuch), Pace::Whole, now);
         assert_eq!(told(window, ndi), Some(Undrawn::TooMuch));
         // The window draws again; NDI is refused still.
-        window.painted();
+        window.hear(Ok(()), Pace::Whole, now);
         assert_eq!(told(window, ndi), Some(Undrawn::TooMuch));
-        // NDI is switched off after a refusal (as `set_ndi` does): nothing is owed any more.
-        ndi = Shown::default();
-        assert_eq!(told(window, ndi), None);
-        // A picture slow again after it was said to be too heavy: what was said stands.
-        ndi.failed(&sp_render::PaintError::TooHeavy);
-        ndi.failed(&slow().unwrap_err());
-        assert_eq!(ndi.undrawn, Some(Undrawn::TooMuch));
         for undrawn in [Undrawn::NotInTime, Undrawn::Failed, Undrawn::TooMuch] {
             assert_eq!(Undrawn::from_code(undrawn as u8), Some(undrawn));
             assert!(undrawn.in_words().contains("not showing it"));
