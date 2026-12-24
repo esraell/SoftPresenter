@@ -10479,25 +10479,18 @@ fn told_to_stop_the_app_saves_and_stops_as_its_own_quit_does_and_the_next_start_
 #[cfg(unix)]
 fn told_to_stop_with_no_room_the_next_start_says_which(name: &'static str, full: impl Fn(&Run, bool)) {
     let Some(run) = Run::new(name) else { return };
-    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let alpha = put_big_song(&run, "Alpha", "Alpha words");
     let copy = run.start(&[]);
     full(&run, true);
-    copy.ok(&["slide", "text", "Alpha", "1", "Only in the app"]);
+    change_with_no_room(&run, &copy, "Alpha", "Only in the app", &alpha);
     tell_to_stop(&[copy.child.id()]);
     let ended = copy.ended_within(Duration::from_secs(30));
     full(&run, false);
     assert!(ended.status.success() && !ended.log.contains("[crash]"), "{}{}", ended.status, run.context());
-    // (On a full disk a small save can still fit: then nothing was lost, and nothing is said.)
-    let saved = std::fs::read_to_string(&alpha).expect("its file").contains("Only in the app")
-        || kept_not_saved(&run, "Only in the app");
-    say(&format!("{name}: the change was {}", if saved { "saved after all" } else { "lost" }));
+    let saved = std::fs::read_to_string(&alpha).expect("its file");
+    assert!(!saved.contains("Only in the app") && !kept_not_saved(&run, "Only in the app"), "{}", run.context());
     let copy = run.start(&[]);
     let notices = copy.ok(&["notices"]).text;
-    if saved {
-        assert!(!notices.contains("could not save"), "{notices}{}", run.context());
-        copy.quit().assert_clean(&run);
-        return;
-    }
     let told = notices.contains("could not save your last changes to:") && notices.contains("Alpha");
     assert!(told, "{notices}{}", run.context());
     let quitted = copy.quit();
@@ -20414,10 +20407,10 @@ fn a_change_whose_save_failed_is_kept_when_the_file_changes_outside() {
 fn a_quit_with_no_room_is_stopped_once(name: &'static str, full: impl Fn(&Run, bool)) {
     for room_again in [true, false] {
         let Some(run) = Run::new(name) else { return };
-        let alpha = put_song(&run, "Alpha", "Alpha words");
+        let alpha = put_big_song(&run, "Alpha", "Alpha words");
         let copy = run.start(&[]);
         full(&run, true);
-        copy.ok(&["slide", "text", "Alpha", "1", "Only in the app"]);
+        change_with_no_room(&run, &copy, "Alpha", "Only in the app", &alpha);
         copy.refused(&["menu", "Quit"], "SoftPresenter is still open");
         std::thread::sleep(Duration::from_secs(2));
         assert!(song_says(&copy, "Alpha", "Only in the app"), "{}", run.context());
@@ -20434,9 +20427,8 @@ fn a_quit_with_no_room_is_stopped_once(name: &'static str, full: impl Fn(&Run, b
             let _ = std::fs::remove_file(run.data.join("running"));
         }
         gone.assert_clean(&run);
-        // (On a full disk a small save can still fit once the app's trial file is gone.)
         let text = std::fs::read_to_string(&alpha).expect("its file");
-        assert!(sp_model::from_json(&text).is_ok(), "its file isn't whole: {text}");
+        assert!(sp_model::from_json(&text).is_ok(), "its file isn't whole");
         assert!(text.contains("Only in the app") || !room_again, "{}", run.context());
     }
 }
@@ -20483,6 +20475,39 @@ fn fill_disk(run: &Run, full: bool) {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+}
+
+/// Writes a song's file whose notes alone are 4 MB: a disk that is full for the app still takes a
+/// file of a few hundred bytes, and a change that was saved after all shows nothing.
+fn put_big_song(run: &Run, title: &str, words: &str) -> PathBuf {
+    let file = put_song(run, title, words);
+    let mut song = sp_model::from_json(&std::fs::read_to_string(&file).expect("its file")).expect("a song");
+    song.groups[0].slides[0].notes = Some("Notes. ".repeat((4 << 20) / 7));
+    std::fs::write(&file, sp_model::to_json(&song)).expect("the song's file");
+    file
+}
+
+/// Changes the first slide of the big song in `file`, in a library with no room for another file as
+/// large, and waits until the app says that it couldn't save that.
+fn change_with_no_room(run: &Run, copy: &Copy<'_>, song: &str, words: &str, file: &Path) {
+    let as_large = vec![b' '; std::fs::metadata(file).expect("its file").len() as usize];
+    let refused = |when: &str| {
+        let probe = run.data.join("probe");
+        let written = std::fs::write(&probe, &as_large);
+        let _ = std::fs::remove_file(&probe);
+        let why = written.expect_err("there is room for a file as large as the song");
+        say(&format!("{when}, a file of {} bytes was refused: {why}", as_large.len()));
+    };
+    refused("before the change");
+    copy.ok(&["slide", "text", song, "1", words]);
+    let began = Instant::now();
+    while !copy.ok(&["notices"]).text.contains("SoftPresenter tries again in a moment") {
+        assert!(began.elapsed() < Duration::from_secs(30), "it never said so{}", run.context());
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let saved = std::fs::read_to_string(file).expect("its file");
+    assert!(!saved.contains(words), "it was saved after all{}", run.context());
+    refused("after it");
 }
 
 /// Two songs with the same title, both changed in the app and in their files: a quit keeps the
