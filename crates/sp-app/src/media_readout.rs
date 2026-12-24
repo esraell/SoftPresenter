@@ -231,6 +231,7 @@ mod tests {
             duration: Some(94.0),
             playing: true,
             looping: end_action == VideoEnd::Loop,
+            sound: true,
             muted: false,
             end_action,
             in_playlist: false,

@@ -194,6 +194,7 @@ mod tests {
             duration: None,
             playing: true,
             looping: true,
+            sound: true,
             muted,
             end_action: sp_model::VideoEnd::Loop,
             in_playlist: false,

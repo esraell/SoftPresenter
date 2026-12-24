@@ -1208,6 +1208,20 @@ impl Engine {
         }
     }
 
+    /// See [`Player::has_sound`].
+    fn has_sound(&self) -> bool {
+        match self {
+            Engine::Ffmpeg(player) => player.has_sound(),
+            #[cfg(target_os = "macos")]
+            Engine::System(player) => player.has_sound(),
+            // (Only a file with sound is held.)
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(opening) => opening.held.is_some(),
+            #[cfg(test)]
+            Engine::Waiting(engine) => engine.gate.has_sound(),
+        }
+    }
+
     /// Whether its sound plays now through the system's player, so the sound's output runs.
     fn plays_sound(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -1636,6 +1650,12 @@ impl Player {
     /// How long it is, once that is known.
     pub fn duration(&self) -> Option<f64> {
         self.engine.duration().filter(|length| length.is_finite() && *length > 0.0)
+    }
+
+    /// Whether its file has sound, however loud it plays; false until that is known, a moment
+    /// after it is opened.
+    pub fn has_sound(&self) -> bool {
+        self.engine.has_sound()
     }
 
     /// Whether it starts again at its end.

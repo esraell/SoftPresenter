@@ -5799,6 +5799,11 @@ impl Player {
         self.told(|told| told.start_past)
     }
 
+    /// Whether its file has sound, heard or not, once that is known.
+    pub fn has_sound(&self) -> bool {
+        self.told(|told| told.info.is_some_and(|info| info.sound))
+    }
+
     /// How long it is, once that is known.
     pub fn duration(&self) -> Option<f64> {
         self.told(|told| told.info.and_then(|info| info.duration))
@@ -7688,7 +7693,7 @@ pub(crate) mod tests {
             pictures,
             problem: player.problem(),
             ended: player.ended(),
-            heard: player.told(|told| told.info.is_some_and(|info| info.sound) && told.sound_output),
+            heard: player.has_sound() && player.told(|told| told.sound_output),
             said: std::iter::from_fn(|| player.take_note()).collect(),
         };
         drop(player);
@@ -9696,7 +9701,7 @@ pub(crate) mod tests {
         while !player.ready() && asked.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(player.tick());
         }
-        let sound = player.told(|told| told.info.is_some_and(|info| info.sound) && told.sound_output);
+        let sound = player.has_sound() && player.told(|told| told.sound_output);
         assert!(sound, "it has sound, and an output to play it");
         std::thread::sleep(Duration::from_millis(1500));
         let position = player.position();

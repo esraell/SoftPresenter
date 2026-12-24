@@ -1720,6 +1720,7 @@ impl crate::App {
                     duration: player.duration(),
                     playing: player.playing(),
                     looping: player.looping(),
+                    sound: player.has_sound(),
                     muted: muted.is_some_and(|video| video.muted),
                     end_action: media.map_or(VideoEnd::Loop, announcement_end_action),
                     in_playlist: matches!(on.what, Announce::MediaPlaylist(_)),

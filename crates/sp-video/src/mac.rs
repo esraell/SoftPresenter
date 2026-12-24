@@ -942,6 +942,11 @@ impl Player {
         self.gate.output_seen_running(Instant::now());
     }
 
+    /// Whether its file has sound, heard or not.
+    pub fn has_sound(&self) -> bool {
+        self.gate.has_sound()
+    }
+
     /// Whether its sound plays now, or stopped a moment ago (at its end, just before the video
     /// lined up takes over): so the sound's output runs.
     pub fn plays_sound(&self) -> bool {

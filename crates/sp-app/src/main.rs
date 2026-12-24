@@ -7931,6 +7931,7 @@ impl App {
                     duration: player.duration(),
                     playing: true,
                     looping: loops,
+                    sound: player.has_sound(),
                     muted: false,
                     end_action,
                     in_playlist,
@@ -9441,15 +9442,17 @@ impl App {
                 return self.video.is_some().then(Instant::now);
             }
             let (position, duration, playing) = (player.position(), player.duration(), player.playing());
+            let sound = player.has_sound();
             // The window shows whole seconds, so it is drawn again only when one passes, and only
             // while it shows them (in the row under the Program preview, not in the Edit view).
             let changed = live.position.floor() != position.floor()
                 || live.duration != duration
                 || live.playing != playing
+                || live.sound != sound
                 || live.in_playlist != in_playlist
                 || live.start_past != player.start_past();
             let start_past = player.start_past();
-            *live = home::VideoLive { position, duration, playing, in_playlist, start_past, ..live.clone() };
+            *live = home::VideoLive { position, duration, playing, sound, in_playlist, start_past, ..live.clone() };
             if changed {
                 if running.home_state.preview_painted {
                     running.home_window.request_redraw();

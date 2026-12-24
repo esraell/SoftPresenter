@@ -8480,6 +8480,8 @@ pub struct VideoLive {
     pub duration: Option<f64>,
     pub playing: bool,
     pub looping: bool,
+    /// Its file has sound ([`sp_video::Player::has_sound`]).
+    pub sound: bool,
     pub muted: bool,
     pub end_action: sp_model::VideoEnd,
     pub in_playlist: bool,

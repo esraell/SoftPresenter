@@ -2438,7 +2438,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   once with a cut, as long as the fade takes otherwise, never longer than two seconds (the
   Media key with the media's transition; the Audio key, which is heard and not seen, as every
   other lamp, lit in a tenth of a second and dark in four tenths). ON SCREEN and CLEAR change
-  at once. A layer key's name too wide for its key is set smaller, down to 8.5 points, and
+  at once. While words lie over a video with sound (a verse put up as a film plays) WORDS +
+  VIDEO stands there instead: only in this window, and nothing on the screens changes. A video
+  with no sound or with its sound off, and a picture, have no such mark, nor has the stage's
+  picture. Press Slide or Media to take one of the two off. A layer key's name too wide for its key is set smaller, down to 8.5 points, and
   only then gives way to the language's short form, which is set smaller the same way; it is
   never cut. Nothing from the preview
   down to Clear All moves, whatever is on screen. In a window under 780 points tall nothing is

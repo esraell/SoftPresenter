@@ -6626,13 +6626,43 @@ fn preview_switch_words() -> [String; 2] {
 }
 
 /// What the preview block's head says at the right, each with its colour: with the output off,
-/// with something on screen, with nothing.
-fn preview_head_words() -> [(&'static str, Color32); 3] {
+/// with something on screen, with words over a video ([`words_over_video`]), with nothing.
+fn preview_head_words() -> [(&'static str, Color32); 4] {
     [
         (t("right.preview.output_off", "Output off"), CARE),
         (t("right.preview.on_screen", "On screen"), TALLY),
+        (t("right.preview.words_video", "Words + video"), TALLY),
         (t("right.preview.clear", "Clear"), SCREEN_DIM),
     ]
+}
+
+/// Whether the audience's picture, as the preview shows it, has words lying over a video that is
+/// heard: a slide or verse put up while a film plays, say, which nobody may have meant. Not over
+/// a picture, or a video with no sound or with its sound off, as a background is; nor where one
+/// of the two isn't seen: on the stage's picture, on a screen that leaves a layer out, or under
+/// the announcements, a test picture or Identify.
+fn words_over_video(show: &Show, state: &HomeState) -> bool {
+    let heard = |video: &crate::home::VideoLive| video.sound && !video.muted && state.video_level > 0;
+    let has_both = |screen: &crate::screens::Screen| {
+        let look = &screen.look;
+        screen.kind == crate::screens::Kind::Audience
+            && look.slides
+            && look.media
+            && look.see_through.is_none()
+            && look.key_of.is_none()
+    };
+    let covered = state.identify
+        || state.test_covers_all()
+        || state.announcement_slide.as_ref().is_some_and(|(_, over_slides)| *over_slides);
+    state.video_live.as_ref().is_some_and(heard)
+        && !covered
+        && !state.preview_stage
+        && looked_at(state).is_none_or(has_both)
+        && !show.words_hidden()
+        && show.live_slide().is_some_and(|(_, slide)| {
+            let has_words = |object: &sp_model::Object| object.as_text().is_some_and(|words| !words.trim().is_empty());
+            slide.objects.iter().any(|object| !object.hidden && has_words(object))
+        })
 }
 
 /// How wide the widest of those words is: their room keeps one place whichever is said.
@@ -7132,9 +7162,10 @@ fn preview_block(
         egui::Popup::menu(&response).show(|ui| look_at_menu(ui, state));
     }
     // Set from the right, so the longer wording takes its room to the left and nothing moves.
-    let [off, showing, clear] = preview_head_words();
+    let [off, showing, words_and_video, clear] = preview_head_words();
     let (words, ink) = match (on, on_screen) {
         (false, _) => off,
+        (true, true) if words_over_video(show, state) => words_and_video,
         (true, true) => showing,
         (true, false) => clear,
     };
@@ -12257,6 +12288,7 @@ pub mod tests {
             duration: Some(36.0),
             playing: true,
             looping: true,
+            sound: true,
             muted: false,
             end_action: sp_model::VideoEnd::Loop,
             in_playlist: false,
@@ -14916,12 +14948,6 @@ pub mod tests {
         assert!(low_clear.max.y <= 420.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
-    /// The owner, of the small window's pictures: "the right side is too big, it can be smaller,
-    /// giving more space for the center window to display whats needed". In every language, in
-    /// windows low, narrow and both (as they are laid out, and at the factor they are drawn
-    /// at): the column is never wider than a quarter of the layout unless its words need it,
-    /// the middle column is the wider of the two, and every key in it is whole, with its name
-    /// at 10 points or more, none touching another.
     /// New Song and New Slides, side by side under a library's list: each has its words whole
     /// with room at both sides, in every language, and opens the window at its own start.
     #[test]
@@ -14986,6 +15012,12 @@ pub mod tests {
         }
     }
 
+    /// The owner, of the small window's pictures: "the right side is too big, it can be smaller,
+    /// giving more space for the center window to display whats needed". In every language, in
+    /// windows low, narrow and both (as they are laid out, and at the factor they are drawn
+    /// at): the column is never wider than a quarter of the layout unless its words need it,
+    /// the middle column is the wider of the two, and every key in it is whole, with its name
+    /// at 10 points or more, none touching another.
     #[test]
     fn the_right_column_is_only_as_wide_as_what_stands_in_it_needs_in_every_language() {
         use crate::i18n::{Language, with_language};
@@ -15265,38 +15297,92 @@ pub mod tests {
     #[test]
     fn a_small_window_says_on_screen_and_the_time_left_while_a_video_is_on() {
         use crate::i18n::{Language, with_language};
-        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
         for language in Language::ALL {
             with_language(language, || {
-                for size in NARROW_FORMS {
-                    for open in [false, true] {
-                        let what = format!("{language:?} {size:?}, the box open: {open}");
-                        let ctx = styled_small();
-                        let mut state = HomeState {
-                            video_live: Some(announced_video("Walk-in.mp4")),
-                            video_controls_open: open,
-                            ..HomeState::default()
-                        };
-                        let drawn = column_texts(&ctx, &show, &mut state, size);
-                        let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}")).rect;
-                        let keys = place(egui::Id::unique(("layer key", 0usize)));
-                        let handle = place(egui::Id::unique("video controls"));
-                        let head: Vec<String> =
-                            preview_head_words().iter().map(|(words, _)| words.to_uppercase()).collect();
-                        // (The top bar is over the column; its keys' words are not the head's.)
-                        let over_the_rows = |rect: &Rect| {
-                            rect.min.x >= keys.min.x && rect.min.y >= TOP_BAR && rect.max.y < handle.min.y
-                        };
-                        let said: Vec<&(String, Rect)> =
-                            drawn.iter().filter(|(said, rect)| head.contains(said) && over_the_rows(rect)).collect();
-                        assert_eq!(said.len(), 1, "{what}: said once, whole: {drawn:?}");
-                        // 36 seconds, 5 of them gone.
-                        let left = drawn.iter().find(|(said, _)| said == "-0:31");
-                        assert!(left.is_some_and(|(_, at)| at.min.x >= keys.min.x), "{what}: the time left: {drawn:?}");
-                    }
+                for (size, open, words) in NARROW_FORMS.into_iter().flat_map(|size| {
+                    [(size, false, false), (size, true, false), (size, false, true), (size, true, true)]
+                }) {
+                    let what = format!("{language:?} {size:?}, the box open: {open}, under words: {words}");
+                    let slide = sp_engine::SlideRef { presentation: 0, slide: 0 };
+                    show.apply(if words { Command::GoTo(slide) } else { Command::Clear(Layer::Slides) });
+                    let ctx = styled_small();
+                    let mut state = HomeState {
+                        video_live: Some(announced_video("Walk-in.mp4")),
+                        video_controls_open: open,
+                        ..HomeState::default()
+                    };
+                    let drawn = column_texts(&ctx, &show, &mut state, size);
+                    let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}")).rect;
+                    let keys = place(egui::Id::unique(("layer key", 0usize)));
+                    let handle = place(egui::Id::unique("video controls"));
+                    let head: Vec<String> =
+                        preview_head_words().iter().map(|(words, _)| words.to_uppercase()).collect();
+                    // (The top bar is over the column; its keys' words are not the head's.)
+                    let over_the_rows =
+                        |rect: &Rect| rect.min.x >= keys.min.x && rect.min.y >= TOP_BAR && rect.max.y < handle.min.y;
+                    let said: Vec<&(String, Rect)> =
+                        drawn.iter().filter(|(said, rect)| head.contains(said) && over_the_rows(rect)).collect();
+                    assert_eq!(said.len(), 1, "{what}: said once, whole: {drawn:?}");
+                    assert_eq!(said[0].0 == head[2], words, "{what}: {said:?}");
+                    // 36 seconds, 5 of them gone.
+                    let left = drawn.iter().find(|(said, _)| said == "-0:31");
+                    assert!(left.is_some_and(|(_, at)| at.min.x >= keys.min.x), "{what}: the time left: {drawn:?}");
                 }
             });
         }
+    }
+
+    /// The mark over the preview is there only while words lie over a video that is heard, and
+    /// both are seen: never for a quiet background, a picture, words alone or a video alone.
+    #[test]
+    fn words_over_a_video_with_sound_are_said_over_the_preview_and_nothing_else_is() {
+        use crate::home::VideoLive;
+        let mut blank = sp_model::parse_song_text("Blank", "One\n");
+        blank.groups[0].slides[0].objects.clear();
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n")), Arc::new(blank)]);
+        let film = announced_video("Testimony.mp4");
+        let mut state = HomeState { video_live: Some(film.clone()), ..HomeState::default() };
+        let said = |show: &Show, state: &mut HomeState| {
+            let drawn = right_column_words(show, state);
+            let marks = ["WORDS + VIDEO", "ON SCREEN"].map(|mark| drawn.contains(&(mark.to_owned(), TALLY)));
+            assert!(!(marks[0] && marks[1]), "one of the two: {drawn:?}");
+            marks[0]
+        };
+        assert!(!said(&show, &mut state), "the video alone");
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
+        assert!(said(&show, &mut state));
+        for quiet in [VideoLive { sound: false, ..film.clone() }, VideoLive { muted: true, ..film.clone() }] {
+            state.video_live = Some(quiet);
+            assert!(!said(&show, &mut state), "a quiet background");
+        }
+        state.video_live = None;
+        assert!(!said(&show, &mut state), "a picture, or nothing, under the words");
+        state.video_live = Some(film);
+        state.video_level = 0;
+        assert!(!said(&show, &mut state), "with all video turned down");
+        state.video_level = 100;
+        state.preview_stage = true;
+        assert!(!said(&show, &mut state), "the stage's picture");
+        state.preview_stage = false;
+        state.identify = true;
+        assert!(!said(&show, &mut state), "Identify covers both");
+        state.identify = false;
+        // One screen looked at: only where it shows both.
+        let mut stream = crate::screens::Screen { look: Default::default(), ..state.screens[0].clone() };
+        stream.kind = crate::screens::Kind::Audience;
+        state.preview_screen = Some(stream.id);
+        for (media, marked) in [(true, true), (false, false)] {
+            stream.look.media = media;
+            state.screens = vec![stream.clone()];
+            assert_eq!(words_over_video(&show, &state), marked, "media on it: {media}");
+        }
+        state.preview_screen = None;
+        show.apply(Command::HideWords);
+        assert!(!said(&show, &mut state), "the words are hidden");
+        show.apply(Command::GoTo(sp_engine::SlideRef { presentation: 1, slide: 0 }));
+        assert!(show.live_slide().is_some() && !show.words_hidden());
+        assert!(!said(&show, &mut state), "a slide with no words");
     }
 
     /// The open box of a video, in every language, at the widths the column has: each key at

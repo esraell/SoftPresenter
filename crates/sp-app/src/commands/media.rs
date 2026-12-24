@@ -1947,6 +1947,7 @@ mod tests {
             duration: Some(24.0),
             playing: false,
             looping: false,
+            sound: true,
             muted: false,
             end_action: sp_model::VideoEnd::Stop,
             in_playlist: false,

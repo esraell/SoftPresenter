@@ -648,6 +648,7 @@ mod tests {
             duration: Some(10.0),
             playing: true,
             looping: false,
+            sound: true,
             muted: false,
             end_action: sp_model::VideoEnd::Stop,
             in_playlist: false,

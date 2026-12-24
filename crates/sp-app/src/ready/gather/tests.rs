@@ -191,6 +191,7 @@ fn the_test_pattern_is_said_to_be_turned_off_where_it_can_be() {
         duration: Some(10.0),
         playing: true,
         looping: false,
+        sound: true,
         muted: false,
         end_action: sp_model::VideoEnd::Stop,
         in_playlist: false,
