@@ -20,6 +20,7 @@ use std::time::Instant;
 
 use sp_model::{Announced, MediaItem, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
 
+use crate::bible::Shelved;
 use crate::home::pack_sheet::Bringing;
 use crate::i18n::{t, tf, tn};
 use crate::outside::Waiting;
@@ -102,6 +103,26 @@ pub(crate) fn bibles_of(items: &[Item]) -> Vec<String> {
         }
     }
     all
+}
+
+/// What the Bible `id` is called in full: as on this computer, or in the list of those to download. (One
+/// a church added by itself, and that isn't here, has only its short name.)
+fn bible_name(id: &str, here: &[Shelved]) -> String {
+    let here = here.iter().find(|bible| bible.id.eq_ignore_ascii_case(id)).map(|bible| bible.name.clone());
+    here.or_else(|| crate::bible_store::offered(id).map(|bible| bible.name.to_owned()))
+        .unwrap_or_else(|| id.to_uppercase())
+}
+
+/// What these fonts and Bibles are called, without those that come with SoftPresenter: any computer
+/// it is on has them.
+fn not_shipped(fonts: &[String], bibles: &[String], here: &[Shelved]) -> Vec<String> {
+    let fonts = fonts.iter().filter(|font| *font != sp_model::DEFAULT_FONT_FAMILY);
+    let shipped = |id: &str| here.iter().any(|bible| bible.shipped && bible.id.eq_ignore_ascii_case(id));
+    let bibles = bibles.iter().filter(|id| !shipped(id)).map(|id| bible_name(id, here));
+    fonts
+        .map(|font| tf("pack.thing.font", "the font {name}", &[("name", font)]))
+        .chain(bibles.map(|name| tf("pack.thing.bible", "the Bible {name}", &[("name", &name)])))
+        .collect()
 }
 
 /// The fonts a song is drawn with, under its own theme; without one, those its words are given
@@ -978,7 +999,7 @@ impl Here {
             look.fonts = sp_model::missing_fonts(&fonts, &self.fonts).iter().map(|font| shown(font)).collect();
         }
         let bibles = bibles_of(items).into_iter().filter(|bible| !self.bibles.contains(bible));
-        look.bibles = bibles.map(|bible| shown(&bible.to_uppercase())).collect();
+        look.bibles = bibles.map(|bible| shown(&bible_name(&bible, &[]))).collect();
         let version = |id: Uuid| self.themes.iter().chain(opened.themes.values()).any(|theme| theme.has_version(id));
         let missing = things_of(&opened.songs, items).into_iter().filter(|(thing, id)| match thing {
             Thing::Look => !version(*id),
@@ -1252,15 +1273,11 @@ impl App {
         let items = export.playlist.as_ref().map_or(&[][..], |list| list.items.as_slice());
         let theme = |song: &Presentation| export.themes.iter().find(|theme| Some(theme.id) == song.theme);
         let fonts = once(export.songs.iter().flat_map(|song| fonts_of(song, theme(song))));
-        let fonts = fonts.iter().filter(|font| *font != sp_model::DEFAULT_FONT_FAMILY);
-        let mut names: Vec<String> =
-            fonts.map(|font| tf("pack.thing.font", "the font {name}", &[("name", font)])).collect();
+        let mut names = match &self.running {
+            Some(running) => not_shipped(&fonts, &bibles_of(items), &running.home_state.bible.shelf.bibles),
+            None => Vec::new(),
+        };
         names.extend(once(export.things.iter().map(|(thing, _, name)| thing.said(name))));
-        names.extend(
-            bibles_of(items)
-                .iter()
-                .map(|bible| tf("pack.thing.bible", "the Bible {name}", &[("name", &bible.to_uppercase())])),
-        );
         let mut said = Vec::new();
         if !names.is_empty() {
             said.push(tf(
@@ -1523,6 +1540,24 @@ mod tests {
         let words = "The theme Evening is different at home. Its songs are the same here, so it is left as it is here.";
         assert!(in_english(|| told.rest_told()).iter().any(|said| said == words));
         assert!(look(vec![home.clone()], &theme).themes_left.is_empty());
+    }
+
+    /// Only what doesn't come with SoftPresenter is said to be needed, and a Bible by its full name.
+    #[test]
+    fn what_comes_with_softpresenter_is_never_needed_on_the_other_computer() {
+        in_english(|| {
+            let shelf = crate::bible::Shelf::shipped();
+            assert!(shelf.bibles.iter().all(|bible| bible.shipped));
+            let shipped: Vec<String> = shelf.bibles.iter().map(|bible| bible.id.clone()).collect();
+            let usual = sp_model::DEFAULT_FONT_FAMILY.to_owned();
+            assert!(not_shipped(std::slice::from_ref(&usual), &shipped, &shelf.bibles).is_empty());
+            let offered = crate::bible::OFFERED.first().expect("Bibles to download");
+            let bibles = [shipped[0].clone(), offered.id.to_owned(), "ours".to_owned()];
+            assert_eq!(
+                not_shipped(&[usual, "Montserrat".to_owned()], &bibles, &shelf.bibles),
+                ["the font Montserrat".to_owned(), format!("the Bible {}", offered.name), "the Bible OURS".to_owned()]
+            );
+        });
     }
 
     #[test]
