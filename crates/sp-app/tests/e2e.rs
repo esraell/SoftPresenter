@@ -27614,6 +27614,38 @@ fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
     copy.quit().assert_clean(&run);
 }
 
+/// `--without` leaves songs out of a pack, and out of its playlist, as it is made and as it comes in. The
+/// notice that a pack is saved can show the file.
+#[test]
+fn songs_are_left_out_of_a_pack_by_title() {
+    let Some(run) = Run::new("songs_are_left_out_of_a_pack_by_title") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let pack = elsewhere.file("Evening.sppack").to_string_lossy().into_owned();
+    let export = ["song", "export", "--playlist", "Evening", "--to", &pack, "--without"];
+    copy.refused(&[&export[..], &["River"]].concat(), "There is no song River in the pack");
+    copy.ok(&[&export[..], &["lamp 0000"]].concat());
+    wait_for(&elsewhere, "it is saved, with a key that shows it", &|| {
+        copy.ok(&["notices"]).data.to_string().contains("file:show")
+    });
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.refused(&["song", "import", &pack, "--without", "Lamp 0000"], "There is no song Lamp 0000 in the pack");
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+    copy.ok(&["song", "import", &pack, "--without", "Lamp 0001"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+    let list = copy.ok(&["playlist", "Evening"]).text;
+    assert!(list.contains("Lamp 0002") && !list.contains("Lamp 0001") && !list.contains("Lamp 0000"), "{list}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A crash while a pack's songs come in beside those here is told of at the next start; Keep both
 /// again brings only what is missing (a song that came under its own id came too), and once that is
 /// whole, another copy.

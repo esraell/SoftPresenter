@@ -1305,20 +1305,22 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("song keep SONG", &["song.keep"], &["save SoftPresenter's version over a file changed outside it"]),
             line(
-                "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]",
+                "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]",
                 &["song.export"],
                 &[
                     "a song pack of the songs (and the playlist), with the themes",
-                    "they set, their pictures and videos, to open on another computer",
+                    "they set, their pictures and videos, to open on another computer;",
+                    "--without leaves songs out of it, and out of its playlist",
                 ],
             ),
             line(
-                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]",
+                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different] [--without SONG…]",
                 &["song.import-pack", "job"],
                 &[
                     "a song pack's songs; ones already here are skipped unless told",
                     "(--check only says what is new, different and missing here;",
-                    "--keep-different keeps both of those that are different)",
+                    "--keep-different keeps both of those that are different;",
+                    "--without leaves songs out, by title)",
                     "(a pack with videos goes on in the background: add --wait to",
                     "wait for it, or ask with job N)",
                 ],

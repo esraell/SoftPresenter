@@ -76,6 +76,8 @@ pub const GO_TO: &str = "pack:go-to";
 /// The notice that an import is in: the list of what came, and all of it taken back.
 pub const SEE_SONGS: &str = "import:songs";
 pub const TAKE_BACK: &str = "import:undo";
+/// The notice that a song pack was saved: the file, in the computer's own file window.
+pub const SHOW_FILE: &str = "file:show";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -261,6 +263,8 @@ pub struct Notices {
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
     /// What came, by the notice that says so.
     came: HashMap<u64, CameIn>,
+    /// The song packs saved, by the notice whose Show in Finder shows each.
+    saved: HashMap<u64, std::path::PathBuf>,
     /// What was said of song packs still on their way, by their jobs ([`Notices::under_way`]).
     packs_said: Vec<(u64, String)>,
     next: u64,
@@ -434,6 +438,7 @@ impl Notices {
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
         self.came.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.saved.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
     }
 
     /// What is said of a song pack while it is on its way (it is being opened, its songs are being
@@ -485,6 +490,24 @@ impl Notices {
     /// Says that an import was taken back but for some of its songs: See Songs tells which, and why.
     pub fn taken_back_in_part(&mut self, text: String, report: Uuid) {
         self.about_songs_in(text, CameIn { playlist: None, report: Some(report) }, vec![see_songs()]);
+    }
+
+    /// Says that a song pack was saved, with a key that shows the file.
+    pub fn pack_saved(&mut self, text: String, file: std::path::PathBuf) {
+        let id = self.next + 1;
+        let label = if cfg!(target_os = "macos") {
+            t("pack.show_in_finder", "Show in Finder")
+        } else {
+            t("pack.show_in_folder", "Show in Folder")
+        };
+        let key = Action { id: SHOW_FILE.to_owned(), label: label.to_owned() };
+        self.push(Kind::Info, text, Some(Waiting::SavedFile(id)), vec![key]);
+        self.saved.insert(id, file);
+    }
+
+    /// The file the notice's key shows.
+    pub fn saved_file(&self, id: u64) -> Option<&std::path::Path> {
+        self.saved.get(&id).map(std::path::PathBuf::as_path)
     }
 
     fn about_songs_in(&mut self, text: String, came: CameIn, keys: Vec<Action>) {
@@ -681,6 +704,7 @@ impl Notices {
                 || action == GO_TO
                 || action == SEE_SONGS
                 || action == TAKE_BACK
+                || action == SHOW_FILE
                 || action == LOOK
                 || action == AGENT_ALLOW,
         ))

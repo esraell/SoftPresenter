@@ -275,6 +275,8 @@
   "quickhelp.pack.videos": "Ob die Videos in die Datei kommen. Ohne sie zeigen ihre Folien nur den Text, außer der andere Computer hat sie.",
   "quickhelp.pack.save": "Wähle, wohin die Datei soll: auf einen Stick oder in einen Ordner, der den anderen Computer erreicht.",
   "quickhelp.pack.take_cancel": "Dieses Fenster schließen. Es wird keine Datei erstellt.",
+  "quickhelp.pack.take_choose": "Die Lieder ansehen und wählen, welche in die Datei kommen.",
+  "quickhelp.pack.take_song": "Das Lied kommt in die Datei, solange es angehakt ist.",
   "quickhelp.pack.bring": "Die Lieder, den Ablauf und was sie zeigen in deine Bibliothek holen. Auf den Bildschirmen ändert sich nichts.",
   "quickhelp.pack.cancel": "Dieses Fenster schließen. Es kommt nichts herein.",
   "quickhelp.pack.choose": "Zeigt die Lieder darin, um zu wählen, welche hereinkommen.",

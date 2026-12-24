@@ -1326,11 +1326,20 @@ impl App {
         if let Some(taking) = state.pack_to_take.take_if(|taking| taking.answer.is_some())
             && taking.answer == Some(true)
         {
-            let mut export = taking.export;
-            if !taking.videos {
-                export.leave_out_videos();
+            // What was unticked goes, with what only it needed.
+            let planned = match taking.out.is_empty() {
+                true => Ok(*taking.export),
+                false => self.plan_without(&taking.export, &taking.out),
+            };
+            match planned {
+                Ok(mut export) => {
+                    if !taking.videos {
+                        export.leave_out_videos();
+                    }
+                    self.ask_where_to_save(Box::new(export), taking.file);
+                }
+                Err(problem) => self.with_state(|state| state.notices.outcome(Err(problem))),
             }
-            self.ask_where_to_save(export, taking.file);
         }
         let closed = !answered.is_empty();
         for asked in answered {
@@ -1460,9 +1469,8 @@ impl App {
         running.home_window.request_redraw();
     }
 
-    /// What a pack about to be made leaves for the other computer to have, a sentence for each
-    /// thing.
-    pub(crate) fn not_in_pack(&self, export: &pack::Export) -> Vec<String> {
+    /// What a pack about to be made needs of the other computer (fonts, Bibles, messages), in a sentence.
+    pub(crate) fn not_in_pack(&self, export: &pack::Export) -> Option<String> {
         let items = export.playlist.as_ref().map_or(&[][..], |list| list.items.as_slice());
         let theme = |song: &Presentation| export.themes.iter().find(|theme| Some(theme.id) == song.theme);
         let fonts = once(export.songs.iter().flat_map(|song| fonts_of(song, theme(song))));
@@ -1471,24 +1479,38 @@ impl App {
             None => Vec::new(),
         };
         names.extend(once(export.things.iter().map(|(thing, _, name)| thing.said(name))));
-        let mut said = Vec::new();
-        if !names.is_empty() {
-            said.push(tf(
+        (!names.is_empty()).then(|| {
+            tf(
                 "pack.take.not_in",
                 "Not in this file, so the other computer needs: {names}.",
                 &[("names", &listed(&names))],
-            ));
-        }
-        // (Songs alone are asked about only for a reason: this isn't one.)
+            )
+        })
+    }
+
+    /// That what of a pack uses the main theme is shown in the other computer's, if any does.
+    pub(crate) fn main_theme_told(export: &pack::Export) -> Option<String> {
+        let items = export.playlist.as_ref().map_or(&[][..], |list| list.items.as_slice());
         let passage = items.iter().any(|item| matches!(item, Item::Passage(_)));
-        if export.playlist.is_some() && (passage || export.songs.iter().any(|song| song.theme.is_none())) {
-            let words = t(
+        (passage || export.songs.iter().any(|song| song.theme.is_none())).then(|| {
+            t(
                 "pack.take.main_theme",
                 "The main theme isn't in it: Bible passages, and songs with no theme of their own, are shown in the other computer's.",
-            );
-            said.push(words.to_owned());
+            )
+            .to_owned()
+        })
+    }
+
+    /// The same pack planned without these songs of it, and without what only they needed.
+    pub(crate) fn plan_without(&self, export: &pack::Export, out: &HashSet<Uuid>) -> Result<pack::Export, String> {
+        let places = self.places_by_id();
+        let stay = export.songs.iter().filter(|song| !out.contains(&song.id));
+        let stay: Vec<usize> = stay.filter_map(|song| places.get(&song.id).copied()).collect();
+        let mut playlist = export.playlist.clone();
+        if let Some(playlist) = &mut playlist {
+            playlist.leave_out(|id| out.contains(&id));
         }
-        said
+        self.plan_songs(&stay, playlist)
     }
 
     /// What a message, prop, timer, macro or theme version of this computer is called.

@@ -345,8 +345,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a playlist's Take to Another Computer…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). The playlist's window says what the file will hold and what it can't: fonts,
-  Bibles, messages, props, timers, macros and the main theme stay behind, and are named. The disk
+  on request). From the window all of these, and File › Export Songs…, open the same small window: what
+  the file will hold in a line ("Sunday: 3 songs, 1 picture, 1 video (14 MB)"), Save to a File…
+  (Return), and Choose Songs…, a list to untick songs in, with their words. It says what the file
+  can't hold: fonts, Bibles, messages, props, timers and macros stay behind, and are named, and so,
+  over the list, does the main theme. The folder a pack was saved in last is offered for the next,
+  and the notice that it is saved has Show in Finder (Show in Folder on Windows and Linux). The disk
   is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
   the file comes to that on Windows); the file is read back before it takes its place, and a stick
   is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.

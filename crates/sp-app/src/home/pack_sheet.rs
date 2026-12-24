@@ -1,7 +1,9 @@
 //! A song pack's two windows, in Choose a Backdrop's look (the page dimmed behind).
 //!
-//! **Take to Another Computer**, from a playlist's menu: what the file will hold, what it can't
-//! hold (fonts, messages, Bibles), whether the videos go in it, and Save to a File….
+//! **Take to Another Computer**, from a playlist's menu, Export… of a song or of several, and File ›
+//! Export Songs…: what the file will hold in a line, what it can't hold (fonts, messages, Bibles), whether
+//! the videos go in it, and Save to a File… (Return). Choose Songs… makes it larger: every song with a
+//! tick, and its words.
 //!
 //! **Bring In**, as soon as a pack's own list is read: how many songs, pictures and videos it has, what is
 //! different here, what makes the service look wrong here, and Bring It In (Return). The pack is opened
@@ -36,7 +38,7 @@ use crate::i18n::{count, t, tf, tn};
 use crate::import_report::Report;
 use crate::kit;
 use crate::on_screen::LastUp;
-use crate::pack::{Contents, Export, Opened, Same};
+use crate::pack::{Contents, Export, Opened, PlaylistFile, Same};
 use crate::pack_look::{Found, Look, SLIDES_BESIDE, SlideBeside, words_on};
 use crate::quick_help::Hint;
 use crate::studio::{
@@ -44,10 +46,9 @@ use crate::studio::{
     spaced_within,
 };
 
-/// The room inside a window's frame (`kit::sheet_frame` adds 18 each side): a small one that asks, the one
-/// a file is made in, and the one with the list of songs.
+/// The room inside a window's frame (`kit::sheet_frame` adds 18 each side): a small one that asks, and the
+/// one with the list of songs.
 const SMALL: f32 = 470.0;
-const INSIDE: f32 = 684.0;
 const WIDE: f32 = 930.0;
 /// What the frame adds above and under.
 const FRAME: f32 = 30.0;
@@ -189,19 +190,11 @@ impl Bringing {
 
     /// What its playlist loses by the new songs left out, in a line.
     fn loses(&self) -> Option<String> {
-        let items = &self.opened.as_ref()?.playlist.as_ref()?.items;
-        let out = |song: &&crate::pack_look::SongLook| {
-            song.found == Found::New && self.picked.get(&song.id) == Some(&Same::Skip)
+        let out = |id: Uuid| {
+            self.picked.get(&id) == Some(&Same::Skip)
+                && self.look.songs.iter().any(|song| song.id == id && song.found == Found::New)
         };
-        let out: HashSet<String> = self.look.songs.iter().filter(out).map(|song| song.id.to_string()).collect();
-        let gone = |item: &&crate::service::Item| match item {
-            crate::service::Item::Song { key, .. } => out.contains(key),
-            _ => false,
-        };
-        let many = items.iter().filter(gone).count() as u64;
-        (many > 0).then(|| {
-            tn("pack.choose.loses", many, "The playlist loses {n} song.", "The playlist loses {n} songs.", &[])
-        })
+        playlist_loses(self.opened.as_ref()?.playlist.as_ref()?, out)
     }
 
     /// Whether what was answered can be done now, with the library as `stands` says
@@ -302,17 +295,65 @@ pub(crate) struct Taking {
     pub(crate) file: String,
     /// Whether the videos go in it.
     pub(crate) videos: bool,
+    /// The songs left out of it.
+    pub(crate) out: HashSet<Uuid>,
     /// Save to a File… (true), or closed any other way.
     pub(crate) answer: Option<bool>,
+    /// The window has the list of its songs.
+    pub(crate) choosing: bool,
+    /// What there is to know of it, over the list; the first `wrong` of these in the small window too.
     told: Vec<String>,
-    /// How large the videos are, when there are any.
+    wrong: usize,
+    /// What it holds in a line, with its videos and without them, and how large those are when there
+    /// are any: asked of the disk once.
+    holds: [String; 2],
     size: Option<String>,
+    list: Choosing,
+    /// The song shown beside the list, by its place, and its words.
+    shown: usize,
+    words: Option<(usize, Vec<SlideBeside>)>,
 }
 
 impl Taking {
-    pub(crate) fn new(export: Export, file: String, told: Vec<String>, size: Option<String>) -> Taking {
-        Taking { export: Box::new(export), file, videos: true, answer: None, told, size }
+    /// `lacks`: what doesn't go in and will be missed; `told`: what else there is to know.
+    pub(crate) fn new(export: Export, file: String, lacks: Vec<String>, told: Option<String>) -> Taking {
+        Taking {
+            holds: [true, false].map(|videos| export.in_short(videos)),
+            size: (!export.videos.is_empty()).then(|| crate::pack::size_words(export.video_bytes())),
+            export: Box::new(export),
+            file,
+            videos: true,
+            out: HashSet::new(),
+            answer: None,
+            choosing: false,
+            wrong: lacks.len(),
+            told: lacks.into_iter().chain(told).collect(),
+            list: Choosing::default(),
+            shown: 0,
+            words: None,
+        }
     }
+
+    /// Whether there is anything to save: a playlist is, without its songs too.
+    fn holds_any(&self) -> bool {
+        self.export.playlist.is_some() || self.out.len() < self.export.songs.len()
+    }
+
+    /// What its playlist loses by the songs left out, in a line.
+    fn loses(&self) -> Option<String> {
+        playlist_loses(self.export.playlist.as_ref()?, |id| self.out.contains(&id))
+    }
+}
+
+/// What a playlist loses by the songs left `out` of its pack, in a line.
+fn playlist_loses(playlist: &PlaylistFile, out: impl Fn(Uuid) -> bool) -> Option<String> {
+    let gone = |item: &&crate::service::Item| match item {
+        crate::service::Item::Song { key, .. } => Uuid::parse_str(key).is_ok_and(&out),
+        _ => false,
+    };
+    let many = playlist.items.iter().filter(gone).count() as u64;
+    (many > 0)
+        .then(|| tn("pack.choose.loses", many, "The playlist loses {n} song.", "The playlist loses {n} songs.", &[]))
 }
 
 impl HomeState {
@@ -464,41 +505,145 @@ pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
 
 fn take_window(ui: &egui::Ui, taking: &mut Taking) {
     let mut answer = typed(ui);
-    kit::sheet(ui.ctx(), out_id(), offset(ui, TOLD + 160.0), |ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        ui.set_width(INSIDE);
-        if head(ui, t("pack.take.title", "Take to Another Computer")) {
-            answer = Some(false);
-        }
-        ui.add_space(BETWEEN);
-        sentences(ui, &taking.told, TOLD);
-        if let Some(size) = &taking.size {
-            ui.add_space(14.0);
-            let (row, _) = ui.allocate_exact_size(vec2(INSIDE, SONG_ROW), Sense::hover());
-            let min = pos2(row.min.x, row.center().y - kit::ROCKER / 2.0);
-            let wide = kit::off_on_width(ui);
-            let (keys, chosen) = kit::off_on(ui, min, ui.scope_id().with("videos"), taking.videos);
-            for key in keys {
-                key.hint(t(
-                    "quickhelp.pack.videos",
-                    "Whether the videos go in the file. Left out, their slides show their words without them, unless the other computer has them.",
-                ));
+    let mut pressed = None;
+    let title = t("pack.take.title", "Take to Another Computer");
+    if taking.choosing {
+        let room = ui.ctx().content_rect().height() - FRAME - 2.0 * EDGE;
+        kit::sheet(ui.ctx(), out_id(), offset(ui, room.min(LIST + 180.0)), |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_width(WIDE);
+            let top = ui.cursor().min.y;
+            if head(ui, title) {
+                answer = Some(false);
             }
-            taking.videos = chosen.unwrap_or(taking.videos);
-            let words = tf("pack.take.videos", "Put the videos in ({size})", &[("size", size)]);
-            let at = pos2(min.x + wide + 12.0, row.center().y);
-            ui.painter().text(at, Align2::LEFT_CENTER, words, FontId::proportional(13.0), TEXT);
+            ui.add_space(8.0);
+            if !taking.told.is_empty() {
+                sentences(ui, &taking.told, if room < 560.0 { TOLD_LOW } else { TOLD });
+                ui.add_space(BETWEEN);
+            }
+            let videos = if taking.size.is_some() { SONG_ROW + 8.0 } else { 0.0 };
+            let above = ui.cursor().min.y - top;
+            choose_to_take(ui, taking, (room - above - videos - 12.0 - KEY.y - 2.0).min(LIST));
+            if taking.size.is_some() {
+                ui.add_space(8.0);
+                videos_line(ui, taking);
+            }
+            ui.add_space(12.0);
+            pressed = take_foot(ui, taking);
+        });
+    } else {
+        kit::sheet(ui.ctx(), out_id(), offset(ui, 160.0), |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            ui.set_width(SMALL);
+            if head(ui, title) {
+                answer = Some(false);
+            }
+            ui.add_space(6.0);
+            one_line(ui, &taking.holds[usize::from(!taking.videos)], 15.0, TEXT);
+            for lacks in &taking.told[..taking.wrong] {
+                one_line(ui, lacks, 13.0, CARE);
+            }
+            if taking.size.is_some() {
+                ui.add_space(6.0);
+                videos_line(ui, taking);
+            }
+            ui.add_space(12.0);
+            pressed = take_foot(ui, taking);
+        });
+    }
+    match pressed {
+        Some(Foot::Choose) => {
+            taking.choosing = true;
+            ui.ctx().request_repaint();
         }
-        ui.add_space(14.0);
-        let save = t("pack.take.save", "Save to a File\u{2026}");
-        let hint = t(
-            "quickhelp.pack.save",
-            "Choose where the file goes: a stick, or a folder that reaches the other computer.",
-        );
-        let cancel = t("quickhelp.pack.take_cancel", "Close this window. No file is made.");
-        answer = foot(ui, "", (save, hint), None, Some(cancel)).map(|key| key == Foot::Go).or(answer);
+        Some(key) => answer = Some(key == Foot::Go),
+        None => {}
+    }
+    // Return with nothing ticked saves nothing.
+    taking.answer = answer.filter(|save| !save || taking.holds_any());
+}
+
+/// Whether the videos go in the file, with how large they are.
+fn videos_line(ui: &mut egui::Ui, taking: &mut Taking) {
+    let Some(size) = &taking.size else { return };
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SONG_ROW), Sense::hover());
+    let min = pos2(row.min.x, row.center().y - kit::ROCKER / 2.0);
+    let wide = kit::off_on_width(ui);
+    let (keys, chosen) = kit::off_on(ui, min, ui.scope_id().with("videos"), taking.videos);
+    for key in keys {
+        key.hint(t(
+            "quickhelp.pack.videos",
+            "Whether the videos go in the file. Left out, their slides show their words without them, unless the other computer has them.",
+        ));
+    }
+    taking.videos = chosen.unwrap_or(taking.videos);
+    let words = tf("pack.take.videos", "Put the videos in ({size})", &[("size", size)]);
+    let at = pos2(min.x + wide + 12.0, row.center().y);
+    ui.painter().text(at, Align2::LEFT_CENTER, words, FontId::proportional(13.0), TEXT);
+}
+
+/// Save to a File…, Choose Songs… while the window is small, and Cancel.
+fn take_foot(ui: &mut egui::Ui, taking: &Taking) -> Option<Foot> {
+    let save = t("pack.take.save", "Save to a File\u{2026}");
+    let hint =
+        t("quickhelp.pack.save", "Choose where the file goes: a stick, or a folder that reaches the other computer.");
+    let choose = (!taking.choosing && !taking.export.songs.is_empty())
+        .then(|| t("quickhelp.pack.take_choose", "See the songs, and choose which go in the file."));
+    let cancel = t("quickhelp.pack.take_cancel", "Close this window. No file is made.");
+    let said = taking.loses().filter(|_| taking.choosing).unwrap_or_default();
+    foot(ui, &said, (save, hint, taking.holds_any()), choose, Some(cancel))
+}
+
+/// The songs of a pack to be made, `tall` in all, as [`choose`] has those of one that came.
+fn choose_to_take(ui: &mut egui::Ui, taking: &mut Taking, mut tall: f32) {
+    let songs = &taking.export.songs;
+    let mut all = None;
+    if songs.len() > 1 {
+        let query = (songs.len() > FEW).then_some(&mut taking.list.query);
+        let top = ui.cursor().min.y;
+        all = list_head(ui, query, &ticked_words(songs.len() - taking.out.len(), songs.len()));
+        tall -= ui.cursor().min.y - top;
+    }
+    let rows = taking.list.shown_of(songs.len(), |at| songs[at].title.to_lowercase()).to_vec();
+    match all {
+        Some(true) => rows.iter().for_each(|at| _ = taking.out.remove(&songs[*at].id)),
+        Some(false) => taking.out.extend(rows.iter().map(|at| songs[*at].id)),
+        None => {}
+    }
+    let (left, right) = list_and_beside(ui, tall);
+    let press = song_list(ui, left, &rows, songs.is_empty(), |ui, at| {
+        let song = &songs[at];
+        let hint = t("quickhelp.pack.take_song", "Puts the song in the file while it is ticked.");
+        let tick = Some((!taking.out.contains(&song.id), hint));
+        let look = t("quickhelp.pack.look", "Shows its words beside the list.");
+        song_to_look_at(ui, (&song.title, "", TEXT_FAINT), tick, at == taking.shown, look)
     });
-    taking.answer = answer;
+    if let Some(song) = songs.get(taking.shown) {
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(right));
+        song_title(ui, &song.title);
+        if taking.words.as_ref().is_none_or(|(of, _)| *of != taking.shown) {
+            taking.words = Some((taking.shown, words_of(song)));
+        }
+        let rows = taking.words.as_ref().map_or(&[][..], |(_, rows)| rows.as_slice());
+        slides(ui, song.id, rows, false, tall - SONG_ROW, false);
+    }
+    match press {
+        Some((at, RowPress::Tick)) => {
+            let id = songs[at].id;
+            if !taking.out.remove(&id) {
+                taking.out.insert(id);
+            }
+        }
+        Some((at, RowPress::Row)) => taking.shown = at,
+        None => {}
+    }
+    if press.is_some() || all.is_some() {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn ticked_words(ticked: usize, all: usize) -> String {
+    tf("pack.choose.ticked", "{n} of {all} songs ticked", &[("n", &count(ticked as u64)), ("all", &count(all as u64))])
 }
 
 fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
@@ -602,7 +747,7 @@ fn songs_in_window(ui: &egui::Ui, songs: &mut SongsIn) -> bool {
             ui.ctx().request_repaint();
         }
         ui.add_space(12.0);
-        let close = (t("import.close", "Close"), t("quickhelp.sheet.close", "Close this window."));
+        let close = (t("import.close", "Close"), t("quickhelp.sheet.close", "Close this window."), true);
         closed |= foot(ui, "", close, None, None).is_some();
     });
     closed
@@ -661,7 +806,7 @@ fn bring_foot(ui: &mut egui::Ui, bringing: &Bringing, said: &str) -> Option<Foot
     let choose = (!bringing.choosing && !bringing.look.songs.is_empty())
         .then(|| t("quickhelp.pack.choose", "See the songs in it, and choose which come in."));
     let cancel = t("quickhelp.pack.cancel", "Close this window. Nothing comes in.");
-    foot(ui, said, (bring, hint), choose, Some(cancel))
+    foot(ui, said, (bring, hint, true), choose, Some(cancel))
 }
 
 /// One line, cut short where it is too long, and whole under the pointer then.
@@ -683,11 +828,7 @@ fn choose(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
     let mut all = None;
     if can.len() > 1 || songs > FEW {
         let ticked = can.iter().filter(|at| bringing.comes(**at) == Some(true)).count();
-        let said = tf(
-            "pack.choose.ticked",
-            "{n} of {all} songs ticked",
-            &[("n", &count(ticked as u64)), ("all", &count(can.len() as u64))],
-        );
+        let said = ticked_words(ticked, can.len());
         let query = (songs > FEW).then_some(&mut bringing.list.query);
         let top = ui.cursor().min.y;
         all = list_head(ui, query, &said);
@@ -801,11 +942,11 @@ fn sentences(ui: &mut egui::Ui, all: &[String], tall: f32) {
 
 /// The keys at the foot, as in the app's other windows: at the right the one that goes on, which is the
 /// main one, beside it Choose Songs… where there are songs to choose from, and Cancel, each with its hint.
-/// `said` is at the left.
+/// `said` is at the left. The main one is gray unless it `can` be pressed.
 fn foot(
     ui: &mut egui::Ui,
     said: &str,
-    (go, hint): (&str, &str),
+    (go, hint, can): (&str, &str, bool),
     choose: Option<&str>,
     cancel: Option<&str>,
 ) -> Option<Foot> {
@@ -818,8 +959,8 @@ fn foot(
         let wide = flat_button_width(ui, &[words], &font, 13.0);
         let rect = Rect::from_min_size(pos2(right - wide, foot.min.y), vec2(wide, FOOT_KEY));
         right = rect.min.x - 8.0;
-        let response = flat_button(ui, rect, ui.scope_id().with(id), words, font, look, true);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        let response = flat_button(ui, rect, ui.scope_id().with(id), words, font, look, which != Foot::Go || can);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, which != Foot::Go || can, words));
         if response.hint(hint).clicked() {
             pressed = Some(which);
         }
@@ -1479,8 +1620,12 @@ mod tests {
     fn the_videos_are_put_in_unless_it_is_switched_off() {
         with_language(Language::English, || {
             let ctx = ctx();
-            let told = vec!["1 song.".to_owned()];
-            let taking = Taking::new(export(), "Sunday.sppack".to_owned(), told, Some("1.8 GB".to_owned()));
+            let mut export = export();
+            export.videos.push(("Media/a.mp4".to_owned(), std::path::PathBuf::from("no such video.mp4")));
+            let taking = Taking {
+                size: Some("1.8 GB".to_owned()),
+                ..Taking::new(export, "Sunday.sppack".into(), Vec::new(), None)
+            };
             let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
             let drawn = settled(&ctx, &mut state);
             assert!(drawn.iter().any(|(said, _)| said == "Put the videos in (1.8 GB)"), "{drawn:?}");
@@ -1488,6 +1633,77 @@ mod tests {
             click(&ctx, &mut state, "Save to a File\u{2026}");
             let taking = state.pack_to_take.take().unwrap();
             assert_eq!((taking.videos, taking.answer), (false, Some(true)));
+        });
+    }
+
+    /// A playlist of `songs` songs to take along, with a video.
+    fn taking(songs: usize) -> HomeState {
+        let all: Vec<_> =
+            (0..songs).map(|n| sp_model::parse_song_text(&format!("Song {n}"), "Light over the bay\n")).collect();
+        let item = |song: &sp_model::Presentation| crate::service::Item::Song {
+            key: song.id.to_string(),
+            title: song.title.clone(),
+            show_with: None,
+        };
+        let list = PlaylistFile { name: "Sunday".to_owned(), items: all.iter().map(item).collect() };
+        let ids: Vec<Uuid> = all.iter().map(|song| song.id).collect();
+        let of = |key: &str| Uuid::parse_str(key).ok().filter(|id| ids.contains(id));
+        let export = Export::plan(all, &[], Some(list), of, &|_| None, |_| None);
+        let lacks = vec!["Not in this file, so the other computer needs: font Montserrat.".to_owned()];
+        let taking = Taking::new(export, "Sunday.sppack".to_owned(), lacks, Some("The main theme isn't in it.".into()));
+        let taking = Taking { size: Some("14 MB".to_owned()), ..taking };
+        HomeState { pack_to_take: Some(taking), ..HomeState::default() }
+    }
+
+    #[test]
+    fn a_pack_to_take_fits_the_smallest_window_in_every_language() {
+        for language in Language::ALL {
+            with_language(language, || {
+                for (songs, size, choosing) in
+                    [(3, SMALLEST, false), (3, LOW, false), (1, LOW, true), (500, SMALLEST, true), (500, LOW, true)]
+                {
+                    let mut state = taking(songs);
+                    state.pack_to_take.as_mut().unwrap().choosing = choosing;
+                    let ctx = ctx();
+                    let mut drawn = Vec::new();
+                    for _ in 0..3 {
+                        drawn = frame_in(&ctx, &mut state, size, Vec::new());
+                    }
+                    let save = t("pack.take.save", "Save to a File\u{2026}");
+                    let (_, key) = drawn.iter().find(|(said, _)| said == save).expect("its main key");
+                    assert!(
+                        Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(*key),
+                        "{language:?} {size}: {key}"
+                    );
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_pack_to_take_says_what_it_holds_and_leaves_out_what_is_unticked() {
+        with_language(Language::English, || {
+            let ctx = ctx();
+            let mut state = taking(2);
+            let drawn = settled(&ctx, &mut state);
+            assert!(drawn.iter().any(|(said, _)| said == "Sunday: 2 songs"), "{drawn:?}");
+            assert!(!drawn.iter().any(|(said, _)| said.contains("main theme")), "that is behind Choose Songs…");
+            click(&ctx, &mut state, "Choose Songs\u{2026}");
+            let drawn = settled(&ctx, &mut state);
+            assert!(drawn.iter().any(|(said, _)| said == "The main theme isn't in it."), "{drawn:?}");
+            assert!(drawn.iter().any(|(said, _)| said == "2 of 2 songs ticked"), "{drawn:?}");
+            click(&ctx, &mut state, "Untick All");
+            let drawn = settled(&ctx, &mut state);
+            assert!(drawn.iter().any(|(said, _)| said == "The playlist loses 2 songs."), "{drawn:?}");
+            // Songs without a playlist: with none ticked there is nothing to save.
+            let taking = state.pack_to_take.as_mut().unwrap();
+            taking.export.playlist = None;
+            click(&ctx, &mut state, "Save to a File\u{2026}");
+            assert_eq!(state.pack_to_take.as_ref().unwrap().answer, None);
+            click(&ctx, &mut state, "Tick All");
+            click(&ctx, &mut state, "Save to a File\u{2026}");
+            let taking = state.pack_to_take.as_ref().unwrap();
+            assert_eq!((taking.answer, taking.out.len()), (Some(true), 0));
         });
     }
 }

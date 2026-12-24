@@ -186,6 +186,35 @@ pub(crate) fn open_folder(folder: &Path) -> std::io::Result<()> {
     std::process::Command::new(program).arg(folder).spawn().map(|_| ())
 }
 
+/// Shows a file picked out in the computer's own file window (on Linux, whose file windows have no one
+/// way to do that, its folder).
+pub(crate) fn show_file(file: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = std::process::Command::new("open");
+        command.arg("-R").arg(file);
+        command
+    };
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads its own command line: the quotes go round the path alone (which can't hold one).
+        let mut command = std::process::Command::new("explorer");
+        let mut select = std::ffi::OsString::from("/select,\"");
+        select.push(file);
+        select.push("\"");
+        command.raw_arg(select);
+        command
+    };
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let mut command = {
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(file.parent().unwrap_or(file));
+        command
+    };
+    command.spawn().map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1261,6 +1261,9 @@ pub struct Prefs {
     /// ended: Keep both again brings the rest of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs_part_in: Vec<PackPartIn>,
+    /// The folder the last song pack was saved in from the window: the next one is offered there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_folder: Option<std::path::PathBuf>,
 }
 
 /// A song pack not all of whose songs are in the library yet.
@@ -1352,6 +1355,7 @@ impl Default for Prefs {
             pictures_lost: Vec::new(),
             songbooks_part_in: Vec::new(),
             packs_part_in: Vec::new(),
+            pack_folder: None,
         }
     }
 }

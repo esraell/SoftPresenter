@@ -618,6 +618,30 @@ impl Export {
     }
 
     /// How many songs, themes, pictures and videos go in it.
+    /// What a pack about to be written holds, in one short line, with its size when that is more than
+    /// words': "Sunday: 3 songs, 1 picture, 1 video (14 MB)". `videos`: they go in too.
+    pub(crate) fn in_short(&self, videos: bool) -> String {
+        let mut parts = vec![tn("notices.pack.songs", self.songs.len() as u64, "{n} song", "{n} songs", &[])];
+        if !self.pictures.is_empty() {
+            parts.push(tn("notices.pack.pictures", self.pictures.len() as u64, "{n} picture", "{n} pictures", &[]));
+        }
+        if videos && !self.videos.is_empty() {
+            let videos = self.videos.len() as u64;
+            parts.push(tn("notices.pack.videos_plain", videos, "{n} video", "{n} videos", &[]));
+        }
+        let mut list = parts.join(", ");
+        let bytes = self.size() - if videos { 0 } else { self.video_bytes().min(self.size()) };
+        if bytes > 0 {
+            list = tf("pack.take.sized", "{list} ({size})", &[("list", &list), ("size", &size_words(bytes))]);
+        }
+        match &self.playlist {
+            Some(playlist) => {
+                tf("pack.take.named", "{name}: {list}", &[("name", &shown(&playlist.name)), ("list", &list)])
+            }
+            None => list,
+        }
+    }
+
     fn counted(&self) -> String {
         let mut parts = vec![tn("notices.pack.songs", self.songs.len() as u64, "{n} song", "{n} songs", &[])];
         if !self.themes.is_empty() {
@@ -640,16 +664,10 @@ impl Export {
         parts.join(", ")
     }
 
-    /// What a pack about to be written holds, in words, and what it can't.
-    pub(crate) fn holds(&self) -> String {
-        let list = self.counted();
-        let text = match &self.playlist {
-            Some(playlist) => {
-                tf("pack.take.holds", "{name}: {list}.", &[("name", &shown(&playlist.name)), ("list", &list)])
-            }
-            None => tf("pack.take.holds_songs", "In the file: {list}.", &[("list", &list)]),
-        };
-        self.with_what_stays(text)
+    /// What of it doesn't go in, a sentence each.
+    pub(crate) fn what_stays(&self) -> Option<String> {
+        let said = self.with_what_stays(String::new());
+        (!said.is_empty()).then(|| said.trim().to_owned())
     }
 
     /// What the pack holds, in words.
@@ -982,7 +1000,38 @@ pub struct Opened {
     pub staging: PathBuf,
 }
 
+impl PlaylistFile {
+    /// Takes the songs `out` names out of it, by the ids its items have in a pack.
+    pub(crate) fn leave_out(&mut self, out: impl Fn(Uuid) -> bool) {
+        let left = |key: &str| Uuid::parse_str(key).is_ok_and(&out);
+        self.items.retain(|item| !matches!(item, Item::Song { key, .. } if left(key)));
+    }
+}
+
+/// The ids of the songs of these titles, in any case; or which title no song has.
+pub(crate) fn titled(songs: &[Presentation], titles: &[String]) -> Result<std::collections::HashSet<Uuid>, String> {
+    let mut out = std::collections::HashSet::new();
+    for title in titles {
+        let mut of_it = songs.iter().filter(|song| song.title.to_lowercase() == title.to_lowercase()).peekable();
+        if of_it.peek().is_none() {
+            return Err(format!("There is no song {title} in the pack, so nothing was done."));
+        }
+        out.extend(of_it.map(|song| song.id));
+    }
+    Ok(out)
+}
+
 impl Opened {
+    /// Leaves out the songs of these titles, and out of its playlist. Refused when it has none of one.
+    pub(crate) fn leave_out(&mut self, titles: &[String]) -> Result<(), String> {
+        let out = titled(&self.songs, titles)?;
+        self.songs.retain(|song| !out.contains(&song.id));
+        if let Some(playlist) = &mut self.playlist {
+            playlist.leave_out(|id| out.contains(&id));
+        }
+        Ok(())
+    }
+
     /// What people call the picture or video that is `entry` in the pack and `file` on its slides: its
     /// name in the media bin at home, or the one a slide has for it.
     fn called(&self, entry: &str, file: &str) -> Option<&str> {

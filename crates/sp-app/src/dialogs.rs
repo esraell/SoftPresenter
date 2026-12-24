@@ -633,7 +633,9 @@ impl crate::App {
                 if let Some(to) = answer.paths().into_iter().next() {
                     // (A pack without videos is written at once: only that it is done is said.)
                     let long = !export.videos.is_empty();
+                    let folder = to.parent().map(std::path::Path::to_owned);
                     let said = self.write_pack(*export, to);
+                    self.with_state(|state| state.pack_folder = folder);
                     if let Some(running) = self.running.as_mut().filter(|_| long) {
                         running.home_state.notices.outcome(Ok(said));
                     }
@@ -737,9 +739,11 @@ impl crate::App {
     /// Asks where to save a planned song pack.
     pub(crate) fn ask_where_to_save(&mut self, export: Box<pack::Export>, file: String) {
         let title = crate::i18n::t("notices.export.title", "Export Songs");
-        let window = Files::new(Choose::Save, title)
+        let mut window = Files::new(Choose::Save, title)
             .file_name(file)
             .filter(crate::i18n::t("notices.dialog.filter.pack", "Song pack"), &[pack::ENDING]);
+        // (One not there now, a stick taken out, the file window passes over.)
+        window.directory = self.running.as_ref().and_then(|running| running.home_state.pack_folder.clone());
         self.ask(For::ExportTo { export }, Window::Files(window));
     }
 }

@@ -203,12 +203,16 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState { move_offer: Some(offer), ..HomeState::default() };
         case(&format!("Move to Applications, {name}"), home(&show, &mut state));
     }
-    // A song pack's two windows: one to be made, with a video, and one that came, with a song that
-    // is different here.
-    let export = || crate::pack::Export::plan(Vec::new(), &[], None, |_| None, &|_| None, |_| None);
-    let taking = crate::home::pack_sheet::Taking::new(export(), "Sunday".into(), Vec::new(), Some("1 GB".into()));
+    // A song pack's two windows: one to be made, with a video, small and with its list of songs; and one
+    // that came, with a song that is different here.
+    let songs = (0..20).map(|n| sp_model::parse_song_text(&format!("Song {n}"), "Light over the bay\n")).collect();
+    let mut export = crate::pack::Export::plan(songs, &[], None, |_| None, &|_| None, |_| None);
+    export.videos.push(("Media/a.mp4".to_owned(), std::path::PathBuf::from("no such video.mp4")));
+    let taking = crate::home::pack_sheet::Taking::new(export, "Sunday".into(), Vec::new(), None);
     let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
     case("Take to Another Computer", home(&show, &mut state));
+    state.pack_to_take.as_mut().expect("the pack").choosing = true;
+    case("Take to Another Computer, Choose Songs", home(&show, &mut state));
     let mut state = HomeState::default();
     state.packs_to_bring.push_back(crate::home::pack_sheet::Bringing::sample(2));
     case("Bring In", home(&show, &mut state));

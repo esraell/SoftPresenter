@@ -1110,6 +1110,7 @@ static ADDED: [Added; 11] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pictures_lost" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "songbooks_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
+    Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
 ];
 
 impl Added {

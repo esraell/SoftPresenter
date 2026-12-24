@@ -275,6 +275,8 @@
   "quickhelp.pack.videos": "Si los vídeos van en el archivo. Sin ellos, sus diapositivas muestran solo el texto, salvo que el otro ordenador los tenga.",
   "quickhelp.pack.save": "Elige dónde va el archivo: una memoria USB o una carpeta que llegue al otro ordenador.",
   "quickhelp.pack.take_cancel": "Cierra esta ventana. No se crea ningún archivo.",
+  "quickhelp.pack.take_choose": "Ver las canciones y elegir cuáles van en el archivo.",
+  "quickhelp.pack.take_song": "Pone la canción en el archivo mientras está marcada.",
   "quickhelp.pack.bring": "Pone en tu biblioteca las canciones, la lista y lo que muestran. En las pantallas no cambia nada.",
   "quickhelp.pack.cancel": "Cierra esta ventana. No entra nada.",
   "quickhelp.pack.choose": "Muestra sus canciones, para elegir cuáles se traen.",

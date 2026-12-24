@@ -1891,6 +1891,7 @@ enum PackJob {
     Wrote {
         job: u64,
         result: Result<String, String>,
+        file: PathBuf,
     },
     /// What a pack's list says is in it, while it is being opened: its window comes with this.
     Contents {
@@ -13058,6 +13059,7 @@ impl App {
             | outside::Waiting::Playlist(_)
             | outside::Waiting::SeeSongs(_)
             | outside::Waiting::TakeBack(_)
+            | outside::Waiting::SavedFile(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13485,6 +13487,14 @@ impl App {
             self.go_to_playlist_in(id);
             return;
         }
+        if let outside::Waiting::SavedFile(id) = what {
+            self.with_state(|state| {
+                if let Some(Err(why)) = state.notices.saved_file(id).map(unfinished_start::show_file) {
+                    state.notices.trouble(why.to_string());
+                }
+            });
+            return;
+        }
         if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
             let report = self.running.as_ref().and_then(|running| running.home_state.notices.import_in(id));
             let Some(report) = report else { return };
@@ -13520,6 +13530,7 @@ impl App {
                 | outside::Waiting::Playlist(_)
                 | outside::Waiting::SeeSongs(_)
                 | outside::Waiting::TakeBack(_)
+                | outside::Waiting::SavedFile(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13767,6 +13778,13 @@ impl App {
             }
             None => None,
         };
+        self.plan_songs(&indices, playlist_file)
+    }
+
+    /// Plans a song pack of the songs at these places, and of the playlist they are in.
+    fn plan_songs(&self, indices: &[usize], playlist_file: Option<pack::PlaylistFile>) -> Result<pack::Export, String> {
+        let running = self.running.as_ref().ok_or(crate::i18n::t("notices.not_ready", "The app isn't ready."))?;
+        let state = &running.home_state;
         let songs: Vec<sp_model::Presentation> = indices
             .iter()
             .filter(|index| !self.app_made(**index) && !state.removed_songs.contains(index))
@@ -13811,7 +13829,8 @@ impl App {
         let name = to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
         std::thread::spawn(move || {
-            let _ = tx.send(PackJob::Wrote { job, result: export.write(&to) });
+            let result = export.write(&to);
+            let _ = tx.send(PackJob::Wrote { job, result, file: to });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13830,10 +13849,9 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: says what will be in the file and what won't, asks
-    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
-    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
-    /// told of, are only asked where to.
+    /// Makes a song pack from the window, the same way of a playlist, of several songs and of one: a
+    /// small window says what will be in the file (`home/pack_sheet.rs`), and Save to a File… asks where
+    /// to, in a window that leaves the app going meanwhile (`dialogs`).
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13857,16 +13875,10 @@ impl App {
             ),
             pack::ENDING
         );
-        let left_out = self.not_in_pack(&export);
-        let nothing_to_tell = left_out.is_empty() && export.airplay_left_out.is_empty();
-        if playlist.is_none() && export.videos.is_empty() && nothing_to_tell {
-            return self.ask_where_to_save(Box::new(export), file);
-        }
-        let mut told = vec![export.holds()];
-        told.extend(left_out);
-        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        let lacks = export.what_stays().into_iter().chain(self.not_in_pack(&export)).collect();
+        let told = Self::main_theme_told(&export);
         if let Some(running) = self.running.as_mut() {
-            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, lacks, told));
             running.home_window.request_redraw();
         }
     }
@@ -13874,7 +13886,14 @@ impl App {
     /// Opens a song pack on a thread of its own, where it is compared with what is here
     /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
     /// songs the library has already. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
+    /// `without`: the titles of the songs to leave out of it.
+    fn open_pack(
+        &mut self,
+        path: PathBuf,
+        asked: pack_look::Asked,
+        without: Vec<String>,
+        library: Option<Uuid>,
+    ) -> pack_keep::Step {
         use pack_keep::Step::Done;
         if self.quitting.is_some() {
             return Done(Err(bringing::SONGS_AT_QUIT.to_owned()));
@@ -13895,7 +13914,8 @@ impl App {
                     return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
                 }
             };
-            let opened = pack::open(&path, &staging).inspect_err(|_| {
+            let opened = pack::open(&path, &staging);
+            let opened = opened.and_then(|mut opened| opened.leave_out(&without).map(|()| opened)).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
@@ -13929,9 +13949,10 @@ impl App {
                     }
                     bringing::window_reads("a song pack's pictures and videos");
                 }
-                pack::open_until(&path, &staging, &stop).map(|opened| {
+                pack::open_until(&path, &staging, &stop).and_then(|mut opened| {
+                    opened.leave_out(&without)?;
                     let look = here.look(&opened);
-                    (opened, look)
+                    Ok((opened, look))
                 })
             }));
             let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
@@ -14007,7 +14028,16 @@ impl App {
     fn finish_packs(&mut self) {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
-                PackJob::Wrote { job, result } => (job, result),
+                PackJob::Wrote { job, result: Ok(said), file } => {
+                    applog::event("pack", &said);
+                    self.finish_job(Some(job), Ok(said.clone()));
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.pack_saved(said, file);
+                        running.home_window.request_redraw();
+                    }
+                    continue;
+                }
+                PackJob::Wrote { job, result, .. } => (job, result),
                 PackJob::Contents { job, contents, library, stop } => {
                     if self.asks_about_packs() {
                         self.ask_about_pack(home::pack_sheet::Bringing::early(contents, library, job, stop));
@@ -14285,7 +14315,7 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, Vec::new(), library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }

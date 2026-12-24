@@ -629,8 +629,7 @@ impl App {
         let mut playlist = opened.playlist.clone();
         // A song left out isn't in it either.
         if let Some(playlist) = &mut playlist {
-            let out = |key: &str| Uuid::parse_str(key).is_ok_and(|id| how.leaves_out(id));
-            playlist.items.retain(|item| !matches!(item, service::Item::Song { key, .. } if out(key)));
+            playlist.leave_out(|id| how.leaves_out(id));
         }
         for item in playlist.iter_mut().flat_map(|playlist| playlist.items.iter_mut()) {
             match item {
