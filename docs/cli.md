@@ -2829,7 +2829,9 @@ With `--json`, every reply is one JSON object, with the same fields whatever the
 `ok` is false when the command was refused or not done; `text` then says why and `code` says
 what kind of refusal it is, in a word a script can match ([below](#codes-and-exit-codes)).
 `warnings` lists what went through but needs attention, each `{code, text}`: `not_saved` when a
-change was made in the app but not saved over its song's file, which changed outside the app
+change was made in the app but isn't on the disk: its song's file changed outside the app, so it
+isn't saved over it, or the settings of the mixer, the switcher, the live values' sources or the
+outputs couldn't be saved (a full disk, say), so the change holds until SoftPresenter quits
 (the reply is ok, and `data.applied` is true: don't make the change again). A change from the
 command line also gives `data.state`: `version`, the number of the last event said (the `seq` of
 [Remote Control's events](remote-api.md)), which every change moves on, and `token`, as `status`

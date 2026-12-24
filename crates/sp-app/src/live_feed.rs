@@ -158,6 +158,10 @@ impl ValueSink for Sink {
         self.wake.nudge();
     }
 
+    fn saved(&self) {
+        self.wake.nudge();
+    }
+
     fn still_good(&self, source: &str, paths: &Paths, at: std::time::SystemTime) {
         let at = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);

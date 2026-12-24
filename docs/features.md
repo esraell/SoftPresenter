@@ -4543,6 +4543,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## A sound desk and a video switcher
 
+- What is set up here, and the outputs and the live values' sources, is said when it couldn't be
+  saved (a full disk, a disk pulled out): once in the notices, and in the command's reply (the
+  warning `not_saved`). It holds until SoftPresenter quits, and goes with the next change saved.
 - **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
   address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
   fill and key, and whether the graphics are on air; `sp atem` also says what is on program and

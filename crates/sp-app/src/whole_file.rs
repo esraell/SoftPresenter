@@ -449,24 +449,26 @@ fn keep_beside(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 }
 
 /// What the operator is still to be told of files saved outside the window's thread: a save refused
-/// ([`save_refused`]), and a file changed elsewhere ([`keep_changed_elsewhere`]).
+/// ([`save_refused`]) or that failed (`gear::here`), and a file changed elsewhere
+/// ([`keep_changed_elsewhere`]).
 static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// For the settings files the library's writer doesn't save (the mixer's, the ATEM's, the
-/// sources' and the outputs'): whether a save of `path` is refused this run ([`refuses`]). The
-/// first one refused of a file not told at the start is kept for the notices ([`take_unsaid`]).
-pub fn save_refused(path: &Path, what: What) -> bool {
+/// sources' and the outputs'): why a save of `path` is refused this run ([`refuses`]), a sentence;
+/// `None` when it isn't. The first one refused of a file not told at the start is kept for the
+/// notices ([`take_unsaid`]).
+pub fn save_refused(path: &Path, what: What) -> Option<String> {
     if !refuses(path) {
-        return false;
+        return None;
     }
     if let Some(reason) = refusal(path) {
         say(what.not_saved(&std::io::Error::other(reason)));
     }
-    true
+    Some(what.not_saved(&std::io::Error::other(not_read_reason())))
 }
 
 /// Keeps something to tell the operator until the window's thread takes it ([`take_unsaid`]).
-fn say(said: String) {
+pub fn say(said: String) {
     UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(said);
 }
 
@@ -479,8 +481,8 @@ pub fn take_unsaid() -> Vec<String> {
 /// only when somebody changes a setting of theirs. Never over a file the start could neither read
 /// nor keep aside. The error is a sentence.
 pub fn save_now(path: &Path, what: What, bytes: &[u8]) -> Result<(), String> {
-    if save_refused(path, what) {
-        return Err(what.not_saved(&std::io::Error::other(not_read_reason())));
+    if let Some(refused) = save_refused(path, what) {
+        return Err(refused);
     }
     path.parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -1003,7 +1005,7 @@ pub mod tests {
 
     /// Takes what is kept for the notices and `ours` picks out: other tests keep theirs in the same
     /// list, and they stay in it.
-    fn take_unsaid_of(ours: impl Fn(&str) -> bool) -> Vec<String> {
+    pub fn take_unsaid_of(ours: impl Fn(&str) -> bool) -> Vec<String> {
         let mut unsaid = UNSAID.lock().unwrap();
         let (taken, others) = std::mem::take(&mut *unsaid).into_iter().partition(|said| ours(said));
         *unsaid = others;
@@ -1144,7 +1146,7 @@ pub mod tests {
                 assert_eq!(std::fs::read(path).unwrap(), br#"{"address": "192.168.1.20"}"#, "{what:?}: as it was");
                 assert!(said.contains("won't be saved over until SoftPresenter is started again"), "{said}");
                 assert!(unsaid.contains(said), "{what:?}: for the notices");
-                assert!(save_refused(path, *what), "{what:?}: for the rest of the run");
+                assert!(save_refused(path, *what).is_some(), "{what:?}: for the rest of the run");
             }
         });
     }

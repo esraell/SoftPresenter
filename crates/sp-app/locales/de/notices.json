@@ -36,6 +36,7 @@
   "notices.save.mixer": "Die Einstellungen des Mischpults konnten nicht gespeichert werden: {error}",
   "notices.save.atem": "Die Einstellungen des ATEM konnten nicht gespeichert werden: {error}",
   "notices.save.sources": "Die Quellen der Live-Werte konnten nicht gespeichert werden: {error}",
+  "notices.save.not_yet": "Die Änderung ist gemacht, aber noch nicht gespeichert: Die Festplatte antwortet langsam.",
   "notices.save.outputs": "Die Ausgaben konnten nicht gespeichert werden: {error}",
   "notices.save.bible_history": "Der Bibelverlauf konnte nicht gespeichert werden: {error}",
   "notices.save.bible_page": "Die Einstellungen der Bibelseite konnten nicht gespeichert werden: {error}",

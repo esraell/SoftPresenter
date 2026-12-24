@@ -1322,6 +1322,30 @@ fn a_channel_that_never_answers_is_left_out_and_holds_nothing_up() {
     assert!(soon(|| fake.changes().len() == 2));
 }
 
+/// Settings that couldn't be saved hold until the app quits: the reply says so (`not_saved`), and
+/// doesn't say they stay, until a change is saved.
+#[test]
+fn a_change_that_couldnt_be_saved_says_so_in_its_reply() {
+    let dir = std::env::temp_dir().join(format!("sp-mixer-not-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_file(&dir);
+    let mut mixer = Connection::at(Some(dir.join(super::store::FILE)), quick(), Some("here".to_owned()));
+    // A file where the folder goes: nothing can be written there.
+    std::fs::write(&dir, "in the way").unwrap();
+    let on = command(&mut mixer, &words("mixer automation on")).expect("made");
+    assert!(on.ok && mixer.armed);
+    let warned = |reply: &crate::control::Reply| reply.warnings.iter().any(|warning| warning.code == "not_saved");
+    assert!(warned(&on), "{on:?}");
+    assert_eq!(on.data["applied"], true, "not to be sent again");
+    assert!(!on.text.contains("stay on"), "{}", on.text);
+    std::fs::remove_file(&dir).unwrap();
+    let named = command(&mut mixer, &words("mixer name 1 Pulpit")).expect("made");
+    assert!(!warned(&named), "saved now, with what wasn't: {named:?}");
+    let again = Connection::at(Some(dir.join(super::store::FILE)), quick(), Some("here".to_owned()));
+    assert!(again.armed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_follow_rule_is_set_by_commands_and_kept() {
     let dir = std::env::temp_dir().join(format!("sp-mixer-follow-{}", std::process::id()));

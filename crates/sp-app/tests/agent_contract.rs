@@ -4768,6 +4768,28 @@ fn a_change_made_but_not_saved_is_ok_with_a_warning() {
     copy.quit();
 }
 
+/// §4.1: so is an output set up that couldn't be saved, which another thread finds out: the reply
+/// waits for it.
+#[test]
+fn an_output_that_couldnt_be_saved_is_ok_with_a_warning() {
+    let Some(run) = Run::new("an_output_that_couldnt_be_saved_is_ok_with_a_warning") else { return };
+    let copy = run.start();
+    let warned = |line: &[&str]| {
+        let done = copy.sp(line);
+        assert!(done.ok(), "{line:?}: {done:?}");
+        let warnings = done.reply["warnings"].as_array().cloned().unwrap_or_default();
+        (warnings.iter().any(|warning| warning["code"] == "not_saved"), done.data()["applied"] == true)
+    };
+    // A folder where the file goes: it can't be written.
+    let file = run.data.join("outputs.json");
+    std::fs::create_dir_all(&file).expect("a folder in its place");
+    assert_eq!(warned(&["output", "add", "osc", "192.168.250.20:9000", "--paused"]), (true, true));
+    std::fs::remove_dir_all(&file).expect("taken away");
+    assert_eq!(warned(&["output", "add", "osc", "192.168.250.21:9000", "--paused"]), (false, false));
+    assert!(std::fs::read_to_string(&file).expect("saved").contains("192.168.250.20"), "with the one before");
+    copy.quit();
+}
+
 /// What an AI assistant's `sp mcp` sends that changes something, and every request the app
 /// refuses it, is kept in the data folder's `agent-actions.jsonl` (what only reads isn't), with
 /// no secret in it; `sp agents log` reads it at the computer, without the app.

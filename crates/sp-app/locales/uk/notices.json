@@ -36,6 +36,7 @@
   "notices.save.mixer": "Не вдалося зберегти налаштування пульта: {error}",
   "notices.save.atem": "Не вдалося зберегти налаштування ATEM: {error}",
   "notices.save.sources": "Не вдалося зберегти джерела значень для ефіру: {error}",
+  "notices.save.not_yet": "Зміну зроблено, але ще не збережено: диск відповідає повільно.",
   "notices.save.outputs": "Не вдалося зберегти виводи: {error}",
   "notices.save.bible_history": "Не вдалося зберегти історію Біблії: {error}",
   "notices.save.bible_page": "Не вдалося зберегти налаштування сторінки Біблії: {error}",

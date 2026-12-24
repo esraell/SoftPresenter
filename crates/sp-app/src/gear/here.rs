@@ -47,6 +47,31 @@ pub trait Gear: Clone + Default + PartialEq + Serialize + serde::de::Deserialize
     fn offered(self) -> Self;
 }
 
+/// Whether a desk's or a switcher's settings are on the disk as they are now: why not, since a save
+/// of them failed.
+#[derive(Default)]
+pub struct Unsaved(Option<String>);
+
+impl Unsaved {
+    /// Takes in how a save of the settings at `path` went. One that failed is in the log each time,
+    /// and in the notices the first time in a row (a file never to be saved over this run is said
+    /// by `whole_file::save_refused`).
+    pub fn note(&mut self, area: &str, path: Option<&Path>, saved: Result<(), String>) {
+        if let Err(problem) = &saved {
+            crate::applog::problem(area, problem);
+            if self.0.is_none() && !path.is_some_and(whole_file::refuses) {
+                whole_file::say(problem.clone());
+            }
+        }
+        self.0 = saved.err();
+    }
+
+    /// Why they aren't saved, while they aren't.
+    pub fn why(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+}
+
 type JsonObject = serde_json::Map<String, serde_json::Value>;
 
 /// The settings a computer goes by, as the app starts.
@@ -192,6 +217,8 @@ where
 pub struct Saver {
     to: To,
     shared: Arc<(Mutex<Pending>, Condvar)>,
+    /// Wakes the app's thread once a save is done, for its reply, and for the notices if it failed.
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// Where a [`Saver`] writes.
@@ -210,6 +237,35 @@ struct Pending {
     settings: Option<Vec<u8>>,
     running: Option<Running>,
     writing: bool,
+    /// How many saves were asked for, and how many of those are done, written or not.
+    asked: u64,
+    done: u64,
+    /// Why the settings, and which run here, aren't on the disk as last asked for; none when they
+    /// are.
+    settings_problem: Option<String>,
+    running_problem: Option<String>,
+}
+
+impl Pending {
+    fn problem(&self) -> Option<&String> {
+        self.settings_problem.as_ref().or(self.running_problem.as_ref())
+    }
+}
+
+/// A save asked for ([`Saver::saving`]), for the reply of the command that asked, which says
+/// whether it is on the disk.
+pub struct Saving {
+    number: u64,
+    shared: Arc<(Mutex<Pending>, Condvar)>,
+}
+
+impl Saving {
+    /// How it went: `None` while it is on its way, else an error (a sentence) if what was changed
+    /// isn't on the disk.
+    pub fn done(&self) -> Option<Result<(), String>> {
+        let pending = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (pending.done >= self.number).then(|| pending.problem().cloned().map_or(Ok(()), Err))
+    }
 }
 
 impl To {
@@ -223,20 +279,22 @@ impl To {
         crate::applog::event(&self.name(), &format!("{file} couldn't be saved: {}", error.kind()));
     }
 
-    fn save(&self, settings: Option<Vec<u8>>, running: Option<Running>) {
-        if let Some(running) = running
-            && let Err(problem) = keep(&self.settings, self.what, self.computer.as_deref(), &running)
-        {
-            crate::applog::problem(&self.name(), &problem);
-        }
-        if let Some(bytes) = settings {
-            // Another computer with the library may have changed them since.
-            whole_file::keep_changed_elsewhere(&self.settings, &bytes);
-            match (self.write)(self.settings.parent().unwrap_or(Path::new("")), &bytes) {
-                Ok(()) => whole_file::note_written(&self.settings, crate::outside::stamp(&self.settings), &bytes),
-                Err(error) => self.failed(&error),
-            }
-        }
+    /// Saves which run here; an error is a sentence.
+    fn save_running(&self, running: &Running) -> Result<(), String> {
+        keep(&self.settings, self.what, self.computer.as_deref(), running)
+            .inspect_err(|problem| crate::applog::problem(&self.name(), problem))
+    }
+
+    /// Saves the settings; an error is a sentence.
+    fn save_settings(&self, bytes: &[u8]) -> Result<(), String> {
+        // Another computer with the library may have changed them since.
+        whole_file::keep_changed_elsewhere(&self.settings, bytes);
+        (self.write)(self.settings.parent().unwrap_or(Path::new("")), bytes).map_err(|error| {
+            self.failed(&error);
+            self.what.not_saved(&error)
+        })?;
+        whole_file::note_written(&self.settings, crate::outside::stamp(&self.settings), bytes);
+        Ok(())
     }
 }
 
@@ -246,45 +304,77 @@ impl Saver {
         what: What,
         computer: Option<String>,
         write: fn(&Path, &[u8]) -> std::io::Result<()>,
+        wake: impl Fn() + Send + Sync + 'static,
     ) -> Saver {
-        Saver { to: To { settings, what, computer, write }, shared: Arc::default() }
+        Saver { to: To { settings, what, computer, write }, shared: Arc::default(), wake: Arc::new(wake) }
     }
 
     /// Saves which run here, and the settings every computer with the library shares if those
     /// changed.
     pub fn save(&self, settings: Option<Vec<u8>>, running: Running) {
-        let settings = settings.filter(|_| !whole_file::save_refused(&self.to.settings, self.to.what));
+        let refused = settings.as_ref().and_then(|_| whole_file::save_refused(&self.to.settings, self.to.what));
         let (lock, _) = &*self.shared;
         let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if settings.is_some() {
+        if refused.is_some() {
+            pending.settings_problem = refused;
+        } else if settings.is_some() {
             pending.settings = settings;
         }
         pending.running = Some(running);
+        pending.asked += 1;
         if pending.writing {
             return;
         }
         pending.writing = true;
-        let (shared, to) = (self.shared.clone(), self.to.clone());
+        let (shared, to, wake) = (self.shared.clone(), self.to.clone(), self.wake.clone());
         let started = std::thread::Builder::new().name(format!("{} save", self.to.name())).spawn(move || {
             let (lock, done) = &*shared;
             loop {
-                let (settings, running) = {
+                let (settings, running, number) = {
                     let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    let due = (pending.settings.take(), pending.running.take());
-                    if matches!(due, (None, None)) {
+                    let due = (pending.settings.take(), pending.running.take(), pending.asked);
+                    if matches!(due, (None, None, _)) {
                         pending.writing = false;
                         done.notify_all();
                         return;
                     }
                     due
                 };
-                to.save(settings, running);
+                let running = running.map(|running| to.save_running(&running));
+                let settings = settings.map(|bytes| to.save_settings(&bytes));
+                let mut pending = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let before = pending.problem().is_some();
+                if let Some(saved) = running {
+                    pending.running_problem = saved.err();
+                }
+                if let Some(saved) = settings {
+                    pending.settings_problem = saved.err();
+                }
+                pending.done = number;
+                // Said the first time in a row.
+                if let Some(problem) = pending.problem().filter(|_| !before) {
+                    whole_file::say(problem.clone());
+                }
+                drop(pending);
+                wake();
             }
         });
         if let Err(error) = started {
             pending.writing = false;
+            pending.done = pending.asked;
             self.to.failed(&error);
+            let problem = self.to.what.not_saved(&error);
+            if pending.problem().is_none() {
+                whole_file::say(problem.clone());
+            }
+            pending.settings_problem = Some(problem);
         }
+    }
+
+    /// The last save asked for, to look at once it is done.
+    pub fn saving(&self) -> Saving {
+        let number = self.shared.0.lock().unwrap_or_else(PoisonError::into_inner).asked;
+        Saving { number, shared: self.shared.clone() }
     }
 
     /// Waits until what was asked for is on the disk.
@@ -300,6 +390,45 @@ impl Saver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Outputs or sources that couldn't be saved are said once, in the notices, and the save asked
+    /// for says so, for the command's reply, until one is written.
+    #[test]
+    fn a_save_that_fails_is_said_and_told_to_its_command() {
+        /// A disk that is full while there is a file named `full` on it.
+        fn write(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            if folder.join("full").exists() {
+                return Err(std::io::ErrorKind::StorageFull.into());
+            }
+            std::fs::write(folder.join("outputs.json"), bytes)
+        }
+        let dir = crate::whole_file::tests::TestDir::new("saver");
+        let path = dir.0.join("outputs.json");
+        let (woken, wakes) = std::sync::mpsc::channel();
+        let wake = move || {
+            let _ = woken.send(());
+        };
+        let saver = Saver::new(path.clone(), What::Outputs, None, write, wake);
+        assert_eq!(saver.saving().done(), Some(Ok(())), "nothing asked for yet");
+        let full = "Could not save the outputs: the disk is full";
+        let said = || crate::whole_file::tests::take_unsaid_of(|said| said == full).len();
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        saver.save(Some(b"one".to_vec()), Running::default());
+        let saving = saver.saving();
+        // The app is woken for the reply.
+        wakes.recv_timeout(std::time::Duration::from_secs(20)).expect("woken");
+        assert_eq!(saving.done(), Some(Err(full.to_owned())));
+        saver.save(Some(b"two".to_vec()), Running::default());
+        saver.wait();
+        assert_eq!(saver.saving().done(), Some(Err(full.to_owned())));
+        assert_eq!(said(), 1, "the first time in a row");
+        std::fs::remove_file(dir.0.join("full")).unwrap();
+        saver.save(Some(b"three".to_vec()), Running::default());
+        saver.wait();
+        assert_eq!(saver.saving().done(), Some(Ok(())));
+        assert_eq!(std::fs::read(&path).unwrap(), b"three");
+        assert_eq!(said(), 0);
+    }
 
     /// What belongs to a room's desk is its computer's: taken from the library once, as something is
     /// first saved there, and its own from then on, whatever the library has by then. Until then the

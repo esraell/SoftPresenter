@@ -36,6 +36,7 @@
   "notices.save.mixer": "No se pudieron guardar los ajustes de la mesa de sonido: {error}",
   "notices.save.atem": "No se pudieron guardar los ajustes del ATEM: {error}",
   "notices.save.sources": "No se pudieron guardar las fuentes de los valores en directo: {error}",
+  "notices.save.not_yet": "El cambio está hecho, pero aún no se ha guardado: el disco tarda en responder.",
   "notices.save.outputs": "No se pudieron guardar las salidas: {error}",
   "notices.save.bible_history": "No se pudo guardar el historial de la Biblia: {error}",
   "notices.save.bible_page": "No se pudieron guardar los ajustes de la página de la Biblia: {error}",

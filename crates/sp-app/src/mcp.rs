@@ -567,14 +567,15 @@ impl crate::App {
                 let muted = self.mixer_reply_due.take().filter(|_| answer.ok && reply.waits_for_audio());
                 let picture = self.picture_reply_due.take().filter(|_| answer.ok);
                 let picture = picture.map(|id| (id, self.did_besides(&args, id)));
-                if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() {
-                    // Its reply waits for the track, camera, sound desk or picture while the window goes on.
+                let saving = std::mem::take(&mut self.saves_due);
+                if audio.is_some() || capture.is_some() || muted.is_some() || picture.is_some() || !saving.is_empty() {
+                    // Its reply waits for the track, camera, sound desk, picture or save while the window goes on.
                     let logged = kind != policy::Kind::Reads;
                     let (call, args) = (call.clone(), request.args.clone());
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
-                    if wait || capture.is_some() || picture.is_some() {
+                    if wait || capture.is_some() || picture.is_some() || !saving.is_empty() {
                         reply.held_from(std::time::Instant::now());
                     }
                     let send = move |answer: Reply| {
@@ -593,6 +594,8 @@ impl crate::App {
                         self.hold_capture_reply(capture, answer, send);
                     } else if let Some(muted) = muted {
                         self.hold_mixer_reply(muted, answer, send);
+                    } else {
+                        self.hold_saving_reply(saving, answer, send);
                     }
                 } else {
                     // As for `sp`, reading isn't logged: a tool reads several times to find

@@ -458,10 +458,19 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
             reply
         }
         Planned::Source(planned) => {
-            crate::sources::carry_out(&app.live_feed.as_ref().ok_or_else(not_ready)?.sources, planned)
+            let sources = &app.live_feed.as_ref().ok_or_else(not_ready)?.sources;
+            let reply = crate::sources::carry_out(sources, planned);
+            if reply.ok {
+                app.saves_due.push(sources.saving());
+            }
+            reply
         }
         Planned::Output(planned) => {
-            let reply = app.outputs.as_mut().ok_or_else(not_ready)?.carry_out(planned);
+            let outputs = app.outputs.as_mut().ok_or_else(not_ready)?;
+            let reply = outputs.carry_out(planned);
+            if reply.ok {
+                app.saves_due.push(outputs.saving());
+            }
             // An output started or stopped: fed from now, or no longer.
             app.sync_outputs_feed();
             reply

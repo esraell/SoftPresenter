@@ -925,8 +925,9 @@ app's main thread by the same handler as `sp` and the window's own buttons. `ok:
 app's own words for why (show it as the cue chip), such as "River Song has 6 slides; there is no
 slide 9.", and `code` says what kind of refusal it is ([codes](#codes)): a program acts on
 `code`, never on the words. A reply may carry `warnings`, each `{code, text}`, for what went
-through but needs attention: `not_saved` is a change made but not saved over its song's file,
-which changed outside the app (`ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
+through but needs attention: `not_saved` is a change made but not on the disk (its song's file
+changed outside the app, or the settings of the mixer, the switcher, the sources or the outputs
+couldn't be saved; `ok: true`, `data.applied: true`; show its `text`). Next or Previous at an end is not a refusal: `ok: true`, with `data` `{"at_end": true}`,
 and the window shows nothing for it, so a page shouldn't either. Every command gets exactly one reply, within 15
 seconds ("SoftPresenter did not answer in time." otherwise). A command the app gets to only after
 that is not carried out any more.

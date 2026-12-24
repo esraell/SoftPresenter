@@ -4589,6 +4589,10 @@ struct App {
     /// Replies to a mute sent to the sound desk, held until the desk says it took it
     /// (`answer_mixer`), and the one a command just sent.
     held_mixer: Vec<control::MixerReply>,
+    /// Replies to changes of the live values' sources and the outputs waiting to be saved
+    /// (`answer_saving`), and the saves the last command asked for.
+    held_saving: Vec<control::SavingReply>,
+    pub(crate) saves_due: Vec<gear::here::Saving>,
     mixer_reply_due: Option<mixer::SentMute>,
     capture_reply_due: Option<(Uuid, String)>,
     /// A `room attach` started by the command just carried out, whose reply waits for it.
@@ -9772,6 +9776,7 @@ impl App {
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
+        let saving = std::mem::take(&mut self.saves_due);
         // (A reply held for its pictures tells the state as it is once they have been read.)
         let stated = changed && wants_state;
         let picture = self.picture_reply_due.take().filter(|_| reply.ok);
@@ -9847,7 +9852,12 @@ impl App {
                 self.publish_remote_before_reply(kept);
                 published = true;
             }
-            send(reply);
+            if saving.is_empty() {
+                send(reply);
+            } else {
+                // Its reply says whether it is saved, which another thread does.
+                self.hold_saving_reply(saving, reply, send);
+            }
         }
         // A box following a main desk that has gone gets its own show back at the first command
         // that changes it (`room::follow`).
@@ -18836,6 +18846,7 @@ impl App {
         self.answer_audio(true);
         self.answer_capture(true);
         self.answer_mixer(true);
+        self.answer_saving(true);
         self.answer_untils(true);
         self.tick_rooms(true);
         self.answer_adding(true);
@@ -20436,6 +20447,7 @@ impl App {
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
         let mixer_replies_at = self.answer_mixer(false);
+        let saving_replies_at = self.answer_saving(false);
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
@@ -20536,6 +20548,7 @@ impl App {
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (mixer_replies_at, "mixer replies"),
+            (saving_replies_at, "replies about what is being saved"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
             (copying_replies_at, "replies about pictures being copied"),
@@ -21540,6 +21553,8 @@ fn main() -> ExitCode {
         audio_reply_due: None,
         held_capture: Vec::new(),
         held_mixer: Vec::new(),
+        held_saving: Vec::new(),
+        saves_due: Vec::new(),
         mixer_reply_due: None,
         capture_reply_due: None,
         room_attach_due: None,
