@@ -251,6 +251,7 @@
         ok(say + 'the video’s row sits right over the bar', over(row, bar));
         ok(say + 'and its key is in it', key && key.top >= row.top && key.bottom <= row.bottom && key.right <= row.right);
         ok(say + 'what is on screen ends above it, and shows', over(now, row) && now.height >= 40);
+        { const w = q('#phRemote > .phr-now .phr-words'); ok(say + 'with at least one whole line of its words', w.clientHeight >= parseFloat(getComputedStyle(w).lineHeight)); }
         ok(say + 'the Next pad keeps its height, clear of the row', over(pad, bar) && row.right <= pad.left);
         const away = q('#rmAway'), hid = away.hidden; away.hidden = false;
         ok(say + 'the notice that the app is gone sits right over the bar', over(box(away), bar)); away.hidden = hid; });

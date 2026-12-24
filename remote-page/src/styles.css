@@ -4188,7 +4188,8 @@ html { touch-action: manipulation; }
   body.ph2 { --ph-bar: calc(72px + env(safe-area-inset-bottom)); --ph-menu-top: 12px; }
   /* a video on screen: on Remote its row sits under what is on screen, in the left half, and the Next pad keeps its height */
   body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) { --ph-vid-room: 0px; --ph-vid-right: calc(50% + 4px + (env(safe-area-inset-right) - env(safe-area-inset-left)) / 2); }
-  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now { margin-bottom: 64px; }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now { margin-bottom: 64px; padding: 10px 12px; gap: 4px; }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) > .phr-also { display: none; }      /* the words come first in the room left; what else is on is on the Screen tab */
   /* clear of an iPhone's notch and rounded corners, whichever way it is turned */
   body.ph2 .top, body.ph2 .main { padding-left: calc(10px + env(safe-area-inset-left)); padding-right: calc(10px + env(safe-area-inset-right)); }
   body.ph2 .ph-back { left: calc(10px + env(safe-area-inset-left)); }
@@ -4219,5 +4220,7 @@ html { touch-action: manipulation; }
   body.ph2 .mobilebar { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
   body.ph2 .mobilebar > .tbtn { height: 52px; min-height: 52px; }
   body.ph2 { --ph-bar: calc(64px + env(safe-area-inset-bottom)); }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) { padding-block: 8px; grid-template-rows: minmax(0, 1fr); }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) > .cap { display: none; }      /* room for one line: the words, in the frame that says they are on */
 }
 @media (--phone-side) and (max-width: 640px) { body.ph2 .mobilebar > .ph-nav button { font-size: 13px; padding: 0 4px; } }
