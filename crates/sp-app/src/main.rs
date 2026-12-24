@@ -127,6 +127,7 @@ mod pro_media;
 mod props;
 mod put_song;
 mod quick_help;
+mod ready;
 mod recent_fonts;
 mod remote;
 mod removed;
@@ -1339,6 +1340,8 @@ enum AppEvent {
     /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
     /// it, ends its job.
     BibleDownloaded,
+    /// The check behind "Ready for the service?" is done (see `ready`).
+    ReadyChecked,
     /// A thread asked the toolkit to draw the window again: what it was doing is done, and the
     /// window's next drawing takes it in (`repaints::wake_from_other_threads`).
     DrawAgain,
@@ -1411,6 +1414,7 @@ impl AppEvent {
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
+            AppEvent::ReadyChecked => "ReadyChecked",
             AppEvent::DrawAgain => "DrawAgain",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::OutsideFound => "OutsideFound",
@@ -2448,13 +2452,14 @@ fn template_names(theme: &Theme) -> Vec<(Uuid, String)> {
 
 /// Whether Escape has something in the window to close (a pop-up, Settings, the
 /// Bible page's Options or Bibles window, the sheet asking what a Bible file is, the setup, the
-/// playlist chooser, the Reflow editor), which it closes instead of clearing the screens.
+/// playlist chooser, the Reflow editor, the check before a service), which it closes instead of clearing the screens.
 fn escape_closes_something(state: &home::HomeState, ctx: &egui::Context) -> bool {
     // A search left open after a drop gave the keys back closes too.
     state.preferences_open
         || something_over_the_window(state, ctx)
         || state.show_view_overlay_open()
         || state.library_search.is_some()
+        || state.ready_sheet.is_some()
 }
 
 /// Whether something is open over the window: a pop-up, the Bible page's
@@ -3063,7 +3068,7 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && state.edit_kind().is_none()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
-        && !state.alert_open()
+        && !state.list_covered()
         && !egui::Popup::is_any_open(ctx)
 }
 
@@ -4789,6 +4794,10 @@ struct App {
     /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
     /// its reply until the test's thread is done.
     output_test_due: Option<(String, outputs::Asked)>,
+    /// The playlist `ready` asked about, by its place, and who reads the reply, which comes
+    /// when the check is done.
+    ready_reply_due: Option<(usize, ready::Reader)>,
+    ready_checks: ready::Checks,
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
@@ -9987,6 +9996,7 @@ impl App {
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
+        let ready = self.ready_reply_due.take();
         let saving = std::mem::take(&mut self.saves_due);
         // (A reply held for its pictures tells the state as it is once they have been read.)
         let stated = changed && wants_state;
@@ -10026,6 +10036,12 @@ impl App {
         } else if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(ready) = ready {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_ready_reply(ready, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
@@ -18517,6 +18533,8 @@ impl App {
                 {
                     closed.on = false;
                     state.screens_changed = true;
+                } else if state.ready_sheet.is_some() {
+                    state.ready_sheet = None;
                 } else if state.preferences_open {
                     state.close_settings();
                 }
@@ -19382,6 +19400,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.tick_ready(true);
         self.answer_mixer(true);
         self.answer_saving(true);
         self.answer_untils(true);
@@ -20213,6 +20232,8 @@ impl App {
                 self.tick_free_songbooks();
                 return;
             }
+            // Handed over by the loop (`tick_ready`), which comes round now.
+            AppEvent::ReadyChecked => return,
             AppEvent::BibleDownloaded | AppEvent::DrawAgain => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
@@ -21039,6 +21060,8 @@ impl App {
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
         let mixer_replies_at = self.answer_mixer(false);
+        // "Ready for the service?": begun, stopped or handed over.
+        let ready_at = self.tick_ready(false);
         let saving_replies_at = self.answer_saving(false);
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
@@ -21140,6 +21163,7 @@ impl App {
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (mixer_replies_at, "mixer replies"),
+            (ready_at, "the check before a service"),
             (saving_replies_at, "replies about what is being saved"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
@@ -22178,6 +22202,8 @@ fn main() -> ExitCode {
         live_feed: None,
         source_test_due: None,
         output_test_due: None,
+        ready_reply_due: None,
+        ready_checks: ready::Checks::default(),
         outputs: None,
         outputs_feeding: None,
         screen_health: Vec::new(),
@@ -23594,6 +23620,38 @@ mod tests {
             assert!(!show_key_held_back(&state, &ctx, &us(&Key::Named(key)), true), "{key:?} runs the show");
         }
         assert!(enter_key_is_free(&state, &ctx), "and so does Enter");
+    }
+
+    /// The check before a service never holds the show up: with its window open every key that runs
+    /// the show does what it does without it, and only Escape is the window's own. The keys of the
+    /// lists behind it wait.
+    #[test]
+    fn with_the_check_before_a_service_open_the_show_keys_still_run() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("One", "Words\n"))]);
+        let open = |word| home::HomeState { ready_sheet: word, ..home::HomeState::default() };
+        let without = open(None);
+        for word in ["checking", "many", "stopped"] {
+            let with = open(home::ReadySheet::made_up(word));
+            let goes = |state, key: NamedKey| home_key_command(state, &ctx, &us(&Key::Named(key)), false, &show, true);
+            for key in [
+                NamedKey::Space,
+                NamedKey::ArrowRight,
+                NamedKey::ArrowLeft,
+                NamedKey::PageDown,
+                NamedKey::Home,
+                NamedKey::F1,
+                NamedKey::F2,
+            ] {
+                assert!(goes(&without, key).is_some(), "{key:?} runs the show");
+                assert_eq!(goes(&with, key), goes(&without, key), "{word}: {key:?}");
+            }
+            assert!(goes(&without, NamedKey::Escape).is_some(), "Escape clears");
+            assert_eq!(goes(&with, NamedKey::Escape), None, "{word}: Escape closes the window, clearing nothing");
+            assert!(enter_key_is_free(&with, &ctx), "{word}: Enter runs the show");
+            assert!(with.list_covered() && !with.alert_open());
+            assert!(!find_key_is_free(&with, &ctx) && find_key_is_free(&without, &ctx));
+        }
     }
 
     fn args(list: &[&str]) -> Result<Option<Options>, String> {

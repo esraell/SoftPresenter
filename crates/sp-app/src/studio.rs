@@ -1768,6 +1768,7 @@ fn toolbar_at(
         if clicked_by_pointer(&pressed) {
             commands.push(Command::SetOutputEnabled(!on));
         }
+        crate::home::point_out(ui, state, crate::ready::Control::Audience, pressed.rect, 9.0);
 
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
@@ -3669,7 +3670,9 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
         state.list_kind = crate::kept::ListKind::All;
     }
     let row_high = |there: bool| if there { 26.8 + 8.0 } else { 0.0 };
-    let height = 8.0 + row_high(kinds) + row_high(library) + 30.0 + 10.0 + 32.0;
+    // A playlist's row for "Ready for the service?" is as tall as a library's Order row, so the
+    // foot keeps its height from one to the other.
+    let height = 8.0 + row_high(kinds) + row_high(true) + 30.0 + 10.0 + 32.0;
     let foot = egui::Panel::bottom("left foot")
         .resizable(false)
         .show_separator_line(false)
@@ -3760,6 +3763,13 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 "Add a presentation, a Bible passage, a header, a placeholder or media to this playlist.",
             ));
             egui::Popup::menu(&button).show(|ui| add_to_playlist_menu(ui, show, state, commands));
+            let ready = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 8.0), vec2(area.width(), 26.8));
+            let id = ui.scope_id().with("ready for the service");
+            let button = labelled_button(ui, ready, id, crate::home::ready_name(), Some(Icon::Check), false);
+            if button.hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, state.services.front_at());
+            }
+            top += 26.8 + 8.0;
         }
         // The filter: a round field, a step lighter than the panel.
         let field = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 10.0), vec2(area.width(), 32.0));
@@ -4126,6 +4136,10 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 .clicked()
             {
                 state.export_request = Some(crate::home::ExportRequest::Playlist(index));
+                ui.close();
+            }
+            if ui.button(crate::home::ready_name()).hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, index);
                 ui.close();
             }
             ui.separator();
@@ -4904,14 +4918,16 @@ pub(crate) fn refresh_playlist_song_titles(show: &Show, state: &mut HomeState) -
     updated
 }
 
+/// Whether a playlist may name the song at this place: never a Bible passage or a catalog song being
+/// looked at (the VoxLive item has a key of its own, which playlists name), nor one taken out.
+pub fn playlist_may_name(state: &HomeState, index: usize) -> bool {
+    !state.bible.places().contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index)
+}
+
 /// The song a playlist names, among the open songs: found by the name its file gave it, or by
 /// its title for one saved before it had a file. `None` when it isn't open (or is hidden).
 pub fn playlist_song(show: &Show, state: &HomeState, key: &str) -> Option<usize> {
-    // Never a Bible passage or a catalog song being looked at (the VoxLive item has a key of its
-    // own, which playlists name).
-    let hidden = state.bible.places();
-    let listed =
-        |index: usize| !hidden.contains(&index) && !state.catalog.holds(index) && !state.removed_songs.contains(&index);
+    let listed = |index: usize| playlist_may_name(state, index);
     let by_title = key.strip_prefix("title:");
     // An id finds its song even where the song is known by another key (the built-in sample,
     // which has no file, is known by its title).
@@ -6662,6 +6678,7 @@ pub fn right_column(
             if clicked_by_pointer(&pressed) {
                 commands.push(Command::ClearAll);
             }
+            crate::home::point_out(ui, state, crate::ready::Control::ClearAll, rect, 11.0);
 
             // Under Clear All: the tabs and the open one's contents.
             let under =
@@ -7066,6 +7083,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
     if state.identify {
         if playing_line(
             ui,
+            state,
             row,
             t("right.playing.identify", "Identifying the screens:"),
             t("right.playing.identify_room", "the room sees it"),
@@ -7130,6 +7148,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             };
             if playing_line(
                 ui,
+                state,
                 rest,
                 t("right.playing.pattern", "Test pattern:"),
                 name,
@@ -7205,7 +7224,15 @@ fn look_at_menu(ui: &mut egui::Ui, state: &mut HomeState) {
 
 /// One line in the preview block's row for what is playing: what it is, its name, and a small
 /// key at the right that stops it. Returns true when the key was clicked.
-fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hint: &str) -> bool {
+fn playing_line(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    row: Rect,
+    what: &str,
+    name: &str,
+    key: &str,
+    hint: &str,
+) -> bool {
     let font = FontId::proportional(12.0);
     let key_wide = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT).size().x + 18.0;
     let button = Rect::from_min_size(pos2(row.max.x - key_wide, row.center().y - 13.0), vec2(key_wide, 26.0));
@@ -7213,6 +7240,7 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     let fill = if response.hovered() { BUTTON_HOVER } else { Color32::from_rgb(0x1e, 0x1e, 0x1e) };
     ui.painter().rect_filled(button, 13.0, fill);
     ui.painter().text(button.center(), Align2::CENTER_CENTER, key, font.clone(), TEXT);
+    crate::home::point_out(ui, state, crate::ready::Control::Playing, button, 13.0);
     let words = Rect::from_min_max(row.min, pos2(button.min.x - 8.0, row.max.y));
     let painter = ui.painter().with_clip_rect(words);
     let said = painter.text(words.left_center(), Align2::LEFT_CENTER, what, font, SCREEN_DIM);
@@ -7316,6 +7344,12 @@ pub(crate) fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::Vi
         (Some((video, false)), None) => Some((RowVideo::Announcement, video)),
         (None, None) => None,
     }
+}
+
+/// Whether the row under the preview has the test pattern's line while one is on: Identify and a
+/// video take the row first.
+pub(crate) fn pattern_line_shows(state: &HomeState) -> bool {
+    !state.identify && row_video(state).is_none()
 }
 
 fn video_clock(seconds: f64) -> String {

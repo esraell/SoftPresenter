@@ -117,6 +117,15 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "ready [PLAYLIST]",
+                &["ready"],
+                &[
+                    "Ready for the service?: checks the screens, the sound, the disk and",
+                    "the playlist's items, files and words, and says what to fix, or All",
+                    "good, and what couldn't be checked. Nothing changes on the screens",
+                ],
+            ),
+            line(
                 "timers | messages | props | macros | audio | menu",
                 &["timers", "messages", "props", "macros", "audio", "menu"],
                 &[],
@@ -2301,9 +2310,10 @@ mod tests {
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
         // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
-        // --report|--undo`), and 1 for a screen for the stream, less the one that gives the
-        // general names (`presentation …`), which names words, not a shape of its own.
-        assert_eq!(commands, 356, "the help's command lines");
+        // --report|--undo`), and 1 for a screen for the stream, and 1 for `ready`, less the one
+        // that gives the general names (`presentation …`), which names words, not a shape of its
+        // own.
+        assert_eq!(commands, 357, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

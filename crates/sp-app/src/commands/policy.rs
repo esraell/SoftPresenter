@@ -456,6 +456,7 @@ fn assistant_shape(id: &str, args: &[String]) -> bool {
         "value.list" | "source.list" => count == 2,
         "output.list" => count == 1 || count == 2,
         "playlists" => count == 1 || (count == 2 && word(1) == "--rev"),
+        "ready" => count == 1 || (count == 2 && name(1)),
         "songs.report" => crate::song_report::valid_options(args.get(2..).unwrap_or_default()),
         "job" => count == 2 && number(1),
         "search" => count == 2 && name(1),
@@ -863,6 +864,8 @@ mod tests {
             "bible view",
             "media-playlist items Walk-in",
             "songs report",
+            "ready",
+            "ready Sunday",
             "video status",
             "slide style keys",
         ] {

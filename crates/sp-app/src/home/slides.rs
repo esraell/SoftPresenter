@@ -2245,6 +2245,19 @@ pub(super) fn slide_tags(slide: &Slide) -> Vec<Tag> {
     tags
 }
 
+/// Rings a control for a moment, as a slide found with the find box is, when the person was just
+/// sent to it (`HomeState::pointed`). `corner`: its own, in points.
+pub(crate) fn point_out(ui: &egui::Ui, state: &mut HomeState, control: crate::ready::Control, rect: Rect, corner: f32) {
+    let Some((_, since)) = state.pointed.filter(|(at, _)| *at == control) else { return };
+    let left = SPOTLIGHT_FOR - (ui.input(|input| input.time) - since);
+    if left > 0.0 {
+        ui.painter().rect_stroke(rect, corner, Stroke::new(3.0, TEXT), StrokeKind::Outside);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left));
+    } else {
+        state.pointed = None;
+    }
+}
+
 /// How strong the ring round the slides just made from media dragged into a song is now
 /// ([`landed_ring`]), counted from the first time it is asked after they were made; the window is
 /// drawn again only while the ring changes, and they are forgotten once it has gone. `None`

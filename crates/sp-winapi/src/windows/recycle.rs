@@ -43,14 +43,14 @@ pub fn to_recycle_bin(path: &Path) -> Result<(), String> {
 }
 
 /// COM set up on the calling thread for as long as it is held, if it wasn't already.
-struct Com {
+pub(super) struct Com {
     /// Whether this set it up (or added to its count), so it is to be balanced.
     begun: bool,
     _here: std::marker::PhantomData<*const ()>,
 }
 
 impl Com {
-    fn here() -> Result<Com, String> {
+    pub(super) fn here() -> Result<Com, String> {
         // SAFETY: the reserved argument is none, as it must be. It sets up COM for the calling
         // thread only; a thread whose COM is set up as the other kind of apartment says so
         // (RPC_E_CHANGED_MODE), and COM is usable there as it is.

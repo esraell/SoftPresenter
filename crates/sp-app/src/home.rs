@@ -32,10 +32,13 @@ mod slides;
 pub(crate) mod stream_sheet;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
+mod ready_sheet;
 mod song_report_sheet;
+pub use ready_sheet::{ReadyAsk, ReadySheet, ready_hint, ready_name};
 pub use settings::Pane;
 #[cfg(test)]
 pub use settings::settings_ui;
+pub(crate) use slides::point_out;
 pub use slides::{arrangement_name, chorus_after_name, mark_does_not_fit};
 use slides::{found_grid, slide_area, slide_grid};
 pub use song_report_sheet::SongReportSheet;
@@ -547,6 +550,8 @@ pub struct HomeState {
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
+    /// "Ready for the service?", while its window is open.
+    pub ready_sheet: Option<ReadySheet>,
     pub song_report_save: Option<crate::song_report::Range>,
     /// What Next will put on screen, in words, for the line under the preview (`studio::next_line`);
     /// worked out by the app when what it depends on changes (`App::next_up`). `None` says nothing.
@@ -558,6 +563,9 @@ pub struct HomeState {
     /// drawn; and for how many more frames the view may still be brought to it (the song may
     /// first have to be shown).
     pub spotlight: Option<(SlideRef, Option<f64>)>,
+    /// The control "Ready for the service?" sent the person to, ringed as a slide found is, and
+    /// since when ([`point_out`]).
+    pub pointed: Option<(crate::ready::Control, f64)>,
     /// The slides just made from media dragged into a song, by their ids, and when they were
     /// first drawn (set then): each is ringed for a moment ([`landed_ring`]).
     pub slides_landed: Option<(Vec<sp_model::Uuid>, Option<f64>)>,
@@ -1834,6 +1842,19 @@ impl BiblePage {
             return None;
         }
         self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
+    }
+
+    /// What it takes to make a saved passage's slides on another thread, as [`Self::passage_of`]
+    /// makes them here: its Bibles are read there, if they haven't been.
+    pub fn passage_to_make(&self, saved: &crate::service::SavedPassage) -> crate::bible::PassageToMake {
+        let (rows, options, missing) = self.saved_choices(saved);
+        // None of its translations installed: the page's own, as opening it would leave them.
+        let rows = if rows.is_empty() { &self.rows } else { &rows };
+        let rows = rows
+            .iter()
+            .filter_map(|row| Some((self.shelf.reader(row.bible?)?, row.verse.clone(), row.reference.clone())))
+            .collect();
+        crate::bible::PassageToMake { saved: saved.clone(), rows, options, template: self.template, missing }
     }
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
@@ -3226,10 +3247,12 @@ impl Default for HomeState {
             drawn_live: None,
             song_report_from: None,
             song_report_sheet: None,
+            ready_sheet: None,
             song_report_save: None,
             next_line: None,
             end_only_takes_off: false,
             spotlight: None,
+            pointed: None,
             slides_landed: None,
             spotlight_scroll: 0,
             picked: None,
@@ -4625,6 +4648,13 @@ impl HomeState {
             || self.song_report_sheet.is_some()
     }
 
+    /// Whether something is open over the lists that keeps their own keys from them (Delete, Command-D,
+    /// ↑ and ↓, a reference typed): a question, or the check before a service. The show's keys go by
+    /// [`HomeState::alert_open`] alone: they run while the check is open.
+    pub fn list_covered(&self) -> bool {
+        self.alert_open() || self.ready_sheet.is_some()
+    }
+
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
     /// another view asked for), or its draft has gone without that. Go to the Slide on Screen,
     /// a find result opened, an import that has finished, a new song, Reflow and a song of the
@@ -4959,7 +4989,7 @@ impl HomeState {
             || (self.inspector.panel.is_some() && self.editing.is_some())
             || self.key_sheet
             || crate::end_look::over_the_operators_window(self)
-            || self.alert_open()
+            || self.list_covered()
             || self.new_song_sheet.is_some()
             || self.choosing_input.is_some()
             || self.move_offer.is_some()
@@ -5488,7 +5518,7 @@ fn home_view(
         && !egui::Popup::is_any_open(ui.ctx())
         && !state.key_sheet
         && !state.settings_dialog_open()
-        && !state.alert_open()
+        && !state.list_covered()
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
         && state.move_offer.is_none()
@@ -5599,6 +5629,7 @@ fn home_view(
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
     song_report_sheet::show(ui, state);
+    ready_sheet::show(ui, show, state, &mut commands);
     // The offer to move into the Applications folder, over everything else (the setup too).
     crate::move_app::sheet(ui, &mut state.move_offer);
     if state.preferences_open {
@@ -5623,7 +5654,7 @@ fn home_view(
     if delete_key
         && state.edit_kind().is_none()
         && !ui.ctx().text_edit_focused()
-        && !state.alert_open()
+        && !state.list_covered()
         && !egui::Popup::is_any_open(ui.ctx())
     {
         match state.picking {
@@ -5692,7 +5723,7 @@ fn home_view(
     // (the editor reads it itself, for its objects and slides), once for a key held down.
     if ui.input(|input| command_key_once(input, egui::Key::D))
         && crate::studio::list_keys_work(ui, state)
-        && !state.alert_open()
+        && !state.list_covered()
     {
         duplicate_key(show, state);
     }
@@ -5864,7 +5895,7 @@ fn edit_view(
     // The keyboard is taken while a field is typed in, and while a question is open (whether to
     // delete a prop, a stage layout, a template or slides): then Delete, the arrows and the
     // other keys never reach the slide, its objects or the list behind the question.
-    let keys_taken = ui.ctx().text_edit_focused() || state.alert_open();
+    let keys_taken = ui.ctx().text_edit_focused() || state.list_covered();
     // Words typed on the slide are the slide's own, so Undo and Redo while they are typed take
     // the editor's steps (a run of typing is one), as they do with a box picked.
     let typing_on_slide = !state.alert_open()
@@ -6198,7 +6229,7 @@ fn edit_view(
         && !had_selection
         && state.editing.as_ref().is_some_and(|draft| draft.selected.is_none())
         && !renaming
-        && !state.alert_open();
+        && !state.list_covered();
     // Left: the slide navigator, with the slide's objects below it.
     let mut chosen = None;
     // With no object selected and nothing being typed, ↑ and ↓ open the slide before or after.
@@ -11916,7 +11947,7 @@ fn bible_pick_keys(ui: &egui::Ui, show: &Show, state: &mut HomeState, commands: 
         && !state.typing_in_find()
         && state.edit_kind().is_none()
         && !state.key_sheet
-        && !state.alert_open()
+        && !state.list_covered()
         && !state.bible.options.open
         && !state.bible.options.manage_open
         && state.bible.options.details.is_empty()
@@ -13028,7 +13059,7 @@ fn next_reference_typed(ui: &egui::Ui, state: &HomeState) -> Option<String> {
         && !state.typing_in_find()
         && !state.key_sheet
         && state.numbers.is_none()
-        && !state.alert_open()
+        && !state.list_covered()
         && !state.bible.options.open
         && !state.bible.options.manage_open
         && state.bible.options.details.is_empty()

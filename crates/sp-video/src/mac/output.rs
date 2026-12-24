@@ -72,6 +72,9 @@ const fn code(four: &[u8; 4]) -> u32 {
 const DEFAULT_OUTPUT: u32 = code(b"dOut");
 const NAME: u32 = code(b"lnam");
 const GLOBAL: u32 = code(b"glob");
+const OUTPUT: u32 = code(b"outp");
+const MUTE: u32 = code(b"mute");
+const VOLUME: u32 = code(b"volm");
 
 /// How long the output is kept running after its first cycle, for the player to take it over.
 const KEEP_RUNNING: Duration = Duration::from_secs(1);
@@ -218,6 +221,44 @@ fn name_of(device: ObjectId) -> Option<String> {
     // SAFETY: a name the system handed over is let go once, when the CFRetained is dropped.
     let name = unsafe { NonNull::new(name.cast_mut()).filter(|_| status == 0).map(|name| CFRetained::from_raw(name)) }?;
     Some(name.to_string())
+}
+
+/// How the output macOS sends sound to stands, read without opening it: no sound is made, and
+/// nothing is changed. `None` when there is no output.
+pub(super) fn level() -> Option<crate::OutputLevel> {
+    let device = default_output().ok()?;
+    let muted = read_u32(device, MUTE).map(|muted| muted != 0);
+    // The device's one level, or its left and right.
+    let volume = read_f32(device, 0).or_else(|| match (read_f32(device, 1), read_f32(device, 2)) {
+        (Some(left), Some(right)) => Some(left.max(right)),
+        (one, other) => one.or(other),
+    });
+    Some(crate::OutputLevel { name: name_of(device), muted, volume })
+}
+
+/// One of the output's whole numbers, for the whole device; `None` when it has none.
+fn read_u32(device: ObjectId, selector: u32) -> Option<u32> {
+    let address = Address { selector, scope: OUTPUT, element: 0 };
+    let mut value = 0_u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: as in `default_output`: the address and the place for the answer are valid for the
+    // call, and the place is the size given. Reading a property changes nothing.
+    let status = unsafe {
+        AudioObjectGetPropertyData(device, &address, 0, std::ptr::null(), &mut size, (&raw mut value).cast())
+    };
+    (status == 0).then_some(value)
+}
+
+/// The output's level, 0 to 1, of the whole device (`channel` 0) or one channel.
+fn read_f32(device: ObjectId, channel: u32) -> Option<f32> {
+    let address = Address { selector: VOLUME, scope: OUTPUT, element: channel };
+    let mut value = 0_f32;
+    let mut size = size_of::<f32>() as u32;
+    // SAFETY: as in `read_u32`, with a place for a 32-bit float, which this property is.
+    let status = unsafe {
+        AudioObjectGetPropertyData(device, &address, 0, std::ptr::null(), &mut size, (&raw mut value).cast())
+    };
+    (status == 0).then_some(value)
 }
 
 /// Counts the output's cycles, and gives it silence. On the system's sound thread: nothing here

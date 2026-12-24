@@ -125,6 +125,7 @@ start with `_` (`"_note"`) are comments.
 | `integrations` | Settings › Integrations: VoxLive, Canva Sync and their pages, states and messages |
 | `remote` | Settings › Phone remote and what Remote Control says in the window; what its server says to the phone's page (sign-in answers, refusals, errors, a playlist item's words) |
 | `screens` | Settings › Screens and a screen's editor there: the list, each screen's output, look, background, key and DeckLink rows, what each screen is doing (which `sp screens` gives in English); the NDI download on Linux |
+| `ready` | "Ready for the service?": its key and window, each thing it finds with what to do, and what couldn't be checked |
 | `inspector` | the inspector at the right of the Edit view: its tabs, sections, fields and menus |
 | `editor` | the Edit view's slide editing (`editor.rs`) and its stage layouts' parts (`stage_editor.rs`) |
 | `import` | New Presentation's choice of files: pictures as slides, or a presentation |

@@ -1190,6 +1190,15 @@ pub(crate) fn marks(entry: &std::fs::DirEntry) -> Marks {
     if cloud_words().iter().any(|word| name.contains(word.as_str())) { Marks { cloud: true, ..marks } } else { marks }
 }
 
+/// Whether a file's data is only in the cloud, told without opening it (opening would fetch it).
+pub(crate) fn only_in_cloud(path: &Path) -> bool {
+    let named = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    if cloud_words().iter().any(|word| named.contains(word.as_str())) {
+        return true;
+    }
+    std::fs::metadata(path).is_ok_and(|meta| marks_of(&meta).cloud)
+}
+
 /// Testing aid: SOFTPRESENTER_FIND_SONGS_CLOUD=<words, by commas> makes a test copy's search
 /// take a file whose name holds one of the words as only in the cloud, as iCloud Drive or
 /// OneDrive keeps one (nothing on this computer can make one), so a picture can show the card's
@@ -1211,19 +1220,24 @@ fn fail_after() -> Option<usize> {
 /// What the system says of an entry of a folder: on Windows, from the folder's own listing; on
 /// a Mac, from the file's flags, asked without following a link or opening the file.
 fn system_marks(entry: &std::fs::DirEntry) -> Marks {
+    entry.metadata().map(|meta| marks_of(&meta)).unwrap_or_default()
+}
+
+/// What a file's own record says of it.
+fn marks_of(meta: &std::fs::Metadata) -> Marks {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        windows_marks(entry.metadata().map_or(0, |meta| meta.file_attributes()))
+        windows_marks(meta.file_attributes())
     }
     #[cfg(target_os = "macos")]
     {
         use std::os::macos::fs::MetadataExt;
-        Marks { hidden: false, cloud: mac_dataless(entry.metadata().map_or(0, |meta| meta.st_flags())) }
+        Marks { hidden: false, cloud: mac_dataless(meta.st_flags()) }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let _ = entry;
+        let _ = meta;
         Marks::default()
     }
 }

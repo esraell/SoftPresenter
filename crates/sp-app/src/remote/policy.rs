@@ -2120,6 +2120,7 @@ mod tests {
     /// closed or opened to room phones is a decision made here.
     const ROOM_CLOSED: &[&str] = &[
         "screens",
+        "ready",
         "words.hide",
         "words.show",
         "pick",

@@ -143,6 +143,22 @@ Restart's restart, never the key's press itself), and `NdiDownload::after_clear`
 (a download waiting); the keys that open the window or download never ask. Keys that ask and
 then answer in the same place take a press only on its own (`studio::press_taken`).
 
+**Ready for the service?** (under Add to Playlist, and in a playlist's menu) opens a sheet
+(`home/ready_sheet.rs`) whose check is `ready.rs`: the app's own state is taken in at once
+(`ready/gather.rs`), and the files, disk, sound output and words are looked at on a thread of its
+own, which `App::tick_ready` starts, times out and hands over. `sp ready` waits for the same check.
+It never plays, shows or opens anything on the screens. One rule says what is good
+(`Report::verdict`): an area is good only with something seen of it, else wrong (`Fault`) or not
+checked (`Unchecked`), and one nothing was said of is not checked. A new check is a `Fault` in
+`ready/words.rs`, found in one of those two places with where it is put right (`Goto`, which gives its
+line a key); what it can't tell is an `Unchecked`. While the
+report is on the window, `App::watch_ready` takes it back once what it stands on (`Basis`, and the
+sound output) has changed. Taking that in is on the window's thread, each second: the media bin and
+the library are gone through once for it (`Library`), and nothing there asks the disk. What a command
+is told depends on who reads it (`Reader`). The sheet (`kit::sheet_beside`) holds nothing up: the show's keys and the
+window beside it work while it is open, and only the keys of the lists behind it wait
+(`HomeState::list_covered`).
+
 **File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
 On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.
 `sp menu SongReport` opens it and `sp songs report` reads the totals. The app keeps the live time,

@@ -197,6 +197,16 @@ impl FileFacts {
         self.marks(path)?.cant.as_ref()
     }
 
+    /// Whether its check had a picture of the video, so that it plays here.
+    pub fn known_to_play(&self, path: &Path) -> bool {
+        self.of.get(path).is_some_and(|facts| facts.plays)
+    }
+
+    /// Why playing it on the screens failed, in words that name it.
+    pub fn failure(&self, path: &Path) -> Option<&str> {
+        self.of.get(path)?.play.as_deref()
+    }
+
     /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
     /// the matter with it, if anything.
     pub fn unchecked(&self, path: &Path) -> bool {

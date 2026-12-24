@@ -1043,6 +1043,12 @@ pub const CATALOG: &[Spec] = &[
         .read()
         .says("Each screen and what it is doing.")
         .ex(&["screens"]),
+    row("ready", Show, &["ready"], Read, NotButtons)
+        .read()
+        .params(&[Param::Optional(&PLAYLIST)])
+        .says("Whether all is well for the service: the screens, the sound, a playlist's files and words, and saving.")
+        .since(UNRELEASED)
+        .ex(&["ready", "ready Sunday"]),
     row("timers", Timers, &["timers"], Read, Everyone).read().room().says("The timers.").ex(&["timers"]),
     row("messages", Messages, &["messages"], Read, Everyone).read().room().says("The messages.").ex(&["messages"]),
     row("props", Props, &["props"], Read, Everyone).read().room().says("The props.").ex(&["props"]),

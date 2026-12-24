@@ -5,9 +5,11 @@ pub mod network;
 mod recycle;
 pub mod security;
 mod sign;
+mod speakers;
 
 pub use recycle::to_recycle_bin;
 pub use sign::{ComesUpAtOnce, Sign};
+pub use speakers::speakers;
 
 mod stats;
 pub use stats::{LEFT_OUT_OF_STATS, process_start, process_stats};
