@@ -1057,6 +1057,71 @@ fn a_slow_scenes_own_mutes_are_no_hand() {
     }
 }
 
+/// A mic the desk didn't answer for in time on connecting, and does since: once it has said the same
+/// twice, a slow scene's mute of it is the scene's like any other's.
+#[test]
+fn a_mic_only_answered_for_late_on_connecting_is_no_hand_after_a_slow_scene() {
+    const APART: &[Duration] = &[Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(3)];
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x01); // ch2's mute
+    fake.set(mic.0, mic.1, 0x00, 0x01);
+    {
+        let mut desk = fake.desk();
+        desk.never_answers = vec![mic];
+        desk.slow_scenes = true;
+        desk.scenes.insert(2, vec![(mic, (0x00, 0x00))]);
+    }
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_secs(1), scene: APART, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.mutes) = (true, true);
+    // Its first answer may be a hand: over by the time the scene is read.
+    mixer.settings.desk_wins_seconds = 2;
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::holds), "{:?}", mixer.status);
+    mixer.arm(true);
+    assert_eq!(mixer.muted(ch(2)), None, "not answered for");
+    fake.desk().never_answers.clear();
+    let twice = |mixer: &Connection| mixer.desk_word(Param::Mute(ch(2))).0 >= 2;
+    assert!(until(&mut mixer, &mut seen, twice), "said twice");
+    assert_eq!(mixer.muted(ch(2)), Some(true), "the same");
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.muted(ch(2)) == Some(false)), "what the scene brings");
+    let shut = Action::Mute { strip: ch(2), on: true };
+    assert_eq!(mixer.act(shut, Origin::Automation { because: None }), Ok(shut));
+}
+
+/// The engineer opens a mic the desk does answer for, slowly, while its mute is being asked for: what
+/// he did is taken for the answer, and the answer itself, coming after it, for his hand. He wins.
+#[test]
+fn a_hand_on_a_mic_answered_for_slowly_wins_once_the_answer_is_there() {
+    // One reading after a scene, so one get.
+    const ONCE: &[Duration] = &[Duration::from_millis(100)];
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x00); // ch1's mute
+    fake.set(mic.0, mic.1, 0x00, 0x01);
+    // Never given up on.
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_secs(5), scene: ONCE, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.mutes) = (true, true);
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "{:?}", mixer.status);
+    mixer.arm(true);
+    // The pretend desk answers with what it has when it is asked, so it has the hand's by then.
+    fake.set(mic.0, mic.1, 0x00, 0x00);
+    fake.desk().late = vec![(mic, Duration::from_millis(800))];
+    let get = fake::Heard::Get { msb: mic.0, lsb: mic.1 };
+    let gets = || fake.desk().heard.iter().filter(|heard| **heard == get).count();
+    let (asked, read) = (gets(), mixer.desk_word(Param::Mute(ch(1))).0);
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    assert!(soon(|| gets() > asked), "asked for");
+    fake.change(mic.0, mic.1, 0x00, 0x00);
+    let both = |mixer: &Connection| mixer.desk_word(Param::Mute(ch(1))).0 >= read + 2;
+    assert!(until(&mut mixer, &mut seen, both), "the hand, and the answer");
+    assert_eq!(mixer.muted(ch(1)), Some(false));
+    let shut = mixer.act(Action::Mute { strip: ch(1), on: true }, Origin::Automation { because: None });
+    assert!(matches!(shut, Err(Refused::DeskWins { .. })), "{shut:?}");
+}
+
 /// The engineer opens a mic while its mute is just being asked for, and the desk doesn't answer that
 /// (it never does for some): what he did looks like the answer, and a rule still leaves his mic alone.
 #[test]
