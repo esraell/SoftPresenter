@@ -388,7 +388,7 @@ fn a_reply_tells_no_more_than_its_reader_may_ask_for() {
 fn a_slide_is_named_by_the_number_on_its_tile() {
     let mut song = sp_model::parse_song_text(
         "Hymn",
-        &format!("Verse 1\nOne\n\nVerse 2\nTwo\n\nChorus\n{}", "Long words\n".repeat(60)),
+        &format!("[Verse 1]\nOne\n\n[Verse 2]\nTwo\n\n[Chorus]\n{}", "Long words\n".repeat(60)),
     );
     let chorus = song.slide_count() - 1;
     let order: Vec<_> = [0, 2, 1].map(|at| song.groups[at].id).to_vec();
