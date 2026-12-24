@@ -148,6 +148,73 @@ fn a_bible_tagged_b_c_v_reads_books_by_their_names_in_any_language() {
     assert_eq!(imported.verse(at("REV", 22, 21)), Some("The last words."));
 }
 
+/// A `<b>`-tag Bible with these books, each of one verse that says the book's name.
+fn tagged(names: &[&str]) -> Imported {
+    let books: Vec<String> = names
+        .iter()
+        .map(|name| format!(r#"<b n="{name}"><c n="1"><v n="1">The words of {name}.</v></c></b>"#))
+        .collect();
+    read(&format!("<bible>{}</bible>", books.concat()), "tagged.xml")
+}
+
+/// One name the app doesn't know, in a Bible in the Russian order (James to Jude before Romans),
+/// must not put the letters under each other's names.
+#[test]
+fn an_unknown_name_in_another_order_of_books_is_left_out_and_moves_no_other() {
+    let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.russian).collect();
+    let place = |code: &str| book_by_code(code).unwrap();
+    names[place("ROM")..=place("JUD")].rotate_left(place("JAM") - place("ROM"));
+    let named = |imported: &Imported, code: &str| imported.verse(at(code, 1, 1)).map(str::to_owned);
+    let own = |code: &str| Some(format!("The words of {}.", crate::BOOKS[place(code)].russian));
+    names[place("PSA")] = "Псалтырь";
+    let imported = tagged(&names);
+    assert!(imported.left_out.is_empty(), "{:?}", imported.left_out);
+    assert_eq!(named(&imported, "PSA").as_deref(), Some("The words of Псалтырь."), "a spelling it knows");
+    names[place("PSA")] = "Хвалы";
+    let imported = tagged(&names);
+    for code in ["GEN", "JOB", "PRO", "ACT", "ROM", "HEB", "JAM", "JUD", "REV"] {
+        assert_eq!(named(&imported, code), own(code), "{code}");
+    }
+    assert_eq!((named(&imported, "PSA"), imported.left_out.as_slice()), (None, &["Хвалы".to_owned()][..]));
+    // The New Testament alone, and a book with no name at all.
+    let mut new = names[place("MAT")..].to_vec();
+    new[1] = "";
+    let imported = tagged(&new);
+    assert_eq!((named(&imported, "ROM"), named(&imported, "JAM")), (own("ROM"), own("JAM")));
+    assert_eq!((named(&imported, "MAR"), imported.left_out.as_slice()), (None, &["book 2".to_owned()][..]));
+}
+
+/// Books in the usual order are still placed by it where some names, or most, aren't known; and a
+/// book of the file's own among sixty-six moves none.
+#[test]
+fn unknown_names_in_the_usual_order_are_placed_by_it_and_added_books_move_none() {
+    let place = |code: &str| book_by_code(code).unwrap();
+    let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.english).collect();
+    // As a Hungarian Bible has them: Lamentations seems to be Jeremiah, which stands in its place.
+    for (code, name) in [("EXO", "2 Q"), ("PSA", "Zsoltárok"), ("JER", "Jeremiás"), ("LAM", "Jeremiás siralmai")] {
+        names[place(code)] = name;
+    }
+    let imported = tagged(&names);
+    assert_eq!((imported.verse_count(), imported.left_out.len()), (66, 0));
+    assert_eq!(imported.verse(at("LAM", 1, 1)), Some("The words of Jeremiás siralmai."));
+    assert_eq!(imported.verse(at("PSA", 1, 1)), Some("The words of Zsoltárok."));
+    let unknown = ["Q"; 66];
+    assert_eq!(tagged(&unknown).verse_count(), 66, "no name known");
+    // Seventy-odd books, and sixty-six with one of them added and one missing.
+    let mut names: Vec<&str> = crate::BOOKS.iter().map(|book| book.english).collect();
+    names.splice(place("PSA")..place("PSA"), ["Tobit", "Judith"]);
+    let more = tagged(&names);
+    names.truncate(66);
+    let as_many = tagged(&names);
+    for (imported, books) in [(&more, 66), (&as_many, 64)] {
+        assert_eq!(
+            (imported.verse_count(), imported.left_out.as_slice()),
+            (books, &["Tobit", "Judith"].map(str::to_owned)[..])
+        );
+        assert_eq!(imported.verse(at("MAT", 1, 1)), Some("The words of Matthew."));
+    }
+}
+
 #[test]
 fn a_file_that_does_not_say_what_it_is_asks_with_the_file_name_offered() {
     let tags = r#"<bible><b n="Genesis"><c n="1"><v n="1">The first words of a test.</v><v n="2">And the second, of the test.</v></c></b></bible>"#;

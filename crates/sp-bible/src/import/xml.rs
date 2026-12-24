@@ -432,13 +432,13 @@ impl Reader<'_> {
     }
 
     /// `<bible>`, `<b n="Genesis">`, `<c n="1">`, `<v n="1">`. Books are named, in any of the
-    /// languages the app knows, or else taken in order when there are sixty-six.
+    /// languages the app knows, or else taken in order when there are sixty-six ([`tag_books`]).
     fn tags(&mut self, name: &str, element: &Element, frame: &mut Frame) {
         match name {
             "b" => {
                 let found = self.tag_books.get(self.tags_seen).copied().flatten();
                 self.tags_seen += 1;
-                let written = element.get("n").unwrap_or_default().to_owned();
+                let written = element.get("n").map_or_else(|| format!("book {}", self.tags_seen), str::to_owned);
                 self.book_called(found, &written);
             }
             "c" => {
@@ -534,7 +534,10 @@ pub(super) fn read(format: Format, text: &str, out: &mut Collector) -> Result<Ab
 }
 
 /// The books of a `<b>`-tag Bible in order, each found by its name; when some are not found
-/// and there are sixty-six (or a Testament's worth), by their order instead.
+/// and there are sixty-six (or a Testament's worth), by their order instead, as in a language the
+/// app doesn't know. But not where a name that is found says the file has another order (the
+/// Russian one, or books of its own among them): then only the names count, and a book not found
+/// is left out, named. A name that seems to be a book found in its own place too says nothing.
 fn tag_books(text: &str) -> Result<Vec<Option<usize>>, String> {
     let mut names: Vec<String> = Vec::new();
     walk(text, |step| {
@@ -551,7 +554,10 @@ fn tag_books(text: &str) -> Result<Vec<Option<usize>>, String> {
         27 => 39,
         _ => return Ok(by_name),
     };
-    if by_name.iter().all(Option::is_some) {
+    let in_place = |book: usize| book.checked_sub(first).and_then(|at| by_name.get(at)) == Some(&Some(book));
+    let another_order =
+        by_name.iter().enumerate().any(|(at, found)| found.is_some_and(|book| book != first + at && !in_place(book)));
+    if another_order || by_name.iter().all(Option::is_some) {
         return Ok(by_name);
     }
     Ok((0..names.len()).map(|at| Some(first + at)).collect())
