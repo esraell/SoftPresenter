@@ -1402,6 +1402,7 @@ const srcName = () => state.src.type === 'pl' ? playlist().name : state.src.type
 const librarySongs = () => state.src.id === 'all' ? DOC.songs.filter(s => !s.notInLibrary) : byId(DOC.libraries, state.src.id).songs.map(songById).filter(Boolean);
 const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
+const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
@@ -1413,11 +1414,11 @@ function renderShowLeft() {
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
-    <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
+    <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span>${onApp() ? '' : html`<button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button>`}</div>
     ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
     ${DOC.libraries.map(l => src('lib', l.id, l.name, l.count === null ? '' : plural(Number.isInteger(l.count) ? l.count : l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
-    ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
+    ${state.getOld || onApp() ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
     <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
       ['freeSongbooks', 'Free Songbooks…', 'Shared by churches', html`<path d="M4.200 2.250h7.600c.6 0 1.100.5 1.100 1.100v9.300c0 .6-.5 1.100-1.100 1.100H4.600c-.8 0-1.500-.7-1.500-1.500V3.350c0-.6.5-1.100 1.100-1.100zM5.700 2.250v11.500"/><path d="M9.300 5.700v3.800M7.700 8l1.600 1.600L10.900 8"/>`]].map(([a, t, sub, d]) =>
       html`<button class="sh-getb" data-a="${a}"><span class="sh-mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${d}</svg></span><span class="sh-nm"><span class="t">${t}</span><span class="meta">${sub}</span></span></button>`)}</div>`}</div>`;
@@ -1448,7 +1449,7 @@ function renderShowLeft() {
     rows = listed.length ? listed.map(s =>
       html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
-    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div><button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>`;
+    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
   put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span>${hasMenu('importMenu') ? html`<button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button>` : ''}</div>
@@ -1537,6 +1538,9 @@ A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l 
 /* ───────── what is done to the playlists ───────── */
 // Each change to a playlist is one of these, wherever it comes from: a menu, a drag, a key or the phone's page. Here they change the
 // sample; on a page that runs the app remote.js sends the app its command in place of each.
+const CHANGED_SINCE = 'That changed since this page last showed it. Look again, then try.';      // the app's own sentence for it
+// Two playlists can have one name (a rename at the computer allows it): then it takes the place in the list to say which is meant.
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase(), hasTwin = p => DOC.playlists.some(x => x !== p && sameName(x.name, p.name));
 const itemOf = it => ({ id: newId('it'), ...it });
 const afterOpen = (p = playlist()) => { const items = p.items, at = items.findIndex(i => i.id === state.openItem); return at < 0 ? items.length : at + 1; };      // right after the open item, else at the end
 function playlistNew(name) { mutate(() => { const p = { id: newId('pl'), name, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }); }
@@ -1572,7 +1576,7 @@ const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : cli
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
 const pickable = () => onApp() ? DOC.songs.filter(s => s.appId && !s.notInLibrary) : DOC.songs;
 const pickRows = () => { const f = state.sheet.filter.trim().toLowerCase(), list = pickable().filter(s => !f || s.title.toLowerCase().includes(f)), here = state.src.type === 'pl' ? playlist().items : [];
-  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
+  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song && (x.song === s.id || (s.appId && (songById(x.song) || {}).appId === s.appId))) ? html`<span>In this playlist</span>${onApp() ? '' : ' · '}` : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
 function pickSong(title, done) {
   openSheet({ title, filter: '', done, body: html`<input class="search" placeholder="Filter" data-i="pickFilter"><div class="ui-list" id="pickList"></div>`, buttons: [{ t: 'Cancel' }] });
   put('pickList', pickRows());
@@ -1590,7 +1594,8 @@ M.item = ([id]) => {
   const items = playlist().items, it = itemById(id), n = items.indexOf(it), s = it.song && songById(it.song);
   const pk = itemSel().includes(id) ? itemSel() : [id], sorted = items.filter(x => pk.includes(x.id));      // with several picked, the menu acts on all of them
   const first = items.indexOf(sorted[0]), apart = items.indexOf(sorted[sorted.length - 1]) - first >= sorted.length;      // picked with others between them
-  const move = by => { if (!apart) return moveItems(pk, first + by);
+  const move = by => { if (!apart) { const L = playlist().items, at = L.findIndex(i => i.id === sorted[0].id), to = at + by;      // counted when it is pressed: the app's changes come in while the menu is open
+      if (at < 0 || !sorted.every((x, k) => (L[at + k] || {}).id === x.id) || to < 0 || to + sorted.length > L.length) return refuse(CHANGED_SINCE); return moveItems(pk, to); }
     mutate(() => { const L = playlist().items, order = by < 0 ? sorted : [...sorted].reverse();      // each by one, and the ones between stay between
       for (const x of order) { const i = L.indexOf(x), j = i + by; if (j < 0 || j >= L.length || pk.includes(L[j].id)) continue; L.splice(i, 1); L.splice(j, 0, x); } }); };
   const edgeUp = first === 0, edgeDown = items.indexOf(sorted[sorted.length - 1]) === items.length - 1, moves = apart ? '' : 'change';      // the app moves several to one place, together
@@ -1731,7 +1736,7 @@ function songLook(s) { return [
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
   DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, pk), newName({ placeholder: 'Sunday Evening' })) } :
-  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
+  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (hasTwin(p) ? ` · ${DOC.playlists.indexOf(p) + 1}` : '') + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
     { t: 'New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, [id]), newName({ placeholder: 'Sunday Evening' })) }] },
   { t: 'Libraries', sub: DOC.libraries.map(l => ({ t: l.name, on: l.songs.includes(id), f: () => mutate(() => { l.songs.includes(id) ? l.songs.splice(l.songs.indexOf(id), 1) : l.songs.push(id); }) })) },
   { sep: true },
@@ -1916,7 +1921,7 @@ function renderShowCentre() {
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
-    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
+    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
   sizeTail();
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
@@ -2444,7 +2449,7 @@ TAB_VIDEO = () => { const r = rowVideo(); return html`<div class="lv-h"><span cl
 const TAB = {}; TAB.Video = () => TAB_VIDEO();
 // On a page that runs the app nothing is offered that is done at the computer: no + (but for an audio playlist, which a Room box
 // takes: it says where it is done elsewhere), no ⋯ with nothing in it, and a card whose settings can't be kept doesn't open.
-const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}${onApp() && action !== 'audioNew' ? '' : html`<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button>`}</div>`;
+const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}${onApp() && !(action === 'audioNew' && atBox()) ? '' : html`<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button>`}</div>`;
 const cardOpens = (a, open) => onApp() ? {} : { 'data-a': a, role: 'button', tabindex: '0', 'aria-expanded': String(open) };
 const more = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
 
@@ -5638,7 +5643,7 @@ const clearDropMarks = () => document.querySelectorAll('.dropping').forEach(x =>
 document.addEventListener('dragstart', e => {
   const d = dragOf(e.target); if (!d) return;
   d.x = e.clientX; d.y = e.clientY;
-  dragging = d; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
+  dragging = d; d.list = state.src.id; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
 });
 document.addEventListener('dragover', e => { if (dragging) { const o = dragOf(e.target); dragging.home = !!o && o.el === dragging.el; } const t = dropFor(e.target, e); clearDropMarks(); if (!t) return; e.preventDefault(); if (t.what === 'stay') return; t.el.classList.add('dropping'); if ('after' in t) { t.el.classList.toggle('drop-after', t.after); t.el.classList.toggle('drop-across', !!t.across); } else t.el.classList.add('drop-into'); });
@@ -5648,8 +5653,12 @@ document.addEventListener('dragend', e => {
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
 // A drop that changes a playlist is one of its changes (show.js); true when it was one. A song from the catalog joins the library first.
+// The page isn't drawn again while something is dragged, but the app's changes come in all the same: dropped on an item that has gone
+// since, or when another playlist is listed than at the drag's start, it changes nothing and says so.
 function listDrop(t, d) {
-  const items = state.src.type === 'pl' ? playlist().items : [], at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  const items = state.src.type === 'pl' ? playlist().items : [], has = id => items.some(i => i.id === id), at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  const onto = { moveItem: t.to, mediaAfterItem: t.to, findToItem: t.to, findInSlot: t.to, mediaInSlot: t.id }[t.what];
+  if (onto && (d.list !== state.src.id || !has(onto) || (t.what === 'moveItem' && !has(d.args[0])))) { refuse(CHANGED_SINCE); return true; }
   if (t.what === 'moveItem') { const ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]];      // the picked items move together, in their order, to the one line
     if (!ids.includes(t.to)) moveItems(ids, items.slice(0, at(t.to)).filter(i => !ids.includes(i.id)).length); return true; }
   if (t.what === 'songTo' && t.type === 'pl') { const ids = state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]; state.songPick = [];
@@ -6098,6 +6107,10 @@ const REMOTE_WORDS = {
     "in": [
      [
       ".sh-add",
+      "Neu"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
       "Neu"
      ]
     ],
@@ -6564,7 +6577,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
-   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf."
+   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf.",
+   "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut.",
+   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück.",
+   "The usual look": "Das übliche Aussehen",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Hoch"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Runter"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
+   "Show the screens in": "Bildschirme zeigen in",
+   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
    {
@@ -6786,6 +6823,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "{1} Einträge nach unten",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Ein anderer Ablauf heißt genauso. Dieser ist Nummer {1} in der Liste; Einträge darin: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -7091,6 +7133,10 @@ const REMOTE_WORDS = {
     "in": [
      [
       ".sh-add",
+      "Nueva"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
       "Nueva"
      ]
     ],
@@ -7557,7 +7603,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
-   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar."
+   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar.",
+   "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
+   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio.",
+   "The usual look": "El aspecto habitual",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Arriba"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Abajo"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
+   "Show the screens in": "Mostrar las pantallas en",
+   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
    {
@@ -7779,6 +7849,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Bajar los {1}",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Otra lista se llama igual. Esta es la número {1}; elementos que contiene: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -8085,6 +8160,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Создать"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новый"
      ]
     ],
     "else": "Новый таймер"
@@ -8550,7 +8629,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
-   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список."
+   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список.",
+   "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
+   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере.",
+   "The usual look": "Обычный вид",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вверх"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Оставить до возврата",
+   "Show the screens in": "Показывать экраны в варианте",
+   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
    {
@@ -8772,6 +8875,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Переместить вниз ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Есть ещё один список с таким названием. Этот — номер {1} по порядку; пунктов в нём: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -9078,6 +9186,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Створити"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новий"
      ]
     ],
     "else": "Новий таймер"
@@ -9543,7 +9655,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
-   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список."
+   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список.",
+   "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
+   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері.",
+   "The usual look": "Звичайний вигляд",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вгору"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Залишити, доки не повернете назад",
+   "Show the screens in": "Показувати екрани у версії",
+   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
    {
@@ -9765,6 +9901,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Перемістити нижче ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Є ще один список із такою назвою. Цей — номер {1} за порядком; пунктів у ньому: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -10201,8 +10342,11 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
-  REMOTE.listNames = { ...REMOTE.listNames, ...Object.fromEntries(DOC.playlists.map(p => [p.id, p.name])) };      // one renamed or deleted since is still named to the app, which says what became of it
+  // A name that two of them have doesn't say which: their ids take the number too, and the order it was counted in, so an id from
+  // before the order changed is nobody's, never another playlist's.
+  const all = P.playlists || [], listId = p => nameId('rpl', all.some(x => x !== p && sameName(x.name, p.name)) ? [p.name, p.number, p.order_rev].join('\n') : p.name);
+  DOC.playlists = all.map(p => ({ id: listId(p), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  REMOTE.lists = { ...REMOTE.lists, ...Object.fromEntries(DOC.playlists.map(({ id, name, num, orderRev }) => [id, { name, num, orderRev }])) };      // one renamed, moved or deleted since is still named to the app as it was, and the app says it changed
   DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
@@ -10579,37 +10723,43 @@ function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
 // been moved to; a playlist by its name, or by its number and the order it was read in when the name wouldn't do (two share it, it is a number, or it
 // is the app's own name for it, shown in the app's language); a place is counted in
 // the playlist as this page shows it, and the app refuses it when that has changed.
+const undoAt = () => atBox() ? '' : html` <span>Undo at the computer puts this back.</span>`;      // at a Room box nobody sits at the computer
 const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
 const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
-const remoteList = id => { const p = byId(DOC.playlists, id); if (!p) return { name: (REMOTE.listNames || {})[id] || '', rev: [] };      // gone since: the app says so
-  const byNumber = p.labelled || /^#?\d+$/.test(p.name.trim()) || DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1;
+const remoteList = id => { const now = byId(DOC.playlists, id), p = now || (REMOTE.lists || {})[id] || { name: '' };
+  const byNumber = !now || p.labelled || /^#?\d+$/.test(p.name.trim()) || hasTwin(p);      // gone since: by its number in the order of then, which the app refuses, so another of its name is never meant
   return byNumber && Number.isSafeInteger(p.num) && okId(p.orderRev) ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
-const remoteSongIds = songs => songs.map(id => songById(id)).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+// A song's page id ends in the library's rev, so its slides are read again when that changes. One chosen before the change, in a picker
+// or for a name sheet that was open, is still that song.
+const songBase = id => (/^(sg|is)[0-9a-f-]{36}r/.exec(id) || [''])[0], remoteSong = id => songById(id) || DOC.songs.find(s => songBase(id) && songBase(s.id) === songBase(id));
+const remoteSongIds = songs => songs.map(remoteSong).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+const noSong = songs => refuse(songs.every(remoteSong) ? AT_THE_COMPUTER : CHANGED_SINCE);      // why there is nothing to send: a song the app can't be told of, or one that has gone
 // A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
 const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => { if (r.ok && sheet && state.sheet === sheet) closeSheet(); }); return false; };
 remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlist', 'new', name])));      // it isn't opened: that would put it in front at the computer too
 remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
-remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
-  remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return refuse(CHANGED_SINCE); if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
+  const items = Number.isInteger(p.count) ? p.count : p.items.length;
+  remoteConfirm(`Delete “${p.name}”?`, html`${hasTwin(p) ? html`<span>${`Another playlist has the same name. This one is number ${p.num} in the list; items in it: ${items}.`}</span> ` : ''}<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}${undoAt()}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
   for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists'], true, song === songs[0]); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
-remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
-remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);
+remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return noSong(songs); remoteSongsInto(() => remoteList(id), ids); });
+remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return noSong(songs);
   return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => { const p = DOC.playlists.find(x => x.name === name); return p ? remoteList(p.id) : { name, rev: [] }; }, ids); return r; })); });
 // Into the playlist in front, at its place; or, when another has been put in front while a sheet was open, at the end of the one meant
 remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
   const f = frontPl() || {}, front = f.id === into, l = remoteList(into), where = front ? ['at', String((at == null ? afterOpen(f) : at) + 1)] : [], mp = it.mp && byId(DOC.mediaPlaylists, it.mp), m = it.media && mediaById(it.media);
   const what = it.kind === 'song' ? ['add', ...remoteSongIds([it.song])] : it.kind === 'media' ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : it.kind === 'mediaPlaylist' ? ['media-playlist', mp && mp.id] : ['header', 'placeholder'].includes(it.kind) ? [it.kind, it.name] : [];
-  if (!what[1]) return refuse(AT_THE_COMPUTER);
+  if (!what[1]) return it.kind === 'song' ? noSong([it.song]) : refuse(AT_THE_COMPUTER);
   return remoteFromSheet(remoteChange(['playlist', ...what, ...where, ...(front ? [] : [it.kind === 'song' ? 'to' : 'in', l.name, ...l.rev])], [front ? 'playlist' : 'playlists'])); });
 remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
 remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
-  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
-// The computer takes items out at once, since its Undo puts them back; here it is asked
+  if (!what[what.length - 1]) return media ? refuse(AT_THE_COMPUTER) : noSong([song]); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
+// The computer takes items out at once, since its Undo is at hand; here it is asked
 remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
   const rev = playlist().rev, seen = remoteSeen(['playlist']), gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
-  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>${undoAt()}`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
 // Only what these take can be dropped: items and songs, pictures and videos, in the playlists
 remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
   return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });
@@ -10641,10 +10791,11 @@ remoteWrap('songLook', (orig, s) => {
   return [theme, trans, loop];
 });
 // New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
-remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); const into = { ...state.src }; remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; REMOTE.newInto = into; orig([]); } }); });      // into the list that is open as the key is pressed, whatever is in front by the time it is made
 remoteWrap('newSongMake', (orig, a) => {
-  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
-  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  const src = REMOTE.newInto || state.src, pl = src.type === 'pl' ? byId(DOC.playlists, src.id) : null, lib = src.type === 'lib' && src.id !== 'all' ? byId(DOC.libraries, src.id) : null, has = a.words.trim();
+  if (src.id !== 'all' && !pl && !lib) { refuse(CHANGED_SINCE); return false; }      // that list has gone
+  const at = pl && pl.front ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
   remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
     ...(pl ? ['--playlist', remoteList(pl.id).name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])], pl ? ['playlist', 'playlists'] : null).then(async r => {      // right after the open item, as at the computer
     const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
@@ -11200,7 +11351,7 @@ function phEditDraw() {
   const items = playlist().items, nameOf = it => (decks().find(d => d.key === it.id) || {}).title || it.name || '';
   put('phEdit', html`<div class="ph-ed-h"><b class="rm-content">${playlist().name}</b>${state.phEditUndo ? html`<button class="btn" data-a="phEditUndo">Undo</button>` : ''}<button class="btn primary" data-a="phEdit">Done</button></div>
     ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
-      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
+      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span><b>Up</b></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span><b>Down</b></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
 }
 // (On a page that runs the app nothing here takes a change back, so there is no Undo and the app is asked before one is taken out.)
 const phEditDid = () => { if (!onApp()) state.phEditUndo = (state.phEditUndo || 0) + 1; };

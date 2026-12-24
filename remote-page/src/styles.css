@@ -3918,12 +3918,13 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-ed-h { display: flex; align-items: center; gap: 8px; min-height: 56px; position: sticky; top: 0; z-index: 2; background: var(--bg, #0c0c0d); padding: 4px 0; }
   body.ph2 .ph-ed-h b { flex: 1; min-width: 0; font: 700 20px/1.2 var(--font); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 4px; }
   body.ph2 .ph-ed-h .btn { height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15px; font-weight: 700; }
-  body.ph2 .ph-ed-row { display: grid; grid-template-columns: minmax(0, 1fr) 44px 44px auto; align-items: center; gap: 6px; min-height: 60px; padding: 8px 8px 8px 16px; border-radius: 14px; background: var(--key); }
-  body.ph2 .ph-ed-row .t { font: 600 16px/1.25 var(--font); color: var(--ink); overflow-wrap: anywhere; }
+  /* the title, then its keys on a line of their own: each has its word (the owner: named keys, not icons alone), and a word may be long in another language */
+  body.ph2 .ph-ed-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center; gap: 6px; min-height: 60px; padding: 10px 8px 8px; border-radius: 14px; background: var(--key); }
+  body.ph2 .ph-ed-row .t { grid-column: 1 / -1; padding: 0 8px; font: 600 16px/1.25 var(--font); color: var(--ink); overflow-wrap: anywhere; }
   body.ph2 .ph-ed-row.head { background: none; box-shadow: inset 0 0 0 1px var(--line); } body.ph2 .ph-ed-row.head .t { font: 700 12px/1.2 var(--mono, monospace); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); }
-  body.ph2 .ph-ed-row button { height: 44px; min-width: 44px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--ink); display: grid; place-items: center; font: 600 14px/1 var(--font); }
-  body.ph2 .ph-ed-row button.dn svg { transform: rotate(180deg); }
-  body.ph2 .ph-ed-row button.rm { padding: 0 12px; color: #ff8a6a; }
+  body.ph2 .ph-ed-row button { height: 44px; min-width: 44px; border: 0; border-radius: 10px; background: rgba(255,255,255,.08); color: var(--ink); display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; font: 600 14px/1 var(--font); }
+  body.ph2 .ph-ed-row button b { font: inherit; }
+  body.ph2 .ph-ed-row button.rm { color: #ff8a6a; }
   body.ph2 .ph-ed-row button:disabled { opacity: .3; }
   /* Edit on the slides page */
   body.ph2 .ph-view .ph-edkey { margin-left: 6px; }
@@ -3981,7 +3982,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-show b { font: 800 20px/1 var(--font); } body.ph2 .ph-b-show span { min-width: 0; font: 600 15px/1.2 var(--font); overflow-wrap: anywhere; }
 }
 @media (--phone) {
-  body.ph2 .ph-ed-row button span { font: 700 20px/1 var(--font); }
+  body.ph2 .ph-ed-row button span { flex: none; font: 700 20px/1 var(--font); }
   body.ph2 .ph-view { display: flex !important; flex-wrap: nowrap; width: auto; }
   body.ph2 .ph-view button { flex: 0 0 auto; padding: 0 12px; }
   body.ph2 .ph-view .ph-edkey { margin-left: 4px; }
@@ -4063,6 +4064,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 @media (--phone) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
 
 .ph-word { display: none; }
+/* the chooser's New says so in a word, beside its plus */
+.sh-panel .sect-h .iconbtn:has(> .ph-word) { display: inline-flex; align-items: center; gap: 5px; width: auto; padding: 0 8px; } .sh-panel .sect-h .iconbtn > .ph-word { display: inline; font: 600 12px/1 var(--font); }
 @media (--phone) {
   body.ph2 #left .sh-panel .sect-h .iconbtn::after { content: none !important; }
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }

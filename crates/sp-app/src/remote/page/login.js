@@ -298,6 +298,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Neu"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Neu"
      ]
     ],
     "else": "Neuer Timer"
@@ -763,7 +767,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
-   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf."
+   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf.",
+   "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut.",
+   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück.",
+   "The usual look": "Das übliche Aussehen",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Hoch"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Runter"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
+   "Show the screens in": "Bildschirme zeigen in",
+   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
    {
@@ -985,6 +1013,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "{1} Einträge nach unten",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Ein anderer Ablauf heißt genauso. Dieser ist Nummer {1} in der Liste; Einträge darin: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -1290,6 +1323,10 @@ const REMOTE_WORDS = {
     "in": [
      [
       ".sh-add",
+      "Nueva"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
       "Nueva"
      ]
     ],
@@ -1756,7 +1793,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
-   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar."
+   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar.",
+   "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
+   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio.",
+   "The usual look": "El aspecto habitual",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Arriba"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Abajo"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
+   "Show the screens in": "Mostrar las pantallas en",
+   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
    {
@@ -1978,6 +2039,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Bajar los {1}",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Otra lista se llama igual. Esta es la número {1}; elementos que contiene: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -2284,6 +2350,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Создать"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новый"
      ]
     ],
     "else": "Новый таймер"
@@ -2749,7 +2819,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
-   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список."
+   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список.",
+   "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
+   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере.",
+   "The usual look": "Обычный вид",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вверх"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Оставить до возврата",
+   "Show the screens in": "Показывать экраны в варианте",
+   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
    {
@@ -2971,6 +3065,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Переместить вниз ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Есть ещё один список с таким названием. Этот — номер {1} по порядку; пунктов в нём: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -3277,6 +3376,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Створити"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новий"
      ]
     ],
     "else": "Новий таймер"
@@ -3742,7 +3845,31 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
-   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список."
+   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список.",
+   "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
+   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері.",
+   "The usual look": "Звичайний вигляд",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вгору"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
+   "Keep It Until Switched Back": "Залишити, доки не повернете назад",
+   "Show the screens in": "Показувати екрани у версії",
+   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
    {
@@ -3964,6 +4091,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Перемістити нижче ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Є ще один список із такою назвою. Цей — номер {1} за порядком; пунктів у ньому: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {

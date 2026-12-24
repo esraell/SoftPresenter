@@ -322,8 +322,11 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
-  REMOTE.listNames = { ...REMOTE.listNames, ...Object.fromEntries(DOC.playlists.map(p => [p.id, p.name])) };      // one renamed or deleted since is still named to the app, which says what became of it
+  // A name that two of them have doesn't say which: their ids take the number too, and the order it was counted in, so an id from
+  // before the order changed is nobody's, never another playlist's.
+  const all = P.playlists || [], listId = p => nameId('rpl', all.some(x => x !== p && sameName(x.name, p.name)) ? [p.name, p.number, p.order_rev].join('\n') : p.name);
+  DOC.playlists = all.map(p => ({ id: listId(p), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  REMOTE.lists = { ...REMOTE.lists, ...Object.fromEntries(DOC.playlists.map(({ id, name, num, orderRev }) => [id, { name, num, orderRev }])) };      // one renamed, moved or deleted since is still named to the app as it was, and the app says it changed
   DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
@@ -700,37 +703,43 @@ function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
 // been moved to; a playlist by its name, or by its number and the order it was read in when the name wouldn't do (two share it, it is a number, or it
 // is the app's own name for it, shown in the app's language); a place is counted in
 // the playlist as this page shows it, and the app refuses it when that has changed.
+const undoAt = () => atBox() ? '' : html` <span>Undo at the computer puts this back.</span>`;      // at a Room box nobody sits at the computer
 const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
 const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
-const remoteList = id => { const p = byId(DOC.playlists, id); if (!p) return { name: (REMOTE.listNames || {})[id] || '', rev: [] };      // gone since: the app says so
-  const byNumber = p.labelled || /^#?\d+$/.test(p.name.trim()) || DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1;
+const remoteList = id => { const now = byId(DOC.playlists, id), p = now || (REMOTE.lists || {})[id] || { name: '' };
+  const byNumber = !now || p.labelled || /^#?\d+$/.test(p.name.trim()) || hasTwin(p);      // gone since: by its number in the order of then, which the app refuses, so another of its name is never meant
   return byNumber && Number.isSafeInteger(p.num) && okId(p.orderRev) ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
-const remoteSongIds = songs => songs.map(id => songById(id)).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+// A song's page id ends in the library's rev, so its slides are read again when that changes. One chosen before the change, in a picker
+// or for a name sheet that was open, is still that song.
+const songBase = id => (/^(sg|is)[0-9a-f-]{36}r/.exec(id) || [''])[0], remoteSong = id => songById(id) || DOC.songs.find(s => songBase(id) && songBase(s.id) === songBase(id));
+const remoteSongIds = songs => songs.map(remoteSong).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+const noSong = songs => refuse(songs.every(remoteSong) ? AT_THE_COMPUTER : CHANGED_SINCE);      // why there is nothing to send: a song the app can't be told of, or one that has gone
 // A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
 const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => { if (r.ok && sheet && state.sheet === sheet) closeSheet(); }); return false; };
 remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlist', 'new', name])));      // it isn't opened: that would put it in front at the computer too
 remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
-remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
-  remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return refuse(CHANGED_SINCE); if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
+  const items = Number.isInteger(p.count) ? p.count : p.items.length;
+  remoteConfirm(`Delete “${p.name}”?`, html`${hasTwin(p) ? html`<span>${`Another playlist has the same name. This one is number ${p.num} in the list; items in it: ${items}.`}</span> ` : ''}<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}${undoAt()}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
   for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists'], true, song === songs[0]); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
-remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
-remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);
+remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return noSong(songs); remoteSongsInto(() => remoteList(id), ids); });
+remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return noSong(songs);
   return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => { const p = DOC.playlists.find(x => x.name === name); return p ? remoteList(p.id) : { name, rev: [] }; }, ids); return r; })); });
 // Into the playlist in front, at its place; or, when another has been put in front while a sheet was open, at the end of the one meant
 remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
   const f = frontPl() || {}, front = f.id === into, l = remoteList(into), where = front ? ['at', String((at == null ? afterOpen(f) : at) + 1)] : [], mp = it.mp && byId(DOC.mediaPlaylists, it.mp), m = it.media && mediaById(it.media);
   const what = it.kind === 'song' ? ['add', ...remoteSongIds([it.song])] : it.kind === 'media' ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : it.kind === 'mediaPlaylist' ? ['media-playlist', mp && mp.id] : ['header', 'placeholder'].includes(it.kind) ? [it.kind, it.name] : [];
-  if (!what[1]) return refuse(AT_THE_COMPUTER);
+  if (!what[1]) return it.kind === 'song' ? noSong([it.song]) : refuse(AT_THE_COMPUTER);
   return remoteFromSheet(remoteChange(['playlist', ...what, ...where, ...(front ? [] : [it.kind === 'song' ? 'to' : 'in', l.name, ...l.rev])], [front ? 'playlist' : 'playlists'])); });
 remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
 remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
-  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
-// The computer takes items out at once, since its Undo puts them back; here it is asked
+  if (!what[what.length - 1]) return media ? refuse(AT_THE_COMPUTER) : noSong([song]); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
+// The computer takes items out at once, since its Undo is at hand; here it is asked
 remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
   const rev = playlist().rev, seen = remoteSeen(['playlist']), gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
-  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>${undoAt()}`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
 // Only what these take can be dropped: items and songs, pictures and videos, in the playlists
 remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
   return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });
@@ -762,10 +771,11 @@ remoteWrap('songLook', (orig, s) => {
   return [theme, trans, loop];
 });
 // New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
-remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); const into = { ...state.src }; remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; REMOTE.newInto = into; orig([]); } }); });      // into the list that is open as the key is pressed, whatever is in front by the time it is made
 remoteWrap('newSongMake', (orig, a) => {
-  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
-  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  const src = REMOTE.newInto || state.src, pl = src.type === 'pl' ? byId(DOC.playlists, src.id) : null, lib = src.type === 'lib' && src.id !== 'all' ? byId(DOC.libraries, src.id) : null, has = a.words.trim();
+  if (src.id !== 'all' && !pl && !lib) { refuse(CHANGED_SINCE); return false; }      // that list has gone
+  const at = pl && pl.front ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
   remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
     ...(pl ? ['--playlist', remoteList(pl.id).name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])], pl ? ['playlist', 'playlists'] : null).then(async r => {      // right after the open item, as at the computer
     const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }

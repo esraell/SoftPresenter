@@ -57,7 +57,7 @@ const clearDropMarks = () => document.querySelectorAll('.dropping').forEach(x =>
 document.addEventListener('dragstart', e => {
   const d = dragOf(e.target); if (!d) return;
   d.x = e.clientX; d.y = e.clientY;
-  dragging = d; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
+  dragging = d; d.list = state.src.id; d.el.classList.add('drag-src'); document.body.classList.add('is-dragging'); if (d.kind === 'song') document.body.classList.add('is-dragging-song'); if (d.kind === 'find') document.body.classList.add('is-dragging-find');      // the find list stays open; the chooser shows for songs from the song list only
   try { e.dataTransfer.setData('text/plain', d.el.dataset.drag); e.dataTransfer.effectAllowed = 'copyMove'; } catch (_) { /* a scripted drag has no data transfer */ }
 });
 document.addEventListener('dragover', e => { if (dragging) { const o = dragOf(e.target); dragging.home = !!o && o.el === dragging.el; } const t = dropFor(e.target, e); clearDropMarks(); if (!t) return; e.preventDefault(); if (t.what === 'stay') return; t.el.classList.add('dropping'); if ('after' in t) { t.el.classList.toggle('drop-after', t.after); t.el.classList.toggle('drop-across', !!t.across); } else t.el.classList.add('drop-into'); });
@@ -67,8 +67,12 @@ document.addEventListener('dragend', e => {
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
 // A drop that changes a playlist is one of its changes (show.js); true when it was one. A song from the catalog joins the library first.
+// The page isn't drawn again while something is dragged, but the app's changes come in all the same: dropped on an item that has gone
+// since, or when another playlist is listed than at the drag's start, it changes nothing and says so.
 function listDrop(t, d) {
-  const items = state.src.type === 'pl' ? playlist().items : [], at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  const items = state.src.type === 'pl' ? playlist().items : [], has = id => items.some(i => i.id === id), at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  const onto = { moveItem: t.to, mediaAfterItem: t.to, findToItem: t.to, findInSlot: t.to, mediaInSlot: t.id }[t.what];
+  if (onto && (d.list !== state.src.id || !has(onto) || (t.what === 'moveItem' && !has(d.args[0])))) { refuse(CHANGED_SINCE); return true; }
   if (t.what === 'moveItem') { const ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]];      // the picked items move together, in their order, to the one line
     if (!ids.includes(t.to)) moveItems(ids, items.slice(0, at(t.to)).filter(i => !ids.includes(i.id)).length); return true; }
   if (t.what === 'songTo' && t.type === 'pl') { const ids = state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]; state.songPick = [];
