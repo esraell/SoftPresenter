@@ -18,7 +18,7 @@ use super::library_folder::{
 };
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
 use super::{Refused, Why, file_name, unreadable};
-use crate::find_songs::marks;
+use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
 const SETS: &str = "Sets";
@@ -46,13 +46,23 @@ pub fn is_one(path: &Path) -> bool {
 /// Every song of the library, handed to `each` as it is read, then its sets as playlists, then
 /// what stays behind, until `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
+    read_marked(path, until, each, &marks)
+}
+
+/// [`read_each`], with what the system says of each file from `marks`.
+fn read_marked(
+    path: &Path,
+    until: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(Carried),
+    marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
+) -> Result<(), Refused> {
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
     let mut left: Vec<LeftBehind> = Vec::new();
     // Each song by the name of its file, which is how a set names it; `None` for a name that
     // songs in two folders have.
     let mut by_name: HashMap<String, Option<(String, String)>> = HashMap::new();
-    for file in files_in(&songs, MOST_CARRIED_SONGS, until, &mut left).map_err(refused)? {
+    for file in files_in(&songs, MOST_CARRIED_SONGS, until, &mut left, marks).map_err(refused)? {
         if until() {
             return Ok(());
         }
@@ -85,7 +95,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 
     let song_named = |name: &str| by_name.get(&name.to_lowercase()).cloned().flatten();
     let sets = match named(path, SETS) {
-        Some(sets) => files_in(&sets, MOST_CARRIED_PLAYLISTS, until, &mut left).map_err(refused)?,
+        Some(sets) => files_in(&sets, MOST_CARRIED_PLAYLISTS, until, &mut left, marks).map_err(refused)?,
         None => {
             // (There, and only in the cloud.)
             if folder_in(path, SETS).is_some() {
@@ -236,13 +246,31 @@ mod tests {
     }
 
     #[test]
+    fn a_song_or_a_set_only_in_the_cloud_is_said_and_not_opened() {
+        let tree = library("marked-library-cloud");
+        let cloud = |entry: &std::fs::DirEntry| Marks {
+            hidden: false,
+            cloud: entry.file_name() == "Harbour" || entry.file_name() == "Sunday",
+        };
+        let mut all = Vec::new();
+        read_marked(&tree.0, &|| false, &mut |thing| all.push(thing), &cloud).unwrap();
+        let why = all.iter().find_map(|thing| match thing {
+            Carried::Song(song) if song.key == "Harbour" => Some(song.song.as_ref().err().copied()),
+            _ => None,
+        });
+        assert_eq!(why, Some(Some(NoWords::InCloud)));
+        let Some(Carried::Left(left)) = all.last() else { panic!("{all:?}") };
+        assert!(left.names.contains(&"Sunday".to_owned()), "{left:?}");
+    }
+
+    #[test]
     fn a_stop_ends_it_and_the_limits_are_counted() {
         let tree = library("marked-library-stop");
         let songs = Cell::new(0);
         read_each(&tree.0, &|| songs.get() == 3, &mut |_| songs.set(songs.get() + 1)).unwrap();
         assert_eq!(songs.get(), 3);
         let mut left = Vec::new();
-        assert_eq!(files_in(&tree.0.join("Songs"), 2, &|| false, &mut left).unwrap().len(), 2);
+        assert_eq!(files_in(&tree.0.join("Songs"), 2, &|| false, &mut left, &marks).unwrap().len(), 2);
         assert_eq!(left, [LeftBehind { kind: LeftKind::Cut, count: 3, names: Vec::new() }]);
     }
 

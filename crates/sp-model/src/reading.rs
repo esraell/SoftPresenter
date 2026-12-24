@@ -121,6 +121,12 @@ fn encoding_said(bytes: &[u8]) -> Option<String> {
     said.strip_prefix(quote)?.split_once(quote).map(|(name, _)| name.trim().to_owned())
 }
 
+/// Whether a path is on another computer (`//server/share`, with either slash): only opening it would
+/// reach out to whatever computer a file names.
+pub(crate) fn is_on_server(path: &str) -> bool {
+    matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
+}
+
 /// The last part of a path of any system.
 pub(crate) fn base_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -175,15 +181,20 @@ mod tests {
         assert_eq!(named("windows-1251", b"Light and peace \xcc\xe8\xf0"), "Light and peace Мир");
         assert_eq!(named("Windows-1251", b"\xcc\xe8\xf0"), "Мир");
         assert_eq!(named("ISO-8859-1", b"Fa\xe7ade"), "Façade");
-        for encoding in ["windows-1251", "ISO-8859-1", "windows-1250"] {
-            assert_eq!(named(encoding, "Мир, façade".as_bytes()), "Мир, façade", "it says {encoding}, and is UTF-8");
-        }
         assert_eq!(named("windows-1250", b"P\xedse\xf2 one"), "P\u{fffd}se\u{fffd} one");
         assert_eq!(named("UTF-8", b"\xd0\x9c\xd0\xb8\xd1 r"), "Ми\u{fffd} r", "one letter cut");
         assert_eq!(decode_xml(b"<a>\xcc</a>"), "<a>\u{fffd}</a>", "UTF-8 when none is named");
         assert_eq!(decode_xml(&[0xff, 0xfe, b'<', 0, 0x1c, 0x04]), "<М");
         assert_eq!(decode_unicode("\u{feff}Мир".as_bytes()), "Мир");
         assert_eq!(decode_unicode(b"\xcc\xe8\xf0"), "\u{fffd}\u{fffd}\u{fffd}");
+    }
+
+    #[test]
+    fn utf_8_under_the_name_of_an_older_encoding_is_read_as_utf_8() {
+        for encoding in ["windows-1251", "ISO-8859-1", "windows-1250"] {
+            let text = format!("<?xml version=\"1.0\" encoding=\"{encoding}\"?><a>Мир, façade</a>");
+            assert_eq!(decode_xml(text.as_bytes()), text);
+        }
     }
 
     #[test]

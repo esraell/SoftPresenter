@@ -17,7 +17,7 @@ use std::io::{Read, Seek};
 use std::path::PathBuf;
 
 use crate::carried::{Carried, CarriedFile, CarriedItem, CarriedPlaylist, CarriedSong, LeftKind, MOST_CARRIED_ITEMS};
-use crate::reading::{MOST_SLIDES, MOST_TEXT, Tally, base_name, detail, short_name};
+use crate::reading::{MOST_SLIDES, MOST_TEXT, Tally, base_name, detail, is_on_server, short_name};
 use crate::softprojector::{from_softprojector, parts_in};
 use crate::sqlite_read::{Database, Limits, Value};
 use crate::{NoWords, Reason};
@@ -30,6 +30,65 @@ const ALL_SLIDES: usize = 200_000;
 const LONGEST_PATH: usize = 4_096;
 /// The tables a schedule has. (The last is SQLite's own.)
 const TABLES: [&str; 8] = ["schedule", "bible", "song", "slideshow", "slides", "media", "announce", "sqlite_sequence"];
+/// The columns of each: those read, and those another says for them (a song's own fonts and colours
+/// are used only when `usePrivate` says so, and a picture's bytes come with its name).
+const COLUMNS: [(&str, &[&str]); 7] = [
+    ("schedule", &["id", "stype", "name", "sorder"]),
+    ("bible", &["scid", "verseIds", "caption", "captionLong"]),
+    (
+        "song",
+        &[
+            "scid",
+            "songid",
+            "sbid",
+            "sbName",
+            "number",
+            "title",
+            "category",
+            "tune",
+            "wordsBy",
+            "musicBy",
+            "songText",
+            "notes",
+            "usePrivate",
+            "alignV",
+            "alignH",
+            "color",
+            "font",
+            "infoColor",
+            "infoFont",
+            "endingColor",
+            "endingFont",
+            "useBack",
+            "backImage",
+            "backName",
+        ],
+    ),
+    ("slideshow", &["scid", "ssid", "name", "info"]),
+    ("slides", &["scid", "sid", "name", "path", "porder", "image", "imageSmall", "imagePreview"]),
+    ("media", &["scid", "name", "path", "aRatio"]),
+    // (All of an announcement but its title stays behind, and is counted as one.)
+    (
+        "announce",
+        &[
+            "scid",
+            "aId",
+            "title",
+            "aText",
+            "usePrivate",
+            "useAuto",
+            "loop",
+            "slideTimer",
+            "font",
+            "color",
+            "useBack",
+            "backImage",
+            "backPath",
+            "alignV",
+            "alignH",
+        ],
+    ),
+];
 
 /// What an item holds, from the table of its kind.
 enum Holds {
@@ -90,8 +149,15 @@ pub fn read_service_database<R: Read + Seek>(
             tally.named(LeftKind::Unknown, table);
         }
     }
+    for (table, known) in COLUMNS.iter().filter(|(table, _)| db.has_table(table)) {
+        for column in db.column_names(table)? {
+            if !known.iter().any(|known| known.eq_ignore_ascii_case(&column)) {
+                tally.named(LeftKind::Unknown, &column);
+            }
+        }
+    }
     let mut listed: Vec<(i64, i64, String, String)> = Vec::new();
-    rows(&mut db, "schedule", &["id", "stype", "name", "sorder"], until, &mut |_, values, _| {
+    rows(&mut db, "schedule", &["id", "stype", "name", "sorder"], 2, until, &mut |_, values, _| {
         let [id, kind, name, place] = values;
         listed.push((number(&place), number(&id), text(kind), text(name)));
     })?;
@@ -127,6 +193,15 @@ pub fn read_service_database<R: Read + Seek>(
     let Making { items, mut tally, each, .. } = making;
     tally.add(LeftKind::Unknown, unlisted);
     tally.add(LeftKind::Media, slides.values().map(Vec::len).sum());
+    // (A song with broken letters says so itself, and any other item is counted already.)
+    for item in &items {
+        if let CarriedItem::Passage(name) | CarriedItem::Heading(name) | CarriedItem::Media(CarriedFile { name, .. }) =
+            item
+            && name.contains(char::REPLACEMENT_CHARACTER)
+        {
+            tally.named(LeftKind::Unknown, name);
+        }
+    }
     if until() {
         return Ok(());
     }
@@ -215,8 +290,10 @@ impl Making<'_> {
 
     /// The key and title of a song, handed on the first time the service has it.
     fn song(&mut self, row: SongRow) -> (String, String) {
-        if let Some(known) = self.songs.get(&row.says) {
-            return known.clone();
+        if let Some(known) = self.songs.get(&row.says).cloned() {
+            // This copy may have notes and a look of its own.
+            row.tally.done().into_iter().for_each(|left| self.tally.add(left.kind, left.count));
+            return known;
         }
         let SongRow { id, too_long, says, mut tally } = row;
         let mut title = detail(&says.title, &mut tally);
@@ -263,12 +340,13 @@ fn held_in<R: Read + Seek>(
 ) -> Result<HashMap<i64, Vec<Holds>>, Reason> {
     let mut held: HashMap<i64, Vec<Holds>> = HashMap::new();
     let mut hold = |id: &Value, holds: Holds| held.entry(number(id)).or_default().push(holds);
-    rows(db, "bible", &["scid", "caption", "captionLong"], until, &mut |_, [id, caption, long], _| {
+    rows(db, "bible", &["scid", "caption", "captionLong"], 1, until, &mut |_, [id, caption, long], _| {
         let caption = Some(text(caption)).filter(|caption| !caption.trim().is_empty());
         hold(&id, Holds::Passage(caption.unwrap_or_else(|| text(long))));
     })?;
     const SONG: [&str; 12] = [
         "scid",
+        "songText",
         "sbName",
         "number",
         "title",
@@ -276,13 +354,12 @@ fn held_in<R: Read + Seek>(
         "tune",
         "wordsBy",
         "musicBy",
-        "songText",
         "notes",
         "usePrivate",
         "useBack",
     ];
-    rows(db, "song", &SONG, until, &mut |row, values, too_long| {
-        let [id, book, song_number, title, category, tune, words_by, music_by, words, notes, own_look, picture] =
+    rows(db, "song", &SONG, 2, until, &mut |row, values, too_long| {
+        let [id, words, book, song_number, title, category, tune, words_by, music_by, notes, own_look, picture] =
             values;
         let mut tally = Tally::default();
         let filled = |value: Value| usize::from(!text(value).trim().is_empty());
@@ -299,47 +376,57 @@ fn held_in<R: Read + Seek>(
         };
         hold(&id, Holds::Song(Box::new(SongRow { id: row, too_long, says, tally })));
     })?;
-    rows(db, "slideshow", &["scid", "name", "info"], until, &mut |_, [id, name, info], _| {
+    rows(db, "slideshow", &["scid", "name", "info"], 1, until, &mut |_, [id, name, info], _| {
         beside.add(LeftKind::Notes, usize::from(!text(info).trim().is_empty()));
         hold(&id, Holds::Slides(text(name)));
     })?;
-    rows(db, "media", &["scid", "name", "path", "aRatio"], until, &mut |_, [id, name, path, shape], _| {
+    rows(db, "media", &["scid", "name", "path", "aRatio"], 1, until, &mut |_, [id, name, path, shape], _| {
         beside.add(LeftKind::Playback, usize::from(number(&shape) != 0));
         hold(&id, Holds::Media { name: text(name), path: text(path) });
     })?;
-    rows(db, "announce", &["scid", "title"], until, &mut |_, [id, title], _| {
+    rows(db, "announce", &["scid", "title"], 1, until, &mut |_, [id, title], _| {
         hold(&id, Holds::Announcement(text(title)));
     })?;
     Ok(held)
 }
 
-/// The slides of the slide shows, by the number each show is under: their names and paths.
+/// The slides of the slide shows, by the number each show is under: their names and paths, in the
+/// order of their rows. (SoftProjector writes them in the show's order and shows them in that of the
+/// rows; it never sorts by the place `porder` gives each.)
 type Slides = HashMap<i64, Vec<(String, String)>>;
 
 fn slides_in<R: Read + Seek>(db: &mut Database<R>, until: &dyn Fn() -> bool) -> Result<Slides, Reason> {
     let mut slides = Slides::new();
-    rows(db, "slides", &["scid", "name", "path"], until, &mut |_, [id, name, path], _| {
+    rows(db, "slides", &["scid", "name", "path"], 1, until, &mut |_, [id, name, path], _| {
         slides.entry(number(&id)).or_default().push((text(name), text(path)));
     })?;
     Ok(slides)
 }
 
 /// Each row of a table: its number, the values of the columns named, and whether one was too long
-/// to be read. No rows for a table the file doesn't have, but for `schedule`.
+/// to be read. A file without one of the first `needs` columns is refused; any other that isn't
+/// there, as in a file of another version, has nothing in it. No rows for a table the file doesn't
+/// have, but for `schedule`.
 fn rows<R: Read + Seek, const N: usize>(
     db: &mut Database<R>,
     table: &str,
     columns: &[&str; N],
+    needs: usize,
     until: &dyn Fn() -> bool,
     each: &mut dyn FnMut(i64, [Value; N], bool),
 ) -> Result<(), Reason> {
     if table != "schedule" && !db.has_table(table) {
         return Ok(());
     }
-    db.rows_each(table, columns, MOST_TEXT as u64, &mut |row, too_long| {
-        if let Ok(values) = <[Value; N]>::try_from(row.values) {
-            each(row.rowid, values, too_long);
-        }
+    let there = db.column_names(table)?;
+    let asked: [bool; N] = std::array::from_fn(|at| {
+        at < needs || columns.get(at).is_some_and(|column| there.iter().any(|name| name.eq_ignore_ascii_case(column)))
+    });
+    let named: Vec<&str> = columns.iter().zip(asked).filter(|(_, asked)| *asked).map(|(column, _)| *column).collect();
+    db.rows_each(table, &named, MOST_TEXT as u64, &mut |row, too_long| {
+        let mut values = row.values.into_iter();
+        let values = asked.map(|asked| if asked { values.next().unwrap_or(Value::Null) } else { Value::Null });
+        each(row.rowid, values, too_long);
         !until()
     })
 }
@@ -373,25 +460,27 @@ fn place_in(caption: &str) -> &str {
 }
 
 /// The path of a file, which may be written as an address (`file:///…`); `None` for none, for one
-/// longer than any, and for an address of another kind.
+/// longer than any, for an address of another kind, and for one on another computer.
 fn file_path(written: &str) -> Option<String> {
     let written = written.trim();
     if written.is_empty() || written.len() > LONGEST_PATH {
         return None;
     }
-    let Some((scheme, rest)) = written.split_once("://") else { return Some(written.to_owned()) };
-    if !scheme.eq_ignore_ascii_case("file") {
-        return None;
-    }
-    let path = without_percents(rest);
-    // "/C:/…" is "C:/…", and with a computer's name before the path it is that computer's.
-    let drive = path.strip_prefix('/').filter(|path| path.as_bytes().get(1) == Some(&b':'));
-    let path = match drive {
-        Some(path) => path.to_owned(),
-        None if path.starts_with('/') => path,
-        None => format!("//{path}"),
+    let path = match written.split_once("://") {
+        None => written.to_owned(),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
+            let path = without_percents(rest);
+            // "/C:/…" is "C:/…". (With a computer's name before the path it is that computer's.)
+            let drive = path.strip_prefix('/').filter(|path| path.as_bytes().get(1) == Some(&b':'));
+            match drive {
+                Some(path) => path.to_owned(),
+                None if path.starts_with('/') => path,
+                None => return None,
+            }
+        }
+        Some(_) => return None,
     };
-    (!path.contains(char::REPLACEMENT_CHARACTER)).then_some(path)
+    (!path.contains(char::REPLACEMENT_CHARACTER) && !is_on_server(&path)).then_some(path)
 }
 
 /// Text with each `%` and two digits as the byte they stand for.

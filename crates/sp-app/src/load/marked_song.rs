@@ -80,6 +80,14 @@ pub(super) fn title_of(path: &Path) -> String {
 pub(super) fn read_whole(path: &Path, largest: u64, until: &dyn Fn() -> bool) -> Result<Option<Vec<u8>>, Why> {
     const PIECE: u64 = 1024 * 1024;
     let system = |error: std::io::Error| Why::System(error.to_string());
+    // (Opening a pipe would wait for ever.)
+    let meta = std::fs::metadata(path).map_err(system)?;
+    if !meta.is_file() {
+        return Err(Why::NoSongs);
+    }
+    if meta.len() > largest {
+        return Err(Why::Reader(Reason::DocumentTooLarge));
+    }
     let mut file = std::fs::File::open(path).map_err(system)?;
     let mut bytes = Vec::new();
     loop {
@@ -132,6 +140,19 @@ mod tests {
             assert!(!is_one(&tree.write(name, text.as_bytes())), "{name}");
         }
         assert!(!is_one(&tree.0) && !is_one(&tree.0.join("gone")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_is_no_file_is_not_opened_and_a_long_one_is_not_read() {
+        // A device that never ends, as a pipe nobody writes to never begins.
+        let device = Path::new("/dev/zero");
+        assert_eq!(read_whole(device, LARGEST, &|| false).unwrap_err(), Why::NoSongs);
+        let tree = Tree::new("marked-song-long");
+        let long = tree.write("Long", b"12345");
+        let asked = std::cell::Cell::new(false);
+        let refused = read_whole(&long, 4, &|| asked.replace(true)).unwrap_err();
+        assert_eq!((refused, asked.get()), (Why::Reader(Reason::DocumentTooLarge), false));
     }
 
     #[test]

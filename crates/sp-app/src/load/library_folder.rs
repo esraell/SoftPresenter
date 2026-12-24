@@ -51,17 +51,9 @@ pub(super) struct File {
 /// The files in a folder and the folders in it, each folder's by name, and at most `most` of
 /// them; those past that, and folders too deep or not to be looked in, are counted in `left`.
 /// None once `until` says to stop. An error when the folder itself can't be looked in, or is gone.
+/// `marks`: what the system says of each (tests say of one that it is only in the cloud, which nothing on
+/// this computer can make).
 pub(super) fn files_in(
-    root: &Path,
-    most: usize,
-    until: &dyn Fn() -> bool,
-    left: &mut Vec<LeftBehind>,
-) -> Result<Vec<File>, Why> {
-    files_marked(root, most, until, left, &marks)
-}
-
-/// [`files_in`], with what the system says of each file and folder from `marks`.
-fn files_marked(
     root: &Path,
     most: usize,
     until: &dyn Fn() -> bool,
@@ -194,7 +186,7 @@ mod tests {
         marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
     ) -> (Vec<String>, Vec<LeftBehind>) {
         let mut left = Vec::new();
-        let files = files_marked(root, 100, until, &mut left, marks).unwrap();
+        let files = files_in(root, 100, until, &mut left, marks).unwrap();
         (files.into_iter().map(|file| file.key).collect(), left)
     }
 
@@ -229,7 +221,7 @@ mod tests {
         let (files, _) = found(&tree.0, &|| looked.get() == 3, &marks);
         assert!(files.is_empty());
         assert_eq!(looked.get(), 3);
-        let gone = files_in(&tree.0.join("gone"), 100, &|| false, &mut Vec::new());
+        let gone = files_in(&tree.0.join("gone"), 100, &|| false, &mut Vec::new(), &marks);
         assert!(matches!(gone.err(), Some(Why::System(_))));
     }
 }

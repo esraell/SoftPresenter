@@ -120,6 +120,28 @@ fn an_item_that_lost_its_place_comes_after_the_one_before_it() {
 }
 
 #[test]
+fn a_file_of_another_version_and_a_copys_own_notes_are_said() {
+    let int = Value::Integer;
+    let plain = song(1, 0, "Tide", "Tide");
+    let mut noted = song(2, 0, "Tide", "Tide");
+    noted[11] = text("Softly");
+    let items = vec![listed("song", "Tide", 1), listed("song", "Tide", 2), listed("bible", "Ju\u{fffd}n 3:16", 3)];
+    let (songs, items, behind) = read(&[
+        table("schedule", SCHEDULE, items),
+        table("song", SONG, vec![plain, noted]),
+        table("bible", "CREATE TABLE 'bible' ('scid' INTEGER, 'caption' TEXT)", vec![vec![int(3), text("")]]),
+        table("media", "CREATE TABLE 'media' ('scid' INTEGER, 'path' TEXT, 'mood' TEXT)", Vec::new()),
+    ]);
+    assert_eq!((songs.len(), songs[0].left.len()), (1, 0));
+    let passage = CarriedItem::Passage("Ju\u{fffd}n 3:16".to_owned());
+    assert_eq!(items, [song_item("1", "Tide"), song_item("1", "Tide"), passage]);
+    assert_eq!(behind, [left(LeftKind::Notes, 1, &[]), left(LeftKind::Unknown, 2, &["mood", "Ju\u{fffd}n 3:16"])]);
+    let wordless = table("song", "CREATE TABLE 'song' ('scid' INTEGER)", Vec::new());
+    let refused = try_read(&database(&[table("schedule", SCHEDULE, Vec::new()), wordless])).unwrap_err();
+    assert!(matches!(refused, Reason::NoColumn { .. }), "{refused:?}");
+}
+
+#[test]
 fn a_song_that_cant_come_says_why() {
     let long = "a".repeat(MOST_TEXT + 1);
     let parts = "Verse 1\na\n".repeat(MOST_SLIDES + 1);
@@ -154,9 +176,12 @@ fn a_path_can_be_an_address() {
     let path = |written: &str| file_path(written).unwrap_or_default();
     assert_eq!(path("file:///C:/My%20Videos/a.mp4"), "C:/My Videos/a.mp4");
     assert_eq!(path("FILE:///Видео/%D0%B0.mp4"), "/Видео/а.mp4");
-    assert_eq!(path("file://server/share/a.mp4"), "//server/share/a.mp4");
     assert_eq!(path(" /Videos/100%.mp4 "), "/Videos/100%.mp4");
     assert_eq!(path("file:///a%2"), "/a%2");
+    let servers = ["file://server/a.mp4", "file:////server/a.mp4", "//server/a.mp4", "\\\\server\\a.mp4"];
+    for none in servers {
+        assert_eq!(file_path(none), None, "{none}");
+    }
     for none in ["", "https://example.com/a.mp4", "file:///%ff", &"a".repeat(LONGEST_PATH + 1)] {
         assert_eq!(file_path(none), None);
     }

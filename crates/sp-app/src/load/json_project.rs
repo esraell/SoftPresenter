@@ -3,9 +3,10 @@
 //! `.shows`, or in `.json`; zipped, one can end in `.zip`, and is told by
 //! what is in it. The file is opened for reading only and read whole at once.
 
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use sp_model::Reason;
 use sp_model::carried::Carried;
 
 use super::marked_song::{head_of, read_whole};
@@ -16,14 +17,46 @@ const FIRST_READ: u64 = 64 * 1024;
 /// The largest file read. Zipped, it may have its pictures and videos in it.
 const LARGEST: u64 = 512 * 1024 * 1024;
 
+/// The most bytes read of a zip to list what is in it: the list of ten thousand files is about one
+/// megabyte, and one of millions, made to fill the memory, isn't read.
+const LIST: u64 = 8 * 1024 * 1024;
+
+/// A file read only so far.
+struct Short<R> {
+    from: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Short<R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 && !into.is_empty() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        let most = usize::try_from(self.left).unwrap_or(usize::MAX).min(into.len());
+        let read = self.from.read(&mut into[..most])?;
+        self.left -= read as u64;
+        Ok(read)
+    }
+}
+
+impl<R: Seek> Seek for Short<R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.from.seek(to)
+    }
+}
+
+/// A zip whose list of files isn't longer than any; `None` for any other.
+fn listed<R: Read + Seek>(from: R) -> Option<zip::ZipArchive<Short<R>>> {
+    zip::ZipArchive::new(Short { from, left: LIST }).ok()
+}
+
 /// Whether a `.zip` has such a service in it: its `data.json` begins as one.
 fn is_zipped(path: &Path) -> bool {
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST) {
         return false;
     }
     let head = || {
-        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-        let mut zip = zip::ZipArchive::new(file).ok()?;
+        let mut zip = listed(std::io::BufReader::new(std::fs::File::open(path).ok()?))?;
         let mut head = Vec::new();
         zip.by_name("data.json").ok()?.take(FIRST_READ).read_to_end(&mut head).ok()?;
         Some(sp_model::decode_unicode(&head))
@@ -59,6 +92,9 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     let name = file_name(path);
     let refused = |why: Why| Refused { said: unreadable(&name, &why.words()), why };
     let Some(bytes) = read_whole(path, LARGEST, until).map_err(refused)? else { return Ok(()) };
+    if sp_model::bounded_zip::is_zip(&bytes) && listed(std::io::Cursor::new(&bytes)).is_none() {
+        return Err(refused(Why::Reader(Reason::DocumentDamaged)));
+    }
     sp_model::read_json_project(&bytes, &title_from_name(path), &openlyrics::part_name, until, each)
         .map_err(|reason| refused(Why::Reader(reason)))
 }
@@ -69,7 +105,6 @@ mod tests {
 
     use super::*;
     use crate::find_songs::tests::Tree;
-    use sp_model::Reason;
 
     const SERVICE: &str = r#"{ "project": { "shows": [{ "id": "a", "name": "Harbour" }] },
         "shows": { "a": { "slides": { "b": { "items": [{ "lines": [{ "text": [{ "value": "Boats" }] }] }] } } } } }"#;
@@ -108,5 +143,22 @@ mod tests {
         }
         let other = tree.write("Other.project", b"{ \"shows\": {} }");
         assert_eq!(read(&other).unwrap_err().why, Why::Reader(Reason::DocumentDamaged));
+    }
+
+    #[test]
+    fn a_zip_that_lists_more_than_any_is_not_listed() {
+        // Names of 60,000 letters, each written twice in the file: once in its list.
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for at in 0..150 {
+            let name = format!("{at}{}", "a".repeat(60_000));
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        zip.start_file("data.json", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(SERVICE.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        let tree = Tree::new("json-project-list");
+        assert!(!is_one(&tree.write("Long.zip", &bytes)));
+        let refused = read(&tree.write("Long.project", &bytes)).unwrap_err();
+        assert_eq!(refused.why, Why::Reader(Reason::DocumentDamaged));
     }
 }

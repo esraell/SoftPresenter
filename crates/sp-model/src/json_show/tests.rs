@@ -370,17 +370,51 @@ fn shared(child: Value, parts: usize) -> Value {
 }
 
 #[test]
-fn empty_lines_spaces_and_numbers_weigh_as_they_are_copied() {
+fn empty_lines_and_spaces_weigh_as_they_are_copied() {
     let lines = [json!([words("a")["lines"][0]]), json!(vec![0; 90_000]), json!([words("b")["lines"][0]])];
     let lines: Vec<Value> = lines.iter().flat_map(|some| some.as_array().unwrap().clone()).collect();
     let empty = json!({ "items": [{ "lines": lines }] });
     assert_eq!(read(&shared(empty.clone(), 100)).song, Err(NoWords::TooLong));
     assert!(read(&shared(empty, 10)).song.is_ok());
-    let numbers = vec![json!({ "value": 1e15 }); 10_000];
-    let numbers = json!({ "items": [{ "lines": [{ "text": numbers }] }] });
-    assert_eq!(read(&shared(numbers, 100)).song, Err(NoWords::TooLong));
     let spaces = slide("", &format!("a{}b", " ".repeat(50_000)));
     assert_eq!(read(&shared(spaces, 100)).song, Err(NoWords::TooLong));
+}
+
+#[test]
+fn numbers_weigh_as_the_text_they_become() {
+    // Some five megabytes of text, on one slide that nothing copies.
+    let numbers = vec![json!({ "value": 1e15 }); 300_000];
+    let slides = json!({ "a": { "items": [{ "lines": [{ "text": numbers }] }] } });
+    assert_eq!(read(&json!({ "slides": slides })).song, Err(NoWords::TooLong));
+}
+
+#[test]
+fn a_path_on_another_computer_is_counted_and_not_handed_on() {
+    let mut song = shown(json!({ "a": slide("Verse", "One") }), &["a"]);
+    song["slides"]["a"]["settings"] = json!({ "backgroundImage": "\\\\server\\share\\Sea.jpg" });
+    song["slides"]["a"]["items"] = json!([words("One"), { "type": "media", "src": "//server/share/Pier.jpg" }]);
+    let song = read(&song);
+    assert!(song.behind.is_empty() && song.boxes.is_empty());
+    assert_eq!(song.left, [left(LeftKind::Media, 2, &[])]);
+}
+
+#[test]
+fn a_year_that_isnt_the_copyright_lines_stands_and_the_other_is_counted() {
+    let mut song = shown(json!({ "a": slide("Verse", "One") }), &["a"]);
+    song["meta"] = json!({ "copyright": "© 1987 Harbour Press", "year": "1990" });
+    let song = read(&song);
+    let copyright = &song.song.as_ref().unwrap().copyright;
+    assert_eq!((copyright.year.as_str(), copyright.publisher.as_str()), ("1990", "Harbour Press"));
+    assert_eq!(song.left, [left(LeftKind::Notes, 1, &[])]);
+}
+
+#[test]
+fn words_written_from_right_to_left_come_as_they_are() {
+    let words = "אור הבוקר (2)\nسلام على البحر\n\u{200f}שלום, world";
+    let lines: Vec<Value> = words.lines().map(|line| json!({ "text": [{ "value": line }] })).collect();
+    let song = read(&shown(json!({ "a": { "group": "בית", "items": [{ "lines": lines }] } }), &["a"]));
+    assert_eq!(slides(&song), [("בית", words, "")]);
+    assert!(song.left.is_empty());
 }
 
 #[test]

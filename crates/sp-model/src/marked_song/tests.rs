@@ -201,6 +201,15 @@ fn a_column_break_is_counted_and_a_song_of_megabytes_is_no_song() {
 }
 
 #[test]
+fn words_written_from_right_to_left_come_as_they_are() {
+    let song = sung("[V1]\n אור הבוקר (2)||سلام على البحر\n[בית]\n \u{200f}שלום, world\n");
+    assert_eq!(
+        slides(&song),
+        [("verse 1", "אור הבוקר (2)", ""), ("verse 1", "سلام على البحر", ""), ("בית", "\u{200f}שלום, world", "")]
+    );
+}
+
+#[test]
 fn an_order_finds_a_part_with_and_without_its_first_number() {
     let text = "<song><presentation>c1, v c</presentation><lyrics>[C]\n All\n[V1]\n One\n</lyrics></song>";
     let song = read(text).unwrap();

@@ -20,7 +20,7 @@ use serde_json::{Map, Value};
 use crate::carried::{CarriedFile, CarriedSong, LeftKind};
 use crate::pro_file::frame_of;
 use crate::reading::{
-    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, detail, one_line, short_name,
+    MOST_IN_ORDER, MOST_SLIDES, MOST_TEXT, PartNames, Tally, base_name, detail, is_on_server, one_line, short_name,
 };
 use crate::{
     AS_SUNG, Arrangement, Group, NoWords, Object, ObjectKind, Presentation, Reason, Role, Slide, SlideRect, TextStyle,
@@ -740,8 +740,12 @@ fn follow_uses<'a>(
     let mut in_order: Vec<_> = places.iter().collect();
     in_order.sort_by_key(|(_, at)| at.first().copied());
     for (id, at) in in_order {
-        let own = || {
-            let path = path_of(show.get("slides")?.get(*id)?.get("settings")?, "backgroundImage")?;
+        let mut own = || {
+            let settings = show.get("slides")?.get(*id)?.get("settings")?;
+            let Some(path) = path_of(settings, "backgroundImage") else {
+                tally.add(LeftKind::Media, usize::from(settings.get("backgroundImage").is_some_and(filled)));
+                return None;
+            };
             Some(CarriedFile {
                 path: PathBuf::from(path),
                 other: None,
@@ -812,10 +816,12 @@ fn count_the_rest(media: Option<&Fields>, used: &HashSet<&str>, tally: &mut Tall
     }
 }
 
-/// A path in a field; `None` for none, and for a picture written there as text.
+/// A path in a field; `None` for none, for a picture written there as text, and for one on another
+/// computer.
 pub(crate) fn path_of<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
     let path = value.get(field)?.as_str()?.trim();
-    (!path.is_empty() && path.len() <= LONGEST_PATH && !path.starts_with("data:")).then_some(path)
+    let is_place = !path.starts_with("data:") && !is_on_server(path);
+    (!path.is_empty() && path.len() <= LONGEST_PATH && is_place).then_some(path)
 }
 
 /// Where a box is on the slide, by its style; the whole slide for one that doesn't say.

@@ -13,6 +13,7 @@ use super::library_folder::{
 };
 use super::marked_song::{head_of, read_whole};
 use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name, unreadable};
+use crate::find_songs::{Marks, marks};
 
 /// How much of a file is read to tell what it is.
 const FIRST_READ: u64 = 64 * 1024;
@@ -44,7 +45,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     let name = file_name(path);
     let refused = |why: Why| Refused { said: unreadable(&name, &why.words()), why };
     if is_folder(path) {
-        return read_folder(path, until, each).map_err(refused);
+        return read_folder(path, until, each, &marks).map_err(refused);
     }
     if let Some(song) = song_at(path, &name, until).map_err(refused)? {
         each(Carried::Song(Box::new(song)));
@@ -52,11 +53,16 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
     Ok(())
 }
 
-fn read_folder(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Why> {
+fn read_folder(
+    path: &Path,
+    until: &dyn Fn() -> bool,
+    each: &mut dyn FnMut(Carried),
+    marks: &dyn Fn(&std::fs::DirEntry) -> Marks,
+) -> Result<(), Why> {
     let mut left: Vec<LeftBehind> = Vec::new();
     // The songs' ids: a file copied in the folder has the same one, and is known by its place.
     let mut ids: HashSet<String> = HashSet::new();
-    for file in files_in(path, MOST_CARRIED_SONGS, until, &mut left)? {
+    for file in files_in(path, MOST_CARRIED_SONGS, until, &mut left, marks)? {
         if until() {
             return Ok(());
         }
@@ -175,6 +181,11 @@ mod tests {
         let all = read(&folder);
         let keys: Vec<&str> = songs(&all).iter().map(|(key, ..)| *key).collect();
         assert_eq!(keys, ["Cut.show", "abc", "Harbour.show"]);
+        // One only in the cloud isn't opened.
+        let cloud = |entry: &std::fs::DirEntry| Marks { hidden: false, cloud: entry.file_name() == "Harbour.show" };
+        let mut all = Vec::new();
+        read_folder(&folder, &|| false, &mut |thing| all.push(thing), &cloud).unwrap();
+        assert_eq!(songs(&all)[2], ("Harbour.show", "Harbour", Some(NoWords::InCloud)));
         // With files of other kinds in it, it is a folder of all kinds of things.
         tree.write("Shows/Notes.txt", b"Buy lamps");
         assert!(!is_one(&folder));

@@ -35,6 +35,10 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 
 /// All of it as it is at one moment. `between`: called when it is read (tests change the file there).
 fn read_unchanged(path: &Path, until: &dyn Fn() -> bool, between: &dyn Fn()) -> Result<Vec<Carried>, Why> {
+    // (Opening a pipe would wait for ever.)
+    if !std::fs::metadata(path).map_err(|error| Why::System(error.to_string()))?.is_file() {
+        return Err(Why::NoSongs);
+    }
     if has_changes_waiting(path) {
         return Err(Why::OpenElsewhere);
     }
@@ -79,6 +83,7 @@ mod tests {
         assert_eq!((playlist.name.as_str(), playlist.items.len()), ("Sunday", 9));
         assert_eq!(std::fs::read(&path).unwrap(), service());
         assert_eq!(std::fs::read_dir(&tree.0).unwrap().count(), 1, "nothing left beside it");
+        assert_eq!(read_each(&tree.0, &|| false, &mut |_| {}).unwrap_err().why, Why::NoSongs, "a folder");
         let mut given = 0;
         read_each(&path, &|| true, &mut |_| given += 1).unwrap();
         assert_eq!(given, 0, "stopped");
