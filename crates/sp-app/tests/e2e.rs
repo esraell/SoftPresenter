@@ -14760,11 +14760,16 @@ fn the_window_goes_on_while_the_songs_a_pack_replaces_are_copied() {
         let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
         wait_until(&run, "copying again", Duration::from_secs(20), || folders("Backup before replacing").len() == 3);
         copy.quit().assert_clean(&run);
-        let _ = import.join();
+        let reply = import.join().expect("its reply");
+        assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{}{}", reply.text, run.context());
     });
     assert_eq!(folders("Backup before replacing").len(), 2, "{}", run.context());
     assert_eq!(folders(".opening-pack-").len(), 0, "{}", run.context());
     assert!(song_file_with(&run.data, "River before the quit").is_some(), "{}", run.context());
+    let copy = run.start(&[]);
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("it wasn\u{2019}t added: Home.sppack"), "{said}");
+    copy.quit().assert_clean(&run);
 }
 
 /// A song's file changed outside after it was copied, before the pack's version is written: that
@@ -24891,7 +24896,8 @@ fn in_library(copy: &Copy<'_>, name: &str) -> usize {
 }
 
 /// A quit while a free songbook's songs come in: `sp` is told, the next start names it, it isn't
-/// said to be installed, and installing it again brings the rest, none of them twice.
+/// said to be installed, and installing it again brings the rest, none of them twice, not even one
+/// corrected in between.
 #[test]
 fn a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_time() {
     let name = "a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_time";
@@ -24901,7 +24907,8 @@ fn a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_tim
     let book = book.to_string_lossy();
     let slow = [("SOFTPRESENTER_SONGBOOK_FILE", &*book), ("SOFTPRESENTER_SLOW_SONGS", "600")];
     let copy = run.start(&slow);
-    let samples = titles(&copy).len();
+    let first = titles(&copy);
+    let samples = first.len();
     let reply = std::thread::scope(|scope| {
         let asked = scope.spawn(|| run.sp(&["songbook", "install", "laudate", "--wait"]));
         wait_for(&run, "some songs are in", &|| titles(&copy).len() >= samples + 2);
@@ -24915,13 +24922,47 @@ fn a_free_songbook_cut_short_by_a_quit_is_named_and_installed_whole_the_next_tim
     let said = copy.ok(&["notices"]).text;
     assert!(said.contains(&format!("Laudate ({came} of 7 songs are in the library)")), "{said}");
     assert!(!songbook_installed(&copy, "laudate"), "{}", copy.ok(&["songbooks"]).text);
+    let edited = titles(&copy).into_iter().find(|title| !first.contains(title)).expect("a song of it");
+    copy.ok(&["song", "words", &edited, "[Verse 1]\nCorrected by the church"]);
     copy.ok(&["songbook", "install", "laudate", "--wait"]);
+    assert_eq!(titles(&copy).iter().filter(|title| **title == edited).count(), 1, "{edited}");
+    assert!(copy.ok(&["song", "text", &edited]).text.contains("Corrected by the church"));
     assert!(songbook_installed(&copy, "laudate"));
     assert_eq!((titles(&copy).len() - samples, in_library(&copy, "Laudate")), (7, 7));
     copy.refused(&["songbook", "install", "laudate"], "already");
     copy.quit().assert_clean(&run);
     let copy = run.start(&[]);
     assert!(songbook_installed(&copy, "laudate"), "and after a restart");
+    copy.quit().assert_clean(&run);
+}
+
+/// A crash while a free songbook's songs come in is told of at the next start too, and Install brings
+/// the rest.
+#[test]
+fn a_free_songbook_cut_short_by_a_crash_is_told_of_and_installed_whole_the_next_time() {
+    let name = "a_free_songbook_cut_short_by_a_crash_is_told_of_and_installed_whole_the_next_time";
+    let Some(run) = Run::new(name) else { return };
+    let book = run.file("Seven songs.sps");
+    std::fs::write(&book, include_bytes!("../../sp-model/tests/songbooks/songbook.sps")).expect("a songbook");
+    let book = book.to_string_lossy();
+    let mut copy = run.start(&[("SOFTPRESENTER_SONGBOOK_FILE", &*book), ("SOFTPRESENTER_SLOW_SONGS", "1500")]);
+    let samples = titles(&copy).len();
+    copy.ok(&["songbook", "install", "laudate"]);
+    wait_for(&run, "some songs are in", &|| titles(&copy).len() >= samples + 3);
+    copy.kill();
+    let copy = run.start(&[("SOFTPRESENTER_SONGBOOK_FILE", &*book)]);
+    let came = titles(&copy).len() - samples;
+    assert!((1..7).contains(&came), "{came} came in{}", run.context());
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Laudate (some of its songs may be in the library)"), "{said}");
+    assert!(!songbook_installed(&copy, "laudate"), "{}", copy.ok(&["songbooks"]).text);
+    copy.ok(&["songbook", "install", "laudate", "--wait"]);
+    assert_eq!((titles(&copy).len() - samples, in_library(&copy, "Laudate")), (7, 7));
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(songbook_installed(&copy, "laudate"));
+    let said = copy.ok(&["notices"]).text;
+    assert!(!said.contains("Laudate (some"), "told once: {said}");
     copy.quit().assert_clean(&run);
 }
 

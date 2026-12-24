@@ -71,6 +71,16 @@ impl Progress {
     pub(crate) fn came(&self) -> usize {
         self.added.len() + self.replaced.len() + self.waits.len()
     }
+
+    /// How many of its songs the library has by now: those, and the ones skipped as here already.
+    pub(crate) fn here(&self) -> usize {
+        self.came() + self.skipped.len()
+    }
+}
+
+/// What a command is told of a pack a quit cut short.
+fn pack_cut_short(came: usize, all: usize) -> String {
+    format!("SoftPresenter is quitting: {came} of the pack's {all} songs are in the library.")
 }
 
 impl App {
@@ -129,19 +139,36 @@ impl App {
     /// The app quits: the rest of a pack doesn't come. What did is saved, and the copies of songs
     /// it went over stay. Gives what the next start says of it.
     pub(crate) fn stop_pack(&mut self, mut waiting: Waiting) -> Option<String> {
-        let (job, came, all) = (waiting.job, waiting.going.came(), waiting.opened.songs.len());
+        let (job, came, all) = (waiting.job, waiting.going.here(), waiting.opened.songs.len());
         if waiting.going.left.is_empty() && waiting.going.again.is_empty() {
             let result = self.pack_is_in(waiting);
             self.pack_finished(job, result);
             return None;
         }
         self.pack_pass_over(&mut waiting.going);
-        let said = format!("SoftPresenter is quitting: {came} of the pack's {all} songs came in.");
+        let said = pack_cut_short(came, all);
         applog::event("pack", &said);
         self.finish_job(job, Err(said));
         let name = waiting.opened.name.clone();
         waiting.give_up();
         Some(part_in(&name, came, all))
+    }
+
+    /// The app quits: the packs being opened, waiting for an answer or having their songs copied don't
+    /// come, or no more of them does. Gives what the next start says of each.
+    pub(crate) fn stop_packs(&mut self) -> Vec<String> {
+        let mut lost = Vec::new();
+        for (job, name) in std::mem::take(&mut self.packs_under_way) {
+            let copying = self.packs_copying.iter().find(|copying| copying.job == Some(job));
+            let (said, told) = match copying.and_then(|copying| copying.part.as_ref()) {
+                Some((name, came, all)) => (pack_cut_short(*came, *all), part_in(name, *came, *all)),
+                None => ("SoftPresenter is quitting, so the pack's songs didn't come in.".to_owned(), name),
+            };
+            applog::event("pack", &said);
+            self.finish_job(Some(job), Err(said));
+            lost.push(told);
+        }
+        lost
     }
 
     /// After a pass: the songs are drawn with the pack's themes, and the media bin's file has what

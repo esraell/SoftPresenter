@@ -4362,6 +4362,8 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
+    /// Every song pack opened whose job hasn't ended, with the file's name.
+    packs_under_way: Vec<(u64, String)>,
     /// Bible files read and installed on threads of their own report here.
     bible_tx: std::sync::mpsc::Sender<BibleWork>,
     bible_rx: std::sync::mpsc::Receiver<BibleWork>,
@@ -10585,6 +10587,7 @@ impl App {
     /// assistant started ended.
     fn finish_job(&mut self, job: Option<u64>, result: Result<String, String>) {
         let Some(job) = job else { return };
+        self.packs_under_way.retain(|(have, _)| *have != job);
         if let Some(line) = self.mcp_jobs.ended(job, result.is_ok()) {
             applog::event("mcp", &line);
         }
@@ -13107,6 +13110,7 @@ impl App {
         }
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let job = self.start_job();
+        self.packs_under_way.push((job, name.clone()));
         std::thread::spawn(move || {
             let result = pack::open(&path, &staging);
             if result.is_err() {
@@ -13208,7 +13212,7 @@ impl App {
     /// How many of an opened pack's songs the library has already, when it isn't said what to
     /// do with them and the window is there to ask; `None` when there is nothing to ask.
     fn pack_songs_to_ask(&self, opened: &pack::Opened, same: Option<pack::Same>) -> Option<usize> {
-        if self.running.is_none() || same.is_some() {
+        if self.running.is_none() || same.is_some() || self.quitting.is_some() {
             return None;
         }
         let here = self.places_by_id();
@@ -18090,8 +18094,10 @@ impl App {
     /// check. At shutdown all changes are handed over at once.
     fn hand_over_choices(&mut self, now: Instant, quitting: bool) -> Option<Instant> {
         self.refresh_playlist_song_titles();
+        let coming = self.part_in_by_now();
         let running = self.running.as_mut()?;
         let state = &mut running.home_state;
+        state.songs_coming = coming;
         let bible_choices = state.bible.choices();
         if bible_choices != self.bible_page_saved {
             let page = service::SavedPassage { lookup: String::new(), ..state.bible.settings() };
@@ -21260,6 +21266,7 @@ fn main() -> ExitCode {
         pack_tx,
         pack_rx,
         packs_copying: Vec::new(),
+        packs_under_way: Vec::new(),
         bible_tx,
         bible_rx,
         jobs: Vec::new(),

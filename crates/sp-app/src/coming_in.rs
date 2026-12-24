@@ -169,6 +169,12 @@ impl ComingIn {
         self.known.found(None);
     }
 
+    /// The library has this song already, though its words or title are no longer those it is known
+    /// by: one like `song` that comes is that one.
+    pub(crate) fn is_here(&mut self, song: &sp_model::Presentation, at: usize) {
+        self.known.have.insert(import_key(song), at);
+    }
+
     /// Whether every song is in, and only the end is left to do.
     fn is_in(&self) -> bool {
         self.songs.is_empty() && self.bundle.is_none()
@@ -471,12 +477,34 @@ impl App {
                 }
             }
         }
-        // A pack some of whose songs are in, and others being copied again.
-        let parts = self.packs_copying.iter().filter_map(|copying| copying.part.as_ref());
-        lost.extend(parts.map(|(name, came, all)| part_in(name, *came, *all)));
+        lost.extend(self.stop_packs());
         lost.extend(self.stop_songbooks());
         self.with_state(|state| state.libraries_changed |= unsaved);
         lost
+    }
+}
+
+impl App {
+    /// The imports some of whose songs may be in already and others not, in the words the next start
+    /// says of them. Kept in the settings while they come, for when the app never gets to quit.
+    pub(crate) fn part_in_by_now(&self) -> Vec<String> {
+        let coming = self.coming_in.iter().map(|coming| match coming {
+            Coming::Songs(coming) => coming.names.join(", "),
+            Coming::Pack(waiting) => waiting.opened.name.clone(),
+        });
+        // (Not one a quit has told of, whose thread is still ending.)
+        let on = |job: Option<u64>| self.packs_under_way.iter().any(|(have, _)| Some(*have) == job);
+        let copying = self.packs_copying.iter().filter(|copying| on(copying.job));
+        let copying = copying.filter_map(|copying| Some(copying.part.as_ref()?.0.clone()));
+        let names = coming.chain(copying).chain(self.find_import_names()).filter(|name| !name.is_empty());
+        let words = |name: String| {
+            crate::i18n::tf(
+                "notices.import.some_in",
+                "{name} (some of its songs may be in the library)",
+                &[("name", &name)],
+            )
+        };
+        names.map(words).collect()
     }
 }
 

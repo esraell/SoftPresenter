@@ -180,7 +180,7 @@ fn copy_one(folder: &Path, wanted: Wanted) -> std::io::Result<Copied> {
 /// and waits for that, and what was copied is taken away with the opened pack: nothing was
 /// replaced.
 pub struct Copying {
-    job: Option<u64>,
+    pub(crate) job: Option<u64>,
     /// When some of the pack's songs are in already: its name, how many, and how many it has.
     pub(crate) part: Option<(String, usize, usize)>,
     stop: Arc<AtomicBool>,
@@ -249,6 +249,11 @@ impl App {
         library: Option<Uuid>,
         job: Option<u64>,
     ) -> Step {
+        // (Told of as the quit began: `stop_packs`.)
+        if self.quitting.is_some() {
+            let _ = std::fs::remove_dir_all(&opened.staging);
+            return Step::Copying(String::new());
+        }
         let going = Progress::of(&opened);
         self.go_on_with_pack(Waiting {
             going,
@@ -367,7 +372,7 @@ impl App {
     /// Does a part of bringing a pack in on a thread; [`App::pack_songs_copied`] goes on with it.
     fn on_a_thread(&mut self, mut waiting: Waiting, work: impl FnOnce(&mut Waiting, &AtomicBool) + Send + 'static) {
         let came = waiting.going.came();
-        let part = (came > 0).then(|| (waiting.opened.name.clone(), came, waiting.opened.songs.len()));
+        let part = (came > 0).then(|| (waiting.opened.name.clone(), waiting.going.here(), waiting.opened.songs.len()));
         let job = waiting.job;
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());

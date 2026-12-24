@@ -333,6 +333,16 @@ impl crate::App {
         let Ok(songs) = result else { return };
         let started = Instant::now();
         let path = PathBuf::from(format!("{}.sps", book.id));
+        // Its songs here already (a quit cut it short), by their places in the songbook: one corrected
+        // since is still that song.
+        let marked = self.songbook_songs();
+        let marked = marked.iter().filter_map(|(at, song)| Some((song.catalog.as_ref()?.key.as_str(), *at)));
+        let here: HashMap<&str, usize> = marked.collect();
+        let here: Vec<(Presentation, usize)> = songs
+            .iter()
+            .filter_map(|song| Some((song, *here.get(song.catalog.as_ref()?.key.as_str())?)))
+            .map(|(song, at)| (crate::load::as_imported(song.clone(), &path), at))
+            .collect();
         let read: Vec<crate::SongRead> = songs
             .into_iter()
             .map(|song| crate::SongRead::Song {
@@ -355,6 +365,7 @@ impl crate::App {
             app.songbook_is_in(book, job, started, &imported);
         });
         coming.songs(read);
+        here.iter().for_each(|(song, at)| coming.is_here(song, *at));
         self.come_in(coming);
     }
 
