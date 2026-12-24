@@ -10810,6 +10810,75 @@ fn media_moved_in_the_bin_keeps_showing_and_its_order_survives_a_restart() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song file brought in by itself, or opened with the app, shows only the pictures and videos of
+/// this computer: any other is missing under its name, and said with the song's.
+#[test]
+fn a_song_file_shows_only_the_pictures_and_videos_of_this_computer() {
+    let Some(run) = Run::new("a_song_file_shows_only_the_pictures_and_videos_of_this_computer") else { return };
+    let here = run.file("Here.png").to_string_lossy().into_owned();
+    let song = |title: &str| {
+        let mut song = sp_model::parse_song_text(title, "[Verse 1]\nHere we sing");
+        for file in ["//server.invalid/share/Sky.png", r"\\server.invalid\share\Walk-in.mp4", "Media/Kept.mp4", &here] {
+            song.groups[0].slides[0].objects.push(sp_model::Object::image(file.to_owned(), "Box".to_owned(), 16, 9));
+        }
+        let file = run.file(&format!("{title}.sppres"));
+        std::fs::write(&file, sp_model::to_json(&song)).expect("the song file");
+        (file, song.id)
+    };
+    let (imported, id) = song("Harbour Lights");
+    let copy = run.start(&[]);
+    let reply = copy.ok(&["song", "import", &imported.to_string_lossy()]);
+    let notes = reply.data["notes"].to_string();
+    assert!(notes.contains("Harbour Lights: not on this computer: Sky.png, Walk-in.mp4."), "{notes}");
+    copy.quit().assert_clean(&run);
+    let assert_held = |file: &Path, more: &[&str]| {
+        let saved = std::fs::read_to_string(file).expect("the song's file");
+        let saved = sp_model::from_json(&saved).expect("a song");
+        let objects = saved.slides().flat_map(|(_, slide)| &slide.objects);
+        // A missing one by its own name, any other by its file.
+        let shown = objects.filter_map(|object| match &object.kind {
+            sp_model::ObjectKind::Image { file, file_name, .. } => {
+                assert!(!file.contains("server.invalid"), "{}: {file}", saved.title);
+                Some(file_name.as_ref().unwrap_or(file).as_str())
+            }
+            _ => None,
+        });
+        let shown: Vec<&str> = shown.collect();
+        let kept = ["Sky.png", "Walk-in.mp4", "Media/Kept.mp4", here.as_str()];
+        assert_eq!(shown, [&kept[..], more].concat(), "{}", saved.title);
+    };
+    assert_held(&run.data.join("Songs").join(format!("{id}.sppres")), &[]);
+
+    // Opened with the app, it stays in its own place, and is held as well.
+    let (opened, _) = song("Morning Star");
+    let (child, err) = run.spawn_with(&[&opened.to_string_lossy()], &[LOOK_OFTEN]);
+    let mut copy = Copy { run: &run, child, exit: None, err };
+    copy.wait_until_it_answers();
+    let told = || copy.ok(&["notices"]).data.to_string();
+    let first = "Morning Star: not on this computer: Sky.png, Walk-in.mp4.";
+    assert!(told().contains(first), "{}", told());
+    // Its file written again by another program: read again by itself, and held too. What is
+    // newly missing is said, once.
+    let mut written = sp_model::from_json(&std::fs::read_to_string(&opened).unwrap()).expect("the song file");
+    let rain = sp_model::Object::image("//server.invalid/share/Rain.png".to_owned(), "Box".to_owned(), 16, 9);
+    written.groups[0].slides[0].objects.push(rain);
+    for (times, label) in [(1, "Morning"), (2, "Later")] {
+        written.groups[0].slides[0].label = Some(label.to_owned());
+        std::fs::write(&opened, sp_model::to_json(&written)).expect("the song file, changed");
+        wait_until(&run, "the changed file to be read", Duration::from_secs(20), || {
+            run.log().matches("read Morning Star again").count() == times
+        });
+        let told = told();
+        assert_eq!(told.matches("Morning Star: not on this computer: Rain.png.").count(), 1, "{told}");
+        assert_eq!(told.matches("Sky.png").count(), 1, "{told}");
+    }
+    // Read again when asked, too. The change saved to its file shows what the app has.
+    copy.ok(&["song", "reload", "Morning Star", "--now"]);
+    copy.ok(&["song", "rename", "Morning Star", "to", "Evening Star"]);
+    copy.quit().assert_clean(&run);
+    assert_held(&opened, &["Rain.png"]);
+}
+
 #[test]
 fn import_files_land_after_the_open_item_or_at_the_end_and_undo_together() {
     let Some(run) = Run::new("import_files_land_after_the_open_item_or_at_the_end_and_undo_together") else { return };

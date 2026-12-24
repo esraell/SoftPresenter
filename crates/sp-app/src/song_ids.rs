@@ -546,7 +546,12 @@ fn duplicates(files: &[SongFile]) -> Vec<(usize, usize)> {
 /// The id a copy of a song gets, from the song's and the name of the copy's file: two computers with
 /// one synced library give a copy the same, so neither changes what the other wrote.
 pub(crate) fn copys_id(song: Uuid, copy: &Path) -> Uuid {
-    let sum = Sha256::new().chain_update(song.as_bytes()).chain_update(file_name(copy)).finalize();
+    id_from(&[song.as_bytes(), file_name(copy).as_bytes()])
+}
+
+/// An id made from these, one after the other: the same each time.
+pub(crate) fn id_from(parts: &[&[u8]]) -> Uuid {
+    let sum = parts.iter().fold(Sha256::new(), |sum, part| sum.chain_update(part)).finalize();
     let mut id = [0; 16];
     id.copy_from_slice(&sum[..16]);
     // Marked as an id made in a way of the program's own (version 8).
