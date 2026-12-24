@@ -4583,16 +4583,20 @@ mod tests {
             };
             if upright { [at(w / 2, h / 8), at(w / 2, h * 7 / 8)] } else { [at(w / 8, h / 2), at(w * 7 / 8, h / 2)] }
         };
-        for (from, by, shown, colours) in [
-            (&flat, 0, (320, 180), ["red", "blue"]),
-            (&flat, 90, (180, 320), ["blue", "red"]),
-            (&flat, -90, (180, 320), ["red", "blue"]),
-            (&flat, 180, (320, 180), ["blue", "red"]),
-            (&wide, 0, (320, 180), ["red", "blue"]),
-            (&wide, -90, (180, 320), ["red", "blue"]),
+        let mirrored = "-display_hflip:v:0";
+        for (from, turn, by, shown, colours) in [
+            (&flat, "-display_rotation:v:0", "0", (320, 180), ["red", "blue"]),
+            (&flat, "-display_rotation:v:0", "90", (180, 320), ["blue", "red"]),
+            (&flat, "-display_rotation:v:0", "-90", (180, 320), ["red", "blue"]),
+            (&flat, "-display_rotation:v:0", "180", (320, 180), ["blue", "red"]),
+            (&flat, mirrored, "", (320, 180), ["blue", "red"]),
+            (&wide, "-display_rotation:v:0", "0", (320, 180), ["red", "blue"]),
+            (&wide, "-display_rotation:v:0", "-90", (180, 320), ["red", "blue"]),
         ] {
-            let path = dir.join(format!("{}{by}.mp4", from.file_stem().unwrap().to_string_lossy()));
-            if !run(&["-display_rotation:v:0", &by.to_string(), "-i", from.to_str().unwrap(), "-c", "copy"], &path) {
+            let path = dir.join(format!("{}-turned{by}.mp4", from.file_stem().unwrap().to_string_lossy()));
+            let mut args = vec![turn, by, "-i", from.to_str().unwrap(), "-c", "copy"];
+            args.retain(|arg| !arg.is_empty());
+            if !run(&args, &path) {
                 crate::skipped("this computer's FFmpeg can't mark a video as turned: it wasn't checked");
                 break;
             }
