@@ -3472,6 +3472,32 @@ mod room_link {
         );
     }
 
+    /// A box that takes a state and says nothing back is taken for gone within seconds, and the
+    /// link is made again; one with nothing to answer isn't.
+    #[test]
+    fn a_box_that_stops_answering_is_connected_to_again() {
+        let test = start_test("room-silent");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the first answer", || {
+            let status = link.status();
+            status.sent_hash.is_some() && status.box_hash == status.sent_hash
+        });
+        std::thread::sleep(Duration::from_millis(3500));
+        let connected = || test.fake.logged.lock().unwrap().iter().filter(|line| line.ends_with("connected.")).count();
+        assert!(link.status().connected);
+        assert_eq!(connected(), 1, "answered, it was left as it is");
+        // The box stands still.
+        let held = test.shared.follow.lock().unwrap();
+        show(&tee, "Not answered");
+        wait_for("the link dropped", || !link.status().connected);
+        assert!(link.status().problem.is_some_and(|problem| problem.contains("stopped answering")));
+        drop(held);
+        wait_for("the link again", || link.status().connected && applied_seq(&test) == Some(2));
+    }
+
     /// A message the box refused ends the link for a while, not for good: the main says why, and
     /// tries again.
     #[test]

@@ -13,7 +13,8 @@
 //!   or the protocol differs (4426), it stops and says why. Told the room's admin disconnected it
 //!   (4423, or 423 before the link opens), it says so and tries again every 15 s, so it follows
 //!   once the admin turns that back on; so it does when a message was refused (4413), as what is
-//!   on screen by then may be taken.
+//!   on screen by then may be taken. A state the box doesn't answer in about 3 s
+//!   ([`answer_within`]) means it hears nothing any more: the link is dropped and made again.
 //! - **Let go** (`sp room release`): the link closes with 4411, so the box knows the main let go
 //!   and a room phone may take over, and isn't made again, even when this computer starts again,
 //!   until "Take control" (`sp room take`).
@@ -76,6 +77,11 @@ const BEAT_EVERY: Duration = Duration::from_secs(15);
 const SILENT_FOR: Duration = Duration::from_secs(45);
 /// The least time between two states sent: 25 a second, half the box's limit of 50.
 const STATE_EVERY: Duration = Duration::from_millis(40);
+/// How long the box may take to answer a state: 3 s, and longer after a large message, as a slow
+/// network needs (100 KB a second).
+fn answer_within(bytes: usize) -> Duration {
+    Duration::from_secs(3) + Duration::from_millis(bytes as u64 / 100)
+}
 /// The secure store's name for the tokens of the boxes attached.
 const SERVICE: &str = "SoftPresenter room link";
 /// The port of a SoftPresenter Room box when an address has none (`remote::ROOM_PORT`).
@@ -925,16 +931,24 @@ async fn connect_once(
     let mut beat = tokio::time::interval(BEAT_EVERY);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     beat.tick().await;
-    // The documents the box said it lacks, if a status came.
+    // The answer to a state sent is due by now, and whether the box has answered one on this
+    // link: one that never does is tried again after a growing wait.
+    let mut answer_due: Option<tokio::time::Instant> = None;
+    let mut answered = false;
+    // How much went with the last state.
+    let mut sent_bytes = 0;
+    // The number of the state the box says it has applied, and the documents it said it lacks, if
+    // a status came.
     let take_status = |messages: &[Message]| {
-        let mut lacked: Option<Vec<String>> = None;
+        let mut said: Option<(Option<u64>, Vec<String>)> = None;
         for message in messages {
             let Message::Text(text) = message else { continue };
             if let Ok((RoomMsg::Status { applied, state_hash, missing, left_out, unknown_objects, .. }, _)) =
                 RoomMsg::parse(text.as_str())
                 && let Ok(mut status) = status.lock()
             {
-                lacked = Some(missing.clone());
+                let ours = applied.as_ref().filter(|applied| applied.epoch == tee.epoch());
+                said = Some((ours.map(|applied| applied.seq), missing.clone()));
                 status.applied = applied;
                 status.box_hash = state_hash;
                 status.missing = missing;
@@ -942,11 +956,14 @@ async fn connect_once(
                 status.unknown_objects = unknown_objects;
             }
         }
-        lacked
+        said
     };
     take_status(&pending);
     loop {
+        // In this order: what has come is read before the box is taken for silent, and that is
+        // looked at before the next state goes, however many there are.
         tokio::select! {
+            biased;
             changed = stop.changed() => {
                 // Detach is read even once the desk let the link go.
                 let asked = match *stop.borrow() {
@@ -993,7 +1010,10 @@ async fn connect_once(
                     Ok(taken) => taken,
                     Err(problem) => return welcomed(problem),
                 };
-                if let Some(lacked) = take_status(&messages) {
+                if let Some((applied, lacked)) = take_status(&messages) {
+                    // An answer to a state before the last: the last one's is still to come.
+                    answered = true;
+                    answer_due = (applied < sent_seq).then(|| tokio::time::Instant::now() + answer_within(sent_bytes));
                     let newest = current.borrow().clone();
                     if sent_docs.lacks(&lacked, newest.as_deref().map(|newest| (newest.doc.hash.as_str(), newest.seq))) {
                         sent_seq = None;
@@ -1007,6 +1027,12 @@ async fn connect_once(
                     return ended_by(code, &reason, true);
                 }
             }
+            _ = tokio::time::sleep_until(answer_due.unwrap_or_else(tokio::time::Instant::now)), if answer_due.is_some() => {
+                return Ended::Again {
+                    problem: crate::i18n::t("room.link.unanswered", "The box stopped answering.").to_owned(),
+                    welcomed: answered,
+                };
+            }
             changed = current.changed() => {
                 if changed.is_err() {
                     return Ended::Stopped;
@@ -1019,6 +1045,7 @@ async fn connect_once(
                 if sent_seq == Some(newest.seq) {
                     continue;
                 }
+                sent_bytes = newest.text.len();
                 if sent_docs.needs(&newest.doc.hash) {
                     let doc = serde_json::to_string(&newest.doc.message()).unwrap_or_default();
                     if doc.len() > MOST_TEXT_BYTES {
@@ -1027,6 +1054,7 @@ async fn connect_once(
                         }
                         sent_docs.too_large = Some(newest.doc.hash.clone());
                     } else {
+                        sent_bytes += doc.len();
                         if let Err(problem) = put(&mut ws, Message::text(doc)) {
                             return welcomed(problem);
                         }
@@ -1047,6 +1075,8 @@ async fn connect_once(
                 }
                 sent_seq = Some(newest.seq);
                 sent_at = Some(Instant::now());
+                // From the first state not answered, however many follow it.
+                answer_due = answer_due.or(Some(tokio::time::Instant::now() + answer_within(sent_bytes)));
                 if let Ok(mut status) = status.lock() {
                     status.sent_seq = Some(newest.seq);
                     status.sent_hash = Some(newest.hash.clone());

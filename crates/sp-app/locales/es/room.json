@@ -67,6 +67,7 @@
   "room.link.token_unread": "No se puede leer el token de {name}: {problem}",
   "room.link.token_unsendable": "El token guardado no se puede enviar.",
   "room.link.too_long": "{address} tardó demasiado.",
+  "room.link.unanswered": "El equipo de la sala dejó de responder.",
   "room.link.unreachable": "No se puede llegar a {address}: {problem}",
   "room.link.versions": "El equipo de la sala y esta computadora principal usan versiones distintas: {reason}",
   "room.link.welcome_slow": "El equipo de la sala no respondió a tiempo.",

@@ -67,6 +67,7 @@
   "room.link.token_unread": "Не вдається прочитати токен для {name}: {problem}",
   "room.link.token_unsendable": "Збережений токен не можна надіслати.",
   "room.link.too_long": "{address} відповідає надто довго.",
+  "room.link.unanswered": "Пристрій зали перестав відповідати.",
   "room.link.unreachable": "Не вдається зв’язатися з {address}: {problem}",
   "room.link.versions": "Пристрій зали і цей головний комп’ютер використовують різні версії протоколу: {reason}",
   "room.link.welcome_slow": "Пристрій зали не відповів вчасно.",
