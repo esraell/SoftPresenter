@@ -240,9 +240,9 @@
   });
   await run('The phone sideways: a video, the notice and a menu keep their place over the bar', async () => {
     if (!(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches)) return;
-    const vid = 'aaaaaaaa-0000-4000-8000-000000000003', kept = { bin: REMOTE.parts.bin, media: REMOTE.parts.media }, over = (a, b) => a && b && b.top - a.bottom >= 0 && b.top - a.bottom < 24;
+    const vid = 'aaaaaaaa-0000-4000-8000-000000000003', kept = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, live: REMOTE.parts.live }, over = (a, b) => a && b && b.top - a.bottom >= 0 && b.top - a.bottom < 24;
     click('phTab:remote'); await wait();
-    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { bin: { ...kept.bin, items: [...kept.bin.items, { id: vid, kind: 'video', name: 'Morning light.mp4', number: 2, fit: 'fill', loop: false }] },
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...kept.live, message: DOC.messages[0].name }, bin: { ...kept.bin, items: [...kept.bin.items, { id: vid, kind: 'video', name: 'Morning light.mp4', number: 2, fit: 'fill', loop: false }] },
       media: { announcements: null, media_playlist: null, showing: { id: vid }, video: { playing: false, position_ms: 20000, duration_ms: 120000, starts_at: 0, ends_at: 120, end_action: 'stop', loop: false, mute: false, volume: 80 } } } });
     try {
       ok('a video’s keys are in the row over the bar', await until(() => !!q('#pgFoot > .pg-ctx .lv-vid')));
@@ -251,7 +251,8 @@
         ok(say + 'the video’s row sits right over the bar', over(row, bar));
         ok(say + 'and its key is in it', key && key.top >= row.top && key.bottom <= row.bottom && key.right <= row.right);
         ok(say + 'what is on screen ends above it, and shows', over(now, row) && now.height >= 40);
-        { const w = q('#phRemote > .phr-now .phr-words'); ok(say + 'with at least one whole line of its words', w.clientHeight >= parseFloat(getComputedStyle(w).lineHeight)); }
+        { const none = s => { const e = q('#phRemote > .phr-now > ' + s); return !!e && getComputedStyle(e).display === 'none'; };      // upright there is height enough, so what gives way is read, not measured
+          ok(say + 'with a slide on, “Also on screen” gives way to its words' + (low ? ', and the label too' : ''), none('.phr-also') && none('.cap') === low); }
         ok(say + 'the Next pad keeps its height, clear of the row', over(pad, bar) && row.right <= pad.left);
         const away = q('#rmAway'), hid = away.hidden; away.hidden = false;
         ok(say + 'the notice that the app is gone sits right over the bar', over(box(away), bar)); away.hidden = hid; });
@@ -319,8 +320,8 @@
     p.answer = () => ({ ok: false, text: 'There is no book like that.' }); await p.look('Jhn 99');
     ok('a look-up that fails says why and leaves the passage open', /There is no book like that/.test(q('#phBible').textContent) && all('#phBible .ph-b-v').length === 2 && !p.show() && !!q('[data-a="phBAgain"]'));
     p.answer = args => B_FOUND(args[2]); await p.look('John 3:16-17');
-    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80);
-    ok('a change from the app doesn’t replace Show or the field under a finger', !!show && p.show() === show && q('#phBRef') === field);
+    const show = p.show(), field = q('#phBRef'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...REMOTE.parts.live, message: 'Parking' } } }); await wait(80); await p.up({ next: { kind: 'slide', title: 'John 3:1-36', group: 'John 3:17', words: 'For' } });
+    ok('a change from the app, or in what Next brings, doesn’t replace Show or the field under a finger', !!show && p.show() === show && q('#phBRef') === field);
     const refs = all('#phBible .ph-b-up b, #phBible .ph-b-v i, #phBible .ph-b-show span'); ok('every reference is the app’s words, never put in another language here', refs.length >= 4 && refs.every(e => e.closest('.rm-content')));
     document.body.classList.add('rm-away'); const grey = getComputedStyle(q('#phBible')).filter; document.body.classList.remove('rm-away');
     ok('without the app the page goes grey', grey.includes('grayscale'));

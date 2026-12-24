@@ -3957,7 +3957,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-v-read .ph-b-line.ref { font-size: 13px; color: var(--faint); }
   /* what Next brings, and Show under it: always in reach at the foot, with nothing read through them */
   body.ph2 .ph-b-rm > #phBFoot { position: sticky; bottom: 0; padding: 8px 0 4px; background: var(--chassis); box-shadow: 0 -10px 16px var(--chassis); }
-  body.ph2 .ph-b-rm > #phBFoot:empty { display: none; }
+  body.ph2 #phBFoot > div { display: grid; } body.ph2 #phBFoot > :empty, body.ph2 .ph-b-rm > #phBFoot:not(:has(> :not(:empty))) { display: none; }
   body.ph2 .ph-b-next { margin: 0; padding: 0 2px; min-width: 0; font: 500 14px/1.35 var(--font); color: var(--dim); }
   body.ph2 .ph-b-next b { color: var(--ink); font-weight: 700; } body.ph2 .ph-b-next em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   body.ph2 .ph-b-show { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); }
