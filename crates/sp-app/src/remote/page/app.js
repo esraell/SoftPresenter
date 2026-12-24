@@ -1384,13 +1384,13 @@ function renderShowLeft() {
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   // One row of the chooser: a mark for what kind of thing it is, its name, what is in it, and a tick on the one that is open
   const src = (type, id, name, sub, menu = '') => { const on = state.src.type === type && state.src.id === id;
-    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
+    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span>${sub && html`<span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>`}${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
     <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
     ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
-    ${DOC.libraries.map(l => src('lib', l.id, l.name, plural(l.songs.length, 'song'), dots('lib', l.id)))}
+    ${DOC.libraries.map(l => src('lib', l.id, l.name, l.count === null ? '' : plural(Number.isInteger(l.count) ? l.count : l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
     ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
     <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
@@ -9467,7 +9467,9 @@ function remotePlaylists() {
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
-  DOC.libraries = ((P.library || {}).libraries || []).map(l => ({ id: nameId('rl', l.name), name: l.name, songs: REMOTE.libs[l.name] ? REMOTE.libs[l.name].songs.map(x => libKey(x.id)) : [] }));
+  // A library's songs are read when it is opened; its count comes before, with those that can't be found among them (null: not known).
+  DOC.libraries = ((P.library || {}).libraries || []).map(l => { const read = REMOTE.libs[l.name], songs = read ? read.songs.map(x => libKey(x.id)) : [];
+    return { id: nameId('rl', l.name), name: l.name, songs, count: Number.isInteger(l.songs) ? Math.max(0, l.songs - (Number.isInteger(l.missing) ? l.missing : 0)) : read ? songs.length : null }; });
   const f = DOC.playlists.find(p => p.front) || DOC.playlists[0];
   if (was && was.rev !== front.rev) {      // reordered, added to or taken from elsewhere: the open item is found again by what it is
     const same = it => { const so = it.song && songs.get(it.song); return it.kind === was.kind && (so ? (was.appId ? so.appId === was.appId : so.title === was.title) : (it.name || '') === was.title); };
