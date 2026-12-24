@@ -3289,7 +3289,7 @@ fn the_plain_blend_matches_a_fade_drawn_from_the_slides() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3340,7 +3340,7 @@ fn a_side_copied_from_a_painted_picture_is_the_side_painted_again() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3390,7 +3390,7 @@ fn save_the_middle_of_a_dissolve() {
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let theme = outlined_theme();
     let picture = busy_picture(w, h);
@@ -3492,7 +3492,7 @@ fn laid_like_the_renderer(
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
     let mut pass = sp_render::MediaPass::new(device).expect("media pass");
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let mut fonts = Fonts::bundled_only();
     let words = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let coloured = Theme { background: Some(sp_model::Rgba { r: 20, g: 60, b: 140, a: 255 }), ..outlined_theme() };
@@ -3667,7 +3667,7 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
 
     let (w, h) = (960, 540);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let second = slide("And on earth peace", Some("И на земле мир"));
@@ -3768,7 +3768,7 @@ fn sides_sent_late_blend_as_sides_sent_when_painted() {
     use sp_model::TransitionKind;
     let (w, h) = (480, 270);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let second = slide("And on earth peace", Some("И на земле мир"));
@@ -3825,7 +3825,7 @@ fn fade_step_over_video_cost() {
     use std::time::Instant;
     let (w, h) = (1920, 1080);
     let (device, queue) = gpu();
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let theme = outlined_theme();
     let first =
         slide("Glory to God in the highest, and on earth peace to people of good will", Some("Слава Богу в вышних"));
@@ -4958,7 +4958,7 @@ fn a_painter_on_the_processor_hands_the_gpu_finished_pictures() {
     let from = painter.cache_whole(device, queue, &first, w, h).expect("cache from");
     let to = painter.cache_whole(device, queue, &second, w, h).expect("cache to");
     assert_eq!(painter.processor_paints().0, 4);
-    let blend = sp_render::FadeBlend::new(device);
+    let blend = sp_render::FadeBlend::new(device).expect("fade blend");
     let weights = sp_render::blend_weights(sp_model::TransitionKind::Dissolve, 0.5).expect("a dissolve blends");
     assert!(blend.draw(device, queue, &from, &to, weights, &texture));
     let half = read_pixels(device, queue, &texture).expect("read back");

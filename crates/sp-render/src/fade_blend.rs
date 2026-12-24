@@ -20,6 +20,7 @@ use sp_model::TransitionKind;
 use vello::wgpu;
 
 use crate::CachedSide;
+use crate::gpu::refused;
 
 /// What a fade step is made of: `from * from + to * to + plus`, each colour value of a texel.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,7 +103,13 @@ pub struct FadeBlend {
 }
 
 impl FadeBlend {
-    pub fn new(device: &wgpu::Device) -> FadeBlend {
+    /// Fails if the graphics refuse one of its passes, saying why: a target drawn with that would
+    /// only stay as it was, and the words be missing over a picture laid without the renderer.
+    pub fn new(device: &wgpu::Device) -> Result<FadeBlend, String> {
+        refused(device, || FadeBlend::with_shader(device, SHADER))
+    }
+
+    fn with_shader(device: &wgpu::Device, shader: &str) -> FadeBlend {
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -136,7 +143,7 @@ impl FadeBlend {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sp-render fade blend"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(shader.into()),
         });
         let pipeline_of = |entry_point: &'static str, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -280,5 +287,23 @@ impl FadeBlend {
         // finished with (the textures of fades that are over, and each step's own bindings);
         // a step that never calls it would leave all that held until something else did.
         let _ = device.poll(wgpu::PollType::Poll);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Either of its passes refused by the graphics is known as the blend is made.
+    #[test]
+    fn a_blend_the_graphics_refuse_is_no_blend() {
+        let Some(device) = crate::media_pass::tests::device("a_blend_the_graphics_refuse_is_no_blend") else { return };
+        assert!(FadeBlend::new(device).is_ok());
+        for pass in ["fn mix_pictures(", "fn mix_over("] {
+            assert!(SHADER.contains(pass), "{pass}");
+            let other = SHADER.replace(pass, "fn another(");
+            let made = refused(device, || FadeBlend::with_shader(device, &other));
+            assert!(made.is_err_and(|why| why.contains("fade blend")), "{pass}: the refused pipeline is named");
+        }
     }
 }

@@ -3833,11 +3833,12 @@ struct Output {
     steady_before: Vec<Steady>,
     /// What the fade under way has drawn so far, for the log line each fade ends with.
     fade_drawn: Option<FadeDrawn>,
-    /// Blends the textures of a cached fade (see `Draw`).
-    blend: sp_render::FadeBlend,
+    /// Blends the textures of a cached fade (see `Draw`), and lays a slide kept in one over what is
+    /// behind it; `None` where the graphics refuse it: nothing is kept then (`fade_cache` is off).
+    blend: Option<sp_render::FadeBlend>,
     /// Puts a picture alone behind a slide that stands still into a screen's picture without the
     /// renderer (`lay_media`); `None` where that is switched off (`media_pass_wanted`), slides
-    /// are painted on the processor or the graphics refuse the pass.
+    /// are painted on the processor or the graphics refuse the pass or `blend`.
     media_pass: Option<sp_render::MediaPass>,
     /// What the log was last told of it for each window: the picture's size, and its place.
     media_pass_said: HashMap<Uuid, ((u32, u32), sp_render::LoneMedia)>,
@@ -5448,7 +5449,15 @@ impl Output {
         }) {
             crate::applog::event("output", "Slides are painted on the processor, on a thread of their own");
         }
-        let media_pass = if media_pass_wanted() && !painter.paints_on_processor() {
+        let blend = sp_render::FadeBlend::new(&device)
+            .inspect_err(|why| {
+                crate::applog::problem(
+                    "output",
+                    &format!("The renderer paints every fade and slide whole, as the graphics refuse the blend for them: {why}"),
+                );
+            })
+            .ok();
+        let media_pass = if blend.is_some() && media_pass_wanted() && !painter.paints_on_processor() {
             sp_render::MediaPass::new(&device)
                 .inspect_err(|why| {
                     crate::applog::problem(
@@ -5592,11 +5601,11 @@ impl Output {
             taken_off: TakenOff::default(),
             drew_whole: false,
             started_again: false,
-            fade_cache: fade_cache_wanted(),
+            fade_cache: blend.is_some() && fade_cache_wanted(),
             steady: Vec::new(),
             steady_before: Vec::new(),
             fade_drawn: None,
-            blend: sp_render::FadeBlend::new(&device),
+            blend,
             media_pass,
             media_pass_said: HashMap::new(),
             started: Instant::now(),
@@ -7985,7 +7994,8 @@ impl Output {
         what: For,
     ) -> Result<(), sp_render::PaintError> {
         let (w, h) = (target.width(), target.height());
-        let Some(under) = to.under().filter(|_| self.blend.fits_over(from, to, target)) else {
+        let blend = self.blend.as_ref().filter(|blend| blend.fits_over(from, to, target));
+        let Some(under) = to.under().filter(|_| blend.is_some()) else {
             return Err(sp_render::PaintError::Failed(
                 "the fade's pictures are not the size of what they are drawn into".to_owned(),
             ));
@@ -7995,7 +8005,9 @@ impl Output {
             self.paint(under, &view, w, h, false, what)?;
         }
         let blending = Instant::now();
-        self.blend.draw_over(&self.device, &self.queue, from, to, weights, target);
+        if let Some(blend) = &self.blend {
+            blend.draw_over(&self.device, &self.queue, from, to, weights, target);
+        }
         self.held.since(Part::Paint, what, blending);
         Ok(())
     }
@@ -8049,12 +8061,15 @@ impl Output {
         };
         // (Taken out for as long as it is drawn from.)
         let kept = self.steady.swap_remove(at);
-        let laid = self.blend.fits_over(&kept.side, &kept.side, target)
+        let laid = self.blend.as_ref().is_some_and(|blend| blend.fits_over(&kept.side, &kept.side, target))
             && self.lay_media(&kept.video, &kept.under, target, For::Window(id));
-        if laid && !sp_render::draws_nothing(&kept.over) {
+        if laid
+            && !sp_render::draws_nothing(&kept.over)
+            && let Some(blend) = &self.blend
+        {
             let blending = Instant::now();
             let whole = sp_render::Weights { from: 1.0, to: 0.0, plus: [0.0; 3] };
-            self.blend.draw_over(&self.device, &self.queue, &kept.side, &kept.side, whole, target);
+            blend.draw_over(&self.device, &self.queue, &kept.side, &kept.side, whole, target);
             self.held.since(Part::Paint, For::Window(id), blending);
         }
         self.steady.push(kept);
@@ -9409,7 +9424,10 @@ impl Output {
             Draw::Scene(scene) | Draw::Laid(scene) => self.paint(scene, &view, w, h, false, For::Preview),
             Draw::Blend(from, to, weights) => {
                 let blending = Instant::now();
-                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &target);
+                let drawn = self
+                    .blend
+                    .as_ref()
+                    .is_some_and(|blend| blend.draw(&self.device, &self.queue, from, to, weights, &target));
                 self.held.since(Part::Paint, For::Preview, blending);
                 if drawn {
                     Ok(())
@@ -10832,7 +10850,10 @@ impl Output {
         } else if see_through {
             see_through_transition(look.kind, &fade.from, &fade.to, amount, w, h)
         } else if let Some((from, to, weights)) = fade.blend(look, amount) {
-            let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, target);
+            let drawn = self
+                .blend
+                .as_ref()
+                .is_some_and(|blend| blend.draw(&self.device, &self.queue, from, to, weights, target));
             self.held.since(Part::Paint, For::Ndi(of), mixing);
             return if drawn {
                 Ok(())
@@ -11599,7 +11620,9 @@ impl Output {
             }
             (None, Draw::Blend(from, to, weights)) => {
                 let blending = Instant::now();
-                let drawn = self.blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture);
+                let drawn = self.blend.as_ref().is_some_and(|blend| {
+                    blend.draw(&self.device, &self.queue, from, to, weights, &self.targets[index].texture)
+                });
                 self.held.since(Part::Paint, For::Window(id), blending);
                 let why = "the fade's pictures are not this window's size";
                 if drawn { Ok(()) } else { Err((Why::Failed, why.to_owned())) }
@@ -14903,6 +14926,32 @@ mod tests {
         sp_render::forget_ndi(source);
     }
 
+    /// Where the graphics refuse the blend, the renderer paints a live input's pictures with their
+    /// words, and a fade to the next slide over them, to its end.
+    #[test]
+    fn without_the_blend_a_live_input_and_its_words_are_painted() {
+        let source = "without_the_blend_a_live_input_and_its_words_are_painted";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        input_gives(source, 200);
+        let laid = laid_as_painted(&mut output, "with the blend").remove(0);
+        // (As `Output::new` leaves them.)
+        (output.blend, output.media_pass, output.fade_cache) = (None, None, false);
+        input_gives(source, 200);
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints, "painted");
+        let far = laid.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "the words are there: {far:?}");
+        output.look = sp_model::Transition { seconds: 0.1, ..sp_model::Transition::default() };
+        output.frame.slide = Some(slide_saying("Evening"));
+        output.draw(true);
+        assert!(output.fading.is_some(), "a fade");
+        fade_to_its_end(&mut output);
+        assert!(output.targets[0].up_to_date(), "each step was painted");
+        assert_ne!(picture_in(&output, 0), laid, "the new words");
+        sp_render::forget_ndi(source);
+    }
+
     /// Scrolls the words of the main slide's boxes in every template.
     fn scrolling_theme(theme: &Theme) -> Arc<Theme> {
         let mut theme = theme.clone();
@@ -17235,7 +17284,7 @@ mod tests {
         let id = pollster::block_on(cx.device(None)).expect("a GPU");
         let (device, queue) = (&cx.devices[id].device, &cx.devices[id].queue);
         let mut painter = Painter::new(device).expect("painter");
-        let blend = sp_render::FadeBlend::new(device);
+        let blend = sp_render::FadeBlend::new(device).expect("fade blend");
         let mut fonts = Fonts::new();
         let target = target_texture(device, w, h);
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
