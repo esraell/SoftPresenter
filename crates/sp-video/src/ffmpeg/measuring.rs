@@ -197,7 +197,13 @@ fn pictures(
     for (hardware, on_chip) in ways {
         let planes = planes(hardware);
         let bytes = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
-        let command = Pictures { size, planes, on_chip }.command(&ffmpeg, path, info, hardware, (from, false, None));
+        let command = Pictures { size, planes, on_chip, after_a_stop: false }.command(
+            &ffmpeg,
+            path,
+            info,
+            hardware,
+            (from, false, None),
+        );
         let command = if low { at_low_priority(&command) } else { command };
         let came = take(command, bytes, want, within, stop).ok_or(Why::Unfinished)?;
         match came.end {

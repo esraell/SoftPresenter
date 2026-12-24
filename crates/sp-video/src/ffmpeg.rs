@@ -2079,6 +2079,9 @@ struct Pictures {
     size: (u32, u32),
     planes: Option<PlaneFormat>,
     on_chip: bool,
+    /// The run goes on part way in from one that stopped there, for the chip gave no more pictures:
+    /// it may begin inside a damaged stretch.
+    after_a_stop: bool,
 }
 
 impl Pictures {
@@ -2119,11 +2122,13 @@ impl Pictures {
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
         }
-        // Its pictures are counted from where the run starts, so its first is held from there when
-        // it comes from later: where the run starts inside a damaged stretch, a film with pictures
-        // alone would otherwise go on that much ahead of its time (FFmpeg fills it with a sound).
+        // Pictures are counted from the run's first. A run that begins inside a damaged stretch gets
+        // its first from after it, and a film with pictures alone would go on that much ahead of its
+        // time (with a sound, FFmpeg fills it): after a stop they are counted from where the run
+        // starts, and the first is held from there.
+        let start = if self.after_a_stop { ":start_time=0" } else { "" };
         command
-            .args(["-an", "-sn", "-vf", &format!("fps={:.4}:start_time=0,{scale},setsar=1", info.fps)])
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4}{start},{scale},setsar=1", info.fps)])
             .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -2563,7 +2568,9 @@ impl Direct {
         let (w, h) = self.size;
         let frame_len = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
         let fps = self.info.fps;
-        let mut pictures = Pictures { size: self.size, planes, on_chip }.command(
+        // From the very start there is no damage before its first picture that a stop could have met.
+        let after_a_stop = went_on && from > 0.0;
+        let mut pictures = Pictures { size: self.size, planes, on_chip, after_a_stop }.command(
             &ffmpeg,
             &self.path,
             &self.info,
@@ -3637,8 +3644,8 @@ mod tests {
         let nv12 = Some((PlaneLayout::Nv12, limited));
         let yuv420p = Some((PlaneLayout::Yuv420p, limited));
         let d3d = Some("d3d11va");
-        let gpu = "fps=30.0000:start_time=0,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1";
-        let cpu = "fps=30.0000:start_time=0,scale=1920:1080:out_range=tv,setsar=1";
+        let gpu = "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1";
+        let cpu = "fps=30.0000,scale=1920:1080:out_range=tv,setsar=1";
         let gpu_args = &["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"][..];
         let d3d_args = &["-hwaccel", "d3d11va"][..];
         let mut direct = Direct::new(
@@ -3664,7 +3671,7 @@ mod tests {
                 true,
                 true,
                 gpu_args,
-                "fps=30.0000:start_time=0,scale_d3d11=1920:810:format=nv12,hwdownload,format=nv12,setsar=1",
+                "fps=30.0000,scale_d3d11=1920:810:format=nv12,hwdownload,format=nv12,setsar=1",
                 "nv12",
             ),
             ("at the cap", true, hd, d3d, nv12, true, true, &["-hwaccel", "d3d11va", "-threads", "2"], cpu, "nv12"),
@@ -3693,21 +3700,10 @@ mod tests {
                 true,
                 true,
                 d3d_args,
-                "fps=30.0000:start_time=0,scale=1920:1080:out_range=pc,setsar=1",
+                "fps=30.0000,scale=1920:1080:out_range=pc,setsar=1",
                 "nv12",
             ),
-            (
-                "RGBA",
-                true,
-                large,
-                d3d,
-                None,
-                true,
-                true,
-                d3d_args,
-                "fps=30.0000:start_time=0,scale=1920:1080,setsar=1",
-                "rgba",
-            ),
+            ("RGBA", true, large, d3d, None, true, true, d3d_args, "fps=30.0000,scale=1920:1080,setsar=1", "rgba"),
             ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
             ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
             // Linux's decoders: NVDEC's and VA-API's pictures come down as NV12, and are asked
@@ -3728,7 +3724,7 @@ mod tests {
             ),
         ] {
             let on_chip = scale_on_chip(windows, &info, hardware, planes, || patched && available);
-            let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip }.command(
+            let command = Pictures { size: fitted(&info, MAX_W, MAX_H), planes, on_chip, after_a_stop: false }.command(
                 Path::new("ffmpeg"),
                 Path::new("movie.mp4"),
                 &info,
@@ -3772,6 +3768,7 @@ mod tests {
             size: (MAX_W, MAX_H),
             planes: info.colours.map(|colours| (PlaneLayout::Nv12, colours)),
             on_chip: true,
+            after_a_stop: false,
         }
         .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &info, Some("d3d11va"), (2.5, false, Some(3.0)));
         assert_eq!(
@@ -3794,7 +3791,7 @@ mod tests {
                 "-an",
                 "-sn",
                 "-vf",
-                "fps=30.0000:start_time=0,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1",
+                "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1",
                 "-pix_fmt",
                 "nv12",
                 "-f",
@@ -4053,7 +4050,7 @@ mod tests {
             assert_eq!((info.width, info.height), shown, "{path:?}: as FFmpeg says");
             let size = fitted(&info, MAX_W, MAX_H);
             assert_eq!(size, shown, "{path:?}");
-            let out = Pictures { size, planes: None, on_chip: false }
+            let out = Pictures { size, planes: None, on_chip: false, after_a_stop: false }
                 .command(&ffmpeg, &path, &info, None, (0.0, false, None))
                 .output()
                 .expect("FFmpeg runs");
@@ -4554,13 +4551,8 @@ mod tests {
             for from in [0.0, 2.5] {
                 let jumping = from > 0.0;
                 assert_eq!(threads_above_1080(hardware, jumping).is_some(), cfg!(target_os = "linux"));
-                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false }.command(
-                    Path::new("ffmpeg"),
-                    Path::new("movie.mp4"),
-                    &large_h264(),
-                    hardware,
-                    (from, false, None),
-                );
+                let command = Pictures { size: (1920, 1080), planes: None, on_chip: false, after_a_stop: false }
+                    .command(Path::new("ffmpeg"), Path::new("movie.mp4"), &large_h264(), hardware, (from, false, None));
                 let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
                 let threads = args.iter().position(|arg| arg == "-threads").map(|at| args[at + 1].clone());
                 let wanted = threads_above_1080(hardware, jumping).map(|threads| threads.to_string());
@@ -4878,7 +4870,7 @@ mod tests {
         let info = probe(&path).expect("ffprobe reads it");
         assert_eq!(info.codec, Codec::Av1);
         let said = |hardware: Option<&str>| {
-            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false };
+            let pictures = Pictures { size: (64, 36), planes: None, on_chip: false, after_a_stop: false };
             let command = pictures.command(&tool("ffmpeg").unwrap(), &path, &info, hardware, (0.0, false, None));
             let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
             assert!(!args.iter().any(|arg| arg == "-c:v"), "no decoder is named: {args:?}");
@@ -5100,15 +5092,45 @@ mod tests {
         assert!(off.len() > 20 && middle < 0.1, "{} after it, the middle one {middle:.3} s off: {played}", off.len());
     }
 
-    /// Started inside the damaged stretch (a start point, a seek, or a run that takes over there), a
-    /// film's first picture comes from after it: it is held until its time, and the rest are in theirs.
+    /// Only a run that goes on from one that stopped part way counts its pictures from where it starts;
+    /// an ordinary start, a seek and a loop ask FFmpeg what 1.0.1 asked.
     #[test]
-    fn a_film_started_inside_a_damaged_stretch_keeps_its_time() {
-        let range = crate::PlaybackRange { starts_at: Some(4.0), ends_at: None };
-        let begin = Begin { range, ..Begin::default() };
-        let played = damaged_film(DAMAGED_FOR_6, "on a fast disk", begin, Duration::from_secs(30));
-        let Some(played) = played else { return };
-        assert!(played.problem.is_none() && played.ended && played.last() > 11.8, "{played}");
+    fn only_a_run_after_a_stop_counts_its_pictures_from_where_it_starts() {
+        let line = |after_a_stop, run| {
+            let command = Pictures { size: (1920, 1080), planes: None, on_chip: false, after_a_stop }.command(
+                Path::new("ffmpeg"),
+                Path::new("movie.mp4"),
+                &large_h264(),
+                None,
+                run,
+            );
+            let args: Vec<_> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            args[args.iter().position(|arg| arg == "-vf").expect("its filters") + 1].clone()
+        };
+        for run in [(0.0, false, None), (2.5, false, None), (0.0, true, None), (2.5, false, Some(3.0))] {
+            assert_eq!(line(false, run), "fps=30.0000,scale=1920:1080,setsar=1", "{run:?}");
+        }
+        assert_eq!(line(true, (2.5, false, None)), "fps=30.0000:start_time=0,scale=1920:1080,setsar=1");
+    }
+
+    /// Such a run, begun inside the damage: its first picture, from after it, is held until its time.
+    #[test]
+    fn a_run_after_a_stop_inside_damage_keeps_its_place() {
+        let Some(ffmpeg) = tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: a run begun inside damage wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-inside-damage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("film.mkv");
+        std::fs::write(&path, DAMAGED_FOR_6).unwrap();
+        let out = Pictures { size: (64, 36), planes: None, on_chip: false, after_a_stop: true }
+            .command(&ffmpeg, &path, &probe(&path).expect("a video"), None, (4.0, false, None))
+            .output()
+            .expect("FFmpeg runs");
+        let pictures = out.stdout.len() / (64 * 36 * 4);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((239..=241).contains(&pictures), "eight seconds of them from 4 s to 12 s: {pictures}");
     }
 
     /// One with nothing after the damage has only ended, as one cut short has; looping, it goes round.
