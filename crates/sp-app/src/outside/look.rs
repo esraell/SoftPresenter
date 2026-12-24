@@ -545,7 +545,7 @@ mod tests {
         let (mut look, mut at) = (dir.look(), Instant::now());
         // All of it may pass within one tick of the computer's clock: every write has the same date,
         // and only its length tells it from the others.
-        let date = stamp(&alpha).unwrap().0;
+        let date = stamp(&alpha).unwrap().date;
         let write = |text: &str| {
             std::fs::write(&alpha, text).unwrap();
             std::fs::File::options().write(true).open(&alpha).unwrap().set_modified(date).unwrap();
