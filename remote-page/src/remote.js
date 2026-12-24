@@ -548,6 +548,7 @@ remoteWrap('go', (orig, key, q, s) => {
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir, at = Date.now()) => {
+  if (phBIdle()) return dir > 0 ? refuse(PH_B_HELD) : undefined;      // on the Bible page with nothing on screen: not the Service's open item, which isn't seen there
   if (cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before

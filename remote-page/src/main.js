@@ -196,13 +196,20 @@ const phBField = () => state.mode === 'bible' ? $('bRef') : $('phBRef'), phBRedr
 const phBSet = v => { phBR().typed = v; for (const f of [$('bRef'), $('phBRef')]) if (f && f.value !== v) f.value = v; };
 const phBTyped = () => { const f = phBField(); return (f ? f.value : phBR().typed || '').trim(); };
 // Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
+// The Bible page is open, on a phone or wide: the Service behind it isn't seen, so no key may act on its open item or what is picked there.
+const phBOpen = () => phBRemote() && (state.mode === 'bible' || (state.mode === 'show' && phApp() && state.phTab === 'bible'));
+// Nothing is on screen, and no Show is on its way: what Next would start then is the Service's open item (step, in remote.js). As at the
+// computer (HomeState::bible_step, pick_key), Space and what a clicker sends put the passage open here up, by Show with its mark;
+// the arrows, Previous and the Next key on the page put nothing up.
+const phBIdle = () => phBOpen() && !state.on && !phBR().sent, PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
 const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; } };
 // again: why the page looks it up by itself, said beside what comes. words: words to find in the verses (bible search), not a reference
+const phBLeave = () => { const f = phBField(); if (f) f.blur(); };
 function phBAsk(ref, again = '', words = false) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  const m = phBR(), f = phBField(), w = m.want = { ref, again, words }; m.why = ''; phBSet(ref); if (f) f.blur(); phBRedraw();
+  const m = phBR(), f = phBField(), w = m.want = { ref, again, words }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }
@@ -212,9 +219,9 @@ function phBSend(m) {
     if (!m.want) return;      // given up on
     if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     m.want = null; const d = r.ok && r.data;
-    if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }; else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
+    if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
     if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
-      if (phBTyped() === w.ref) phBSet(passage); m.hits = null;      // unless something else is being typed
+      if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
       m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
       if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); } }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
@@ -223,8 +230,8 @@ function phBSend(m) {
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
 // passage, and is aimed as before if it wasn't put up.
-A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
-  return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
+A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown'); const sent = m.sent = {}, over = () => { if (m.sent === sent) m.sent = null; };
+  return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return setTimeout(over, 500); over(); remoteOpen('');
     if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
 A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
@@ -480,7 +487,7 @@ function runKeyAction(does, e) {
   const took = () => { if (e) e.preventDefault(); return true; }, front = () => state.src.type === 'pl' ? playlist() : DOC.playlists[0];
   if (does === 'nothing') return took();      // set to do nothing: not a letter, not anything else
   if (does === 'find') { took(); $('find').focus(); return true; }
-  if (does === 'next') { took(); step(1); return true; }
+  if (does === 'next') { took(); if (phBIdle() && e && !/^Arrow/.test(e.key)) { if (!e.repeat) phBReady() ? A.phBShow() : step(1); return true; } step(1); return true; }
   if (does === 'previous') { took(); step(-1); return true; }
   if (does === 'clearAll') { took(); state.picked = { deck: null, set: [] }; clear('all'); return true; }
   if (KEY_CLEARS[does]) { took(); clear(KEY_CLEARS[does]); return true; }
@@ -490,16 +497,17 @@ function runKeyAction(does, e) {
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
   if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
-    if (state.mode === 'bible' && phBRemote()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
+    if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
     if (cueHere()) return goCue(), true;
     if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
     if (d && d.slides && d.seq.length) go(d.key, 0); return true; }
   if (does === 'addToPlaylist') { took(); const pl = front();
-    if (state.mode === 'bible') return phBRemote() ? A.brAdd([]) : A.bibleAdd([pl.id]), true;
+    if (phBOpen()) return A.brAdd([]), true;
+    if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
     if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
     refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
-  if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
+  if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && !phBOpen() && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
   if (does === 'goBible') { took(); A.mode(['bible']); return true; }
   if (does === 'goService') { took(); A.mode(['show']); return true; }
   // In Bible, First and Last go to the first and last verse (as the app has it, SoftPresenter2 26 November): of the passage on
@@ -609,7 +617,9 @@ document.addEventListener('keydown', e => {
     return;
   }
 
-  const p = state.picked, d = p.deck && deckByKey(p.deck);
+  if (phBOpen() && state.mode === 'show') {      // the phone's Bible page: of the keys below, only what runs the screens
+    const does = keyAction(keyIdOf(e)) || keyAction(pk) || keyAction(k); if (!cmd && !e.altKey && does !== 'first' && does !== 'last') runKeyAction(does, e); return; }
+  const p = phBOpen() ? { deck: null, set: [] } : state.picked, d = p.deck && deckByKey(p.deck);
   if (cmd && d && d.song && p.set.length && 'cxv'.includes(k.toLowerCase())) { e.preventDefault(); return slideOp(p.deck, p.set[0], { c: 'copy', x: 'cut', v: 'paste' }[k.toLowerCase()]); }
   if (cmd && k.toLowerCase() === 'a' && state.mode === 'show') { e.preventDefault();      // ⌘A picks every row of the left column's list
     if (state.src.type === 'pl') { state.itemPick = itemIds(); state.itemAnchor = state.itemPick[0]; } else if (state.src.type === 'lib') state.songPick = librarySongs().map(s => s.id); return renderShowLeft(); }
@@ -619,8 +629,8 @@ document.addEventListener('keydown', e => {
     state.itemAnchor = a; state.itemCursor = c; state.itemPick = itemRange(a, c); return renderShowLeft(); }
   if ((k === 'Delete' || k === 'Backspace') && state.mode === 'show' && state.src.type === 'pl' && !(d && d.song && p.set.length) && !state.mediaPick.length && itemSel().length) { e.preventDefault(); return removeItems(itemSel()); }
   if ((k === 'Delete' || k === 'Backspace') && state.mediaView && state.mediaPick.length && !(d && d.song && p.set.length)) { e.preventDefault(); const mp = byId(DOC.mediaPlaylists, state.mediaView); if (mp.follow) return refuse('It follows a folder: what is in the folder is in it, by name'); const all = [...state.mediaPick]; state.mediaPick = []; return mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); }); }      // in a media playlist's view, Delete removes from that playlist only, at once
-  if ((k === 'Delete' || k === 'Backspace') && !(d && d.song && p.set.length) && (state.songPick.length || state.mediaPick.length)) {      // what is picked in the list last clicked
-    e.preventDefault(); const songs = state.songPick.length, ids = songs ? [...state.songPick] : [...state.mediaPick];
+  if ((k === 'Delete' || k === 'Backspace') && !(d && d.song && p.set.length) && ((state.songPick.length && !phBOpen()) || state.mediaPick.length)) {      // what is picked in the list last clicked
+    e.preventDefault(); const songs = !phBOpen() && state.songPick.length, ids = songs ? [...state.songPick] : [...state.mediaPick];
     return confirmDo(songs ? `Delete ${ids.length} song${ids.length > 1 ? 's' : ''}?` : `Take ${ids.length} item${ids.length > 1 ? 's' : ''} out of the bin?`, songs ? 'They leave every library; playlists keep their place and show them as missing. This can’t be undone.' : 'The files stay where they are.', 'Delete', () => mutate(() => {
       if (songs) { DOC.songs = DOC.songs.filter(s => !ids.includes(s.id)); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => !ids.includes(x)); }); state.songPick = []; }
       else { DOC.media = DOC.media.filter(m => !ids.includes(m.id)); DOC.mediaPlaylists.forEach(pl => { pl.items = pl.items.filter(x => !ids.includes(x)); }); state.mediaPick = []; } }));

@@ -150,6 +150,8 @@ const brWhen = at => { const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(Strin
   return +m[1] === d.getFullYear() && +m[2] === d.getMonth() + 1 && +m[3] === d.getDate() ? m[4] : new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(UI.lang, { day: 'numeric', month: 'short' }); };
 // Into a playlist. The command takes no mark, so what the words name now is asked once more just before: if it is another
 // passage than the one read here, that one is shown and nothing is added. What was added is said in the app's own words.
+// Another playlist goes by its name, as the app has it: a number may be another playlist's by the time it comes (the command takes no rev)
+const brListName = pl => ((REMOTE.parts.playlists || []).find(x => x.number === pl.num) || {}).name;
 const BR_OTHERWISE = 'This passage reads differently now, so it wasn’t added. Check it, then add it again.';
 A.brAdd = async ([id]) => {
   const m = phBR(), f = m.found, pl = id ? byId(DOC.playlists, id) : frontPl(), at = Date.now(); if (!phBReady() || brNow.adding || !pl) return;
@@ -157,10 +159,10 @@ A.brAdd = async ([id]) => {
   try { const now = await remoteSend(['bible', 'text', f.ref], true);
     if (!now.ok) return refuse(now.text || 'SoftPresenter said no.');
     if (!now.data || now.data.mark !== f.mark) { if (m.found === f && phBReady()) phBAsk(f.ref, BR_OTHERWISE); return; }
-    const r = await remoteSend(['bible', f.ref, '--add', ...(pl.front ? [] : ['to', String(pl.num)])], false, at); if (r.ok && r.text) toast(r.text);
+    const r = await remoteSend(['bible', f.ref, '--add', ...(pl.front ? [] : ['to', brListName(pl)])], false, at); if (r.ok && r.text) toast(r.text);
   } finally { brNow.adding = false; }
 };
-M.brAdd = () => phBReady() ? DOC.playlists.filter(p => p.front || Number.isSafeInteger(p.num)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
+M.brAdd = () => phBReady() ? DOC.playlists.filter((p, n, all) => p.front || (brListName(p) && all.filter(x => brListName(x) && brListName(x).toLowerCase() === brListName(p).toLowerCase()).length === 1)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
 
 /* ───────── which page the Bible opens on ───────── */
 // A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow or wide goes on in the other with the same passage and back (PH_NARROW, in main.js).

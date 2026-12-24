@@ -4073,7 +4073,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 .ph-roomkey, .ph-roomband { display: none; }
 /* Buttons: runs the show and keeps nothing, so nothing that makes, edits, removes or sets is on its page */
 body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
-body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
+body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"], body.role-buttons [data-a="brAdd"] { display: none !important; }
 @media (--phone) {
   /* Room: Control's page, less Settings */
   body.ph2.role-room[data-room="desk"] .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(var(--ph-bar) + 12px); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }

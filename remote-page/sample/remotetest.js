@@ -652,8 +652,8 @@
     ok(`with a song on screen, Enter, letters, ↑, ↓, Home and End do nothing (${still.join(', ')})`, !still.length && state.openItem === open);
     await p.live(null); const none = []; for (const k of ['Enter', 'v', 'ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'PageUp']) await press(k, none);
     ok(`nor with nothing on screen, nor do the arrows and Page Up (${none.join(', ')})`, !none.length && state.openItem === open);
-    ok('Space puts the passage up, as Show does with its mark', await press(' ') === 'bible John 3:16 --show --expect mark:John 3:16'); await wait(600);
-    { const i = REMOTE.sent.length; REMOTE.lastStep = 0; const r0 = refusals; A.step([1]); await wait(60); ok('the Next key says to press Show', !sentSince(i).length && refusals === r0 + 1); }
+    p.shown = () => ({ ok: true, text: '' }); ok('Space puts the passage up, as Show does with its mark', await press(' ') === 'bible John 3:16 --show --expect mark:John 3:16'); await wait(600);
+    { const i = REMOTE.sent.length, r0 = refusals; REMOTE.lastStep = 0; A.step([1]); await wait(60); ok('the Next key says to press Show', !sentSince(i).length && refusals === r0 + 1); }
     state.picked = { deck: HK(), set: [0] }; key('Delete'); await wait(); ok('Delete asks nothing', !state.sheet); if (state.sheet) closeSheet(); state.picked = { deck: null, set: [] };
   }));
   await run('The wide page’s Bible in the page’s language', () => deskBible(async p => {

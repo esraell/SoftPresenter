@@ -654,6 +654,7 @@ const REMOTE_WORDS = {
    "John 3:16 · Пс 22 · or words": "Joh 3,16 · Пс 22 · oder Wörter",
    "Lists": "Listen",
    "Right-click for another playlist": "Rechtsklick für einen anderen Ablauf",
+   "Look up a passage and press Show to put it on screen.": "Schlage eine Bibelstelle nach und drücke „Zeigen“, um sie auf den Bildschirm zu bringen.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Diese Bibelstelle lautet jetzt anders und wurde deshalb nicht hinzugefügt. Prüfe sie und füge sie dann noch einmal hinzu.",
    "Verse": {
     "in": [
@@ -1528,9 +1529,10 @@ const REMOTE_WORDS = {
    "chapter": "capítulo",
    "· ⇧ for a passage": "· ⇧ para un pasaje",
    "Passages that were on screen are listed here, newest first.": "Aquí aparecen los pasajes que estuvieron en pantalla, los más recientes primero.",
-   "John 3:16 · Пс 22 · or words": "John 3:16 · Пс 22 · o palabras",
+   "John 3:16 · Пс 22 · or words": "Juan 3:16 · Пс 22 · o palabras",
    "Lists": "Listas",
    "Right-click for another playlist": "Clic derecho para otra lista",
+   "Look up a passage and press Show to put it on screen.": "Busca un pasaje y pulsa «Mostrar» para ponerlo en pantalla.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Este pasaje se lee ahora de otra manera, así que no se añadió. Revísalo y vuelve a añadirlo.",
    "Verse": {
     "in": [
@@ -2408,6 +2410,7 @@ const REMOTE_WORDS = {
    "John 3:16 · Пс 22 · or words": "Ин 3:16 · Пс 22 · или слова",
    "Lists": "Списки",
    "Right-click for another playlist": "Другой список — правой кнопкой мыши",
+   "Look up a passage and press Show to put it on screen.": "Найдите отрывок и нажмите «Показать», чтобы вывести его на экран.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Этот отрывок теперь читается иначе, поэтому не добавлен. Проверьте его и добавьте снова.",
    "Verse": {
     "in": [
@@ -3285,6 +3288,7 @@ const REMOTE_WORDS = {
    "John 3:16 · Пс 22 · or words": "Ів 3:16 · Пс 22 · або слова",
    "Lists": "Списки",
    "Right-click for another playlist": "Інший список — правою кнопкою миші",
+   "Look up a passage and press Show to put it on screen.": "Знайдіть уривок і натисніть «Показати», щоб вивести його на екран.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Цей уривок тепер читається інакше, тому його не додано. Перевірте його й додайте знову.",
    "Verse": {
     "in": [
