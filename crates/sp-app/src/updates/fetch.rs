@@ -28,7 +28,11 @@
 //!    the app's own FFmpeg or SoftPresenter's signature on FFmpeg's two, nothing else Windows
 //!    runs), and SoftPresenter.exe must say the manifest's version. Only then is it ready.
 //! 7. **The yes** ([`agree`]): it goes in only once the operator has said so, at quit, or now
-//!    with Update and Restart when nothing is on the screens ([`start_install`]).
+//!    with Update and Restart when nothing is on the screens ([`start_install`]). A run that ends
+//!    without its Quit (the system ends it at a log-off or a shut-down, where nothing is put in: the
+//!    helper could be ended half way) leaves the yes in the updates folder ([`YES`]). The next run
+//!    looks for the version soon after its start, every step above made again, and it goes in at
+//!    that run's Quit without being asked about twice.
 //! 8. **The install** ([`install::start_helper`]): the version is checked newer once more, the
 //!    file's SHA-256 once more, and the helper, after the app has quit, checks the SHA-256 again
 //!    and the system's signature and the version again on the unpacked copy before it swaps it
@@ -329,7 +333,11 @@ pub fn run() {
                 *lock(&READY) =
                     Some(Ready { version: job.version.clone(), zip, sha256: job.file.sha256.clone(), agreed: false });
                 crate::applog::event("update", &format!("{} is downloaded and checked", job.version));
-                super::report(Fetch::Ready { version: job.version });
+                super::report(Fetch::Ready { version: job.version.clone() });
+                // Said yes to in an earlier run, which ended without putting it in.
+                if folder().and_then(|folder| yes_kept(&folder, VERSION)).as_ref() == Some(&job.version) {
+                    agree(true);
+                }
                 // Testing aid: SOFTPRESENTER_UPDATES_AGREE (a test copy only) gives the yes
                 // Update When I Quit gives, or with `restart` (or `restart-open`, which has a Mac
                 // copy opened again as a Mac app is) presses Update and Restart, so a test on a
@@ -495,7 +503,41 @@ pub fn agree(yes: bool) {
         ready.version.clone()
     };
     crate::applog::event("update", &format!("{version}: {}", if yes { "to go in at quit" } else { "not to go in" }));
+    if let Some(folder) = folder() {
+        keep_yes(&folder, yes.then_some(&version));
+    }
     super::report(if yes { Fetch::Agreed { version } } else { Fetch::Ready { version } });
+}
+
+/// The version said yes to and not put in yet, in the updates folder: for the run after this one,
+/// should this one end without its Quit.
+const YES: &str = "yes.txt";
+
+/// Keeps the yes to `version` for the next run, or takes away what was kept.
+fn keep_yes(folder: &Path, version: Option<&String>) {
+    let kept = folder.join(YES);
+    let done = match version {
+        Some(version) => std::fs::write(kept, version),
+        None => std::fs::remove_file(kept),
+    };
+    if let Err(why) = done
+        && why.kind() != std::io::ErrorKind::NotFound
+    {
+        crate::applog::event("update", &format!("the yes to a version couldn't be kept for the next run: {why}"));
+    }
+}
+
+/// The version an earlier run was told yes to and didn't put in, if it is newer than `own`. It is
+/// only the yes: the version is looked for, fetched and checked as any other.
+fn yes_kept(folder: &Path, own: &str) -> Option<String> {
+    let kept = std::fs::read_to_string(folder.join(YES)).ok()?;
+    let newer = Version::parse(&kept).is_some_and(|kept| Version::parse(own).is_some_and(|own| kept > own));
+    newer.then_some(kept)
+}
+
+/// Whether an earlier run left a version to put in: it is looked for without waiting out the day.
+pub fn yes_waits() -> bool {
+    folder().is_some_and(|folder| yes_kept(&folder, VERSION).is_some())
 }
 
 /// The version ready that the operator said yes to, if there is one.
@@ -547,6 +589,8 @@ pub fn start_install(then: Then) -> Result<bool, String> {
             signed_by: Some(signed_by.to_owned()),
         };
         install::start_helper(&plan, &folder, then)?;
+        // From here on it is the helper's; if that fails, the next run says so, and asks again.
+        keep_yes(&folder, None);
         crate::applog::event(
             "update",
             &format!("putting {} in place of {VERSION} once the app has quit", ready.version),
@@ -755,6 +799,27 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["SoftPresenter-0.9.2-mac.zip", "daily.json", "result.json"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_yes_is_kept_for_the_next_run_until_the_version_goes_in_or_it_is_taken_back() {
+        let folder = temp("yes");
+        std::fs::create_dir_all(&folder).unwrap();
+        let version = "1.0.2".to_owned();
+        assert_eq!(yes_kept(&folder, "1.0.1"), None, "nobody said yes");
+        keep_yes(&folder, None);
+        keep_yes(&folder, Some(&version));
+        // The start clears old downloads, not the yes.
+        clear_downloads(&folder, None);
+        assert_eq!(yes_kept(&folder, "1.0.1"), Some(version.clone()));
+        // It went in, or a newer version came another way.
+        assert_eq!(yes_kept(&folder, "1.0.2"), None);
+        assert_eq!(yes_kept(&folder, "1.1.0"), None);
+        keep_yes(&folder, None);
+        assert_eq!(yes_kept(&folder, "1.0.1"), None, "taken back");
+        std::fs::write(folder.join(YES), "no version").unwrap();
+        assert_eq!(yes_kept(&folder, "1.0.1"), None);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

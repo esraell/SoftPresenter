@@ -1941,7 +1941,8 @@ impl crate::App {
     }
 
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
-    /// has gone (never when the system ends the app, at a log-off or a shut-down).
+    /// has gone (never when the system ends the app, at a log-off or a shut-down: the next run
+    /// has the yes, see `fetch`).
     pub(crate) fn install_update_at_quit(&self) {
         // Not after a quit made with something on the screens (a restart in the middle of a
         // service, say): the version waits for a quit with the screens clear.

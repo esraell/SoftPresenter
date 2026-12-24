@@ -5,7 +5,8 @@
 //!
 //! When a check was made last (by itself or asked for) is kept in the updates folder, so a copy
 //! started every Sunday doesn't check at each start. A check that couldn't be made is tried
-//! again an hour later; nothing about it is said but in the Updates row.
+//! again an hour later; nothing about it is said but in the Updates row. A version said yes to
+//! that the last run didn't put in is looked for without waiting out the day.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -75,9 +76,10 @@ fn file() -> Option<PathBuf> {
 /// The window's loop came round: whether a check by itself is to begin now.
 pub fn tick(now: i64, live: bool) -> bool {
     let mut daily = DAILY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let daily = daily.get_or_insert_with(|| Daily {
-        clear_since: None,
-        last: file().and_then(|file| std::fs::read(file).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+    let daily = daily.get_or_insert_with(|| {
+        let last = file().and_then(|file| std::fs::read(file).ok());
+        let last = last.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        Daily { clear_since: None, last: last.filter(|_| !super::fetch::yes_waits()) }
     });
     daily.tick(now, live)
 }
