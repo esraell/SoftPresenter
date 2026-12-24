@@ -2138,14 +2138,13 @@ fn unreadable_here() -> &'static str {
 
 /// The log's line for an import: the songs that came in, from how many files, how long it took
 /// and how many files couldn't be read (and how many of those were empty); then any songs the
-/// library had already and files still being read.
+/// library had already.
 fn imported_line(
     songs: usize,
     files: usize,
     ms: u128,
     (refused, empty): (usize, usize),
     here: usize,
-    reading: usize,
 ) -> String {
     let n = |count: usize, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
     let mut line = format!(
@@ -2159,9 +2158,6 @@ fn imported_line(
     }
     if here > 0 {
         line.push_str(&format!(", {} already in the library", n(here, "song", "songs")));
-    }
-    if reading > 0 {
-        line.push_str(&format!(", {} still being read", n(reading, "file", "files")));
     }
     line.push(')');
     line
@@ -22713,23 +22709,23 @@ mod tests {
     #[test]
     fn the_logs_line_for_an_import_counts_songs_and_files_each_in_its_own_words() {
         assert_eq!(
-            super::imported_line(3095, 1, 170, (0, 0), 0, 0),
+            super::imported_line(3095, 1, 170, (0, 0), 0),
             "imported 3095 songs from 1 file in 170 ms (0 files not imported)"
         );
         assert_eq!(
-            super::imported_line(1, 3, 12, (1, 0), 0, 0),
+            super::imported_line(1, 3, 12, (1, 0), 0),
             "imported 1 song from 3 files in 12 ms (1 file not imported)"
         );
         assert_eq!(
-            super::imported_line(0, 2, 40, (0, 0), 3095, 1),
-            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library, 1 file still being read)"
+            super::imported_line(0, 2, 40, (0, 0), 3095),
+            "imported 0 songs from 2 files in 40 ms (0 files not imported, 3095 songs already in the library)"
         );
         assert_eq!(
-            super::imported_line(4, 1, 9, (0, 0), 1, 0),
+            super::imported_line(4, 1, 9, (0, 0), 1),
             "imported 4 songs from 1 file in 9 ms (0 files not imported, 1 song already in the library)"
         );
         assert_eq!(
-            super::imported_line(21, 34, 80, (13, 13), 0, 0),
+            super::imported_line(21, 34, 80, (13, 13), 0),
             "imported 21 songs from 34 files in 80 ms (13 files not imported, 13 of them empty)"
         );
     }

@@ -12591,6 +12591,7 @@ fn import_files_join_the_listed_library_and_one_undo_removes_them() {
     std::fs::write(run.file("Imported lyrics.txt"), "[Verse 1]\nWords for a second import")
         .expect("the replacement text file");
     copy.ok(&["menu", "Import"]);
+    wait_for(&run, "the second import is in", &|| titles().len() == 3);
     assert_eq!(titles(), ["Imported lyrics", "Imported chords", "Imported lyrics"]);
     copy.ok(&["undo"]);
     assert_eq!(titles(), ["Imported lyrics", "Imported chords"]);

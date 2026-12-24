@@ -389,7 +389,7 @@ impl crate::App {
         let ms = began.elapsed().as_millis();
         crate::applog::event(
             "songs",
-            &crate::imported_line(done.titles.len(), files, ms, (done.refused, done.empty), here, done.opening.len()),
+            &crate::imported_line(done.titles.len(), files, ms, (done.refused, done.empty), here),
         );
         crate::applog::event("songs", &format!("of them, {} ms on the window's thread", ms.saturating_sub(read)));
         self.say_imported(&done);
