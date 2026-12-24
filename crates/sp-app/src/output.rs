@@ -6563,7 +6563,8 @@ impl Output {
             if part == target.part {
                 continue;
             }
-            // (A screen on planes has its texture made as a picture is painted into it.)
+            // (A screen on planes with no picture in its texture has one made as the next is
+            // painted into it: `output/planes.rs`.)
             let in_texture = target.in_texture();
             let target = &mut self.targets[index];
             target.part = part;
