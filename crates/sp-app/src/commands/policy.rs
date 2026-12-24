@@ -681,9 +681,10 @@ mod tests {
         assert!(kept == made, "somebody's rights changed ({path}).\nWas:\n{gone:#?}\nNow:\n{new:#?}");
     }
 
-    /// The sound desk and the switcher, whatever `rights.txt` says: what moves them is no page's,
-    /// phone's, deck key's or lesser assistant's, and what they may be sent, and whether they are
-    /// connected, belongs to the computer.
+    /// The sound desk and the switcher, whatever `rights.txt` says: every row that changes one, or
+    /// what is kept of it (a camera's row moves mics later), is no page's, phone's, deck key's or
+    /// lesser assistant's, but for a channel's mute; and what they may be sent, whether they are
+    /// connected, and a soft key or a scene, which may change Main LR, belong to the computer.
     #[test]
     fn the_mixer_and_the_switcher_are_moved_only_from_the_computer_or_with_full_control() {
         use crate::commands::resolve::by_id;
@@ -691,12 +692,13 @@ mod tests {
         use crate::mcp::policy::{Switches, decide_at};
         let computers = ["mixer.connect", "mixer.disconnect", "mixer.allow", "mixer.ceiling-set", "mixer.automation"]
             .into_iter()
+            .chain(["mixer.softkey", "mixer.scene"])
             .chain(["atem.connect", "atem.switch", "atem.disconnect", "atem.allow"]);
         let computers: Vec<&Spec> = computers.map(|id| by_id(id).expect(id)).collect();
-        let moves = ["mixer.scene", "mixer.softkey", "mixer.level", "mixer.toggle", "mixer.pan"];
-        let mut rows: Vec<&Spec> = moves.into_iter().map(|id| by_id(id).expect(id)).collect();
-        rows.extend(CATALOG.iter().filter(|spec| spec.words[0] == "atem" && spec.access != Access::Read));
-        rows.extend(&computers);
+        let changes = |spec: &&Spec| matches!(spec.words[0], "mixer" | "atem") && spec.access != Access::Read;
+        let mutes = |spec: &&Spec| matches!(spec.id, "mixer.mute" | "mixer.unmute");
+        let rows: Vec<&Spec> = CATALOG.iter().filter(changes).filter(|spec| !mutes(spec)).collect();
+        assert!(computers.iter().all(|spec| rows.iter().any(|row| row.id == spec.id)) && rows.len() > 20);
         for (spec, example) in rows.iter().flat_map(|spec| spec.examples.iter().map(move |example| (spec, example))) {
             let args = example_args(spec, example);
             for (role, via) in

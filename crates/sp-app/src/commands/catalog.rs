@@ -2320,7 +2320,9 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Where a channel sits between left and right in a mix.")
         .ex(&["mixer pan 1 main left", "mixer pan 2 out1 -40"]),
-    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Admin)
+    // What a soft key does is set at the desk, and a scene brings its own mutes and levels: either
+    // may change Main LR, so both are the computer's.
+    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Computer)
         .params(&[
             Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
             Param::Optional(&Param::Choice { key: "press", values: &["tap", "press", "release"] }),
@@ -2330,7 +2332,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Press one of the desk's soft keys.")
         .ex(&["mixer softkey 1", "mixer softkey 2 press"]),
     // Replaces the desk's gains, mutes, sends, FX and soft keys with the scene's.
-    row("mixer.scene", Settings, &["mixer", "scene"], Live, Admin)
+    row("mixer.scene", Settings, &["mixer", "scene"], Live, Computer)
         .params(&[Param::Number { key: "scene", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
         .undo(Irreversible)
         .touches(&[])
