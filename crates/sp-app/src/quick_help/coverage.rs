@@ -325,6 +325,14 @@ fn cases() -> Vec<(String, Drawn)> {
     let mut state = HomeState::default();
     state.report_request.open(None);
     case("Settings, Report a Problem or Ask for Something", settings(&show, &mut state, Pane::About));
+    // The safety copies, and the questions before one is put back or a version is gone back to.
+    let mut state = HomeState::default();
+    state.safety.open_list();
+    case("Settings, Safety copies", settings(&show, &mut state, Pane::About));
+    state.safety.open_put_back();
+    case("Settings, Put this copy back?", settings(&show, &mut state, Pane::About));
+    state.safety.open_go_back();
+    case("Settings, Go back to the last version?", settings(&show, &mut state, Pane::About));
     let mut state = HomeState::default();
     state.report_request.demo("see");
     case("Settings, Report a Problem, See What's Sent", settings(&show, &mut state, Pane::About));

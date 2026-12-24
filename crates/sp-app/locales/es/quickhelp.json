@@ -243,5 +243,6 @@
   "quickhelp.remote.overlays.pair": "Mostrar un código para escribirlo en una fuente de navegador de otro ordenador.",
   "quickhelp.remote.overlays.copy": "Copiar la dirección, para abrirla en un navegador.",
   "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
-  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada."
+  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada.",
+  "quickhelp.about.install_anyway": "Instalar la nueva versión sin una copia de tus canciones y ajustes a la que volver."
 }

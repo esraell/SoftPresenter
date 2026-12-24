@@ -243,5 +243,6 @@
   "quickhelp.remote.overlays.pair": "Показать код, который вводят в источнике «Браузер» на другом компьютере.",
   "quickhelp.remote.overlays.copy": "Скопировать адрес, чтобы открыть его в браузере.",
   "quickhelp.about.clear_install": "Очистить экраны, установить новую версию и снова запустить SoftPresenter.",
-  "quickhelp.about.keep_screens": "Оставить экраны как есть. Ничего не перезапустится."
+  "quickhelp.about.keep_screens": "Оставить экраны как есть. Ничего не перезапустится.",
+  "quickhelp.about.install_anyway": "Установить новую версию без копии песен и настроек, к которой можно вернуться."
 }

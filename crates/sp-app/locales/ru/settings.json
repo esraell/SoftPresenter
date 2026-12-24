@@ -501,5 +501,14 @@
   "settings.start_at_login.not_installed.mac": "Запускаться вместе с компьютером может только SoftPresenter из папки «Программы»",
   "settings.start_at_login.not_installed": "Запускаться вместе с компьютером может только SoftPresenter, установленный на нём",
   "settings.start_at_login.failed": "Не изменено: {why}",
-  "settings.updates.daily.about": "SoftPresenter сам ищет новую версию, но никогда, пока что-то идёт на экранах. Он отправляет только номер своей версии."
+  "settings.updates.daily.about": "SoftPresenter сам ищет новую версию, но никогда, пока что-то идёт на экранах. Он отправляет только номер своей версии.",
+  "settings.updates.anyway": "Всё равно обновить",
+  "settings.updates.copying": "Сначала копируются ваши песни и настройки…",
+  "settings.updates.copying.under": "Затем будет установлена версия {version}, и SoftPresenter перезапустится.",
+  "settings.updates.not_copied": "Не удалось сначала скопировать ваши песни и настройки: {why}.",
+  "settings.updates.not_copied.under": "Ничего не изменено. Попробуйте ещё раз или обновите без копии, к которой можно вернуться.",
+  "settings.updates.went_back": "Вы вернулись с этой версии к прежней. Она установится, только если вы скажете.",
+  "settings.updates.is_back": "SoftPresenter снова версии {version}.",
+  "settings.updates.not_back": "SoftPresenter не удалось вернуть к версии {version}. Программа не изменена.",
+  "settings.updates.not_copied_notice": "Обновление ждёт: не удалось сначала скопировать ваши песни и настройки ({why}). В разделе «Настройки › О программе» можно попробовать ещё раз или обновить без копии."
 }

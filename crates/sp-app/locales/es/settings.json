@@ -513,5 +513,14 @@
   "settings.start_at_login.not_installed.mac": "Solo SoftPresenter en Aplicaciones puede abrirse al iniciar el ordenador",
   "settings.start_at_login.not_installed": "Solo SoftPresenter instalado en este ordenador puede abrirse al iniciarlo",
   "settings.start_at_login.failed": "No se cambió: {why}",
-  "settings.updates.daily.about": "SoftPresenter busca una versión más reciente por sí mismo, nunca mientras haya algo en las pantallas. Solo envía su número de versión."
+  "settings.updates.daily.about": "SoftPresenter busca una versión más reciente por sí mismo, nunca mientras haya algo en las pantallas. Solo envía su número de versión.",
+  "settings.updates.anyway": "Actualizar de todos modos",
+  "settings.updates.copying": "Primero se copian tus canciones y ajustes…",
+  "settings.updates.copying.under": "Después se instala {version} y SoftPresenter se reinicia.",
+  "settings.updates.not_copied": "No se pudieron copiar antes tus canciones y ajustes: {why}.",
+  "settings.updates.not_copied.under": "No se cambió nada. Inténtalo de nuevo o actualiza sin una copia a la que volver.",
+  "settings.updates.went_back": "Volviste atrás desde esta versión. Solo se instala si tú lo pides.",
+  "settings.updates.is_back": "SoftPresenter ha vuelto a la versión {version}.",
+  "settings.updates.not_back": "SoftPresenter no pudo volver a la versión {version}. El programa no cambió.",
+  "settings.updates.not_copied_notice": "La actualización espera: no se pudieron copiar antes tus canciones y ajustes ({why}). En Ajustes › Acerca de puedes intentarlo de nuevo o actualizar sin copia."
 }

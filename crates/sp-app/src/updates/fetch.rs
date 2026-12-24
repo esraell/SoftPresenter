@@ -111,7 +111,7 @@ pub struct Job {
 
 /// Whether a file may be downloaded from `url`: GitHub's download address for this repository,
 /// or a server on this computer when the test's list of releases is one (`local`).
-fn allowed(url: &str, local: bool) -> bool {
+pub(super) fn allowed(url: &str, local: bool) -> bool {
     let plain = url.chars().all(|c| c.is_ascii_graphic()) && !url.contains("/../") && !url.contains('\\');
     plain && (url.starts_with(DOWNLOADS) || (local && super::on_this_computer(url)))
 }
@@ -156,7 +156,7 @@ static JOB: Mutex<Option<Job>> = Mutex::new(None);
 /// The version fetched and checked, and whether the operator has said yes to it.
 static READY: Mutex<Option<Ready>> = Mutex::new(None);
 /// The helper has been started (once, whichever way).
-static STARTED: AtomicBool = AtomicBool::new(false);
+pub(super) static STARTED: AtomicBool = AtomicBool::new(false);
 /// Update and Restart was pressed, for the window's thread to act on.
 static RESTART: AtomicBool = AtomicBool::new(false);
 
@@ -228,12 +228,17 @@ fn choose_for(newest: &Newest, platform: &str) -> Result<Option<Job>, Trouble> {
             Err(why) => crate::applog::event("update", &format!("the new release key couldn't be kept: {why}")),
         }
     }
-    choose(newest, &accepted.manifest, VERSION, platform, local)
+    let chosen = choose(newest, &accepted.manifest, VERSION, platform, local)?;
+    // Kept, as it came, for the day this version is the one before (`previous`).
+    if let (Some(job), Some(folder)) = (&chosen, folder()) {
+        super::previous::keep_manifest(&folder, &job.version, &bytes);
+    }
+    Ok(chosen)
 }
 
 /// A file from `url`, as it comes: https only (but for a server on this computer, in a test), a
 /// few redirects (GitHub sends a release's files on to its storage), and the User-Agent only.
-fn get(url: &str, local: bool, small: bool) -> Result<impl Read + use<>, Trouble> {
+pub(super) fn get(url: &str, local: bool, small: bool) -> Result<impl Read + use<>, Trouble> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -379,7 +384,7 @@ fn fetch_and_check(job: &Job) -> Result<PathBuf, Stop> {
 
 /// What the notice says of a refusal: not signed, or (signed, but another version than its
 /// release names) not newer than the version running.
-fn trouble_of_refusal(why: &Refusal) -> Trouble {
+pub(super) fn trouble_of_refusal(why: &Refusal) -> Trouble {
     match why {
         Refusal::Unsigned(_) => Trouble::NotSigned,
         Refusal::OtherVersion(_) => Trouble::NotNewer,
@@ -402,7 +407,7 @@ fn clear_downloads(folder: &Path, keep: Option<&str>) {
 /// The system's own signature on what the download (whose SHA-256 is `sha256`) unpacks to, and
 /// that it is `version`, before it is called ready (the helper checks both again just before the
 /// swap, in case the file changed meanwhile).
-fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
+pub(super) fn os_check(zip: &Path, folder: &Path, sha256: &str, version: &str) -> Result<(), Refusal> {
     let stage = folder.join(format!(".check-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     let checked = os_check_in(zip, &stage, sha256, version);
@@ -516,6 +521,16 @@ pub fn take_restart() -> bool {
     RESTART.swap(false, Relaxed)
 }
 
+/// Whether a version is going in as the app quits already.
+pub fn started() -> bool {
+    STARTED.load(Relaxed)
+}
+
+/// The version ready, whether the operator has said yes to it or not.
+pub fn ready_version() -> Option<String> {
+    lock(&READY).as_ref().map(|ready| ready.version.clone())
+}
+
 /// Starts the helper that puts the ready version in once the app has quit: with `StartAgain`
 /// (Update and Restart, the yes given by pressing it), or with `Nothing` at quit, only if the
 /// operator said yes. Never twice; never a version that isn't newer than the one running; never
@@ -564,6 +579,7 @@ pub fn start_install(then: Then) -> Result<bool, String> {
 pub fn start_up() -> Option<install::Outcome> {
     let folder = folder()?;
     let outcome = install::finish_previous(&folder);
+    super::previous::settle(&folder, VERSION, super::previous::has_room(&folder));
     clear_downloads(&folder, None);
     let _ = std::fs::remove_file(folder.join("updater.exe"));
     outcome

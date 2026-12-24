@@ -2391,6 +2391,9 @@ None of these can be sent from a remote page, a Stream Deck key or an AI assista
 | `update agree [on\|off]` | Update When I Quit: yes to the version ready, so it goes in when SoftPresenter quits with the screens clear; `off` is Don't Update. Only while the row offers that key |
 | `update cancel` | Cancel: the download under way stops, and what came down is deleted. Refused when nothing is downloading |
 | `update daily on\|off` | Check once a day (Settings › About): SoftPresenter looks for a newer version by itself, never while anything is on the screens, or only when asked. Kept between runs; `update --json` says it as `daily`. A development build has no daily check, and refuses it |
+| `update copies` | The copies of the songs, playlists, themes and settings made before updates, numbered, newest first, each with when and before what it was made and how many songs it has (`--json`: `copies`, each with `name`, `made`, `why` (`update`, `put-back`, `going-back`), `from`, `to`, `songs`, `files` and `bytes`; `before`: the version `update go-back` goes back to, or null) |
+| `update put-back N --yes` | Puts copy N back: SoftPresenter closes, copies everything as it is now, puts the copy back and starts again. Without `--yes` it says what it would do, and does nothing. Refused while anything is on the screens |
+| `update go-back --yes` | Goes back to the version before this one: fetches it if it isn't kept, checks it as an update is checked, copies the songs and settings, then starts again as that version. The songs and settings stay as they are. Without `--yes` it says what it would do. Refused while anything is on the screens; where SoftPresenter can't replace itself it answers with the system's command or the download page |
 
     $ sp update check
     SoftPresenter 0.9.0 is the newest.
