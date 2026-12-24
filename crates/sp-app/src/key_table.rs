@@ -10,7 +10,10 @@
 //! and "." clear the slide, F1 clears everything, F5 shows, F2 adds to the playlist). Only the rows
 //! changed from their style's action, and the keys added with theirs, are kept, with the
 //! preferences, by name. A name this copy doesn't know (a newer copy's key or action) is passed
-//! over, and that key does what its style says.
+//! over, and that key does what its style says. A key that switches the stage to a layout or runs
+//! a macro is kept with the layout's or the macro's id ("run_macro:" and the id), so one renamed
+//! keeps its key, and one deleted leaves the key doing nothing until Undo puts it back ([`Names`]
+//! says what each is called now).
 //!
 //! Enter, Tab, ↑ and ↓, Delete and Backspace, / and ? are never in the table: what they do is
 //! fixed (`main.rs`), and Add a Key refuses them (`Refusal`). A letter or a digit not added is a
@@ -20,8 +23,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use sp_model::Uuid;
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 
+use crate::home::HomeState;
 use crate::i18n::{t, tf};
 
 /// A key pressed, as the window reports it: what it does or types (`logical`), its place on the
@@ -796,6 +801,10 @@ pub enum KeyAction {
     RemoveFromPlaylist,
     GoToBible,
     GoToService,
+    /// Every stage screen shows the stage layout with this id.
+    StageLayout(Uuid),
+    /// The macro with this id runs.
+    RunMacro(Uuid),
     /// Nothing in the show.
     Nothing,
 }
@@ -806,11 +815,14 @@ pub enum ActionGroup {
     Clear,
     Slides,
     PlaylistViews,
+    Stage,
+    Macros,
     None,
 }
 
 impl KeyAction {
-    /// Every action, group after group in the chooser's order.
+    /// Every action the app comes with, group after group in the chooser's order: a church's own
+    /// stage layouts and macros are [`Names::actions`].
     pub const ALL: [KeyAction; 18] = [
         KeyAction::ClearAll,
         KeyAction::HideWords,
@@ -832,7 +844,8 @@ impl KeyAction {
         KeyAction::Nothing,
     ];
 
-    /// The action's name in the preferences file.
+    /// The action's name; in the preferences file a layout's or a macro's has its id with it
+    /// ([`KeyAction::saved`]).
     pub fn name(self) -> &'static str {
         match self {
             KeyAction::ClearAll => "clear_all",
@@ -852,16 +865,37 @@ impl KeyAction {
             KeyAction::RemoveFromPlaylist => "remove_from_playlist",
             KeyAction::GoToBible => "go_bible",
             KeyAction::GoToService => "go_service",
+            KeyAction::StageLayout(_) => "stage_layout",
+            KeyAction::RunMacro(_) => "run_macro",
             KeyAction::Nothing => "nothing",
         }
     }
 
-    /// The action of that name in the preferences file, if this copy knows it.
+    /// The action as the preferences file has it: its name, and the id of its layout or macro. A
+    /// copy from before they could have keys doesn't know the name, and passes that row over
+    /// alone (`KeyTable::action`).
+    pub fn saved(self) -> String {
+        match self {
+            KeyAction::StageLayout(id) | KeyAction::RunMacro(id) => format!("{}:{id}", self.name()),
+            _ => self.name().to_owned(),
+        }
+    }
+
+    /// The action saved so in the preferences file, if this copy knows it.
     pub fn from_name(name: &str) -> Option<KeyAction> {
+        if let Some((kind, id)) = name.split_once(':') {
+            let id = Uuid::parse_str(id).ok()?;
+            return match kind {
+                "stage_layout" => Some(KeyAction::StageLayout(id)),
+                "run_macro" => Some(KeyAction::RunMacro(id)),
+                _ => None,
+            };
+        }
         KeyAction::ALL.into_iter().find(|action| action.name() == name)
     }
 
-    /// The action in words, as its chooser says it.
+    /// The action in words, as its chooser says it; for a stage layout's or a macro's, what it is
+    /// once that has been deleted ([`Names::says`] says it by its name).
     pub fn words(self) -> String {
         match self {
             KeyAction::ClearAll => t("settings.keys.do.clear_all", "Clear All"),
@@ -881,9 +915,26 @@ impl KeyAction {
             KeyAction::RemoveFromPlaylist => t("settings.keys.do.remove_from_playlist", "Remove from Playlist"),
             KeyAction::GoToBible => t("settings.keys.do.go_bible", "Go to Bible"),
             KeyAction::GoToService => t("settings.keys.do.go_service", "Go to Service"),
+            KeyAction::StageLayout(_) => t("settings.keys.do.stage_layout_gone", "Deleted Stage Layout"),
+            KeyAction::RunMacro(_) => t("settings.keys.do.macro_gone", "Deleted Macro"),
             KeyAction::Nothing => t("settings.keys.do.nothing", "Nothing"),
         }
         .to_owned()
+    }
+
+    /// What a key whose stage layout or macro has been deleted says of itself, in its row and as
+    /// it is pressed; none for any other action.
+    pub fn gone_words(self) -> Option<&'static str> {
+        match self {
+            KeyAction::StageLayout(_) => Some(t(
+                "settings.keys.gone.stage_layout",
+                "This key\u{2019}s stage layout was deleted, so it does nothing.",
+            )),
+            KeyAction::RunMacro(_) => {
+                Some(t("settings.keys.gone.macro", "This key\u{2019}s macro was deleted, so it does nothing."))
+            }
+            _ => None,
+        }
     }
 
     /// The part of the chooser the action is listed in.
@@ -906,7 +957,75 @@ impl KeyAction {
             | KeyAction::RemoveFromPlaylist
             | KeyAction::GoToBible
             | KeyAction::GoToService => ActionGroup::PlaylistViews,
+            KeyAction::StageLayout(_) => ActionGroup::Stage,
+            KeyAction::RunMacro(_) => ActionGroup::Macros,
             KeyAction::Nothing => ActionGroup::None,
+        }
+    }
+}
+
+/// The stage layouts and the macros there are now, by id, with what each is called: what a key can
+/// be given besides [`KeyAction::ALL`], and how its action is said.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    layouts: Vec<(Uuid, String)>,
+    macros: Vec<(Uuid, String)>,
+}
+
+impl Names {
+    pub fn of(state: &HomeState) -> Names {
+        Names {
+            layouts: state.stage_layouts.iter().map(|layout| (layout.id, layout.name.clone())).collect(),
+            macros: state.macros.iter().map(|made| (made.id, made.name.clone())).collect(),
+        }
+    }
+
+    /// An action for each stage layout, then for each macro, in their lists' order.
+    pub fn actions(&self) -> Vec<KeyAction> {
+        let layouts = self.layouts.iter().map(|(id, _)| KeyAction::StageLayout(*id));
+        layouts.chain(self.macros.iter().map(|(id, _)| KeyAction::RunMacro(*id))).collect()
+    }
+
+    /// What the action's stage layout or macro is called; none for one deleted, and for any other
+    /// action.
+    fn name(&self, action: KeyAction) -> Option<&str> {
+        let (list, id) = match action {
+            KeyAction::StageLayout(id) => (&self.layouts, id),
+            KeyAction::RunMacro(id) => (&self.macros, id),
+            _ => return None,
+        };
+        list.iter().find(|(have, _)| *have == id).map(|(_, name)| name.as_str())
+    }
+
+    /// The action in words, a stage layout and a macro by name.
+    pub fn says(&self, action: KeyAction) -> String {
+        match (action, self.name(action)) {
+            (KeyAction::StageLayout(_), Some(name)) => {
+                tf("settings.keys.do.stage_layout", "Switch to Stage Layout: {name}", &[("name", name)])
+            }
+            (KeyAction::RunMacro(_), Some(name)) => tf("tools.step.macro", "Run Macro: {name}", &[("name", name)]),
+            _ => action.words(),
+        }
+    }
+
+    /// What a key set to the action says when its stage layout or macro has been deleted.
+    pub fn gone(&self, action: KeyAction) -> Option<&'static str> {
+        action.gone_words().filter(|_| self.name(action).is_none())
+    }
+
+    /// The stage layout or macro a command names after `stage_layout` or `run_macro`
+    /// (`run_macro Opening`, `stage_layout #3f2a`), or why it names none; `None` for words that
+    /// start with neither.
+    pub fn named(&self, typed: &str) -> Option<Result<KeyAction, String>> {
+        let (kind, rest) = typed.trim().split_once([' ', ':']).unwrap_or((typed.trim(), ""));
+        let find = |what: &str, list: &[(Uuid, String)]| {
+            let (ids, names): (Vec<Uuid>, Vec<String>) = list.iter().cloned().unzip();
+            crate::commands::ids::find(what, &names, &ids, rest.trim()).map(|at| ids[at])
+        };
+        match kind.to_lowercase().as_str() {
+            "stage_layout" => Some(find("stage layout", &self.layouts).map(KeyAction::StageLayout)),
+            "run_macro" => Some(find("macro", &self.macros).map(KeyAction::RunMacro)),
+            _ => None,
         }
     }
 }
@@ -1148,7 +1267,7 @@ impl KeyTable {
         }
         let starts = if key.is_f_key() { KeyTable::default_action(self.style, key) } else { KeyAction::Nothing };
         self.added.insert(0, key.name().to_owned());
-        self.changed.insert(key.name().to_owned(), starts.name().to_owned());
+        self.changed.insert(key.name().to_owned(), starts.saved());
         Ok(key)
     }
 
@@ -1168,7 +1287,7 @@ impl KeyTable {
         if action == KeyTable::default_action(self.style, key) && !self.is_added(key) {
             self.changed.remove(key.name());
         } else {
-            self.changed.insert(key.name().to_owned(), action.name().to_owned());
+            self.changed.insert(key.name().to_owned(), action.saved());
         }
     }
 
@@ -1813,6 +1932,69 @@ mod tests {
         assert_eq!(table.action(ShowKey::Escape), KeyAction::HideWords);
         assert_eq!(table.action(ShowKey::Period), KeyAction::Nothing);
         assert_eq!(serde_json::to_value(&table).unwrap(), saved);
+    }
+
+    /// A stage layout's or a macro's key is saved with its id, beside the rows an older copy knows;
+    /// a name no copy knows, or no id, is passed over alone and kept as it was.
+    #[test]
+    fn a_layouts_and_a_macros_key_are_saved_by_id_and_cost_no_other_row() {
+        let id = Uuid::from_u128(7);
+        let mut table = KeyTable::default();
+        table.set(ShowKey::Escape, KeyAction::ClearSlide);
+        table.set(ShowKey::F7, KeyAction::RunMacro(id));
+        table.set(ShowKey::F8, KeyAction::StageLayout(id));
+        let saved = serde_json::to_value(&table).unwrap();
+        let expected = serde_json::json!({"style": "softpresenter", "changed": {
+            "esc": "clear_slide", "f7": format!("run_macro:{id}"), "f8": format!("stage_layout:{id}"),
+        }});
+        assert_eq!(saved, expected, "names and words alone, as every copy reads the table");
+        assert_eq!(serde_json::from_value::<KeyTable>(saved).unwrap(), table);
+        // What a copy that doesn't know a name makes of it.
+        let saved = serde_json::json!({"style": "softpresenter", "changed": {
+            "esc": "clear_slide", "f2": format!("fly_away:{id}"), "f7": "run_macro:no id",
+        }});
+        let table: KeyTable = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(table.action(ShowKey::Escape), KeyAction::ClearSlide);
+        assert_eq!((table.action(ShowKey::F2), table.action(ShowKey::F7)), (KeyAction::ClearSlide, KeyAction::Nothing));
+        assert_eq!(serde_json::to_value(&table).unwrap(), saved);
+    }
+
+    /// A key goes by the macro and the layout, not the name: renamed, it is said by the new name;
+    /// deleted, it says so; put back, it is as it was.
+    #[test]
+    fn a_key_follows_its_macro_and_layout_renamed_deleted_and_put_back() {
+        let mut state = HomeState::default();
+        state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+        state.stage_layouts[1].name = "Band".to_owned();
+        let (run, switch) =
+            (KeyAction::RunMacro(state.macros[0].id), KeyAction::StageLayout(state.stage_layouts[1].id));
+        let says = |state: &HomeState, action| {
+            with_language(Language::English, || (Names::of(state).says(action), Names::of(state).gone(action)))
+        };
+        assert_eq!(says(&state, run), ("Run Macro: Opening".to_owned(), None));
+        assert_eq!(says(&state, switch), ("Switch to Stage Layout: Band".to_owned(), None));
+        assert!(Names::of(&state).actions().contains(&run) && Names::of(&state).actions().contains(&switch));
+        state.macros[0].name = "Welcome".to_owned();
+        state.stage_layouts[1].name = "Choir".to_owned();
+        assert_eq!(says(&state, run).0, "Run Macro: Welcome");
+        assert_eq!(says(&state, switch).0, "Switch to Stage Layout: Choir");
+        let made = state.delete_macro(0).expect("there");
+        let layout = crate::stage_editor::take_out(&mut state, 1).expect("not the last");
+        assert_eq!(
+            says(&state, run),
+            ("Deleted Macro".to_owned(), Some("This key\u{2019}s macro was deleted, so it does nothing."))
+        );
+        assert_eq!(
+            says(&state, switch),
+            (
+                "Deleted Stage Layout".to_owned(),
+                Some("This key\u{2019}s stage layout was deleted, so it does nothing.")
+            )
+        );
+        state.macros.push(made);
+        state.stage_layouts.push(layout);
+        assert_eq!((says(&state, run).1, says(&state, switch).1), (None, None), "Undo brings the keys back");
+        assert_eq!(says(&state, KeyAction::Next), ("Next Slide".to_owned(), None));
     }
 
     #[test]

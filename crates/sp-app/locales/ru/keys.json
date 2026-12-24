@@ -85,6 +85,7 @@
   "keys.list.layer.messages": "сообщения",
   "keys.list.layer.announcements": "объявления",
   "keys.nothing": "Ничего не делают во время показа — так задано в разделе Настройки › Клавиши",
+  "keys.stage.none": "Нет экрана для сцены, который можно переключить. Добавьте его: Настройки › Экраны.",
   "keys.list.go_service": "Служение",
   "keys.list.go_bible": "Библия",
   "keys.list.add_to_playlist": "Добавить в список открытую презентацию или отрывок",

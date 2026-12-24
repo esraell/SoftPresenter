@@ -11,7 +11,7 @@ use crate::commands::codes::Code;
 use crate::control::Reply;
 use crate::home::HomeState;
 use crate::home::settings::keys_card;
-use crate::key_table::{KeyAction, KeyStyle, KeyTable, ShowKey, SlideClick};
+use crate::key_table::{KeyAction, KeyStyle, KeyTable, Names, ShowKey, SlideClick};
 
 pub(crate) const USAGE: &str = "keys | keys set KEY ACTION | keys add KEY | keys remove KEY | keys reset | \
                      keys layout standard|alternative | keys click one|double";
@@ -42,16 +42,30 @@ pub(crate) fn click_words(click: SlideClick) -> &'static str {
 }
 
 /// An action as a command names it: by its name in the preferences file (`clear_all`) or as
-/// its chooser says it ("Clear All"), whatever the case, spaces, dashes and underscores.
-pub(crate) fn action_of(typed: &str) -> Result<KeyAction, String> {
+/// its chooser says it ("Clear All"), whatever the case, spaces, dashes and underscores; a stage
+/// layout and a macro by its name, number or id after `stage_layout` or `run_macro`
+/// ([`Names::named`]), or as the chooser says it too ("Run Macro: Opening").
+pub(crate) fn action_of(typed: &str, names: &Names) -> Result<KeyAction, String> {
     let squeeze = |words: &str| words.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
     let wanted = squeeze(typed);
+    if let Some(found) = names.named(typed) {
+        return found;
+    }
+    let own = names.actions();
     KeyAction::ALL
         .into_iter()
-        .find(|action| !wanted.is_empty() && (squeeze(action.name()) == wanted || squeeze(&action.words()) == wanted))
+        .find(|action| !wanted.is_empty() && squeeze(action.name()) == wanted)
+        .or_else(|| {
+            let mut all = KeyAction::ALL.into_iter().chain(own);
+            all.find(|action| !wanted.is_empty() && squeeze(&names.says(*action)) == wanted)
+        })
         .ok_or_else(|| {
-            let names: Vec<&str> = KeyAction::ALL.iter().map(|action| action.name()).collect();
-            let text = format!("No action called \u{201c}{}\u{201d}. The actions: {}.", typed.trim(), names.join(", "));
+            let known: Vec<&str> = KeyAction::ALL.iter().map(|action| action.name()).collect();
+            let text = format!(
+                "No action called \u{201c}{}\u{201d}. The actions: {}, stage_layout NAME, run_macro NAME.",
+                typed.trim(),
+                known.join(", ")
+            );
             crate::control::note_refusal(&text, Code::NotFound, json!({"param": "action"}));
             text
         })
@@ -75,13 +89,13 @@ pub(crate) fn key_of(typed: &str, mac: bool) -> Result<ShowKey, String> {
 }
 
 /// One row, as data: its name, its cap, what it does and what its layout gives it.
-pub(crate) fn entry(table: &KeyTable, key: ShowKey, mac: bool) -> Value {
+pub(crate) fn entry(table: &KeyTable, key: ShowKey, mac: bool, names: &Names) -> Value {
     let action = table.action(key);
     json!({
         "key": key.name(),
         "cap": key.cap_for(mac),
-        "action": action.name(),
-        "does": action.words(),
+        "action": action.saved(),
+        "does": names.says(action),
         "default": KeyTable::default_action(table.style, key).name(),
         "changed": table.is_changed(key),
         "added": table.is_added(key),
@@ -93,6 +107,7 @@ pub(crate) fn entry(table: &KeyTable, key: ShowKey, mac: bool) -> Value {
 fn table_reply(state: &HomeState, f_keys: bool) -> Reply {
     let mac = !f_keys;
     let table = &state.keys;
+    let names = Names::of(state);
     let listed = table.listed(f_keys);
     let wide = listed.iter().map(|key| key.cap_for(mac).chars().count()).max().unwrap_or(0);
     let click = state.slide_click();
@@ -107,22 +122,27 @@ fn table_reply(state: &HomeState, f_keys: bool) -> Reply {
         let action = table.action(*key);
         let cap = key.cap_for(mac);
         let pad = " ".repeat(wide.saturating_sub(cap.chars().count()));
-        let note = if table.is_added(*key) {
+        let note = if names.gone(action).is_some() {
+            " (does nothing)".to_owned()
+        } else if table.is_added(*key) {
             " (added)".to_owned()
         } else if table.is_changed(*key) {
             format!(" (the layout's: {})", KeyTable::default_action(table.style, *key).words())
         } else {
             String::new()
         };
-        text.push_str(&format!("\n  {cap}{pad}  {}{note}", action.words()));
+        text.push_str(&format!("\n  {cap}{pad}  {}{note}", names.says(action)));
     }
     let none = keys_card::none_line(table, f_keys);
     if !none.is_empty() {
         text.push('\n');
         text.push_str(&none);
     }
-    let actions: Vec<Value> =
-        KeyAction::ALL.iter().map(|action| json!({"action": action.name(), "does": action.words()})).collect();
+    let actions: Vec<Value> = KeyAction::ALL
+        .into_iter()
+        .chain(names.actions())
+        .map(|action| json!({"action": action.saved(), "does": names.says(action)}))
+        .collect();
     Reply::with(
         text,
         json!({
@@ -131,7 +151,7 @@ fn table_reply(state: &HomeState, f_keys: bool) -> Reply {
             "click_chosen": state.slide_click_chosen.is_some(),
             "keys_on_buttons": state.keys_on_buttons,
             "f_keys": f_keys,
-            "keys": listed.iter().map(|key| entry(table, *key, mac)).collect::<Vec<_>>(),
+            "keys": listed.iter().map(|key| entry(table, *key, mac, &names)).collect::<Vec<_>>(),
             "actions": actions,
         }),
     )
@@ -162,6 +182,7 @@ mod tests {
 
     #[test]
     fn an_action_is_named_by_its_name_or_its_words() {
+        let action_of = |typed: &str| action_of(typed, &Names::default());
         crate::i18n::with_language(crate::i18n::Language::English, || {
             assert_eq!(action_of("clear_all"), Ok(KeyAction::ClearAll));
             assert_eq!(action_of("Clear All"), Ok(KeyAction::ClearAll));
@@ -174,6 +195,38 @@ mod tests {
             let unknown = action_of("frobnicate").unwrap_err();
             assert!(unknown.contains("clear_all") && unknown.contains("show_again"), "{unknown}");
             assert!(action_of("").is_err());
+        });
+    }
+
+    /// A macro and a stage layout by name, number or id, or in the chooser's words; one that isn't
+    /// there is refused, and the table says a key's by name.
+    #[test]
+    fn a_macro_and_a_stage_layout_are_named_after_their_word() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut state = HomeState::default();
+            state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+            state.stage_layouts[1].name = "Band".to_owned();
+            let (run, switch) =
+                (KeyAction::RunMacro(state.macros[0].id), KeyAction::StageLayout(state.stage_layouts[1].id));
+            let names = Names::of(&state);
+            for typed in ["run_macro Opening", "run_macro 1", &run.saved(), "Run Macro: Opening"] {
+                assert_eq!(action_of(typed, &names), Ok(run), "{typed}");
+            }
+            for typed in ["stage_layout Band", "stage_layout 2", &switch.saved(), "Switch to Stage Layout: Band"] {
+                assert_eq!(action_of(typed, &names), Ok(switch), "{typed}");
+            }
+            for typed in ["run_macro", "run_macro Closing", "stage_layout Nowhere"] {
+                assert!(action_of(typed, &names).is_err(), "{typed}");
+            }
+            state.keys.set(ShowKey::Escape, run);
+            let reply = table_reply(&state, true);
+            assert!(reply.text.contains("Run Macro: Opening (the layout's: Clear All)"), "{}", reply.text);
+            let keys = reply.data["keys"].as_array().unwrap();
+            let esc = keys.iter().find(|key| key["key"] == "esc").unwrap();
+            assert_eq!((&esc["action"], &esc["does"]), (&json!(run.saved()), &json!("Run Macro: Opening")));
+            state.delete_macro(0);
+            let reply = table_reply(&state, true);
+            assert!(reply.text.contains("Deleted Macro (does nothing)"), "{}", reply.text);
         });
     }
 
@@ -221,7 +274,11 @@ mod tests {
         let esc = keys.iter().find(|key| key["key"] == "esc").unwrap();
         assert_eq!((esc["action"].as_str(), esc["default"].as_str()), (Some("clear_slide"), Some("clear_all")));
         assert_eq!(esc["changed"], true);
-        assert_eq!(reply.data["actions"].as_array().unwrap().len(), KeyAction::ALL.len());
+        assert_eq!(
+            reply.data["actions"].as_array().unwrap().len(),
+            KeyAction::ALL.len() + state.stage_layouts.len(),
+            "the app\u{2019}s own, then a stage layout each"
+        );
         assert_eq!(reply.data["layout"], "standard");
         // On a Mac the F rows aren't listed.
         let mac = english(false);

@@ -52,8 +52,8 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::catalog::Area::{
-    self, Bible, Import, Media, Playlists, Props, Remote, Screens, Settings, Show, Slides, Songs, Stage, Themes,
-    Updates, Values,
+    self, Bible, Import, Macros, Media, Playlists, Props, Remote, Screens, Settings, Show, Slides, Songs, Stage,
+    Themes, Updates, Values,
 };
 use crate::add_bar::Kind as AddKind;
 use crate::announcements::Announce;
@@ -162,6 +162,9 @@ routes! {
         KeyAction::RemoveFromPlaylist => Playlists, Command("playlist.remove");
         KeyAction::GoToBible => Show, Command("view");
         KeyAction::GoToService => Show, Command("view");
+        // Every stage screen; `stage layout` one, or all.
+        KeyAction::StageLayout(_) => Stage, Command("stage.layout");
+        KeyAction::RunMacro(_) => Macros, Command("macro.run");
         KeyAction::Nothing => Settings, WindowOnly("a key set to do nothing: kept from the window, it does nothing");
     }
 }
@@ -812,7 +815,13 @@ mod tests {
     /// Every enum's actions, with its number of variants.
     fn every() -> Vec<(Vec<Mapped>, usize)> {
         vec![
-            mapped("KeyAction", KeyAction::ALL, of_key, key_arm, KEY_ARMS),
+            mapped(
+                "KeyAction",
+                KeyAction::ALL.into_iter().chain([KeyAction::StageLayout(ID), KeyAction::RunMacro(ID)]),
+                of_key,
+                key_arm,
+                KEY_ARMS,
+            ),
             mapped(
                 "menubar::Action",
                 crate::menubar::labelled_items().into_iter().map(|(a, _)| a),

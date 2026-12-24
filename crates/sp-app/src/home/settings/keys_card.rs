@@ -24,7 +24,9 @@ use super::parts;
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk};
 use crate::icons::{self, Icon};
-use crate::key_table::{ActionGroup, KeyAction, KeyStyle, KeyTable, Pressed, Refusal, ShowKey, SlideClick, rows};
+use crate::key_table::{
+    ActionGroup, KeyAction, KeyStyle, KeyTable, Names, Pressed, Refusal, ShowKey, SlideClick, rows,
+};
 use crate::quick_help::Hint;
 use crate::studio::{
     Flat, LINE, SELECTED, TALLY, TEXT, TEXT_DIM, TEXT_FAINT, even_switch, fixed_semibold, flat_button, icon_key,
@@ -39,8 +41,11 @@ const ROW: f32 = 44.0;
 const SWITCH: f32 = 300.0;
 /// The least a chooser is wide; it is as wide as the longest action's name needs.
 const CHOOSER: f32 = 200.0;
-/// The most a chooser's list is tall: room for its 22 lines.
-const LIST: f32 = 640.0;
+/// The widest a stage layout's or a macro's name makes the choosers: a longer one is cut short.
+const CHOOSER_NAMED: f32 = 260.0;
+/// The most a chooser's list is tall: room for the app's own 22 lines and the stage layouts it
+/// comes with; more layouts and macros scroll.
+const LIST: f32 = 840.0;
 /// How long a row just added, or shown instead, stays tinted, in seconds.
 const TINT: f64 = 1.2;
 /// The small capitals of the headings, and the room between their letters.
@@ -282,14 +287,15 @@ pub fn keys_card(ui: &mut egui::Ui, state: &mut HomeState) {
             head(ui, state, f_keys, &mut asked);
             layout_line(ui, state, f_keys, &mut asked);
             click_row(ui, state, &mut asked);
-            let chooser = chooser_width(ui);
+            let names = Names::of(state);
+            let chooser = chooser_width(ui, &names);
             table_head(ui, state, f_keys);
-            // A chooser's list is as tall as its 22 lines where the window has the room. The
+            // A chooser's list is as tall as its lines (`LIST`) where the window has the room. The
             // toolkit gives a new list's area 400 points whatever its chooser asks for
             // (`default_area_size`), so that is raised while the choosers are made, and put back.
             let taller = TallerLists::raise(ui.ctx(), LIST + 60.0);
             for key in state.keys.listed(f_keys) {
-                key_row(ui, state, f_keys, key, chooser, &mut asked);
+                key_row(ui, state, &names, key, chooser, &mut asked);
             }
             drop(taller);
             notes(ui, state, f_keys);
@@ -588,15 +594,24 @@ fn switch_row(ui: &mut egui::Ui, row: &Row, chosen: Option<usize>) -> Option<usi
     clicked
 }
 
-/// How wide every chooser is: what the longest action's name needs in the language set, with
-/// the arrow, and 200 at least, so that no choice ever changes its size.
-fn chooser_width(ui: &egui::Ui) -> f32 {
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let names: Vec<String> = KeyAction::ALL.iter().map(|action| action.words()).collect();
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+/// The room a chooser takes besides its words: its edges and the arrow.
+fn chooser_around(ui: &egui::Ui) -> f32 {
     let spacing = ui.spacing();
-    let around = 2.0 * spacing.button_padding.x + spacing.icon_spacing + spacing.icon_width;
-    (widest(ui, &names, &font) + around + 2.0).ceil().max(CHOOSER)
+    2.0 * spacing.button_padding.x + spacing.icon_spacing + spacing.icon_width
+}
+
+/// How wide every chooser is: what the longest action's name needs in the language set, with
+/// the arrow, and 200 at least, so that no choice ever changes its size. A stage layout's or a
+/// macro's name makes it wider up to `CHOOSER_NAMED`.
+fn chooser_width(ui: &egui::Ui, names: &Names) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let around = chooser_around(ui);
+    let room = |actions: Vec<KeyAction>| {
+        let words: Vec<String> = actions.into_iter().map(|action| names.says(action)).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        (widest(ui, &words, &font) + around + 2.0).ceil()
+    };
+    room(KeyAction::ALL.to_vec()).max(room(names.actions()).min(CHOOSER_NAMED)).max(CHOOSER)
 }
 
 /// The table's head: KEY and DOES over their columns, and Add a Key's line, always kept: what
@@ -658,17 +673,24 @@ enum Line {
     Separator,
 }
 
-/// What every chooser lists: the actions in their three groups, each under its heading, then a
-/// separator and Nothing.
-fn chooser_list() -> Vec<Line> {
+/// What every chooser lists: the app's own actions in their three groups, then the stage layouts
+/// and the macros there are, each group under its heading (none for a group with nothing in it),
+/// then a separator and Nothing.
+fn chooser_list(names: &Names) -> Vec<Line> {
+    let own = names.actions();
     let mut list = Vec::new();
     for (group, heading) in [
         (ActionGroup::Clear, t("settings.keys.group.clear", "Clear")),
         (ActionGroup::Slides, t("settings.keys.group.slides", "Slides")),
         (ActionGroup::PlaylistViews, t("settings.keys.group.playlist_views", "Playlist and views")),
+        (ActionGroup::Stage, t("right.tab.stage", "Stage")),
+        (ActionGroup::Macros, t("right.tab.macros", "Macros")),
     ] {
-        list.push(Line::Heading(heading));
-        list.extend(KeyAction::ALL.into_iter().filter(|action| action.group() == group).map(Line::Action));
+        let mut actions = KeyAction::ALL.iter().chain(&own).filter(|action| action.group() == group).peekable();
+        if actions.peek().is_some() {
+            list.push(Line::Heading(heading));
+            list.extend(actions.map(|action| Line::Action(*action)));
+        }
     }
     list.push(Line::Separator);
     list.push(Line::Action(KeyAction::Nothing));
@@ -676,8 +698,9 @@ fn chooser_list() -> Vec<Line> {
 }
 
 /// One key's row: a line over it, the key's cap, its chooser, and at the right a changed row's
-/// default or an added key's note, and an added key's ×.
-fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey, chooser: f32, asked: &mut Asked) {
+/// default, an added key's note or that its stage layout or macro was deleted, and an added key's ×.
+fn key_row(ui: &mut egui::Ui, state: &mut HomeState, names: &Names, key: ShowKey, chooser: f32, asked: &mut Asked) {
+    let f_keys = state.keys_card.f_keys();
     let width = ui.available_width();
     let (place, _) = ui.allocate_exact_size(vec2(width, ROW), Sense::hover());
     // A row just added, or shown instead of being added twice, is tinted for a moment.
@@ -716,34 +739,40 @@ fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey,
     // As tall as the whole list where the window has that much under the row or over it.
     let window = ui.ctx().content_rect();
     let list_room = ((window.max.y - cell.max.y).max(cell.min.y - window.min.y) - 24.0).clamp(160.0, LIST);
-    let shown = egui::ComboBox::from_id_salt(("key does", key.name()))
-        .selected_text(now.words())
-        .width(chooser)
-        .height(list_room)
-        .show_ui(&mut inside, |ui| {
-            let mut chosen = None;
-            for line in chooser_list() {
-                match line {
-                    Line::Heading(heading) => {
-                        ui.add_space(4.0);
-                        let heading =
-                            egui::RichText::new(heading.to_uppercase()).font(fixed_semibold(10.5)).color(TEXT_FAINT);
-                        ui.add(egui::Label::new(heading).selectable(false));
-                    }
-                    Line::Separator => {
-                        ui.separator();
-                    }
-                    Line::Action(action) => {
-                        if ui.add(egui::Button::selectable(now == action, action.words())).clicked() {
-                            chosen = Some(action);
-                        }
+    // A stage layout's or a macro's name too long for the chooser is cut short, and said whole
+    // under the pointer.
+    let says = names.says(now);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let cut = widest(ui, &[&says], &font) + chooser_around(ui) > chooser;
+    let mut combo = egui::ComboBox::from_id_salt(("key does", key.name())).selected_text(says.as_str());
+    if cut {
+        combo = combo.truncate();
+    }
+    let shown = combo.width(chooser).height(list_room).show_ui(&mut inside, |ui| {
+        let mut chosen = None;
+        for line in chooser_list(names) {
+            match line {
+                Line::Heading(heading) => {
+                    ui.add_space(4.0);
+                    let heading =
+                        egui::RichText::new(heading.to_uppercase()).font(fixed_semibold(10.5)).color(TEXT_FAINT);
+                    ui.add(egui::Label::new(heading).selectable(false));
+                }
+                Line::Separator => {
+                    ui.separator();
+                }
+                Line::Action(action) => {
+                    if ui.add(egui::Button::selectable(now == action, names.says(action))).clicked() {
+                        chosen = Some(action);
                     }
                 }
             }
-            chosen
-        });
+        }
+        chosen
+    });
+    let hint = t("quickhelp.keys.does", "Choose what this key does in the show.");
     let shown = egui::InnerResponse {
-        response: shown.response.hint(t("quickhelp.keys.does", "Choose what this key does in the show.")),
+        response: shown.response.full_name_and_hint(hint, cut.then_some(says.as_str())),
         inner: shown.inner,
     };
     if let Some(action) = shown.inner.flatten() {
@@ -756,7 +785,9 @@ fn key_row(ui: &mut egui::Ui, state: &mut HomeState, f_keys: bool, key: ShowKey,
     }
     // The note, in a column of one width on every row, and an added key's ×.
     let added = state.keys.is_added(key) && !rows(f_keys).contains(&key);
-    let note = if added {
+    let note = if let Some(gone) = names.gone(now) {
+        gone.to_owned()
+    } else if added {
         added_note(key)
     } else if state.keys.is_changed(key) {
         default_words(KeyTable::default_action(state.keys.style, key))
@@ -982,6 +1013,7 @@ mod tests {
             "Remove from Playlist",
             "Go to Bible",
             "Go to Service",
+            "STAGE",
             "Nothing",
         ];
         for words in listed {
@@ -1008,8 +1040,10 @@ mod tests {
         whole.extend(actions(&[A::ShowSelected, A::ShowAgain, A::Next, A::Previous, A::First, A::Last]));
         whole.push(Line::Heading("Playlist and views"));
         whole.extend(actions(&[A::AddToPlaylist, A::RemoveFromPlaylist, A::GoToBible, A::GoToService]));
+        whole.push(Line::Heading("Stage"));
+        whole.extend(state.stage_layouts.iter().map(|layout| Line::Action(A::StageLayout(layout.id))));
         whole.extend([Line::Separator, Line::Action(A::Nothing)]);
-        assert_eq!(chooser_list(), whole);
+        assert_eq!(chooser_list(&Names::of(&state)), whole, "no macro: no heading for them");
         assert!(click_last(&ctx, &mut state, &show, "Clear Slide"));
         assert_eq!(state.keys.action(ShowKey::Escape), KeyAction::ClearSlide);
         let (words, _) = page(&ctx, &mut state, 1280.0);
@@ -1020,6 +1054,69 @@ mod tests {
         assert_eq!(state.keys.action(ShowKey::Escape), KeyAction::ClearAll);
         let (words, _) = page(&ctx, &mut state, 1280.0);
         assert!(!words.iter().any(|(have, _)| have.starts_with("Default:")));
+    }
+
+    /// A macro chosen in Esc's chooser takes the place of what Esc did, and the row says that;
+    /// the macro deleted, the row says so and the key does nothing, until Undo puts it back.
+    #[test]
+    fn a_macro_chosen_for_a_key_takes_its_place_and_says_when_it_is_gone() {
+        let ctx = crate::studio::tests::styled();
+        let show = Show::new(Vec::new());
+        let mut state = state_on(false);
+        state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+        let run = KeyAction::RunMacro(state.macros[0].id);
+        assert!(click(&ctx, &mut state, &show, "Clear All"), "Esc\u{2019}s chooser");
+        assert!(click_last(&ctx, &mut state, &show, "Run Macro: Opening"));
+        assert_eq!(state.keys.action(ShowKey::Escape), run);
+        let (words, _) = page(&ctx, &mut state, 1280.0);
+        assert!(shown(&words, "Run Macro: Opening") && shown(&words, "Default: Clear All"));
+        let made = state.delete_macro(0).expect("there");
+        let (words, _) = page(&ctx, &mut state, 1280.0);
+        assert!(shown(&words, "Deleted Macro"));
+        assert!(shown(&words, "This key\u{2019}s macro was deleted, so it does nothing."));
+        state.macros.push(made);
+        let (words, _) = page(&ctx, &mut state, 1280.0);
+        assert!(shown(&words, "Run Macro: Opening") && !shown(&words, "Deleted Macro"));
+    }
+
+    /// In every language and in the narrowest window, a stage layout's row, a macro's with a long
+    /// name and a deleted one's are said, and every chooser keeps one width that leaves the notes
+    /// their room.
+    #[test]
+    fn a_layouts_and_a_macros_rows_fit_in_every_language() {
+        for language in Language::ALL {
+            crate::i18n::with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                let mut state = state_on(true);
+                state.macros.push(crate::macros::Macro::new("Everything for the opening of the service".to_owned()));
+                state.keys.set(ShowKey::F7, KeyAction::RunMacro(state.macros[0].id));
+                state.keys.set(ShowKey::F8, KeyAction::StageLayout(state.stage_layouts[0].id));
+                let gone = KeyAction::RunMacro(sp_model::Uuid::from_u128(9));
+                state.keys.set(ShowKey::F9, gone);
+                let names = Names::of(&state);
+                let (words, blocks) = page(&ctx, &mut state, 820.0);
+                for key in [ShowKey::F7, ShowKey::F8, ShowKey::F9] {
+                    let said = names.says(state.keys.action(key));
+                    assert!(shown(&words, &said), "{language:?}: {said}");
+                }
+                let note = place(&words, names.gone(gone).expect("deleted"));
+                assert!(note.height() <= 40.0, "{language:?}: two lines at most: {}", note.height());
+                assert!((note.center().y - place(&words, "F9").center().y).abs() < 3.0, "{language:?}");
+                // The choosers' own blocks: as wide as each other, a long name's too.
+                let widths: Vec<i32> = [ShowKey::F6, ShowKey::F7, ShowKey::F8, ShowKey::F9]
+                    .into_iter()
+                    .filter_map(|key| {
+                        let words = place(&words, &names.says(state.keys.action(key)));
+                        let (x, y) = ((words.min.x * 10.0) as i32, (words.center().y * 10.0) as i32);
+                        let around =
+                            blocks.iter().filter(|b| b[1] <= x && b[1] + b[2] > x && b[0] < y && b[0] + b[3] > y);
+                        around.filter(|b| b[3] < 400).map(|b| b[2]).max()
+                    })
+                    .collect();
+                assert_eq!(widths.len(), 4, "{language:?}: a chooser each");
+                assert!(widths.iter().all(|wide| *wide == widths[0]), "{language:?}: {widths:?}");
+            });
+        }
     }
 
     #[test]

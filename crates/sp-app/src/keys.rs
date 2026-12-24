@@ -18,7 +18,7 @@ use egui::{Align2, Color32, FontId, Key, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::home::HomeState;
 use crate::i18n::t;
-use crate::key_table::{KeyAction, KeyTable};
+use crate::key_table::{KeyAction, KeyTable, Names};
 use crate::quick_help::Hint;
 use crate::studio::{CARE, SELECTED, TEXT, TEXT_DIM, TEXT_FAINT, fixed, fixed_semibold, semibold};
 
@@ -416,8 +416,35 @@ pub type Row = (Vec<String>, String);
 
 /// The list of every key, in groups, as the list of keys (`?`) shows it: the keys Settings ›
 /// Keys can change say what `table` has them do now, and the rest are [`fixed_keys`].
-pub fn every_key(table: &KeyTable) -> Vec<(&'static str, Vec<Row>)> {
-    every_key_for(table, f_keys())
+pub fn every_key(state: &HomeState) -> Vec<(&'static str, Vec<Row>)> {
+    let f_keys = state.keys_card.f_keys();
+    let mut groups = every_key_for(&state.keys, f_keys);
+    if let Some((_, rows)) = groups.iter_mut().find(|(group, _)| *group == "The live tools") {
+        rows.extend(named_rows(&state.keys, &Names::of(state), f_keys));
+    }
+    groups
+}
+
+/// A row for each stage layout and macro that has keys, by name ("Run Macro: Opening"), in the
+/// order of the table's keys; a key whose layout or macro was deleted says so.
+fn named_rows(table: &KeyTable, names: &Names, f_keys: bool) -> Vec<Row> {
+    let mut actions: Vec<KeyAction> = Vec::new();
+    for action in table.listed(f_keys).into_iter().map(|key| table.action(key)) {
+        if action.gone_words().is_some() && !actions.contains(&action) {
+            actions.push(action);
+        }
+    }
+    let caps = |action| -> Vec<String> {
+        table.keys_for(action, f_keys).into_iter().map(|key| key.cap_for(!f_keys)).collect()
+    };
+    actions.into_iter().map(|action| (caps(action), names.says(action))).collect()
+}
+
+/// The key that does `action` now, as a tag beside a stage layout or a macro names it: the first
+/// in Settings › Keys' order (its hint names them all, `action_hint`); none when no key does.
+pub fn action_tag(state: &HomeState, action: KeyAction) -> Option<String> {
+    let f_keys = state.keys_card.f_keys();
+    state.keys.keys_for(action, f_keys).first().map(|key| key.cap_for(!f_keys))
 }
 
 /// As [`every_key`], with the F rows (`f_keys`, off a Mac) or without them (a Mac, where only an
@@ -734,7 +761,7 @@ pub fn key_sheet(ctx: &egui::Context, state: &mut HomeState) {
             let origin = ui.max_rect().min;
             let painter = ui.painter().clone();
             let mut tops = [origin.y + 4.0; 2];
-            for (place, (group, rows)) in every_key(&state.keys).into_iter().enumerate() {
+            for (place, (group, rows)) in every_key(state).into_iter().enumerate() {
                 let side = place % 2;
                 // The groups stand in rows of two, each row starting under the taller of the last.
                 if side == 0 {
@@ -925,6 +952,28 @@ mod tests {
     const NOTHING: &str = "Nothing in the show, as set in Settings \u{203a} Keys";
     const LAYERS: &str =
         "Clear the slide, media, props, audio, messages or announcements: the layer keys under the preview";
+
+    /// The list of keys and the tags beside the tools name a macro's and a stage layout's keys.
+    #[test]
+    fn the_list_of_keys_names_a_macros_and_a_stage_layouts_keys() {
+        use crate::key_table::ShowKey;
+        let mut state = HomeState::default();
+        state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+        state.stage_layouts[0].name = "Band".to_owned();
+        let (run, switch) =
+            (KeyAction::RunMacro(state.macros[0].id), KeyAction::StageLayout(state.stage_layouts[0].id));
+        assert_eq!((action_tag(&state, run), action_tag(&state, switch)), (None, None));
+        state.keys.set(ShowKey::Home, run);
+        state.keys.set(ShowKey::End, run);
+        state.keys.set(ShowKey::Period, switch);
+        let list = group(&every_key(&state), "The live tools");
+        let wanted = rows(&[("Home  End", "Run Macro: Opening"), (".", "Switch to Stage Layout: Band")]);
+        assert_eq!(list[list.len() - 2..], wanted);
+        assert_eq!(action_tag(&state, run).as_deref(), Some("Home"));
+        assert_eq!(action_hint(&state.keys, "Run this macro now", run), "Run this macro now (Home, End)");
+        state.delete_macro(0);
+        assert!(group(&every_key(&state), "The live tools").contains(&("Home  End".into(), "Deleted Macro".into())));
+    }
 
     #[test]
     fn the_question_mark_list_and_the_clear_buttons_name_the_tables_keys() {

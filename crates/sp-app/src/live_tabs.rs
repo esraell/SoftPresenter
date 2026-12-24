@@ -20,6 +20,7 @@ use crate::file_window::{self, Place};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::icons::Icon;
+use crate::key_table::KeyAction;
 use crate::kit;
 use crate::messages::{Look, Message};
 use crate::quick_help::Hint;
@@ -2181,7 +2182,7 @@ fn macros_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState) 
                     &made.name,
                 );
             },
-            |ui, row, ()| macro_head(ui, row, made, run_word, run_width),
+            |ui, row, ()| macro_head(ui, row, state, made, run_word, run_width),
             |ui, ()| {
                 let (name, colour) = macro_name_and_colour(ui, made, select_name);
                 let steps = macro_steps(ui, show, state, made, &steps, index == 0);
@@ -2274,13 +2275,18 @@ fn macro_keys(row: Rect, run_width: f32) -> (Rect, Rect) {
 fn macro_head(
     ui: &mut egui::Ui,
     row: Rect,
+    state: &HomeState,
     made: &crate::macros::Macro,
     run_word: &str,
     run_width: f32,
 ) -> Option<MacroAsk> {
     let (run, more) = macro_keys(row, run_width);
     let text_width = run.min.x - 8.0 - row.min.x;
-    let name = fitted(ui, &made.name, name_font(), TEXT, text_width, 1);
+    // The key that runs it (Settings › Keys), beside its name.
+    let runs = KeyAction::RunMacro(made.id);
+    let key = crate::keys::action_tag(state, runs);
+    let key_wide = key.as_ref().map_or(0.0, |key| crate::keys::tag_width(ui.painter(), key) + KEY_TAG_GAP);
+    let name = fitted(ui, &made.name, name_font(), TEXT, text_width - key_wide, 1);
     let steps = tn("tools.macro.steps", made.actions.len() as u64, "{n} step", "{n} steps", &[]);
     let said = if made.on_startup {
         tf("tools.macro.steps.at_start", "{steps} \u{b7} when SoftPresenter opens", &[("steps", &steps)])
@@ -2290,12 +2296,16 @@ fn macro_head(
     let sub = fitted(ui, &said, FontId::proportional(12.0), TEXT_FAINT, text_width, 1);
     let top = row.center().y - (name.size().y + sub.size().y) / 2.0;
     let below_name = top + name.size().y;
+    if let Some(key) = &key {
+        let right = row.min.x + name.size().x + key_wide;
+        crate::keys::tag(ui.painter(), right, top + name.size().y / 2.0, key);
+    }
     ui.painter().galley(pos2(row.min.x, top), name, TEXT);
     ui.painter().galley(pos2(row.min.x, below_name), sub, TEXT_FAINT);
 
     let id = made.id;
     let run = kit::word_key(ui, run, egui::Id::unique(("macro run", id)), run_word, false, true)
-        .hint(t("tools.macro.run.hint", "Run this macro now"));
+        .hint(crate::keys::action_hint(&state.keys, t("tools.macro.run.hint", "Run this macro now"), runs));
     let more = more_key(ui, more, egui::Id::unique(("macro more", id)));
     let menu = kit::menu(&more, |ui| macro_menu(ui, made)).flatten();
     if clicked_by_pointer(&run) { Some(MacroAsk::Run) } else { menu }
@@ -3223,6 +3233,9 @@ fn no_stage_screen(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeSt
     }
 }
 
+/// The room between a macro's or a stage layout's name and the tag of its key.
+const KEY_TAG_GAP: f32 = 6.0;
+
 const STAGE_TILE_GAP: f32 = 8.0;
 const STAGE_TILE_INSET: f32 = 6.0;
 const STAGE_TILE_NAME_TALL: f32 = 17.0;
@@ -3306,11 +3319,18 @@ fn layout_tiles(
             let left = lamp.x + 3.0 + STAGE_TILE_INSET;
             let ink = if on { TEXT } else { TEXT_DIM };
             let font = if on { semibold(12.0) } else { FontId::proportional(12.0) };
-            let name = fitted(ui, &layout.name, font, ink, shot.max.x - left, 1);
+            // The key that switches to it (Settings › Keys), at the right; none on the pictures
+            // of a stage there isn't.
+            let switches = KeyAction::StageLayout(layout.id);
+            let key = response.as_ref().and_then(|_| crate::keys::action_tag(state, switches));
+            let name_right = key
+                .map_or(shot.max.x, |key| crate::keys::tag(ui.painter(), shot.max.x, name_y, &key).min.x - KEY_TAG_GAP);
+            let name = fitted(ui, &layout.name, font, ink, name_right - left, 1);
             ui.painter().galley(pos2(left, name_y - name.size().y / 2.0), name, ink);
             let Some(response) = response else { continue };
             let picked = numbered_at(ui, &state.numbers, tile, row_number * 2 + column);
             let hint = tf("tools.stage.switch_to", "Switch the stage to {name}", &[("name", &layout.name)]);
+            let hint = crate::keys::action_hint(&state.keys, &hint, switches);
             // Only the pointer's click or its number switches: never Return or Space on a tile
             // while it has the keyboard.
             if clicked_by_pointer(&response.hint(hint)) || picked {
@@ -4183,6 +4203,34 @@ mod tests {
         click(&ctx, &show, &mut state, egui::Id::unique(("macro run", id)), egui::Vec2::ZERO);
         assert_eq!(state.actions_to_run.len(), 1);
         assert_eq!(state.macro_open, Some(id), "Run leaves the steps open");
+    }
+
+    /// The key that runs a macro stands beside its name on its card, and the key of a stage layout
+    /// on its tile; gone with the key.
+    #[test]
+    fn a_macros_card_and_a_layouts_tile_show_their_key() {
+        use crate::key_table::ShowKey;
+        use crate::screens::{Output, Screen};
+        let show = show();
+        let (ctx, mut state, id) = opened(Vec::new());
+        state.screens = vec![Screen::stage("Band".to_owned(), Output::Window)];
+        let layout = state.stage_layouts[0].id;
+        state.keys.set(ShowKey::Home, KeyAction::RunMacro(id));
+        state.keys.set(ShowKey::End, KeyAction::StageLayout(layout));
+        let drawn = |state: &mut HomeState, cap: &str| {
+            let texts = frame(&ctx, &show, state, vec![], next(&ctx));
+            texts.into_iter().find(|(words, _)| words == cap).map(|(_, rect)| rect)
+        };
+        let at = drawn(&mut state, "Home").expect("the macro\u{2019}s key");
+        let run = ctx.read_response(egui::Id::unique(("macro run", id))).expect("drawn").rect;
+        assert!(at.max.x < run.min.x, "clear of Run");
+        assert!(drawn(&mut state, "End").is_none(), "the layout\u{2019}s key is on its tab");
+        state.live_tab = 4;
+        let at = drawn(&mut state, "End").expect("the layout\u{2019}s key");
+        let tile = ctx.read_response(egui::Id::unique(("stage layout tile", layout))).expect("drawn").rect;
+        assert!(tile.contains_rect(at), "on its own tile");
+        state.keys.reset();
+        assert!(drawn(&mut state, "End").is_none());
     }
 
     #[test]
