@@ -142,7 +142,7 @@
   "notices.pack.saved_with_playlist": "{file} gespeichert: {list} und der Ablauf {playlist}.",
   "notices.pack.saved": "{file} gespeichert: {list}.",
   "notices.pack.videos_left_out": ["{n} Video weggelassen.", "{n} Videos weggelassen."],
-  "notices.pack.voxlive_left_out": ["{n} VoxLive-Liveanzeige weggelassen: Verbinden Sie VoxLive auf dem anderen Computer.", "{n} VoxLive-Liveanzeigen weggelassen: Verbinden Sie VoxLive auf dem anderen Computer."],
+  "notices.pack.voxlive_left_out": ["{n} VoxLive-Liveanzeige weggelassen: Verbinde VoxLive auf dem anderen Computer.", "{n} VoxLive-Liveanzeigen weggelassen: Verbinde VoxLive auf dem anderen Computer."],
   "notices.pack.missing_one": "Ein Bild oder Video, auf das die Lieder verweisen, konnte nicht aufgenommen werden (nicht auf diesem Computer oder kein Bild oder Video).",
   "notices.pack.missing_many": "{n} Bilder oder Videos, auf die die Lieder verweisen, konnten nicht aufgenommen werden (nicht auf diesem Computer oder keine Bilder oder Videos).",
   "notices.pack.no_name": "(ein Eintrag ohne Namen)",
