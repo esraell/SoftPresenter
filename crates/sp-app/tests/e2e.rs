@@ -17421,14 +17421,16 @@ fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
 }
 
 /// A picture added while its file is still being copied, and read as far as it was there, is read again
-/// by itself once the whole file is there, with nothing said of it; and only then.
+/// by itself once the whole file is there, with nothing said of it; and only then. The half file is put
+/// there as it is added, however long the copy took to answer: a file quiet for 10 s counts as finished,
+/// and what the app does when one of those goes on is out of this test's scope.
 fn a_picture_copied_in_two_halves_is_read_again(run: &Run, name: &str) {
     let picture = run.file(name);
     let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
     image::RgbImage::from_fn(640, 360, colours).save(&picture).expect("the picture");
     let whole = std::fs::read(&picture).expect("the picture");
-    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
     let copy = run.start(&[]);
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
     std::thread::sleep(Duration::from_secs(1));
     std::fs::write(&picture, &whole).expect("all of it");
