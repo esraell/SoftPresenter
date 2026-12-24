@@ -367,6 +367,9 @@ struct Out {
     /// Since when a test's stand-in has had no output, while it hasn't.
     #[cfg(test)]
     stand_in_gone: tests::Since,
+    /// That is so because only keys are on displays.
+    #[cfg(test)]
+    stand_in_withheld: Arc<std::sync::atomic::AtomicBool>,
     orders: std::sync::mpsc::SyncSender<deck::Order>,
     returned: std::sync::mpsc::Receiver<Arc<stream::Shared>>,
     controls: Arc<deck::Controls>,
@@ -387,6 +390,8 @@ impl Out {
             output: None,
             #[cfg(test)]
             stand_in_gone: tests::Since::default(),
+            #[cfg(test)]
+            stand_in_withheld: Arc::default(),
             orders,
             returned,
             controls,
@@ -402,6 +407,15 @@ impl Out {
             return Some(since.elapsed());
         }
         self.output.as_ref()?.gone()
+    }
+
+    /// Whether that is so on purpose: only keys are on a Room box's displays.
+    fn withheld(&self) -> bool {
+        #[cfg(test)]
+        if self.stand_in_withheld.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        self.output.as_ref().is_some_and(sp_video::sound::Output::withheld)
     }
 }
 
@@ -690,15 +704,19 @@ impl Player {
         self.out.as_ref()?.gone()
     }
 
-    /// Says once that what plays has no sound output, and once that it is over.
+    /// Whether what waits for the sound output waits for a fill to be on a display: only keys are
+    /// on a Room box's displays, and a key's never carries the sound.
+    pub fn waiting_for_a_fill(&self) -> bool {
+        self.opening.is_none() && self.out.as_ref().is_some_and(Out::withheld)
+    }
+
+    /// Says once that what plays has no sound output, and once that it is over; and says why
+    /// anew when that changes (a fill has come, and its display's card doesn't open).
     fn tell_output(&mut self, events: &mut Vec<Event>) {
         let paused = self.out.as_ref().is_some_and(|out| out.controls.paused());
         let without = self.without_output().filter(|_| !paused);
-        if without.is_none() {
-            events.extend(self.no_output.take().map(|problem| Event::OutputBack { problem }));
-        } else if self.no_output.is_none() && without.is_some_and(|gone| gone >= SAY_NO_OUTPUT_AFTER) {
-            let output = self.out.as_ref().and_then(|out| out.output.as_ref());
-            let problem = if output.is_some_and(sp_video::sound::Output::withheld) {
+        let problem = without.map(|_| {
+            if self.waiting_for_a_fill() {
                 t(
                     "tools.audio.no_output.only_keys",
                     "Only keys are on displays, and a key's display never carries the sound. The audio plays on once \
@@ -710,7 +728,15 @@ impl Player {
                     "This computer has no sound output right now. The audio plays on once it has one.",
                 )
             }
-            .to_owned();
+            .to_owned()
+        });
+        if self.no_output != problem {
+            events.extend(self.no_output.take().map(|problem| Event::OutputBack { problem }));
+        }
+        if self.no_output.is_none()
+            && without.is_some_and(|gone| gone >= SAY_NO_OUTPUT_AFTER)
+            && let Some(problem) = problem
+        {
             self.no_output = Some(problem.clone());
             events.push(Event::NoOutput { problem });
         }
@@ -1668,6 +1694,7 @@ mod tests {
         opened: Arc<std::sync::atomic::AtomicUsize>,
         deck: Arc<std::sync::Mutex<Option<deck::Deck>>>,
         gone: Since,
+        withheld: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl StandIn {
@@ -1692,6 +1719,7 @@ mod tests {
             self.opened.fetch_add(1, Ordering::Relaxed);
             let (mut out, deck) = Out::with_deck(48_000, volume, paused);
             out.stand_in_gone = self.gone.clone();
+            out.stand_in_withheld = self.withheld.clone();
             *self.deck.lock().unwrap() = Some(deck);
             Ok(out)
         }
@@ -1898,6 +1926,20 @@ mod tests {
         assert_eq!(player.tick(|_| "track".to_owned()), [Event::OutputBack { problem: problem.clone() }]);
         player.toggle_pause();
         assert_eq!(player.tick(|_| "track".to_owned()), [Event::NoOutput { problem: problem.clone() }]);
+        // It turns out that only keys are on displays, and then that a fill is: said each time.
+        assert!(!player.waiting_for_a_fill());
+        stand_in.withheld.store(true, Ordering::Relaxed);
+        assert!(player.waiting_for_a_fill() && player.waiting_for_output());
+        let told = player.tick(|_| "track".to_owned());
+        let [Event::OutputBack { problem: before }, Event::NoOutput { problem: only_keys }] = told.as_slice() else {
+            panic!("{told:?}")
+        };
+        assert_eq!(before, problem);
+        assert!(only_keys.starts_with("Only keys are on displays"), "{only_keys}");
+        assert_eq!(player.tick(|_| "track".to_owned()), [], "said once");
+        stand_in.withheld.store(false, Ordering::Relaxed);
+        let back = [Event::OutputBack { problem: only_keys.clone() }, Event::NoOutput { problem: problem.clone() }];
+        assert_eq!(player.tick(|_| "track".to_owned()), back);
         // Many tracks asked for meanwhile: each is taken, none is refused, and the last waits.
         for turn in 0..100 {
             player.play_fading(&tracks[turn % 2], Duration::ZERO, |_| {}).unwrap();
