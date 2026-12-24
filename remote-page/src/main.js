@@ -191,37 +191,42 @@ const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
 // hold: a passage this page looked up again by itself has just come, and may be another: Show waits PH_B_HOLD, so that the second
 // tap of a double tap on the Show before it can't put it up unread.
 const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, want: null, wire: false, hold: false, why: '' }), PH_B_HOLD = 1000;
-const phBTyped = () => (($('phBRef') || {}).value || '').trim();
+// One state for the phone's page and the wide one (bible-remote.js), each with its own field; what is typed is kept while the wide page is away.
+const phBField = () => state.mode === 'bible' ? $('bRef') : $('phBRef'), phBRedraw = () => state.mode === 'bible' ? brDraw() : phBibleDraw();
+const phBSet = v => { phBR().typed = v; for (const f of [$('bRef'), $('phBRef')]) if (f && f.value !== v) f.value = v; };
+const phBTyped = () => { const f = phBField(); return (f ? f.value : phBR().typed || '').trim(); };
 // Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
-// again: why the page looks it up by itself, said beside what comes
-function phBAsk(ref, again = '') {
+const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; } };
+// again: why the page looks it up by itself, said beside what comes. words: words to find in the verses (bible search), not a reference
+function phBAsk(ref, again = '', words = false) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  const m = phBR(), f = $('phBRef'), w = m.want = { ref, again }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
-  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBibleDraw(); }, NO_ANSWER);
+  const m = phBR(), f = phBField(), w = m.want = { ref, again, words }; m.why = ''; phBSet(ref); if (f) f.blur(); phBRedraw();
+  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }
 function phBSend(m) {
   const w = m.want; if (!w || m.wire) return; m.wire = true;
-  remoteSend(['bible', 'text', w.ref], true).then(r => { m.wire = false;
+  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => { m.wire = false;
     if (!m.want) return;      // given up on
-    if (m.want.ref !== w.ref) return phBSend(m);      // another was asked for meanwhile: its turn
+    if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     m.want = null; const d = r.ok && r.data;
+    if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }; else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
     if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
-      if (phBTyped() === w.ref) $('phBRef').value = passage;      // unless something else is being typed
+      if (phBTyped() === w.ref) phBSet(passage); m.hits = null;      // unless something else is being typed
       m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
-      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBibleDraw(); }, PH_B_HOLD); } }
+      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); } }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBibleDraw(); $('phBible').scrollTop = 0; });
+    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; });
 }
-A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (ref) phBAsk(ref); };
+A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
 // passage, and is aimed as before if it wasn't put up.
-A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBibleDraw(); state.cue = null; remoteOpen('shown');
+A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
   return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
     if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
-A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
+A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
@@ -237,6 +242,9 @@ function phBNext() {
 const phBVerseOf = group => { const s = String(group || '').replace(/\s*\([^()]*\)$/, ''), m = /\d[:,](\d+(?:-\d+(?:[:,]\d+)?)?)$/.exec(s); return m ? m[1] : s; };
 // A slide's words end with its references ("John 3:16", or two side by side), after every translation's words
 const phBIsRef = line => line.split('  ·  ').every(x => /^\S.{0,40} \d+[:,]\d+(-\d+([:,]\d+)?)?( \([^()]*\))?$/.test(x));
+// The words on the screens, while they are a passage's
+const phBUp = () => { const on = (REMOTE.parts.live || {}).live; return on && on.kind === 'passage' ? on.words : null; };
+const phBNextSays = nx => nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`;
 // Each part is drawn again only when what it says has changed: a change from the app never replaces a key under a finger.
 function phBPart(id, says, draw) { const el = $(id), sig = JSON.stringify(says); if (el.said === sig) return; el.said = sig; put(el, draw()); }
 function phBibleRemoteDraw() {
@@ -244,21 +252,21 @@ function phBibleRemoteDraw() {
   if (!$('phBMid')) { box.classList.add('ph-b-rm');
     put(box, html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBLook"></button></div>
       <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
-    $('phBRef').addEventListener('input', phBibleDraw); }
-  if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; }
+    $('phBRef').value = m.typed || ''; $('phBRef').addEventListener('input', () => { phBSet($('phBRef').value); phBibleDraw(); }); }
+  phBMind(m);
   const key = box.querySelector('[data-a="phBLook"]'), looking = !!m.want, says = looking ? 'Looking…' : 'Look Up';
   key.disabled = looking && phBTyped() === m.want.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
   const other = !!f && phBTyped() !== f.passage;
   phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
       : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Bible</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
-  const on = (REMOTE.parts.live || {}).live, up = on && on.kind === 'passage' ? on.words : null;
+  const up = phBUp();
   phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
     ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
       ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   const nx = phBNext(), ready = phBReady();
-  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`}</p>` : '');
+  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '');
   phBPart('phBShow', ready && f.passage, () => ready ? html`<button class="ph-b-show" data-a="phBShow"><b>Show</b><span class="rm-content">${f.passage}</span></button>` : '');
 }
 A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
@@ -482,12 +490,13 @@ function runKeyAction(does, e) {
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
   if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
+    if (state.mode === 'bible' && phBRemote()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
     if (cueHere()) return goCue(), true;
     if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
     if (d && d.slides && d.seq.length) go(d.key, 0); return true; }
   if (does === 'addToPlaylist') { took(); const pl = front();
-    if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
+    if (state.mode === 'bible') return phBRemote() ? A.brAdd([]) : A.bibleAdd([pl.id]), true;
     if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
     refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
   if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
@@ -495,6 +504,7 @@ function runKeyAction(does, e) {
   if (does === 'goService') { took(); A.mode(['show']); return true; }
   // In Bible, First and Last go to the first and last verse (as the app has it, SoftPresenter2 26 November): of the passage on
   // screen if one is, else of the one open here
+  if ((does === 'first' || does === 'last') && state.mode === 'bible' && phBRemote()) { took(); return true; }      // the app has no command for the first verse of what this page shows
   if ((does === 'first' || does === 'last') && state.mode === 'bible') { const ld = state.live && state.live.deck.startsWith('bible') && deckByKey(state.live.deck), d = ld || bibleDeck(), n = d && (d.seq || d.slides || []).length;
     if (!n) return false; took(); go(d.key, does === 'first' ? 0 : n - 1); return true; }
   if (state.mode !== 'show') return false;
@@ -511,7 +521,7 @@ function typedKey(k, e, el) {
   e.preventDefault();
   if (does === 'nothing') return true;      // a key set to do nothing leaves the typing alone
   if (does !== 'showSelected' && does !== 'addToPlaylist') { el.blur(); return runKeyAction(does, e); }
-  const r = parseRef(el.value);
+  const r = phBRemote() ? null : parseRef(el.value);      // the app reads references for the remote page, from the find box's own row
   if (el.id === 'find' && does === 'addToPlaylist') return findAdd(), true;
   if (r && !r.missing) { clearTimeout(brefTimer); if (el.id === 'find') { noteTyped(el.value); el.value = ''; renderFind(); } el.blur(); lookUp(r); return runKeyAction(does, e); }      // as Enter does in each
   const first = el.id === 'find' && document.querySelector('#found [data-a]'); if (!first) { refuse(el.id === 'find' ? 'Nothing found to show' : 'Type a reference to show'); return true; }
@@ -538,9 +548,14 @@ document.addEventListener('keydown', e => {
     if (typedKey(k, e, el)) return;
     if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
     if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
-    if (k === 'Enter') { const r = !phApp() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
+    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
     return;
   }
+  if (el.id === 'bRef' && phBRemote()) { const does = isFKey(k) && keyAction(k);      // the app reads what is typed: Enter asks it
+    if (does) { e.preventDefault(); if (does !== 'nothing') { el.blur(); runKeyAction(does, e); } }
+    else if (k === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.repeat) A.phBLook([]); }
+    else if (k === 'Escape') el.blur();
+    return; }
   if (el.id === 'bRef') {
     if (typedKey(k, e, el)) return;
     if (k === 'Enter') { const r = parseRef(el.value); if (r && !r.missing) { clearTimeout(brefTimer); el.blur(); lookUp(r); } else if (B().hint[0] && k === 'Enter') A.bibleHint([0]); }
@@ -617,7 +632,7 @@ document.addEventListener('keydown', e => {
   if (cueHere() && !state.on && ((k === 'ArrowRight' && does === 'next') || (k === 'ArrowLeft' && does === 'previous'))) { e.preventDefault(); return moveCue(k === 'ArrowRight' ? 1 : -1); }      // nothing on screen: the arrows choose (while they are still Next and Previous), Space or Enter put it on
   if ((state.mode === 'bible' || (does !== 'first' && does !== 'last')) && runKeyAction(does, e)) return;      // First and Last wait for Service's own checks below; Bible's run here
   if (state.mode === 'bible' && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); const dir = k === 'ArrowUp' ? -1 : 1;      // as the app has it (a55e297), the owner's rule:
-    if (state.on) return step(dir);                                    // something on screen: the arrows stay with it, as Space does
+    if (state.on || phBRemote()) return state.on ? step(dir) : undefined;      // something on screen: the arrows stay with it, as Space does
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
@@ -825,11 +840,11 @@ A.keysSheet = () => {
 };
 
 /* ───────── find: songs, lines and verses from one box ───────── */
-// On the remote page's phone a reference typed in the search box opens the Bible page and is looked up there. The app judges it: this
+// On the remote page a reference typed in the search box opens the Bible page, the phone's or the wide one, and is looked up there. The app judges it: this
 // only tells what looks like one, a book's name and a chapter (in any language), and after them perhaps a verse or more ([1]). A bare
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
-A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.phBible(); phBAsk(ref); };
+A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
   box.hidden = !want; if (!want) return;
@@ -837,8 +852,8 @@ function renderFind() {
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
-  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the sample's verses are not the app's: a phone asks the app (phBFind), and the wide page cannot yet
-  const asks = noBible && phApp() && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
+  const noBible = phBRemote();      // the sample's verses are not the app's, which is asked (phBFind)
+  const asks = noBible && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   if (askRow && asks[1]) rows.push(askRow);      // with a verse it can hardly be a song: first, so Enter takes it. A chapter alone ("Psalm 23") may be, and comes after them
   let n = 0;

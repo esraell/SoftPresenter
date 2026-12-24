@@ -4649,6 +4649,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   says what Next does: it goes on through the chapter and names the verse it brings, brings
   the item lined up, or changes nothing at the end. A reference typed in the phone's search box has a
   row that opens this page and looks it up, and Enter does the same.
+- **The Bible at a computer's width.** In a wide window the remote page's **Bible** view finds and
+  shows passages by the same rules and with the same mark as on a phone. A reference is looked up on
+  Enter or **Look Up**; a book's name alone opens its first chapter, and other words are searched for
+  (`bible search`), each verse found opening on a click. The passage is picked out in its whole
+  chapter, as a page or as slides. A click on a verse, or on its key at the left, looks that verse up, Shift-click the
+  verses up to it, and neither puts anything on screen: **Show** does, and the key set to Show Selected. The left column has the books,
+  chapters and verses as keys or lists, named in the language of the passage, or the history
+  (`bible history`). **Add to Playlist** puts the passage in the playlist in front, a right-click in
+  another; the words are looked up once more first, and if they name another passage by then, nothing
+  is added. How this view is laid out is the browser's own: the computer's Bible page, its
+  translations and its Slide Options stay as they are, and are changed at the computer.
 - **The same commands as `sp`**: the page sends `sp`'s commands, carried out on the app's main
   thread by the same handler, and gets the same replies. Not those that reach the computer's
   own files and folders (importing, exporting, adding media or audio from the computer's

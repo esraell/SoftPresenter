@@ -640,7 +640,34 @@ const REMOTE_WORDS = {
    "This sample only has": "Dieses Beispiel hat nur",
    "Unmute": "Ton einschalten",
    "VoxLive": "VoxLive",
-   "Words once…": "Schnellnachricht…"
+   "Words once…": "Schnellnachricht…",
+   "Books": "Bücher",
+   "History": "Verlauf",
+   "Page": "Seite",
+   "Book": "Buch",
+   "Old Testament": "Altes Testament",
+   "New Testament": "Neues Testament",
+   "Ch": "Kap.",
+   "chapter": "Kapitel",
+   "· ⇧ for a passage": "· ⇧ für mehrere Verse",
+   "Passages that were on screen are listed here, newest first.": "Hier stehen die Bibelstellen, die gezeigt wurden, die neuesten zuerst.",
+   "John 3:16-18 · Пс 22 · or words to search": "Joh 3,16 · Пс 22 · oder Wörter",
+   "Lists": "Listen",
+   "Right-click for another playlist": "Rechtsklick für einen anderen Ablauf",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Diese Bibelstelle lautet jetzt anders und wurde deshalb nicht hinzugefügt. Prüfe sie und füge sie dann noch einmal hinzu.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Vers"
+     ],
+     [
+      ".bkl-nums",
+      "Vers"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -831,6 +858,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} Vers",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "{1} Verse",
     "key": "biblepage.found.verses"
    },
    {
@@ -1485,7 +1517,34 @@ const REMOTE_WORDS = {
    "This sample only has": "Esta muestra solo tiene",
    "Unmute": "Activar sonido",
    "VoxLive": "VoxLive",
-   "Words once…": "Texto una vez…"
+   "Words once…": "Texto una vez…",
+   "Books": "Libros",
+   "History": "Historial",
+   "Page": "Página",
+   "Book": "Libro",
+   "Old Testament": "Antiguo Testamento",
+   "New Testament": "Nuevo Testamento",
+   "Ch": "Cap.",
+   "chapter": "capítulo",
+   "· ⇧ for a passage": "· ⇧ para un pasaje",
+   "Passages that were on screen are listed here, newest first.": "Aquí aparecen los pasajes que estuvieron en pantalla, los más recientes primero.",
+   "John 3:16-18 · Пс 22 · or words to search": "John 3:16 · Пс 22 · o palabras",
+   "Lists": "Listas",
+   "Right-click for another playlist": "Clic derecho para otra lista",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Este pasaje se lee ahora de otra manera, así que no se añadió. Revísalo y vuelve a añadirlo.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Versículo"
+     ],
+     [
+      ".bkl-nums",
+      "Vers."
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -1676,6 +1735,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} versículo",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "{1} versículos",
     "key": "biblepage.found.verses"
    },
    {
@@ -2330,7 +2394,34 @@ const REMOTE_WORDS = {
    "This sample only has": "В этом примере есть только",
    "Unmute": "Включить звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Слова один раз…"
+   "Words once…": "Слова один раз…",
+   "Books": "Книги",
+   "History": "История",
+   "Page": "Страница",
+   "Book": "Книга",
+   "Old Testament": "Ветхий Завет",
+   "New Testament": "Новый Завет",
+   "Ch": "Гл.",
+   "chapter": "глава",
+   "· ⇧ for a passage": "· ⇧ для отрывка",
+   "Passages that were on screen are listed here, newest first.": "Здесь появятся отрывки, которые были на экране, сначала новые.",
+   "John 3:16-18 · Пс 22 · or words to search": "Ин 3:16 · Пс 22 · или слова",
+   "Lists": "Списки",
+   "Right-click for another playlist": "Другой список — правой кнопкой мыши",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Этот отрывок теперь читается иначе, поэтому не добавлен. Проверьте его и добавьте снова.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Стих"
+     ],
+     [
+      ".bkl-nums",
+      "Стих"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -2521,6 +2612,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} стих",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "Стихов: {1}",
     "key": "biblepage.found.verses"
    },
    {
@@ -3175,7 +3271,34 @@ const REMOTE_WORDS = {
    "This sample only has": "У цьому зразку є лише",
    "Unmute": "Увімкнути звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Швидкий текст…"
+   "Words once…": "Швидкий текст…",
+   "Books": "Книги",
+   "History": "Історія",
+   "Page": "Сторінка",
+   "Book": "Книга",
+   "Old Testament": "Старий Завіт",
+   "New Testament": "Новий Завіт",
+   "Ch": "Розд.",
+   "chapter": "розділ",
+   "· ⇧ for a passage": "· ⇧ для уривка",
+   "Passages that were on screen are listed here, newest first.": "Тут будуть уривки, що були на екрані, найновіші вгорі.",
+   "John 3:16-18 · Пс 22 · or words to search": "Ів 3:16 · Пс 22 · або слова",
+   "Lists": "Списки",
+   "Right-click for another playlist": "Інший список — правою кнопкою миші",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Цей уривок тепер читається інакше, тому його не додано. Перевірте його й додайте знову.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Вірш"
+     ],
+     [
+      ".bkl-nums",
+      "Вірш"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -3366,6 +3489,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} вірш",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "Віршів: {1}",
     "key": "biblepage.found.verses"
    },
    {

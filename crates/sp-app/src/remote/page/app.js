@@ -414,11 +414,19 @@ const BOOKS = [['GEN', 'Genesis', 50], ['EXO', 'Exodus', 40], ['LEV', 'Leviticus
 const BOOK_ALIASES = { jn: 'John', jhn: 'John', ps: 'Psalm', psa: 'Psalm', psalms: 'Psalm', gn: 'Genesis', rom: 'Romans', rm: 'Romans',
   'ин': 'John', 'иоанна': 'John', 'ів': 'John', 'івана': 'John', 'ин.': 'John', 'пс': 'Psalm*', 'псалом': 'Psalm*', 'быт': 'Genesis', 'бытие': 'Genesis', 'бут': 'Genesis', 'рим': 'Romans', 'римлянам': 'Romans' };
 const BOOK_NAMES_RU = { Genesis: 'Бытие', Psalm: 'Псалом', John: 'От Иоанна', Romans: 'К Римлянам' };
-// Russian (Synodal) names for all 66 books, full and short, in the order of BOOKS; what the operator reads when the Bible page is in Russian
-const RU_FULL = ['Бытие', 'Исход', 'Левит', 'Числа', 'Второзаконие', 'Иисус Навин', 'Судьи', 'Руфь', '1 Царств', '2 Царств', '3 Царств', '4 Царств', '1 Паралипоменон', '2 Паралипоменон', 'Ездра', 'Неемия', 'Есфирь', 'Иов', 'Псалтирь', 'Притчи', 'Екклесиаст', 'Песнь песней', 'Исаия', 'Иеремия', 'Плач Иеремии', 'Иезекииль', 'Даниил', 'Осия', 'Иоиль', 'Амос', 'Авдий', 'Иона', 'Михей', 'Наум', 'Аввакум', 'Софония', 'Аггей', 'Захария', 'Малахия',
-  'От Матфея', 'От Марка', 'От Луки', 'От Иоанна', 'Деяния', 'К Римлянам', '1 Коринфянам', '2 Коринфянам', 'К Галатам', 'К Ефесянам', 'К Филиппийцам', 'К Колоссянам', '1 Фессалоникийцам', '2 Фессалоникийцам', '1 Тимофею', '2 Тимофею', 'К Титу', 'К Филимону', 'К Евреям', 'Иакова', '1 Петра', '2 Петра', '1 Иоанна', '2 Иоанна', '3 Иоанна', 'Иуды', 'Откровение'];
-const RU_SHORT = ['Быт', 'Исх', 'Лев', 'Чис', 'Втор', 'Нав', 'Суд', 'Руф', '1Цар', '2Цар', '3Цар', '4Цар', '1Пар', '2Пар', 'Езд', 'Неем', 'Есф', 'Иов', 'Пс', 'Прит', 'Еккл', 'Песн', 'Ис', 'Иер', 'Плач', 'Иез', 'Дан', 'Ос', 'Иоил', 'Ам', 'Авд', 'Ион', 'Мих', 'Наум', 'Авв', 'Соф', 'Агг', 'Зах', 'Мал',
-  'Мф', 'Мк', 'Лк', 'Ин', 'Деян', 'Рим', '1Кор', '2Кор', 'Гал', 'Еф', 'Флп', 'Кол', '1Фес', '2Фес', '1Тим', '2Тим', 'Тит', 'Флм', 'Евр', 'Иак', '1Пет', '2Пет', '1Ин', '2Ин', '3Ин', 'Иуд', 'Откр'];
+// The books' names and keypad keys in the app's other languages, in the order of BOOKS: the app's own (BOOKS in crates/sp-bible/src/books.rs and
+// `book_key` in crates/sp-app/src/bible_page.rs), each a name the app reads back as the same book. A test holds the two together
+// (`the_remote_page_names_the_books_as_this_page_does`, bible_page.rs).
+const BOOK_WORDS = {
+  ru: { names: ['Бытие', 'Исход', 'Левит', 'Числа', 'Второзаконие', 'Иисус Навин', 'Судьи', 'Руфь', '1 Царств', '2 Царств', '3 Царств', '4 Царств', '1 Паралипоменон', '2 Паралипоменон', 'Ездра', 'Неемия', 'Есфирь', 'Иов', 'Псалтирь', 'Притчи', 'Екклесиаст', 'Песня Песней', 'Исаия', 'Иеремия', 'Плач Иеремии', 'Иезекииль', 'Даниил', 'Осия', 'Иоиль', 'Амос', 'Авдий', 'Иона', 'Михей', 'Наум', 'Аввакум', 'Софония', 'Аггей', 'Захария', 'Малахия', 'От Матфея', 'От Марка', 'От Луки', 'От Иоанна', 'Деяния', 'К Римлянам', '1 Коринфянам', '2 Коринфянам', 'Галатам', 'Ефесянам', 'Филиппийцам', 'Колоссянам', '1 Фессалоникийцам', '2 Фессалоникийцам', '1 Тимофею', '2 Тимофею', 'Титу', 'Филимону', 'Евреям', 'Иакова', '1 Петра', '2 Петра', '1 Иоанна', '2 Иоанна', '3 Иоанна', 'Иуды', 'Откровение'],
+    keys: ['Быт', 'Исх', 'Лев', 'Чис', 'Втор', 'Нав', 'Суд', 'Руф', '1Цар', '2Цар', '3Цар', '4Цар', '1Пар', '2Пар', 'Езд', 'Неем', 'Есф', 'Иов', 'Пс', 'Прит', 'Еккл', 'Песн', 'Ис', 'Иер', 'Плач', 'Иез', 'Дан', 'Ос', 'Иоил', 'Ам', 'Авд', 'Ион', 'Мих', 'Наум', 'Авв', 'Соф', 'Агг', 'Зах', 'Мал', 'Мф', 'Мк', 'Лк', 'Ин', 'Деян', 'Рим', '1Кор', '2Кор', 'Гал', 'Еф', 'Флп', 'Кол', '1Фес', '2Фес', '1Тим', '2Тим', 'Тит', 'Флм', 'Евр', 'Иак', '1Пет', '2Пет', '1Ин', '2Ин', '3Ин', 'Иуд', 'Откр'] },
+  uk: { names: ['Буття', 'Вихід', 'Левит', 'Числа', 'Повторення Закону', 'Ісуса Навина', 'Суддів', 'Рут', '1 Самуїлова', '2 Самуїлова', '1 Царів', '2 Царів', '1 Хронік', '2 Хронік', 'Ездри', 'Неемії', 'Естер', 'Йова', 'Псалом', 'Приповісті', 'Екклезіяст', 'Пісня над піснями', 'Ісаї', 'Єремії', 'Плач Єремії', 'Єзекіїля', 'Даниїла', 'Осії', 'Йоіла', 'Амоса', 'Овдія', 'Йони', 'Михея', 'Наума', 'Авакума', 'Софонії', 'Огія', 'Захарія', 'Малахії', 'Від Матвія', 'Від Марка', 'Від Луки', 'Від Івана', 'Дії', 'До римлян', '1 до коринтян', '2 до коринтян', 'До галатів', 'До ефесян', 'До филип’ян', 'До колосян', '1 до солунян', '2 до солунян', '1 до Тимофія', '2 до Тимофія', 'До Тита', 'До Филимона', 'До євреїв', 'Якова', '1 Петра', '2 Петра', '1 Івана', '2 Івана', '3 Івана', 'Юди', 'Об’явлення'],
+    keys: ['Бут', 'Вих', 'Лев', 'Чис', 'Повт', 'Нав', 'Суд', 'Рут', '1Сам', '2Сам', '1Цар', '2Цар', '1Хр', '2Хр', 'Езд', 'Неем', 'Ест', 'Йов', 'Пс', 'Пр', 'Екл', 'Пісн', 'Іс', 'Єр', 'Плач', 'Єз', 'Дан', 'Ос', 'Йоіл', 'Ам', 'Овд', 'Йона', 'Мих', 'Наум', 'Ав', 'Соф', 'Ог', 'Зах', 'Мал', 'Мт', 'Мр', 'Лк', 'Ів', 'Дії', 'Рим', '1Кор', '2Кор', 'Гал', 'Еф', 'Фил', 'Кол', '1Сол', '2Сол', '1Тим', '2Тим', 'Тит', 'Фили', 'Євр', 'Як', '1Пет', '2Пет', '1Ів', '2Ів', '3Ів', 'Юд', 'Об'] },
+  de: { names: ['1. Mose', '2. Mose', '3. Mose', '4. Mose', '5. Mose', 'Josua', 'Richter', 'Rut', '1. Samuel', '2. Samuel', '1. Könige', '2. Könige', '1. Chronik', '2. Chronik', 'Esra', 'Nehemia', 'Ester', 'Hiob', 'Psalmen', 'Sprüche', 'Prediger', 'Hoheslied', 'Jesaja', 'Jeremia', 'Klagelieder', 'Hesekiel', 'Daniel', 'Hosea', 'Joel', 'Amos', 'Obadja', 'Jona', 'Micha', 'Nahum', 'Habakuk', 'Zefanja', 'Haggai', 'Sacharja', 'Maleachi', 'Matthäus', 'Markus', 'Lukas', 'Johannes', 'Apostelgeschichte', 'Römer', '1. Korinther', '2. Korinther', 'Galater', 'Epheser', 'Philipper', 'Kolosser', '1. Thessalonicher', '2. Thessalonicher', '1. Timotheus', '2. Timotheus', 'Titus', 'Philemon', 'Hebräer', 'Jakobus', '1. Petrus', '2. Petrus', '1. Johannes', '2. Johannes', '3. Johannes', 'Judas', 'Offenbarung'],
+    keys: ['1Mo', '2Mo', '3Mo', '4Mo', '5Mo', 'Jos', 'Ri', 'Rut', '1Sam', '2Sam', '1Kön', '2Kön', '1Chr', '2Chr', 'Esr', 'Neh', 'Est', 'Hi', 'Ps', 'Spr', 'Pred', 'Hld', 'Jes', 'Jer', 'Klgl', 'Hes', 'Dan', 'Hos', 'Joel', 'Am', 'Ob', 'Jon', 'Mi', 'Nah', 'Hab', 'Zef', 'Hag', 'Sach', 'Mal', 'Mt', 'Mk', 'Lk', 'Joh', 'Apg', 'Röm', '1Kor', '2Kor', 'Gal', 'Eph', 'Phil', 'Kol', '1Th', '2Th', '1Tim', '2Tim', 'Tit', 'Phlm', 'Hebr', 'Jak', '1Pet', '2Pet', '1Joh', '2Joh', '3Joh', 'Jud', 'Offb'] },
+  es: { names: ['Génesis', 'Éxodo', 'Levítico', 'Números', 'Deuteronomio', 'Josué', 'Jueces', 'Rut', '1 Samuel', '2 Samuel', '1 Reyes', '2 Reyes', '1 Crónicas', '2 Crónicas', 'Esdras', 'Nehemías', 'Ester', 'Job', 'Salmos', 'Proverbios', 'Eclesiastés', 'Cantares', 'Isaías', 'Jeremías', 'Lamentaciones', 'Ezequiel', 'Daniel', 'Oseas', 'Joel', 'Amós', 'Abdías', 'Jonás', 'Miqueas', 'Nahúm', 'Habacuc', 'Sofonías', 'Hageo', 'Zacarías', 'Malaquías', 'Mateo', 'Marcos', 'Lucas', 'Juan', 'Hechos', 'Romanos', '1 Corintios', '2 Corintios', 'Gálatas', 'Efesios', 'Filipenses', 'Colosenses', '1 Tesalonicenses', '2 Tesalonicenses', '1 Timoteo', '2 Timoteo', 'Tito', 'Filemón', 'Hebreos', 'Santiago', '1 Pedro', '2 Pedro', '1 Juan', '2 Juan', '3 Juan', 'Judas', 'Apocalipsis'],
+    keys: ['Gn', 'Éx', 'Lv', 'Nm', 'Dt', 'Jos', 'Jue', 'Rt', '1Sam', '2Sam', '1Re', '2Re', '1Cr', '2Cr', 'Esd', 'Neh', 'Est', 'Jb', 'Sal', 'Pr', 'Ecl', 'Cnt', 'Is', 'Jer', 'Lm', 'Eze', 'Dn', 'Os', 'Jl', 'Am', 'Abd', 'Jon', 'Mi', 'Nah', 'Hab', 'Sof', 'Hag', 'Zac', 'Mal', 'Mt', 'Mr', 'Lc', 'Jn', 'Hch', 'Ro', '1Co', '2Co', 'Gál', 'Ef', 'Fil', 'Col', '1Ts', '2Ts', '1Ti', '2Ti', 'Tit', 'Flm', 'Heb', 'Stg', '1Pe', '2Pe', '1Jn', '2Jn', '3Jn', 'Jud', 'Apoc'] } };
+const RU_FULL = BOOK_WORDS.ru.names, RU_SHORT = BOOK_WORDS.ru.keys;
 BOOKS.forEach((b, n) => { if (!BOOK_NAMES_RU[b.name]) BOOK_NAMES_RU[b.name] = RU_FULL[n]; });
 const BIBLE_SAMPLE = 'Genesis 1, Psalm 23, John 1, John 3 and Romans 8';
 const BIBLES_TO_DOWNLOAD = [['English', ['American Standard Version', "Young's Literal Translation", 'Geneva Bible', 'Darby Bible']], ['Deutsch', ['Luther 1912', 'Elberfelder 1905']], ['Français', ['Louis Segond', 'Darby (français)']],
@@ -6379,7 +6387,34 @@ const REMOTE_WORDS = {
    "This sample only has": "Dieses Beispiel hat nur",
    "Unmute": "Ton einschalten",
    "VoxLive": "VoxLive",
-   "Words once…": "Schnellnachricht…"
+   "Words once…": "Schnellnachricht…",
+   "Books": "Bücher",
+   "History": "Verlauf",
+   "Page": "Seite",
+   "Book": "Buch",
+   "Old Testament": "Altes Testament",
+   "New Testament": "Neues Testament",
+   "Ch": "Kap.",
+   "chapter": "Kapitel",
+   "· ⇧ for a passage": "· ⇧ für mehrere Verse",
+   "Passages that were on screen are listed here, newest first.": "Hier stehen die Bibelstellen, die gezeigt wurden, die neuesten zuerst.",
+   "John 3:16-18 · Пс 22 · or words to search": "Joh 3,16 · Пс 22 · oder Wörter",
+   "Lists": "Listen",
+   "Right-click for another playlist": "Rechtsklick für einen anderen Ablauf",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Diese Bibelstelle lautet jetzt anders und wurde deshalb nicht hinzugefügt. Prüfe sie und füge sie dann noch einmal hinzu.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Vers"
+     ],
+     [
+      ".bkl-nums",
+      "Vers"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -6570,6 +6605,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} Vers",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "{1} Verse",
     "key": "biblepage.found.verses"
    },
    {
@@ -7224,7 +7264,34 @@ const REMOTE_WORDS = {
    "This sample only has": "Esta muestra solo tiene",
    "Unmute": "Activar sonido",
    "VoxLive": "VoxLive",
-   "Words once…": "Texto una vez…"
+   "Words once…": "Texto una vez…",
+   "Books": "Libros",
+   "History": "Historial",
+   "Page": "Página",
+   "Book": "Libro",
+   "Old Testament": "Antiguo Testamento",
+   "New Testament": "Nuevo Testamento",
+   "Ch": "Cap.",
+   "chapter": "capítulo",
+   "· ⇧ for a passage": "· ⇧ para un pasaje",
+   "Passages that were on screen are listed here, newest first.": "Aquí aparecen los pasajes que estuvieron en pantalla, los más recientes primero.",
+   "John 3:16-18 · Пс 22 · or words to search": "John 3:16 · Пс 22 · o palabras",
+   "Lists": "Listas",
+   "Right-click for another playlist": "Clic derecho para otra lista",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Este pasaje se lee ahora de otra manera, así que no se añadió. Revísalo y vuelve a añadirlo.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Versículo"
+     ],
+     [
+      ".bkl-nums",
+      "Vers."
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -7415,6 +7482,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} versículo",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "{1} versículos",
     "key": "biblepage.found.verses"
    },
    {
@@ -8069,7 +8141,34 @@ const REMOTE_WORDS = {
    "This sample only has": "В этом примере есть только",
    "Unmute": "Включить звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Слова один раз…"
+   "Words once…": "Слова один раз…",
+   "Books": "Книги",
+   "History": "История",
+   "Page": "Страница",
+   "Book": "Книга",
+   "Old Testament": "Ветхий Завет",
+   "New Testament": "Новый Завет",
+   "Ch": "Гл.",
+   "chapter": "глава",
+   "· ⇧ for a passage": "· ⇧ для отрывка",
+   "Passages that were on screen are listed here, newest first.": "Здесь появятся отрывки, которые были на экране, сначала новые.",
+   "John 3:16-18 · Пс 22 · or words to search": "Ин 3:16 · Пс 22 · или слова",
+   "Lists": "Списки",
+   "Right-click for another playlist": "Другой список — правой кнопкой мыши",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Этот отрывок теперь читается иначе, поэтому не добавлен. Проверьте его и добавьте снова.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Стих"
+     ],
+     [
+      ".bkl-nums",
+      "Стих"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -8260,6 +8359,11 @@ const REMOTE_WORDS = {
    {
     "re": "^(.+?) verse$",
     "to": "{1} стих",
+    "key": "biblepage.found.verses"
+   },
+   {
+    "re": "^(\\d+) verses$",
+    "to": "Стихов: {1}",
     "key": "biblepage.found.verses"
    },
    {
@@ -8914,7 +9018,34 @@ const REMOTE_WORDS = {
    "This sample only has": "У цьому зразку є лише",
    "Unmute": "Увімкнути звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Швидкий текст…"
+   "Words once…": "Швидкий текст…",
+   "Books": "Книги",
+   "History": "Історія",
+   "Page": "Сторінка",
+   "Book": "Книга",
+   "Old Testament": "Старий Завіт",
+   "New Testament": "Новий Завіт",
+   "Ch": "Розд.",
+   "chapter": "розділ",
+   "· ⇧ for a passage": "· ⇧ для уривка",
+   "Passages that were on screen are listed here, newest first.": "Тут будуть уривки, що були на екрані, найновіші вгорі.",
+   "John 3:16-18 · Пс 22 · or words to search": "Ів 3:16 · Пс 22 · або слова",
+   "Lists": "Списки",
+   "Right-click for another playlist": "Інший список — правою кнопкою миші",
+   "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Цей уривок тепер читається інакше, тому його не додано. Перевірте його й додайте знову.",
+   "Verse": {
+    "in": [
+     [
+      ".br-verses",
+      "Вірш"
+     ],
+     [
+      ".bkl-nums",
+      "Вірш"
+     ]
+    ],
+    "else": "Verse"
+   }
   },
   "patterns": [
    {
@@ -9108,6 +9239,11 @@ const REMOTE_WORDS = {
     "key": "biblepage.found.verses"
    },
    {
+    "re": "^(\\d+) verses$",
+    "to": "Віршів: {1}",
+    "key": "biblepage.found.verses"
+   },
+   {
     "re": "^(.+?) video$",
     "to": "{1} відео",
     "key": "notices.pack.videos_plain"
@@ -9252,7 +9388,7 @@ const ID = /^[\w-]{1,64}$/, okId = x => typeof x === 'string' && ID.test(x), okC
 const ANSWERS = new Set(['outside:reload', 'outside:keep', 'mirror:allow', 'mirror:deny']);
 // An id from a name, with nothing in it an action could split on (a name may hold a comma or a colon).
 const nameId = (p, name) => p + [...String(name)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 2166136261).toString(36);
-const REASON = { bible: 'Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.', edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
+const REASON = { edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
 // The sample's names, kept for the checks: none may show once the app's state has come.
 const SAMPLE_NAMES = [...DOC.songs.map(x => x.title), ...DOC.playlists.map(x => x.name), ...DOC.libraries.map(x => x.name), ...DOC.media.map(x => x.name), ...DOC.timers.map(x => x.name), ...DOC.messages.map(x => x.name),
   ...DOC.props.map(x => x.name), ...DOC.macros.map(x => x.name), ...DOC.screens.map(x => x.name), ...DOC.stageLayouts.map(x => x.name), ...((DOC.voxlive || {}).screens || []).map(x => x.name)];
@@ -9807,7 +9943,7 @@ const remoteConfirm = confirmDo;
 for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
-remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Bible and Edit aren't on the page yet: a tap says so
+remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Edit isn't on the page yet: a tap says so
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
 remoteWrapA('identify', () => remoteSend(['identify', state.identify ? 'off' : 'on']));
 remoteWrapA('test', (orig, [k]) => remoteSend(['test', k]));
@@ -9899,7 +10035,7 @@ remoteWrapA('src', (orig, [type, id]) => { if (type === 'lib' && id === 'all') {
   const args = Number.isSafeInteger(p.num) && okId(p.orderRev) ? [String(p.num), '--rev', p.orderRev] : [p.name];
   remoteSend(['playlist', 'open', ...args]); });
 remoteWrap('render', orig => {
-  if (state.mode !== 'show') { const why = REASON[state.mode] || REASON[state.mode === 'themes' ? 'edit' : 'settings']; state.mode = 'show'; state.sels = []; setTimeout(() => refuse(why), 0); }
+  if (state.mode !== 'show' && state.mode !== 'bible') { const why = REASON[state.mode] || REASON[state.mode === 'themes' ? 'edit' : 'settings']; state.mode = 'show'; state.sels = []; setTimeout(() => refuse(why), 0); }
   orig(); remoteLoadVisible();
 });
 // Each mode not yet open to a page says why, where it is chosen.
@@ -9915,7 +10051,7 @@ function remoteBand() {
 }
 remoteWrap('renderTop', orig => {
   orig();
-  const why = { bible: REASON.bible, edit: REASON.edit };
+  const why = { edit: REASON.edit };
   for (const b of document.querySelectorAll('#modes [data-a^="mode:"]')) { const m = b.dataset.a.slice(5); if (why[m]) { b.classList.add('rm-not'); b.title = why[m]; } }
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
   remoteBand();
@@ -9999,6 +10135,174 @@ class FixtureSocket extends EventTarget {
 }
 // A slide picture the app can't give (a passage only listed, or the app busy) leaves the slide's words showing.
 document.addEventListener('error', e => { if (e.target && e.target.matches && e.target.matches('img.sl-img')) e.target.hidden = true; }, true);
+
+/* ═════════ bible-remote.js ═════════ */
+'use strict';
+// The Bible view with the app behind it, at a computer's width: the prototype's own page (bible.js) drawn from what the app
+// says. Finding, the passage open, its mark and Show are the phone's (phBR and what follows it in main.js): one state and one
+// decider for both widths. Here are only the page around it, the chapter the passage is read in, the history and Add.
+//
+// Nothing here is sent to the computer's own Bible page: it asks with bible text, bible search and bible history, which leave
+// that page as it is, and never with bible REFERENCE alone, rows, options, view, books or language, which set it. How this page
+// is laid out (books or history, keys or lists, page or slides) is this page's alone.
+// Clicking a verse only looks it up. Show is the one key that puts anything on the screens.
+
+// chapter: what the passage is read in, as bible text gave it. hist: the history as last read, or null; histFor: what was on
+// screen then. drawn: the passage last brought into view.
+const brNow = { chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null };
+
+/* ───────── what the app's replies say ───────── */
+// "John 3:16-18", "1. Samuel 3,1-5" → the book, the chapter and its verses; null for a passage over two chapters
+const brPlace = name => { const m = /^(.+) (\d+)([:,])(\d+)(?:-(\d+))?$/.exec(String(name || '').trim()); return m ? { book: m[1], chapter: +m[2], sep: m[3], from: +m[4], to: +(m[5] || m[4]) } : null; };
+const brVerseName = group => String(group || '').replace(/\s*\([^()]*\)$/, '');      // without the translation's name, which Slide Options can put after it
+// A slide's words without its references: those of the passage's last slide may name the whole passage, and so differ from the chapter's
+const brWords = words => String(words || '').split(' / ').filter(line => !phBIsRef(line));
+const brSame = (a, b) => a.group === b.group && brWords(a.words).join(' / ') === brWords(b.words).join(' / ');
+const brHolds = (whole, part) => { const w = whole && brPlace(whole.passage), p = brPlace(part.passage);      // in the same language and numbering too: Псалом 22 is Psalm 23
+  return !!w && !!p && w.book === p.book && w.chapter === p.chapter && part.slides.every(sl => whole.slides.some(x => brSame(x, sl))); };
+// A book by its name, in the page's language first (Левит is Russian and Ukrainian alike): its place in BOOKS, and the language
+const BR_PSALM = { en: ['Psalms'], de: ['Psalm'], es: ['Salmo'], ru: ['Псалом'], uk: ['Псалми'] };      // the Psalms, named also as one or as several
+const brNames = lang => BOOK_WORDS[lang] ? BOOK_WORDS[lang].names : BOOKS.map(b => b.name);
+const brKeyOf = (n, lang) => BOOK_WORDS[lang] ? BOOK_WORDS[lang].keys[n] : BOOKS[n].code[0] + BOOKS[n].code.slice(1).toLowerCase();
+function brBook(name) {
+  for (const lang of new Set([UI.lang, 'en', 'ru', 'uk', 'de', 'es'])) { const at = brNames(lang).indexOf(name), n = at >= 0 ? at : (BR_PSALM[lang] || []).includes(name) ? 18 : -1; if (n >= 0) return { n, lang }; }
+  return null;
+}
+// The verses listed: the chapter's when the passage is in it, else the passage's own. A verse long enough for several slides
+// is one row. They are numbered as the passage's name is, in the numbering of the language typed, when the chapter's name counts
+// as many verses as there are; else as the first translation numbers them, and then a verse is asked for by the slides' own name.
+function brRows() {
+  const f = phBR().found; if (!f) return [];
+  const from = brHolds(brNow.chapter, f) ? brNow.chapter : f, rows = [];
+  for (const sl of from.slides) { const last = rows[rows.length - 1]; if (last && last.group === sl.group) last.slides.push(sl); else rows.push({ group: sl.group, slides: [sl] }); }
+  const p = brPlace(from.passage), counted = p && p.to - p.from + 1 === rows.length;
+  rows.forEach((row, k) => { row.label = counted ? String(p.from + k) : phBVerseOf(row.group); row.place = counted ? p : null; row.on = f.slides.some(sl => sl.group === row.group); });
+  return rows;
+}
+// The reference that names the rows from one to another, for the app to read
+function brRef(a, b) {
+  const p = a.place, to = a === b ? '' : '-' + (/(\d+)$/.exec(b.label) || ['', b.label])[1];
+  return p ? `${p.book} ${p.chapter}${p.sep}${a.label}${to}` : brVerseName(a.group).replace(/-\d+$/, a === b ? '$&' : '') + to;
+}
+
+/* ───────── the chapter round the passage ───────── */
+// Read once for each passage looked up, after it, in the one place look-ups have on the wire (phBSend). Not read when the chapter
+// open has the passage in it already, word for word: a translation or an option changed at the computer makes it be read again.
+function brRead() {
+  const m = phBR(), f = m.found; if (!f || f.inChapter || m.wire || m.want) return;
+  const p = brPlace(f.passage), ref = p && `${p.book} ${p.chapter}`; f.inChapter = true;
+  if (!p || brHolds(brNow.chapter, f)) return;
+  if (f.ref === ref) { brNow.chapter = f; return; }      // the chapter is what was asked for
+  m.wire = true;
+  remoteSend(['bible', 'text', ref], true).then(r => { m.wire = false; const d = r.ok && r.data;
+    if (d && Array.isArray(d.slides)) brNow.chapter = { ref, passage: d.passage || ref, slides: d.slides };
+    if (m.want) return phBSend(m);      // another passage was asked for meanwhile: its turn
+    brDraw(); });
+}
+
+/* ───────── drawing ───────── */
+{ const V = VIEWS.bible, left = V.left, centre = V.centre;
+  VIEWS.bible = { left: () => REMOTE.on ? brLeft() : left(), centre: () => REMOTE.on ? brCentre() : centre() }; }
+function brCentre() { $('media').hidden = false; $('foot').hidden = true; renderMediaStrip(); $('slides').className = 'reader'; brDraw(); }
+function brDraw() {
+  if (state.mode !== 'bible' || !REMOTE.on) return;
+  const m = phBR();
+  if (!$('brBody')) {
+    put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16-18 · Пс 22 · or words to search" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brSays"></div></div><div id="brBody"></div>`);
+    new ResizeObserver(([e]) => $('slides').style.setProperty('--bi-top', e.target.offsetHeight + 'px')).observe($('slides').querySelector('.bn-top'));      // the title stays under the keys, on one line or two
+    brNow.drawn = null; $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
+  phBMind(m); brRead();
+  const f = m.found, looking = !!m.want, ready = phBReady(), pl = frontPl(), nx = phBNext(), other = !!f && phBTyped() !== f.passage;
+  phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready && f.passage, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
+      ${B().lists ? '' : html`<button class="btn" data-a="bibleLists">Books</button>`}${seg([['page', 'Page'], ['slides', 'Slides']], B().view, 'bibleView')}<span class="sp"></span>
+      <button class="btn bn-addb" data-a="brAdd" data-m="brAdd" title="Right-click for another playlist" ${{ disabled: !ready }}>${I.plus} <span>Add to Playlist</span></button>
+      <button class="btn primary br-show" data-a="phBShow" ${{ disabled: !ready }}><b>Show</b>${ready ? html` <span class="rm-content">${f.passage}</span>` : ''}</button>`);
+  phBPart('brSays', [m.why, nx], () => [m.why ? html`<p class="note" role="status">${m.why}</p>` : '', nx ? html`<p class="note br-next">${phBNextSays(nx)}</p>` : '']);
+  brBody(m, f, other); brLeft();
+}
+function brBody(m, f, other) {
+  const again = other || m.hits ? html`<span class="sp"></span><button class="btn" data-a="phBAgain">Open Again</button>` : '';
+  if (m.hits) { const mixed = m.hits.verses.some(v => v.bible !== m.hits.verses[0].bible), n = m.hits.verses.length;
+    return phBPart('brBody', ['hits', m.hits, !!f], () => { brNow.drawn = null; return html`<h1 class="bi-title"><span class="rm-content">“${m.hits.words}”</span><span class="pill">${`${n} ${n === 1 ? 'verse' : 'verses'}`}</span>${f ? again : ''}</h1>
+      ${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
+  if (!f) return phBPart('brBody', ['none'], () => html`<p class="note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>`);
+  const rows = brRows(), up = phBUp(), live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
+  phBPart('brBody', [f.passage, f.bibles, rows, up, slides, other], () => html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span>${again}</h1>
+    ${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
+      : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
+        return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
+  if (slides) fitAll($('brBody'));
+  // The passage is brought into view when it is another, or the chapter has come round it; a verse picked in the chapter on view stays where it was clicked
+  const at = `${f.passage}|${slides}|${rows.length}`, was = brNow.drawn; if (at === was) return; brNow.drawn = at;
+  const near = was && was.endsWith(`|${slides}|${rows.length}`); requestAnimationFrame(() => { const el = $('brBody') && $('brBody').querySelector('.inrange'); if (el) el.scrollIntoView({ block: near ? 'nearest' : 'center' }); });
+}
+// Left: the books, the passage's chapters and verses, as keys or as lists; or the passages that were on screen
+function brLeft() {
+  const f = phBR().found, side = B().side, lists = DOC.settings.bibleBooks === 'lists', p = f && brPlace(f.passage), at = p && brBook(p.book), lang = at ? at.lang : UI.lang, rows = p ? brRows() : [], box = $('left');
+  if (side === 'history') brHistory();
+  const sig = JSON.stringify([side, lists, lang, at, p && p.chapter, rows.map(r => [r.label, r.on]), side === 'history' && [brNow.hist, brNow.histWhy]]);
+  if ($('brSide') && box.brSaid === sig) return;
+  const kept = $('brSide') ? box.scrollTop : 0; box.brSaid = sig;
+  const tabs = html`<div class="bi-side" id="brSide">${seg([['books', 'Books'], ['history', 'History']], side, 'brSide')}<button class="btn sm" data-a="bibleLists">Hide</button></div>`;
+  if (side === 'history') { put('left', tabs, html`<div class="sect">${brNow.histWhy ? html`<div class="sh-none">${brNow.histWhy}</div>` : !brNow.hist ? '' : brNow.hist.length ? brNow.hist.map((h, n) => html`<button class="rowbtn" data-a="brHist:${n}"><span class="t rm-content">${h.passage}</span><span class="meta mono rm-content">${brWhen(h.at)}</span></button>`) : html`<div class="sh-none">Passages that were on screen are listed here, newest first.</div>`}</div>`); box.scrollTop = kept; return; }
+  const pick = html`<span class="sp"></span>${seg([['keypad', 'Keys'], ['lists', 'Lists']], lists ? 'lists' : 'keypad', 'brBooks')}`, names = brNames(lang), nums = at ? Array.from({ length: BOOKS[at.n].chapters }, (_, n) => n + 1) : [];
+  if (lists) {
+    const row = (cls, a, text, on) => html`<button class="bkl-row has ${cls} ${on ? 'on' : ''}" data-a="${a}">${String(text)}</button>`;
+    put('left', tabs, html`<div class="sect bkl"><div class="sect-h"><span class="cap">Book</span>${pick}</div>
+      <div class="bkl-lists"><div class="bkl-col bkl-books">${names.map((name, n) => [n === 0 ? html`<span class="bkl-h">Old Testament</span>` : n === 39 ? html`<span class="bkl-h new">New Testament</span>` : '', row('rm-content', `brBook:${lang},${n}`, name, at && n === at.n)])}</div>
+        <div class="bkl-nums"><span class="bkl-h">Ch</span><div class="bkl-col">${nums.map(c => row('num', `brChapter:${c}`, c, c === p.chapter))}</div></div>
+        <div class="bkl-nums"><span class="bkl-h">Verse</span><div class="bkl-col">${rows.map((r, k) => row('num', `brVerse:${k}`, r.label, r.on))}</div></div></div></div>`);
+    for (const col of box.querySelectorAll('.bkl-col')) { const on = col.querySelector('.on'); if (on) col.scrollTop = Math.max(0, on.offsetTop - col.clientHeight / 2 + on.offsetHeight / 2); }
+    return; }
+  put('left', tabs, html`<div class="sect"><div class="sect-h"><span class="cap">Book</span>${pick}</div><div class="bookgrid">${BOOKS.map((b, n) => html`${n === 39 ? html`<i class="gap"></i>` : ''}<button class="bk has rm-content ${at && n === at.n ? 'on' : ''}" data-a="brBook:${lang},${n}" title="${names[n]}" aria-label="${names[n]}">${brKeyOf(n, lang)}</button>`)}</div></div>
+    ${at ? html`<div class="sect"><div class="sect-h"><span class="cap"><span class="rm-content">${names[at.n]}</span> · <span>chapter</span></span></div><div class="chgrid">${nums.map(c => html`<button class="bk has ${c === p.chapter ? 'on' : ''}" data-a="brChapter:${c}">${c}</button>`)}</div></div>` : ''}
+    ${rows.length ? html`<div class="sect br-verses"><div class="sect-h"><span class="cap"><span>Verse</span> <span class="bi-tip">· ⇧ for a passage</span></span></div><div class="chgrid">${rows.map((r, k) => html`<button class="bk has ${r.on ? 'on' : ''}" data-a="brVerse:${k}">${r.label}</button>`)}</div></div>` : ''}`);
+  box.scrollTop = kept;
+}
+
+/* ───────── its keys ───────── */
+A.brSide = ([side]) => { B().side = side; brNow.histFor = null; brLeft(); };      // opening the history reads it again
+A.brBooks = ([as]) => { DOC.settings.bibleBooks = as; brLeft(); };
+A.brBook = ([lang, n]) => phBAsk(`${brNames(lang)[+n]} 1`);
+A.brChapter = ([c]) => { const p = phBR().found && brPlace(phBR().found.passage); if (p) phBAsk(`${p.book} ${c}`); };
+// A verse is looked up, for the mark Show sends; with Shift, the passage from the one open to it
+A.brVerse = ([n], el, ev) => { const rows = brRows(), k = +n; if (!rows[k]) return;
+  const at = rows.findIndex(r => r.on), shift = !!(ev && ev.shiftKey) && at >= 0; phBAsk(brRef(rows[shift ? Math.min(at, k) : k], rows[shift ? Math.max(at, k) : k])); };
+// What is typed: a book's name alone opens its first chapter, a name with a number is a reference, and anything else is words to find
+function brLook(text) {
+  const named = ['en', 'ru', 'uk', 'de', 'es'].some(lang => [...brNames(lang), ...BR_PSALM[lang]].some(name => name.toLowerCase() === text.toLowerCase()));
+  phBAsk(named ? `${text} 1` : text, '', !named && !FIND_REF.exec(text));
+}
+A.phBHit = ([n]) => { const h = phBR().hits, v = h && h.verses[+n]; if (v) phBAsk(v.verse); };
+// The history: read when it is opened, and again when another passage goes on screen while it is open
+function brHistory() {
+  const on = (REMOTE.parts.live || {}).live, now = on && on.kind === 'passage' ? `${on.song}|${on.slide}` : ''; if (brNow.histFor === now || REMOTE.status !== 'on') return; brNow.histFor = now;
+  remoteSend(['bible', 'history'], true).then(r => { const list = r.ok && Array.isArray(r.data) ? r.data.filter(h => h && typeof h.passage === 'string') : null;
+    brNow.histWhy = list ? '' : r.text || 'SoftPresenter said no.'; if (list) brNow.hist = list; if (state.mode === 'bible') brLeft(); });
+}
+A.brHist = ([n]) => { const h = (brNow.hist || [])[+n]; if (h) phBAsk(h.passage); };
+// When it was on screen, by the computer's clock ("2026-11-19T10:42:05"): the time today, the day before that
+const brWhen = at => { const m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d:\d\d)/.exec(String(at)), d = new Date(serverNow()); if (!m) return '';
+  return +m[1] === d.getFullYear() && +m[2] === d.getMonth() + 1 && +m[3] === d.getDate() ? m[4] : new Date(+m[1], m[2] - 1, +m[3]).toLocaleDateString(UI.lang, { day: 'numeric', month: 'short' }); };
+// Into a playlist. The command takes no mark, so what the words name now is asked once more just before: if it is another
+// passage than the one read here, that one is shown and nothing is added. What was added is said in the app's own words.
+const BR_OTHERWISE = 'This passage reads differently now, so it wasn’t added. Check it, then add it again.';
+A.brAdd = async ([id]) => {
+  const m = phBR(), f = m.found, pl = id ? byId(DOC.playlists, id) : frontPl(), at = Date.now(); if (!phBReady() || brNow.adding || !pl) return;
+  brNow.adding = true;
+  try { const now = await remoteSend(['bible', 'text', f.ref], true);
+    if (!now.ok) return refuse(now.text || 'SoftPresenter said no.');
+    if (!now.data || now.data.mark !== f.mark) { if (m.found === f && phBReady()) phBAsk(f.ref, BR_OTHERWISE); return; }
+    const r = await remoteSend(['bible', f.ref, '--add', ...(pl.front ? [] : ['to', String(pl.num)])], false, at); if (r.ok && r.text) toast(r.text);
+  } finally { brNow.adding = false; }
+};
+M.brAdd = () => phBReady() ? DOC.playlists.filter(p => p.front || Number.isSafeInteger(p.num)).map(p => ({ t: `Add to Playlist “${p.name}”`, f: () => A.brAdd([p.id]) })) : [];
+
+/* ───────── which page the Bible opens on ───────── */
+// A narrow window and a phone have the phone's Bible page, a wide one this one; a window made narrow goes on in the other with the same passage.
+remoteWrapA('mode', (orig, [m]) => m === 'bible' && phApp() ? A.phBible() : orig([m]));
+remoteWrap('render', orig => { const phone = state.mode === 'bible' && phApp(); if (phone) state.mode = 'show'; orig(); if (phone) A.phBible(); });
+matchMedia(PH_QUERY).addEventListener('change', () => { if (REMOTE.on && state.mode === 'bible') render(); });
 
 /* ═════════ main.js ═════════ */
 // Wiring: one handler each for clicks, right-clicks, changes, typing and keys; the clock; and the start.
@@ -10194,37 +10498,42 @@ const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
 // hold: a passage this page looked up again by itself has just come, and may be another: Show waits PH_B_HOLD, so that the second
 // tap of a double tap on the Show before it can't put it up unread.
 const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, want: null, wire: false, hold: false, why: '' }), PH_B_HOLD = 1000;
-const phBTyped = () => (($('phBRef') || {}).value || '').trim();
+// One state for the phone's page and the wide one (bible-remote.js), each with its own field; what is typed is kept while the wide page is away.
+const phBField = () => state.mode === 'bible' ? $('bRef') : $('phBRef'), phBRedraw = () => state.mode === 'bible' ? brDraw() : phBibleDraw();
+const phBSet = v => { phBR().typed = v; for (const f of [$('bRef'), $('phBRef')]) if (f && f.value !== v) f.value = v; };
+const phBTyped = () => { const f = phBField(); return (f ? f.value : phBR().typed || '').trim(); };
 // Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
-// again: why the page looks it up by itself, said beside what comes
-function phBAsk(ref, again = '') {
+const phBMind = m => { if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; } };
+// again: why the page looks it up by itself, said beside what comes. words: words to find in the verses (bible search), not a reference
+function phBAsk(ref, again = '', words = false) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  const m = phBR(), f = $('phBRef'), w = m.want = { ref, again }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
-  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBibleDraw(); }, NO_ANSWER);
+  const m = phBR(), f = phBField(), w = m.want = { ref, again, words }; m.why = ''; phBSet(ref); if (f) f.blur(); phBRedraw();
+  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }
 function phBSend(m) {
   const w = m.want; if (!w || m.wire) return; m.wire = true;
-  remoteSend(['bible', 'text', w.ref], true).then(r => { m.wire = false;
+  remoteSend(['bible', w.words ? 'search' : 'text', w.ref], true).then(r => { m.wire = false;
     if (!m.want) return;      // given up on
-    if (m.want.ref !== w.ref) return phBSend(m);      // another was asked for meanwhile: its turn
+    if (m.want.ref !== w.ref || m.want.words !== w.words) return phBSend(m);      // another was asked for meanwhile: its turn
     m.want = null; const d = r.ok && r.data;
+    if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }; else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
     if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
-      if (phBTyped() === w.ref) $('phBRef').value = passage;      // unless something else is being typed
+      if (phBTyped() === w.ref) phBSet(passage); m.hits = null;      // unless something else is being typed
       m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
-      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBibleDraw(); }, PH_B_HOLD); } }
+      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); } }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBibleDraw(); $('phBible').scrollTop = 0; });
+    phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; });
 }
-A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (ref) phBAsk(ref); };
+A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
 // The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
 // passage, and is aimed as before if it wasn't put up.
-A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBibleDraw(); state.cue = null; remoteOpen('shown');
+A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
   return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
     if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
-A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
+A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
@@ -10240,6 +10549,9 @@ function phBNext() {
 const phBVerseOf = group => { const s = String(group || '').replace(/\s*\([^()]*\)$/, ''), m = /\d[:,](\d+(?:-\d+(?:[:,]\d+)?)?)$/.exec(s); return m ? m[1] : s; };
 // A slide's words end with its references ("John 3:16", or two side by side), after every translation's words
 const phBIsRef = line => line.split('  ·  ').every(x => /^\S.{0,40} \d+[:,]\d+(-\d+([:,]\d+)?)?( \([^()]*\))?$/.test(x));
+// The words on the screens, while they are a passage's
+const phBUp = () => { const on = (REMOTE.parts.live || {}).live; return on && on.kind === 'passage' ? on.words : null; };
+const phBNextSays = nx => nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`;
 // Each part is drawn again only when what it says has changed: a change from the app never replaces a key under a finger.
 function phBPart(id, says, draw) { const el = $(id), sig = JSON.stringify(says); if (el.said === sig) return; el.said = sig; put(el, draw()); }
 function phBibleRemoteDraw() {
@@ -10247,21 +10559,21 @@ function phBibleRemoteDraw() {
   if (!$('phBMid')) { box.classList.add('ph-b-rm');
     put(box, html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBLook"></button></div>
       <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
-    $('phBRef').addEventListener('input', phBibleDraw); }
-  if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; }
+    $('phBRef').value = m.typed || ''; $('phBRef').addEventListener('input', () => { phBSet($('phBRef').value); phBibleDraw(); }); }
+  phBMind(m);
   const key = box.querySelector('[data-a="phBLook"]'), looking = !!m.want, says = looking ? 'Looking…' : 'Look Up';
   key.disabled = looking && phBTyped() === m.want.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
   const other = !!f && phBTyped() !== f.passage;
   phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
       : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Bible</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
-  const on = (REMOTE.parts.live || {}).live, up = on && on.kind === 'passage' ? on.words : null;
+  const up = phBUp();
   phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
     ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`
     : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
       ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
   const nx = phBNext(), ready = phBReady();
-  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`}</p>` : '');
+  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${phBNextSays(nx)}</p>` : '');
   phBPart('phBShow', ready && f.passage, () => ready ? html`<button class="ph-b-show" data-a="phBShow"><b>Show</b><span class="rm-content">${f.passage}</span></button>` : '');
 }
 A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
@@ -10485,12 +10797,13 @@ function runKeyAction(does, e) {
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
   if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
+    if (state.mode === 'bible' && phBRemote()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
     if (cueHere()) return goCue(), true;
     if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
     const d = state.mode === 'bible' ? deckByKey('bible') : decks().find(x => x.key === (state.src.type === 'lib' ? 'lib-' + state.openSong : state.openItem));
     if (d && d.slides && d.seq.length) go(d.key, 0); return true; }
   if (does === 'addToPlaylist') { took(); const pl = front();
-    if (state.mode === 'bible') return A.bibleAdd([pl.id]), true;
+    if (state.mode === 'bible') return phBRemote() ? A.brAdd([]) : A.bibleAdd([pl.id]), true;
     if (state.mode === 'show' && state.src.type === 'lib' && state.openSong) { const sg = songById(state.openSong); mutate(() => { pl.items.push({ id: newId('it'), kind: 'song', song: sg.id }); }); toast(`Added ${sg.title} to ${pl.name}.`); return true; }
     refuse('Open a song in a library, or a passage in Bible, to add it to the playlist'); return true; }
   if (does === 'removeFromPlaylist') { took(); if (state.mode === 'show' && state.src.type === 'pl' && itemSel().length) removeItems(itemSel()); else refuse('Pick an item in the playlist to take it out'); return true; }
@@ -10498,6 +10811,7 @@ function runKeyAction(does, e) {
   if (does === 'goService') { took(); A.mode(['show']); return true; }
   // In Bible, First and Last go to the first and last verse (as the app has it, SoftPresenter2 26 November): of the passage on
   // screen if one is, else of the one open here
+  if ((does === 'first' || does === 'last') && state.mode === 'bible' && phBRemote()) { took(); return true; }      // the app has no command for the first verse of what this page shows
   if ((does === 'first' || does === 'last') && state.mode === 'bible') { const ld = state.live && state.live.deck.startsWith('bible') && deckByKey(state.live.deck), d = ld || bibleDeck(), n = d && (d.seq || d.slides || []).length;
     if (!n) return false; took(); go(d.key, does === 'first' ? 0 : n - 1); return true; }
   if (state.mode !== 'show') return false;
@@ -10514,7 +10828,7 @@ function typedKey(k, e, el) {
   e.preventDefault();
   if (does === 'nothing') return true;      // a key set to do nothing leaves the typing alone
   if (does !== 'showSelected' && does !== 'addToPlaylist') { el.blur(); return runKeyAction(does, e); }
-  const r = parseRef(el.value);
+  const r = phBRemote() ? null : parseRef(el.value);      // the app reads references for the remote page, from the find box's own row
   if (el.id === 'find' && does === 'addToPlaylist') return findAdd(), true;
   if (r && !r.missing) { clearTimeout(brefTimer); if (el.id === 'find') { noteTyped(el.value); el.value = ''; renderFind(); } el.blur(); lookUp(r); return runKeyAction(does, e); }      // as Enter does in each
   const first = el.id === 'find' && document.querySelector('#found [data-a]'); if (!first) { refuse(el.id === 'find' ? 'Nothing found to show' : 'Type a reference to show'); return true; }
@@ -10541,9 +10855,14 @@ document.addEventListener('keydown', e => {
     if (typedKey(k, e, el)) return;
     if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
     if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
-    if (k === 'Enter') { const r = !phApp() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
+    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
     return;
   }
+  if (el.id === 'bRef' && phBRemote()) { const does = isFKey(k) && keyAction(k);      // the app reads what is typed: Enter asks it
+    if (does) { e.preventDefault(); if (does !== 'nothing') { el.blur(); runKeyAction(does, e); } }
+    else if (k === 'Enter' && !e.isComposing) { e.preventDefault(); if (!e.repeat) A.phBLook([]); }
+    else if (k === 'Escape') el.blur();
+    return; }
   if (el.id === 'bRef') {
     if (typedKey(k, e, el)) return;
     if (k === 'Enter') { const r = parseRef(el.value); if (r && !r.missing) { clearTimeout(brefTimer); el.blur(); lookUp(r); } else if (B().hint[0] && k === 'Enter') A.bibleHint([0]); }
@@ -10620,7 +10939,7 @@ document.addEventListener('keydown', e => {
   if (cueHere() && !state.on && ((k === 'ArrowRight' && does === 'next') || (k === 'ArrowLeft' && does === 'previous'))) { e.preventDefault(); return moveCue(k === 'ArrowRight' ? 1 : -1); }      // nothing on screen: the arrows choose (while they are still Next and Previous), Space or Enter put it on
   if ((state.mode === 'bible' || (does !== 'first' && does !== 'last')) && runKeyAction(does, e)) return;      // First and Last wait for Service's own checks below; Bible's run here
   if (state.mode === 'bible' && (k === 'ArrowUp' || k === 'ArrowDown')) { e.preventDefault(); const dir = k === 'ArrowUp' ? -1 : 1;      // as the app has it (a55e297), the owner's rule:
-    if (state.on) return step(dir);                                    // something on screen: the arrows stay with it, as Space does
+    if (state.on || phBRemote()) return state.on ? step(dir) : undefined;      // something on screen: the arrows stay with it, as Space does
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
@@ -10828,11 +11147,11 @@ A.keysSheet = () => {
 };
 
 /* ───────── find: songs, lines and verses from one box ───────── */
-// On the remote page's phone a reference typed in the search box opens the Bible page and is looked up there. The app judges it: this
+// On the remote page a reference typed in the search box opens the Bible page, the phone's or the wide one, and is looked up there. The app judges it: this
 // only tells what looks like one, a book's name and a chapter (in any language), and after them perhaps a verse or more ([1]). A bare
 // number is a song's.
 const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
-A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.phBible(); phBAsk(ref); };
+A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.mode(['bible']); phBAsk(ref); };
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
   box.hidden = !want; if (!want) return;
@@ -10840,8 +11159,8 @@ function renderFind() {
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
-  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the sample's verses are not the app's: a phone asks the app (phBFind), and the wide page cannot yet
-  const asks = noBible && phApp() && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
+  const noBible = phBRemote();      // the sample's verses are not the app's, which is asked (phBFind)
+  const asks = noBible && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
   if (askRow && asks[1]) rows.push(askRow);      // with a verse it can hardly be a song: first, so Enter takes it. A chapter alone ("Psalm 23") may be, and comes after them
   let n = 0;

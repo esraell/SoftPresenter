@@ -19,7 +19,7 @@ PAGE = HERE.parent / 'crates' / 'sp-app' / 'src' / 'remote' / 'page'
 
 # app.js is these, one after another. The order matters: a script uses what those before it made.
 SCRIPTS = ['dom.js', 'data.js', 'core.js', 'show.js', 'live.js', 'bible.js', 'edit.js', 'logos.js', 'settings.js', 'setup.js', 'drag.js', 'files.js',
-           'remote-words.js', 'remote-lang.js', 'remote.js', 'main.js']
+           'remote-words.js', 'remote-lang.js', 'remote.js', 'bible-remote.js', 'main.js']
 # What two parts of the page still wait for, empty until the app sends it. Both go in after data.js.
 BIBLE = """
 /* ═════════ the Bible, until step 2 ═════════ */
