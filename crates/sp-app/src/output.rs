@@ -2855,7 +2855,8 @@ impl Target {
     /// tried with each picture of a video on another screen, and at each second of a stage
     /// screen's clock, not now and then.
     fn may_be_left_out(&self, now: Instant) -> bool {
-        self.up_to_date() || self.debt.again_at().is_some_and(|at| at > now)
+        // (A minimised window is shown nothing: whatever it lacks, it is drawn when it has a size.)
+        self.minimised || self.up_to_date() || self.debt.again_at().is_some_and(|at| at > now)
     }
 
     /// Whether `texture` holds the picture the screen shows: always for a window; for a screen
@@ -4857,22 +4858,15 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             // Drawing waits for the screen's next refresh, which paces the fade and the builds.
             if output.fading.is_some() {
                 output.step_fade();
-                // With no window to wait for (only NDI or DeckLink fade), a pause paces the
-                // steps, as a covered window's does.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(next_picture::STILL_WAIT);
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
+                // With no window that took the step to wait for (only NDI or DeckLink fade, or
+                // every window minimised), a pause paces the steps, as a covered window's does.
+                output.pause_if_nothing_shown(next_picture::STILL_WAIT);
             } else {
                 output.take_video_picture();
                 output.draw(false);
-                // With no window to wait for (only NDI), keep to about the screens' pace.
-                if output.targets.is_empty() {
-                    let pausing = Instant::now();
-                    std::thread::sleep(Duration::from_millis(16));
-                    output.held.since(Part::Pause, For::Nothing, pausing);
-                }
+                // With no window that took it to wait for (only NDI, or every window
+                // minimised), keep to about the screens' pace.
+                output.pause_if_nothing_shown(Duration::from_millis(16));
             }
             continue;
         };
@@ -5706,7 +5700,8 @@ impl Output {
             close: None,
             close_shown: None,
             close_tries: 0,
-            minimised: false,
+            // (A window set up while it is minimised says no size here, and a real one later.)
+            minimised: w == 0 || h == 0,
         });
     }
 
@@ -8219,6 +8214,21 @@ impl Output {
         made.ok()
     }
 
+    /// After a step of a fade, or a drawing of a build or of scrolling words: waits `pause` when
+    /// no screen was shown its picture in it, and says whether it did. A window that takes a
+    /// picture waits for its display, which paces the next one; with none (no window at all, or
+    /// each minimised or covered) the thread would spin. Never when one screen showed its
+    /// picture: the others cost it nothing.
+    fn pause_if_nothing_shown(&mut self, pause: Duration) -> bool {
+        if self.round.presented {
+            return false;
+        }
+        let pausing = Instant::now();
+        std::thread::sleep(pause);
+        self.held.since(Part::Pause, For::Nothing, pausing);
+        true
+    }
+
     /// Ends a drawing, of all the screens or some: tells the operator's window when something is
     /// not showing what it should, and keeps a drawing in which nothing could be shown from being
     /// followed by the next at once.
@@ -9981,14 +9991,13 @@ fn show_in_window(
     held: &mut Held,
     until: Option<Instant>,
 ) -> Handed {
-    // A minimised window is shown nothing, and paced as a hidden one: its pictures are drawn again
-    // when it has a size (`Output::resize`). Asked, Windows gives it none, or one nobody sees.
+    // A minimised window is shown nothing: its pictures are drawn again when it has a size
+    // (`Output::resize`). Asked, Windows gives it none, or one nobody sees. Nothing waits for it
+    // here, on the thread that draws every screen: a drawing that showed no window at all is
+    // paced by the thread's loop (`Output::pause_if_nothing_shown`).
     if target.minimised {
         crate::reports::stats::bump(NotShown::Covered.count());
         held.window_shown(false);
-        let pausing = Instant::now();
-        std::thread::sleep(Duration::from_millis(8));
-        held.since(Part::Pause, For::Window(target.id), pausing);
         return Handed::Covered;
     }
     #[cfg(test)]
@@ -12094,6 +12103,25 @@ mod tests {
         // The first try is refused, as a window just restored may be: it is tried again.
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 2);
         assert!(output.targets[0].up_to_date());
+    }
+
+    /// A minimised window holds no drawing up: with another screen shown its picture nothing
+    /// pauses, and with none shown the thread's loop pauses once, not once for each window. One
+    /// whose picture was late when it was minimised isn't drawn for another's video either.
+    #[test]
+    fn a_minimised_window_costs_the_screens_that_show_nothing() {
+        let test = "a_minimised_window_costs_the_screens_that_show_nothing";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Minimised", []), screen_that_refuses(&device, "Shows", [])];
+        let (minimised, shows) = (output.targets[0].id, output.targets[1].id);
+        output.resize(minimised, 0, 0);
+        output.draw(true);
+        assert!(output.round.presented && !output.pause_if_nothing_shown(Duration::from_millis(1)));
+        output.resize(shows, 0, 0);
+        output.draw(false);
+        assert!(!output.round.presented && output.pause_if_nothing_shown(Duration::from_millis(1)));
+        output.targets[0].passed_over = Some(Instant::now());
+        assert!(!output.targets[0].up_to_date() && output.targets[0].may_be_left_out(Instant::now()));
     }
 
     /// A key's window that wasn't given its picture owes it itself, though its fill shows its own.
