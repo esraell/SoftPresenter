@@ -98,6 +98,10 @@ impl PaceMinute {
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 /// How many looks in a row it must have fallen behind at: one hiccup is over by the second.
 const LOOKS: u32 = 2;
+/// How many seconds a picture stands, those after it too far behind the sound to be shown, before it
+/// is said that the video fell behind (see [`Pace::stood`]): longer than it takes to start its
+/// pictures again after a hold-up (a computer waking from sleep), which any video can need.
+pub(crate) const STOOD: f64 = 5.0;
 /// It falls behind when the screens showed fewer than this part of the pictures the eye takes for
 /// smooth ([`SMOOTH`], or the video's own if fewer): a 30 fps video is down to 20 pictures a second.
 const ENOUGH: f64 = 2.0 / 3.0;
@@ -187,6 +191,17 @@ impl KeepsUp {
         }
         self.look(a_second, behind, seen && !behind);
         None
+    }
+
+    /// The picture has stood for long because the ones that came were too far behind the sound to be
+    /// shown: that is falling behind, without waiting for the looks. (With no picture taken between
+    /// two, a look would find nothing to say.)
+    fn stood(&mut self) {
+        if !self.checking {
+            self.a_second = self.shown as f64 / self.played.as_secs_f64().max(1.0);
+            self.behind = LOOKS;
+            self.well = 0;
+        }
     }
 
     /// What a look found.
@@ -398,6 +413,12 @@ impl Pace {
         ask
     }
 
+    /// The picture has stood on the screens for [`STOOD`], those that came being too far behind the
+    /// sound to be shown.
+    pub(crate) fn stood(&self) {
+        self.counts().keeps_up.stood();
+    }
+
     /// The file's answer about the stretches [`Pace::tick`] gave (see [`took_too_few`]); `None` when
     /// it couldn't say.
     pub(crate) fn answered(&self, too_few: Option<bool>) {
@@ -405,7 +426,7 @@ impl Pace {
     }
 
     /// The pictures a second the screens show of a video that has steadily fallen behind (twenty
-    /// seconds of play), with its own; said once, until it falls behind anew.
+    /// seconds of play) or whose picture has stood for [`STOOD`], with its own; said once, until it falls behind anew.
     pub(crate) fn take_behind(&self) -> Option<(f64, f64)> {
         let mut counts = self.counts();
         if counts.keeps_up.behind < LOOKS {
@@ -560,6 +581,21 @@ mod tests {
         assert_eq!(look(60.0, &[17; 45]), [], "17 of 24");
         every.set(Some(4.0));
         assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)), "half of what there is");
+    }
+
+    /// A picture that stood for seconds is falling behind, said at once and once; not while other
+    /// videos are being checked.
+    #[test]
+    fn a_picture_that_stood_for_seconds_is_falling_behind() {
+        let (pace, start) = (pace(30.0), Instant::now());
+        pace.tick_at(true, false, start);
+        assert_eq!(pace.take_behind(), None);
+        pace.stood();
+        assert_eq!(pace.take_behind(), Some((0.0, 30.0)));
+        assert_eq!(pace.take_behind(), None);
+        pace.checking();
+        pace.stood();
+        assert_eq!(pace.take_behind(), None);
     }
 
     /// The file is asked about a look that found too few pictures, and nothing is said before it answers:

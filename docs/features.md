@@ -1108,21 +1108,28 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
   comes after is skipped, so the sound is back in step with the pictures.
   The app never holds, slows or stretches the sound for the pictures. A picture that comes
-  late is still shown: the one before it would stand in its place, further yet from the
-  sound. Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
+  late is still shown while it is less than half a second behind the sound (or one picture's time, if
+  that is longer): the one before it would stand in its place, further yet from the sound. One
+  further behind is held back: the last picture stands until there is one that is near enough. Always
+  shown, however late, are a video's first picture and its last. A video without sound has nothing
+  to be behind of, and none of its pictures are held back. Paused, a video comes to the
+  picture of the time it is paused at. The operator is told that the computer can't keep up with
+  the video once a picture has stood for five seconds. No picture is shown that belongs before the
+  one on the screens, except after a seek or a loop's turn.
+  Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
   less is not seen. Only once they have been behind for a second are those left out, but for
-  five a second. Pictures that stay behind for a second are started again where the sound will be
-  two seconds on, by a second FFmpeg that runs beside the first and takes over when its
-  first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
-  second and up to a second behind the sound. If the pictures came no faster than they
-  play, the decoder can't keep up, and the second FFmpeg skips the pictures no other
-  picture is made from. A computer too slow for a video then shows fewer of its pictures,
-  each at its time. Skipping more than that was tried and taken out: FFmpeg then gave
-  pictures in bursts, and a looping video fell half a second behind its sound every time
-  round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s behind its sound after
-  40 s. Now, the first time such a video plays on a computer, the screens show five
-  pictures a second, up to a second behind, for two to three seconds near the start, and
-  from three to six seconds in the pictures are within a tenth of a second of the sound.
+  five a second. Pictures that stay behind for a second are started again where the sound will be,
+  by a second FFmpeg that runs beside the first and takes over when its first picture is ready:
+  two seconds on at first, and after that as long as the last start took (one to four seconds).
+  Until then the screens show the first FFmpeg's pictures, for as long as they are near enough to
+  the sound; after that it waits, which leaves the computer to the second. A second FFmpeg that
+  gives no picture within fifteen seconds is ended, and one is tried again later. If the pictures came no
+  faster than they play, the decoder can't keep up, and the second FFmpeg skips the pictures no
+  other picture is made from. A computer too slow for a video even so shows its pictures for a while,
+  each near its time, and then the last one stands until they are started again. Skipping more than
+  that was tried and taken out: FFmpeg then gave pictures in bursts, and a looping video fell half a
+  second behind its sound every time round. On a 2014 Mac mini a 4K HEVC video's pictures were 13 s
+  behind its sound after 40 s when all were shown as they came.
   The app then writes that kind of video (the decoder, the codec, the size, and whether
   it has more than 30 pictures a second) to `video-decoding.txt` beside its log (on Windows,
   in the local app data folder), a place of this computer's own that a synced library or

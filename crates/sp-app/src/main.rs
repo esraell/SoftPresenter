@@ -7436,9 +7436,7 @@ impl App {
         let name = file_name(path);
         applog::event(
             "video",
-            &format!(
-                "{name}: the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected"
-            ),
+            &format!("{name}: the screens fell behind it: {shown:.1} pictures shown a second, {fps:.1} expected"),
         );
         let text = video_wait::behind(&name, easier);
         if let Some(running) = self.running.as_mut() {

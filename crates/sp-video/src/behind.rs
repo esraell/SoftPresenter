@@ -28,6 +28,12 @@
 //! decoder's own speed is measured as it starts, and it takes over only if it gives
 //! [`ROOMY`] times what plays. So a computer that was busy once is not left decoding lighter.
 //!
+//! Above all that stands one limit: with sound, a picture more than [`LATEST`] behind it is
+//! **never put out** ([`Behind::may_show`]). The last one stands until there is one that is near
+//! enough. The limit only holds pictures back; what is started, and when, goes by the above. Always
+//! put out, whatever their time: a run's first picture, and the video's last once it has ended. Nor is
+//! one put out that belongs before the last that was ([`Behind::goes_back`]).
+//!
 //! It knows nothing of FFmpeg or of where the pictures go, so that every way of playing a video
 //! can go by the same rule: whoever asks carries out what it says.
 
@@ -123,6 +129,10 @@ pub(crate) enum Verdict {
 /// was the limit, 17 ms at 60 a second, and such a lag halved the pictures decoded.
 const SEEN_LATE: f64 = 0.040;
 
+/// No picture further behind the sound than this is put out: half a second, or one picture's time
+/// if that is longer (a video of one picture a second shows each up to a second after its time).
+const LATEST: f64 = 0.5;
+
 /// While the pictures are behind, one is still shown this often: five a second.
 const SHOW_EVERY: f64 = 0.2;
 
@@ -141,14 +151,18 @@ const BACK_WITHIN: f64 = 2.0;
 
 /// How far ahead of the clock pictures started again are asked to begin, at first: FFmpeg has
 /// to start, find the place and decode up to it, beside the decoder still giving pictures (on a
-/// 2014 Mac mini a start by itself took 1.5 s). It grows by however late the first picture of
-/// a start came.
+/// 2014 Mac mini a start by itself took 1.5 s). After that, what the last start took, and a
+/// quarter of a second, within these bounds.
 const LEAD: f64 = 2.0;
+const SHORTEST_LEAD: f64 = 1.0;
 const LONGEST_LEAD: f64 = 4.0;
 
 /// Pictures started again as they are (not lighter) are not started again so for this long:
 /// a start costs a stand of about the lead, and a second one right after rarely lands better.
 const AGAIN_AFTER: f64 = 4.0;
+
+/// The longest wait before another start, once some gave no picture.
+const AGAIN_AFTER_MOST: f64 = 60.0;
 
 /// Pictures less than this far behind are not started again as they are: the start would cost
 /// more than it gains.
@@ -180,13 +194,15 @@ pub(crate) struct Behind {
     lead: f64,
     /// They have been behind for [`WATCH`] and none has come in time since: late ones are skipped.
     long: bool,
-    /// The next picture is the first of a start.
-    first_of_start: bool,
     /// No start as they are before this, and none at all.
     as_they_are_from: f64,
     none_before: f64,
-    /// Nothing is started again any more (a start gave no picture): only late pictures skipped.
-    off: bool,
+    /// How long nothing is started once a start gave no picture (longer each time).
+    none_for: f64,
+    /// Decoded lighter, a start gave no picture: that isn't asked again.
+    no_lighter: bool,
+    /// The time of the picture put out last.
+    put_out: f64,
     /// Since when every picture has come well before its time.
     roomy_since: Option<f64>,
     /// How long that must last before fuller decoding is tried.
@@ -201,12 +217,13 @@ impl Behind {
             light,
             since: None,
             shown: f64::NEG_INFINITY,
+            put_out: f64::NEG_INFINITY,
             long: false,
             lead: LEAD,
-            first_of_start: false,
             as_they_are_from: 0.0,
             none_before: 0.0,
-            off: false,
+            none_for: AGAIN_AFTER,
+            no_lighter: false,
             roomy_since: None,
             room_for: ROOM_FOR,
         }
@@ -253,15 +270,11 @@ impl Behind {
     /// A picture due at `due` has come, the clock at `now`.
     pub(crate) fn picture(&mut self, due: f64, now: f64) -> Verdict {
         let late = now - due;
-        if std::mem::take(&mut self.first_of_start) && late > 0.0 {
-            self.lead = (self.lead + late + 0.25).min(LONGEST_LEAD);
-        }
         if late < self.picture.max(SEEN_LATE) {
             self.since = None;
             self.long = false;
             self.shown = now;
             if let Some(light) = self.light.fuller()
-                && !self.off
                 && self.roomy_since.is_some_and(|since| now - since >= self.room_for)
             {
                 return Verdict::TryFuller { light, lead: self.lead };
@@ -272,11 +285,11 @@ impl Behind {
         let (since, first_due) = *self.since.get_or_insert((now, due));
         let watched = now - since;
         self.long |= watched >= WATCH;
-        if watched >= WATCH && !self.off && now >= self.none_before {
+        if watched >= WATCH && now >= self.none_before {
             // How many seconds of pictures came in each second.
             let came = (due - first_due) / watched;
             if came < KEEPS_UP
-                && let Some(light) = self.light.lighter()
+                && let Some(light) = self.light.lighter().filter(|_| !self.no_lighter)
             {
                 return Verdict::StartAgain { light, lead: self.lead };
             }
@@ -295,15 +308,38 @@ impl Behind {
         }
     }
 
-    /// The pictures were started again at `now`, as [`Verdict::StartAgain`] said, decoded as
-    /// `light`.
-    pub(crate) fn started_again(&mut self, light: Light, now: f64) {
+    /// Whether a picture due at `due` may be put out, the clock at `now` (see the module).
+    pub(crate) fn may_show(&self, due: f64, now: f64) -> bool {
+        now - due <= self.picture.max(LATEST)
+    }
+
+    /// Whether a picture due at `due` belongs before the last one put out: started again, and there
+    /// after its time, when the ones before had caught up meanwhile. The video would jump back. (A
+    /// seek is a new run, with a [`Behind`] of its own; a looping video's time runs on.)
+    pub(crate) fn goes_back(&self, due: f64) -> bool {
+        due < self.put_out
+    }
+
+    /// The picture due at `due` was put out.
+    pub(crate) fn put_out(&mut self, due: f64) {
+        self.put_out = due;
+    }
+
+    /// The pictures were started again as [`Verdict::StartAgain`] or [`Verdict::TryFuller`] said,
+    /// decoded as `light`, and take over at `now`, their first due at `due`. `took`: how long that
+    /// one was in coming, by the computer's clock (a try's tells nothing of a start's: `None`).
+    pub(crate) fn started_again(&mut self, light: Light, due: f64, now: f64, took: Option<f64>) {
+        if let Some(took) = took {
+            self.lead = (took + 0.25).clamp(SHORTEST_LEAD, LONGEST_LEAD);
+        }
         self.light = light;
         self.since = None;
         self.long = false;
         self.roomy_since = None;
-        self.first_of_start = true;
-        self.as_they_are_from = now + self.lead + AGAIN_AFTER;
+        self.none_for = AGAIN_AFTER;
+        // One that came too late to be put out has gained nothing: another may be made as soon as
+        // it is seen not to be catching up.
+        self.as_they_are_from = if self.may_show(due, now) { now + self.lead + AGAIN_AFTER } else { now };
     }
 
     /// What [`Verdict::StartAgain`] said could not be done now (the video is about to end):
@@ -313,15 +349,13 @@ impl Behind {
         self.none_before = now + AGAIN_AFTER;
     }
 
-    /// Whether [`Behind::give_up`] was said.
-    pub(crate) fn gave_up(&self) -> bool {
-        self.off
-    }
-
-    /// Pictures started again gave none: nothing is started again any more.
-    pub(crate) fn give_up(&mut self) {
-        self.off = true;
+    /// Pictures being started again, decoded as `light`, gave none: nothing is started for a while,
+    /// longer each time, and not that much lighter again.
+    pub(crate) fn gave_none(&mut self, light: Light, now: f64) {
+        self.no_lighter |= light > self.light;
         self.since = None;
+        self.none_before = now + self.none_for;
+        self.none_for = (self.none_for * 2.0).min(AGAIN_AFTER_MOST);
     }
 }
 
@@ -360,7 +394,7 @@ mod tests {
         assert!((again - at - 1.0).abs() < 0.1, "{again}");
         // It took over: everything is decoded, and nothing fuller is left to try.
         behind.tried(true, again);
-        behind.started_again(Light::Whole, again);
+        behind.started_again(Light::Whole, again, again, None);
         assert_eq!(roomy_until_tried(&mut behind, fps, again + 1.0 / fps, 400.0, 0.030), None);
         // Pictures that come near their times, even one in a hundred, are never tried.
         let mut behind = Behind::new(fps, Light::NoUnused);
@@ -395,7 +429,7 @@ mod tests {
         // This time it gave 1.6: it takes over, and everything is decoded.
         behind.tried(true, second);
         assert!(behind.roomy(1.6));
-        behind.started_again(Light::Whole, second);
+        behind.started_again(Light::Whole, second, second, None);
         assert_eq!(behind.light(), Light::Whole);
         // Decoding everything gives only 0.9 s of pictures a second from then on: they fall
         // behind, and within two seconds they are to be started again lighter.
@@ -404,7 +438,7 @@ mod tests {
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
         assert!(back - second < 2.0 && late < 0.3, "{back} {late}");
         assert!(said.iter().all(|(_, _, verdict)| !matches!(verdict, Verdict::TryFuller { .. })));
-        behind.started_again(Light::NoUnused, back);
+        behind.started_again(Light::NoUnused, back, back, None);
         assert_eq!(behind.light(), Light::NoUnused);
         // Lighter again and with room again: the third try waits four times the first wait.
         let third = roomy_until_tried(&mut behind, fps, back + LEAD, 200.0, 0.030).expect("a third try");
@@ -481,7 +515,7 @@ mod tests {
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.9, 60.0);
         let (started, _, last) = *said.last().unwrap();
         assert!(matches!(last, Verdict::StartAgain { light: Light::NoUnused, .. }), "{last:?}");
-        behind.started_again(Light::NoUnused, started);
+        behind.started_again(Light::NoUnused, started, started, None);
         assert_eq!(behind.light(), Light::NoUnused);
         // Nothing lighter is left: it is started again as it is, from where the clock is, but
         // not again and again.
@@ -513,33 +547,116 @@ mod tests {
         let (at, _, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::Whole, lead: LEAD });
         assert!(at < 16.2, "after a second's watching: {at}");
-        behind.started_again(Light::Whole, at);
-        // Its first picture comes 0.6 s late: the next start is asked that much further ahead.
-        let said = play(&mut behind, 30.0, at + LEAD, 0.6, 1.2, 1.0);
-        assert!(!said.is_empty());
-        behind.let_be(at + 2.0);
-        let said = play(&mut behind, 30.0, at + 10.0, 5.0, 1.2, 30.0);
-        let Verdict::StartAgain { lead, .. } = said.last().unwrap().2 else { panic!("{said:?}") };
-        assert!((lead - (LEAD + 0.6 + 0.25)).abs() < 1e-9, "{lead}");
+        // It took 2.6 s, 0.6 s more than asked for: the next is asked that much further ahead.
+        behind.started_again(Light::Whole, at + LEAD, at + LEAD + 0.6, Some(LEAD + 0.6));
+        assert!((behind.lead() - (LEAD + 0.6 + 0.25)).abs() < 1e-9, "{}", behind.lead());
+        // One that took less brings it back down, and none goes past the bounds.
+        for (took, lead) in [(1.2, 1.45), (0.1, SHORTEST_LEAD), (9.0, LONGEST_LEAD)] {
+            behind.started_again(Light::Whole, at, at, Some(took));
+            assert!((behind.lead() - lead).abs() < 1e-9, "{took}: {}", behind.lead());
+        }
+    }
+
+    /// Half a second, or one picture's time if that is longer, and nothing further.
+    #[test]
+    fn a_picture_too_far_behind_the_sound_may_not_be_shown() {
+        for (fps, late, may) in [
+            (30.0, 0.0, true),
+            (30.0, -1.0, true),
+            (30.0, 0.49, true),
+            (30.0, 0.51, false),
+            (30.0, 8.3, false),
+            (60.0, 0.51, false),
+            (1.0, 0.9, true),
+            (1.0, 1.1, false),
+        ] {
+            let behind = Behind::new(fps, Light::Whole);
+            assert_eq!(behind.may_show(10.0, 10.0 + late), may, "{fps} a second, {late} s late");
+        }
+    }
+
+    /// A start that comes 0.4 s late takes over although the pictures before are with the sound again:
+    /// its first ones are not put out, as the video would jump back, and the ones after are.
+    #[test]
+    fn no_picture_is_put_out_that_belongs_before_the_last() {
+        let mut behind = Behind::new(30.0, Light::Whole);
+        assert!(!behind.goes_back(0.0), "a run's first");
+        behind.put_out(12.4);
+        behind.started_again(Light::NoUnused, 12.0, 12.4, Some(2.4));
+        let put: Vec<f64> = (0..30).map(|n| 12.0 + f64::from(n) / 30.0).filter(|due| !behind.goes_back(*due)).collect();
+        assert_eq!(put.len(), 18, "from 12.4 s on: {put:?}");
+        assert!(put[0] >= 12.4);
+        // A new run, as after a seek backwards, begins with nothing put out.
+        assert!(!Behind::new(30.0, Light::Whole).goes_back(0.0));
+    }
+
+    /// The limit asks for nothing: a stand of a second and more that the decoder makes good
+    /// quickly starts nothing again.
+    #[test]
+    fn a_picture_held_back_is_no_reason_for_a_start() {
+        for held in [1.0, 2.0] {
+            let mut behind = Behind::new(30.0, Light::Whole);
+            let said = play(&mut behind, 30.0, 10.0, held, 4.0, 10.0);
+            assert!(said.iter().any(|(at, late, _)| !behind.may_show(at - late, *at)), "{held}: some were held back");
+            assert!(said.iter().all(|(_, _, verdict)| !matches!(verdict, Verdict::StartAgain { .. })), "{held}");
+        }
+    }
+
+    /// A start whose first picture comes too late to be put out, from a decoder that doesn't catch
+    /// up, is followed by another, asked further ahead, as soon as that is seen: not only after the
+    /// time one that came well is given.
+    #[test]
+    fn a_start_that_came_too_late_is_made_again_soon() {
+        let next = |late: f64| {
+            let mut behind = Behind::new(30.0, Light::NoUnused);
+            behind.started_again(Light::NoUnused, 12.0, 12.0 + late, Some(LEAD + late));
+            let said = play(&mut behind, 30.0, 12.0, late, 0.87, 30.0);
+            let Verdict::StartAgain { lead, .. } = said.last().unwrap().2 else { panic!("{:?}", said.last()) };
+            (said.last().unwrap().0 - 12.0 - late, lead)
+        };
+        let (after, lead) = next(1.5);
+        assert!(after < WATCH + 0.2, "{after}");
+        assert!((lead - 3.75).abs() < 1e-9, "{lead}");
+        assert!(next(0.3).0 > AGAIN_AFTER);
+    }
+
+    /// Plays half as fast as the video, every start giving no picture: when each was asked, and how.
+    fn starts_that_give_none(behind: &mut Behind, secs: f64) -> Vec<(f64, Light)> {
+        let (mut asked, mut n) = (Vec::new(), 0.0);
+        while n / 15.0 < secs {
+            let now = n / 15.0;
+            if let Verdict::StartAgain { light, .. } = behind.picture(n / 30.0, now) {
+                asked.push((now, light));
+                behind.gave_none(light, now);
+            }
+            n += 1.0;
+        }
+        asked
     }
 
     #[test]
-    fn nothing_is_started_again_once_a_start_gave_no_picture_or_while_let_be() {
-        let mut behind = Behind::new(30.0, Light::Whole);
-        behind.give_up();
-        let said = play(&mut behind, 30.0, 0.0, 0.0, 0.5, 20.0);
-        assert!(said.iter().all(|(_, _, verdict)| !matches!(verdict, Verdict::StartAgain { .. })));
-        // Behind for good, half the speed: late ones are skipped from about a second on, and one
-        // is still shown every 0.2 s.
-        let first = said.iter().find(|(_, _, verdict)| *verdict == Verdict::Skip).expect("some are skipped").0;
-        assert!((WATCH..WATCH + 0.5).contains(&first), "{first}");
-        let shown: Vec<f64> =
-            said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
-        assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.3), "the screens never stood");
+    fn a_start_that_gave_no_picture_is_made_again_later_and_not_lighter() {
+        let asked = starts_that_give_none(&mut Behind::new(30.0, Light::Whole), 200.0);
+        assert_eq!(asked[0].1, Light::NoUnused);
+        assert!(asked[1..].iter().all(|(_, light)| *light == Light::Whole), "{asked:?}");
+        let waits: Vec<f64> = asked.windows(2).map(|two| two[1].0 - two[0].0).collect();
+        assert!(waits[0] >= AGAIN_AFTER && waits[0] < AGAIN_AFTER + 1.2, "{waits:?}");
+        assert!(waits.windows(2).all(|two| two[1] >= two[0] - 0.1), "{waits:?}");
+        assert!(waits.iter().all(|wait| *wait <= AGAIN_AFTER_MOST + 1.2) && waits.len() >= 5, "{waits:?}");
+    }
+
+    #[test]
+    fn nothing_is_started_again_while_let_be() {
         let mut behind = Behind::new(30.0, Light::Whole);
         behind.let_be(0.0);
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.5, 60.0);
         assert!(said.last().unwrap().0 >= AGAIN_AFTER);
+        // Meanwhile, late ones are skipped from about a second on, and one is still shown every 0.2 s.
+        let first = said.iter().find(|(_, _, verdict)| *verdict == Verdict::Skip).expect("some are skipped").0;
+        assert!((WATCH..WATCH + 0.5).contains(&first), "{first}");
+        let shown: Vec<f64> =
+            said.iter().filter(|(_, _, verdict)| *verdict == Verdict::Show).map(|(at, _, _)| *at).collect();
+        assert!(shown.windows(2).all(|pair| pair[1] - pair[0] < 0.3));
     }
 
     #[test]
