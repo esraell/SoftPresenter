@@ -64,7 +64,7 @@ fn read_folder(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carri
             add(&mut left, unknown(&file.path));
             continue;
         } else if file.cloud {
-            no_words(&file, NoWords::Missing)
+            no_words(&file, NoWords::InCloud)
         } else {
             match song_at(&file.path, &file.key, until) {
                 Ok(Some(song)) => song,

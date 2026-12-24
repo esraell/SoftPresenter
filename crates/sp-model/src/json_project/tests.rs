@@ -120,20 +120,20 @@ fn a_service_comes_with_its_songs_first_and_each_kind_of_item() {
             left(LeftKind::Boxes, 2, &["Logo"]),
             left(LeftKind::Notes, 1, &[]),
             left(LeftKind::Looks, 1, &[]),
-            left(LeftKind::Unknown, 3, &["spin", "Dial", "extra"]),
+            left(LeftKind::Unknown, 4, &["spin", "Dial", "Second", "extra"]),
         ]
     );
 }
 
 #[test]
 fn a_zipped_service_is_read_as_the_plain_one_and_its_files_are_counted() {
-    let zip = zipped(&[("Sea.jpg", b"picture"), ("data.json", SERVICE.as_bytes())]);
+    let zip = zipped(&[("Sea.jpg", b"picture"), ("media/Pier.jpg", b"picture"), ("data.json", SERVICE.as_bytes())]);
     let all = read(&zip).unwrap();
     let playlist = |all: &[Carried]| {
         all.iter().find_map(|thing| if let Carried::Playlist(list) = thing { Some(list.clone()) } else { None })
     };
     assert_eq!(playlist(&all), playlist(&read(SERVICE.as_bytes()).unwrap()));
-    assert!(all.contains(&left(LeftKind::Media, 1, &["Sea.jpg"])), "{all:?}");
+    assert!(all.contains(&left(LeftKind::Media, 2, &["Pier.jpg", "Sea.jpg"])), "{all:?}");
     assert_eq!(read(&zipped(&[("Sea.jpg", b"picture")])).unwrap_err(), Reason::DocumentDamaged);
     let too_much = vec![b' '; LARGEST as usize + 1];
     assert_eq!(read(&zipped(&[("data.json", &too_much)])).unwrap_err(), Reason::DocumentTooLarge);
@@ -184,6 +184,29 @@ fn small_shows_that_make_large_songs_run_out_of_room() {
         .collect();
     // 4,000,000 bytes each, of 64 MB.
     assert_eq!(refused, vec![&NoWords::TooLong; 30 - Room::default().text / 4_000_000]);
+}
+
+#[test]
+fn boxes_have_their_room_over_all_songs_and_an_items_own_data_is_said() {
+    // A hundred parts that each go on with the same slide of forty pictures and a word.
+    let mut boxes = vec![json!({ "type": "media", "src": "a.jpg" }); 40];
+    boxes.push(json!({ "lines": [{ "text": [{ "value": "One" }] }] }));
+    let mut slides = serde_json::Map::new();
+    slides.insert("child".to_owned(), json!({ "items": boxes }));
+    for at in 0..100 {
+        slides.insert(format!("part {at}"), json!({ "children": ["child"] }));
+    }
+    let item = json!({ "id": "none", "data": { "a": 1 }, "scheduleLength": 5 });
+    let mut service = json!({ "project": { "id": "p1", "shows": [item] }, "shows": {} });
+    for at in 0..60 {
+        service["shows"][format!("{at}")] = json!({ "name": "Many", "slides": slides });
+    }
+    let all = read(service.to_string().as_bytes()).unwrap();
+    let come = all.iter().filter(|thing| matches!(thing, Carried::Song(song) if song.song.is_ok())).count();
+    assert_eq!(come, Room::default().boxes / 4_100);
+    let [.., Carried::Playlist(playlist), playback, unknown] = all.as_slice() else { panic!() };
+    assert_eq!(playlist.id, "p1");
+    assert_eq!((playback, unknown), (&left(LeftKind::Playback, 1, &[]), &left(LeftKind::Unknown, 1, &["data"])));
 }
 
 #[test]

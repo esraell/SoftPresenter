@@ -1,8 +1,9 @@
 //! A service in one file as JSON, with the songs it shows (`sp_model::read_json_project` reads
 //! it): telling such a file from any other, and reading it. The files end in `.project` or
-//! `.shows`, or in `.json`; zipped, a `.zip` is read too, but isn't known for one by its first
-//! bytes. The file is opened for reading only and read whole at once.
+//! `.shows`, or in `.json`; zipped, one can end in `.zip`, and is told by
+//! what is in it. The file is opened for reading only and read whole at once.
 
+use std::io::Read;
 use std::path::Path;
 
 use sp_model::carried::Carried;
@@ -15,9 +16,27 @@ const FIRST_READ: u64 = 64 * 1024;
 /// The largest file read. Zipped, it may have its pictures and videos in it.
 const LARGEST: u64 = 512 * 1024 * 1024;
 
+/// Whether a `.zip` has such a service in it: its `data.json` begins as one.
+fn is_zipped(path: &Path) -> bool {
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= LARGEST) {
+        return false;
+    }
+    let head = || {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let mut zip = zip::ZipArchive::new(file).ok()?;
+        let mut head = Vec::new();
+        zip.by_name("data.json").ok()?.take(FIRST_READ).read_to_end(&mut head).ok()?;
+        Some(sp_model::decode_unicode(&head))
+    };
+    head().is_some_and(|head| sp_model::begins_as_json_project(&head))
+}
+
 /// True for a `.project` or `.shows` file that is JSON or a zip, and for a `.json` file that begins
-/// as such a service.
+/// as such a service, or a `.zip` with one in it.
 pub fn is_one(path: &Path) -> bool {
+    if has_extension(path, "zip") {
+        return is_zipped(path);
+    }
     let by_name = has_extension(path, "project") || has_extension(path, "shows");
     if !by_name && !has_extension(path, "json") {
         return false;
@@ -46,6 +65,8 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
     use crate::find_songs::tests::Tree;
     use sp_model::Reason;
@@ -71,6 +92,17 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), SERVICE.as_bytes(), "only read");
         }
         assert!(is_one(&tree.write("Zipped.project", b"PK\x03\x04\xff\xfe")));
+        let zipped = |name: &str, inside: &str| {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            zip.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(inside.as_bytes()).unwrap();
+            zip.finish().unwrap().into_inner()
+        };
+        let zip = tree.write("Sunday.zip", &zipped("data.json", SERVICE));
+        assert!(is_one(&zip));
+        assert_eq!(read(&zip).unwrap().len(), 2);
+        assert!(!is_one(&tree.write("Songs.zip", &zipped("songs.txt", SERVICE))));
+        assert!(!is_one(&tree.write("Other.zip", &zipped("data.json", "{}"))));
         for (name, text) in [("Sunday.txt", SERVICE), ("Other.json", "{ \"shows\": 1 }"), ("Other.project", "<?xml")] {
             assert!(!is_one(&tree.write(name, text.as_bytes())), "{name}");
         }

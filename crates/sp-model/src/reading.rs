@@ -95,9 +95,14 @@ pub fn decode_unicode(bytes: &[u8]) -> String {
 
 /// The text of an XML file, in the encoding it says it has: UTF-8 when it says none, as XML has it.
 /// Of an encoding not known here only the letters every one of them shares are read, and the others
-/// are U+FFFD.
+/// are U+FFFD. A file can say an older encoding and be in UTF-8, as one saved again by another
+/// program is: letters past the plain ones that are right as UTF-8 are that, as an older encoding's
+/// hardly ever make it by chance.
 pub fn decode_xml(bytes: &[u8]) -> String {
     let each = |letter: fn(u8) -> char| bytes.iter().map(|byte| letter(*byte)).collect();
+    if !bytes.is_ascii() && std::str::from_utf8(bytes).is_ok() {
+        return decode_unicode(bytes);
+    }
     match encoding_said(bytes).as_deref() {
         None | Some("utf-8" | "utf8" | "utf-16" | "us-ascii" | "ascii") => decode_unicode(bytes),
         Some("windows-1251" | "cp1251") => each(windows_1251),
@@ -170,6 +175,9 @@ mod tests {
         assert_eq!(named("windows-1251", b"Light and peace \xcc\xe8\xf0"), "Light and peace Мир");
         assert_eq!(named("Windows-1251", b"\xcc\xe8\xf0"), "Мир");
         assert_eq!(named("ISO-8859-1", b"Fa\xe7ade"), "Façade");
+        for encoding in ["windows-1251", "ISO-8859-1", "windows-1250"] {
+            assert_eq!(named(encoding, "Мир, façade".as_bytes()), "Мир, façade", "it says {encoding}, and is UTF-8");
+        }
         assert_eq!(named("windows-1250", b"P\xedse\xf2 one"), "P\u{fffd}se\u{fffd} one");
         assert_eq!(named("UTF-8", b"\xd0\x9c\xd0\xb8\xd1 r"), "Ми\u{fffd} r", "one letter cut");
         assert_eq!(decode_xml(b"<a>\xcc</a>"), "<a>\u{fffd}</a>", "UTF-8 when none is named");

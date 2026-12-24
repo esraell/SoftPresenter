@@ -370,12 +370,15 @@ fn shared(child: Value, parts: usize) -> Value {
 }
 
 #[test]
-fn empty_lines_and_spaces_weigh_as_they_are_copied() {
+fn empty_lines_spaces_and_numbers_weigh_as_they_are_copied() {
     let lines = [json!([words("a")["lines"][0]]), json!(vec![0; 90_000]), json!([words("b")["lines"][0]])];
     let lines: Vec<Value> = lines.iter().flat_map(|some| some.as_array().unwrap().clone()).collect();
     let empty = json!({ "items": [{ "lines": lines }] });
     assert_eq!(read(&shared(empty.clone(), 100)).song, Err(NoWords::TooLong));
     assert!(read(&shared(empty, 10)).song.is_ok());
+    let numbers = vec![json!({ "value": 1e15 }); 10_000];
+    let numbers = json!({ "items": [{ "lines": [{ "text": numbers }] }] });
+    assert_eq!(read(&shared(numbers, 100)).song, Err(NoWords::TooLong));
     let spaces = slide("", &format!("a{}b", " ".repeat(50_000)));
     assert_eq!(read(&shared(spaces, 100)).song, Err(NoWords::TooLong));
 }

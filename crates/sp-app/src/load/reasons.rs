@@ -67,7 +67,7 @@ impl Why {
             Why::NotAllowed => t("settings.find.denied", "SoftPresenter isn\u{2019}t allowed to look there").to_owned(),
             Why::OpenElsewhere => t(
                 "notices.import.why.open_elsewhere",
-                "it is open in EasyWorship, or was when it was copied. Close EasyWorship first, then try again",
+                "it is open in the program it belongs to, or was when it was copied. Close that program first, then try again",
             )
             .to_owned(),
             Why::OtherFileMissing => t(

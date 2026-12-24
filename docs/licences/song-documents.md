@@ -159,10 +159,37 @@ Unicode-3.0 licence, a permissive licence that can be combined with the GNU GPL 
 was already built into SoftPresenter for web addresses (through `idna`); `sp-model` now uses it
 directly, with only its compiled-in data (`compiled_data`), so it brings no other crate.
 
+## Songs as XML files, with marks in the lyrics
+
+SoftPresenter can also read songs kept one to a file as XML, whose lyrics are lines of text with
+marks (`[V1]`, `[C]`) at their starts, a folder of them, and the sets that name them, so a church
+that has such a library keeps its songs. The layout was learnt in December 2026 from what is
+published:
+
+- the page about the file formats, and the guide for new users, of the program the form comes from:
+  the elements of a song and of a set, the marks, and the signs that begin a line or part a slide;
+- its page for developers about its remote commands, for the commas an order of singing can have;
+- the manual of another program that keeps its songs the same way: the semicolon, `|`, the mark for
+  a part in two languages and the column break;
+- 396 songs of four public collections on GitHub, looked at only for their marks, their orders and
+  the first sign of each line, for marks in small letters, `C` and `C1` as one part, the spaces in
+  an order and verses written together line by line: those of kechnt (commit dad9f7c30), ivankohut
+  (`bratske-piesne`, 97b872ee4, and `chvaly`, bb085d851) and reformatus (bf940b1ee, under the GPL
+  version 3; the others state no licence). None of them is in this repository, and no words of
+  theirs were kept.
+
+The source of the program the form comes from was not opened. Before the reader was written, the
+opening comment of OpenLP's importer for these files was read (GPL version 3 or later): it lists the
+marks, that a verse's letter may be left out, the lines written together, and that an order can be
+given. No code or text of it was copied, and what the reader does rests on the sources above.
+
+The readers (`crates/sp-model/src/marked_song.rs` and `marked_set.rs`) are SoftPresenter's own. They
+only read, and they count what they don't bring across. Their tests use songs written for them.
+
 ## FreeShow songs and projects
 
 SoftPresenter can also read the songs FreeShow keeps, one `.show` file each (or `.json`), and the
-projects it exports (`.project`), so a church moving from it keeps its songs. The owner agreed on
+projects it exports (`.project`, or a `.zip`), so a church moving from it keeps its songs. The owner agreed on
 23 December 2026 that the layout may be learnt from FreeShow's public source, which is under the
 GPL version 3 (github.com/ChurchApps/FreeShow). Read that day were the pages about both formats,
 written for people who make such files (freeshow.app/docs/format-show and format-project), and the

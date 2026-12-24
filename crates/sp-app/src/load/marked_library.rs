@@ -57,7 +57,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
             return Ok(());
         }
         let song = if file.cloud {
-            no_words(&file, NoWords::Missing)
+            no_words(&file, NoWords::InCloud)
         } else if std::fs::metadata(&file.path).is_err() {
             still_there(&songs).map_err(refused)?;
             no_words(&file, NoWords::Missing)
@@ -106,7 +106,7 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
         });
         match read {
             Some((set, stays)) => {
-                each(Carried::Playlist(CarriedPlaylist { folders: file.folders, ..set }));
+                each(Carried::Playlist(CarriedPlaylist { id: file.key, folders: file.folders, ..set }));
                 stays.into_iter().for_each(|kind| add(&mut left, kind));
             }
             None => add(&mut left, unknown(&file.path)),
@@ -202,6 +202,7 @@ mod tests {
             ]
         );
         let [.., Carried::Playlist(set), Carried::Left(left)] = all.as_slice() else { panic!("{all:?}") };
+        assert_eq!(set.id, "2026/Sunday");
         assert_eq!((set.name.as_str(), set.folders.as_slice()), ("Sunday", ["2026".to_owned()].as_slice()));
         let item = |key: &str, title: &str| CarriedItem::Song {
             key: key.to_owned(),

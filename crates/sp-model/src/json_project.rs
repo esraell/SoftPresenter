@@ -7,7 +7,8 @@
 //! of one show's file, and its songs together to a [`Room`] of slides and text, as many small
 //! shows can each make a large song.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -15,7 +16,9 @@ use crate::bounded_zip::{ZipLimits, ZipRefusal, for_each_entry, is_zip};
 use crate::carried::{
     Carried, CarriedFile, CarriedItem, CarriedPlaylist, CarriedSong, LeftKind, MOST_CARRIED_ITEMS, MOST_CARRIED_SONGS,
 };
-use crate::json_show::{Room, With, fields, filled, how_many, json_value, list, path_of, said, song_in, unknown};
+use crate::json_show::{
+    LONGEST_ID, Room, With, fields, filled, how_many, json_value, list, path_of, said, song_in, unknown,
+};
 use crate::reading::{PartNames, Tally, base_name, short_name};
 use crate::{NoWords, Reason, decode_unicode};
 
@@ -40,7 +43,7 @@ pub fn read_json_project(
     each: &mut dyn FnMut(Carried),
 ) -> Result<(), Reason> {
     let zipped = is_zip(bytes);
-    let text = if zipped { unpacked(bytes)? } else { decode_unicode(bytes) };
+    let (text, packed) = if zipped { unpacked(bytes)? } else { (decode_unicode(bytes), Vec::new()) };
     let file = json_value(&text)?;
     drop(text);
     let project = file.get("project").filter(|project| project.is_object()).ok_or(Reason::DocumentDamaged)?;
@@ -67,7 +70,7 @@ pub fn read_json_project(
         each(Carried::Song(Box::new(song)));
     }
     let playlist = playlist_of(&file, project, file_title, &mut tally);
-    beside(&file, zipped, &mut tally);
+    beside(&file, zipped.then_some(packed.as_slice()), &mut tally);
     if until() {
         return Ok(());
     }
@@ -76,13 +79,19 @@ pub fn read_json_project(
     Ok(())
 }
 
-/// The JSON in a zipped project.
-fn unpacked(bytes: &[u8]) -> Result<String, Reason> {
+/// The JSON in a zipped project, and the names of the other files in it.
+fn unpacked(bytes: &[u8]) -> Result<(String, Vec<String>), Reason> {
     let mut text = None;
+    let others = RefCell::new(Vec::new());
     let read = for_each_entry(
         bytes,
         &LIMITS,
-        |name| name == DATA,
+        |name| {
+            if name != DATA && !name.ends_with('/') {
+                others.borrow_mut().push(base_name(name).to_owned());
+            }
+            name == DATA
+        },
         |_, data, _| {
             text.get_or_insert_with(|| decode_unicode(&data));
             Ok(())
@@ -92,7 +101,7 @@ fn unpacked(bytes: &[u8]) -> Result<String, Reason> {
         ZipRefusal::Damaged | ZipRefusal::Overlap => Reason::DocumentDamaged,
         ZipRefusal::TooMany | ZipRefusal::UnpacksTooMuch => Reason::DocumentTooLarge,
     })?;
-    text.ok_or(Reason::DocumentDamaged)
+    Ok((text.ok_or(Reason::DocumentDamaged)?, others.into_inner()))
 }
 
 /// A show that has no slides to read.
@@ -109,8 +118,15 @@ fn no_song(id: &str, title: String) -> CarriedSong {
     }
 }
 
-/// Counts what the file has beside the service and its songs.
-fn beside(file: &Value, zipped: bool, tally: &mut Tally) {
+/// Counts what the file has beside the service and its songs. `packed`: the names of the files zipped
+/// with it.
+fn beside(file: &Value, packed: Option<&[String]>, tally: &mut Tally) {
+    // The pictures and videos in the zip aren't taken out, whether the list of files names them or not.
+    let named: Vec<String> = file.get("files").map(list).unwrap_or_default().iter().map(said).collect();
+    let listed: HashSet<&str> = named.iter().map(|path| base_name(path)).collect();
+    for name in packed.unwrap_or_default().iter().filter(|name| !listed.contains(name.as_str())) {
+        tally.named(LeftKind::Media, name);
+    }
     for (name, value) in fields(file) {
         match name.as_str() {
             // (The folder is the playlist's, and the categories are the songs' libraries.)
@@ -120,9 +136,8 @@ fn beside(file: &Value, zipped: bool, tally: &mut Tally) {
                     tally.named(LeftKind::Boxes, &name_of(overlay));
                 }
             }
-            // The list names pictures and videos by their places on the computer the file was made
-            // on; those in the zip aren't taken out.
-            "files" if !zipped => {}
+            // (Without a zip the list only names their places on the computer it was made on.)
+            "files" if packed.is_none() => {}
             "files" => list(value).iter().for_each(|file| tally.named(LeftKind::Media, base_name(&said(file)))),
             "effects" => tally.add(LeftKind::Movement, how_many(value)),
             "actions" => tally.add(LeftKind::Actions, how_many(value)),
@@ -135,7 +150,9 @@ fn beside(file: &Value, zipped: bool, tally: &mut Tally) {
 }
 
 fn playlist_of(file: &Value, project: &Value, file_title: &str, tally: &mut Tally) -> CarriedPlaylist {
-    let mut playlist = CarriedPlaylist { name: name_of(project), ..CarriedPlaylist::default() };
+    let id = id_of(project);
+    let id = if id.len() <= LONGEST_ID { id.to_owned() } else { String::new() };
+    let mut playlist = CarriedPlaylist { id, name: name_of(project), ..CarriedPlaylist::default() };
     if playlist.name.is_empty() {
         playlist.name = short_name(file_title);
     }
@@ -168,8 +185,8 @@ fn playlist_item(item: &Value, file: &Value, tally: &mut Tally) -> CarriedItem {
         match field.as_str() {
             "id" | "type" | "name" | "layout" | "loop" => {}
             // How the program keeps track of an item.
-            "index" | "icon" | "data" | "layoutInfo" | "scheduleLength" | "providerItemId" | "providerHash"
-            | "played" => {}
+            "index" | "icon" | "layoutInfo" | "providerItemId" | "providerHash" | "played" => {}
+            "scheduleLength" => tally.add(LeftKind::Playback, usize::from(filled(value))),
             "notes" => tally.add(LeftKind::Notes, usize::from(filled(value))),
             "color" => tally.add(LeftKind::Looks, usize::from(filled(value))),
             "muted" | "filter" => tally.add(LeftKind::Playback, usize::from(filled(value))),
@@ -186,6 +203,12 @@ fn playlist_item(item: &Value, file: &Value, tally: &mut Tally) -> CarriedItem {
             let own = show.and_then(|show| show.get("name")).map(said).unwrap_or_default();
             let title = [own, name].into_iter().find(|name| !name.is_empty()).unwrap_or_else(|| short_name(id));
             let arrangement = show.zip(item.get("layout")).and_then(|(show, layout)| order_named(show, layout));
+            // It asks for an order that isn't there, or has no name to know it by.
+            if arrangement.is_none()
+                && show.zip(item.get("layout")).is_some_and(|(show, layout)| asks_other(show, layout))
+            {
+                tally.named(LeftKind::Unknown, &title);
+            }
             return CarriedItem::Song { key: id.to_owned(), title, arrangement };
         }
         "section" | "DIVIDER" => return CarriedItem::Heading(name),
@@ -216,10 +239,14 @@ fn playlist_item(item: &Value, file: &Value, tally: &mut Tally) -> CarriedItem {
 
 /// The name of the order an item asks for, by its id, when that isn't the show's own.
 fn order_named(show: &Value, layout: &Value) -> Option<String> {
-    let id = layout.as_str()?;
+    let name = short_name(show.get("layouts")?.get(layout.as_str()?)?.get("name")?.as_str()?);
+    (asks_other(show, layout) && !name.is_empty()).then_some(name)
+}
+
+/// Whether an item asks for another order than the show's own.
+fn asks_other(show: &Value, layout: &Value) -> bool {
     let own = show.get("settings").and_then(|settings| settings.get("activeLayout")).and_then(Value::as_str);
-    let name = short_name(show.get("layouts")?.get(id)?.get("name")?.as_str()?);
-    (own != Some(id) && !name.is_empty()).then_some(name)
+    layout.as_str().is_some_and(|id| !id.is_empty() && own != Some(id))
 }
 
 fn id_of(item: &Value) -> &str {

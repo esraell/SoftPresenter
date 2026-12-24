@@ -34,7 +34,7 @@ const MOST_OBJECTS: usize = 500_000;
 /// The most boxes all of a song's slides have.
 const MOST_BOXES_IN_ALL: usize = 5_000;
 /// The longest id a song is known by.
-const LONGEST_ID: usize = 200;
+pub(crate) const LONGEST_ID: usize = 200;
 /// The most orders a song has, and the most text boxes a slide.
 const MOST_LAYOUTS: usize = 50;
 const MOST_BOXES: usize = 100;
@@ -92,15 +92,16 @@ pub(crate) struct With<'a> {
     pub until: &'a dyn Fn() -> bool,
 }
 
-/// How many slides and how much text the songs of one file may still come to.
+/// How many slides and boxes and how much text the songs of one file may still come to.
 pub(crate) struct Room {
     pub slides: usize,
+    pub boxes: usize,
     pub text: usize,
 }
 
 impl Default for Room {
     fn default() -> Room {
-        Room { slides: 200_000, text: 64 * 1024 * 1024 }
+        Room { slides: 200_000, boxes: 200_000, text: 64 * 1024 * 1024 }
     }
 }
 
@@ -166,13 +167,18 @@ fn read_show(show: &Fields, key: &str, file_title: &str, with: &With, room: &mut
         sounds: HashSet::new(),
         has_words: false,
         objects: 0,
-        most: Room { slides: MOST_SLIDES.min(room.slides), text: MOST_TEXT.min(room.text) },
+        most: Room {
+            slides: MOST_SLIDES.min(room.slides),
+            boxes: MOST_BOXES_IN_ALL.min(room.boxes),
+            text: MOST_TEXT.min(room.text),
+        },
         count: 0,
         text: 0,
     };
     let made = making.make(show);
-    let Making { mut tally, mut song, places, kinds, boxes, sounds, count, text, .. } = making;
+    let Making { mut tally, mut song, places, kinds, boxes, sounds, count, objects, text, .. } = making;
     room.slides = room.slides.saturating_sub(count);
+    room.boxes = room.boxes.saturating_sub(objects);
     room.text = room.text.saturating_sub(text);
     let made = match made {
         Ok(_) if has_broken_letters(&song) => Err(NoWords::Letters),
@@ -493,7 +499,7 @@ impl<'a> Making<'a> {
         };
         self.text += drawn.text;
         self.objects += drawn.slide.objects.len();
-        if self.text > self.most.text || self.objects > MOST_BOXES_IN_ALL {
+        if self.text > self.most.text || self.objects > self.most.boxes {
             return Err(NoWords::TooLong);
         }
         let mut again = Slide { id: Uuid::new_v4(), ..drawn.slide.clone() };
@@ -563,7 +569,7 @@ impl<'a> Making<'a> {
             made.objects.extend(object);
         }
         self.objects += made.objects.len();
-        if self.objects > MOST_BOXES_IN_ALL {
+        if self.objects > self.most.boxes {
             return Err(NoWords::TooLong);
         }
         Ok(made)
@@ -628,7 +634,11 @@ impl<'a> Making<'a> {
                 self.weigh(text)?;
                 words.push_str(text);
             }
-            Some(Value::Number(number)) => words.push_str(&number.to_string()),
+            Some(Value::Number(number)) => {
+                let text = number.to_string();
+                self.weigh(&text)?;
+                words.push_str(&text);
+            }
             Some(other) => unknown(field, other, &mut self.tally),
             None => {}
         }
