@@ -1029,7 +1029,8 @@ impl Worker {
             copied.said = true;
             self.say(Found::Copying(job.path.clone()));
         }
-        let wait = next_look_at_a_copy(now - copied.began);
+        let still = if crate::media::is_video(&job.path) { SETTLE } else { PICTURE_STILL };
+        let wait = next_look_at_a_copy(now - copied.began).max(still);
         let asked = job.asked && before.is_none();
         self.later
             .push((now + wait, Job { library: false, tries: 0, unsure: false, asked, copied: Some(copied), ..job }));
@@ -1626,6 +1627,18 @@ mod tests {
             std::iter::from_fn(|| self.found.recv_timeout(quiet).ok()).collect()
         }
 
+        /// What is found up to the one waited for, however busy the computer is.
+        fn until(&self, last: impl Fn(&Found) -> bool) -> Vec<Found> {
+            let mut found = Vec::new();
+            while !found.last().is_some_and(&last) {
+                match self.found.recv_timeout(Duration::from_secs(60)) {
+                    Ok(one) => found.push(one),
+                    Err(_) => panic!("it never came: {found:?}"),
+                }
+            }
+            found
+        }
+
         fn end(self) {
             self.flags.quit.store(true, Ordering::SeqCst);
             self.flags.stop.store(true, Ordering::SeqCst);
@@ -1852,7 +1865,7 @@ mod tests {
         let ended = Instant::now();
         let plays = Found::Video { path: copied, marks: Marks::default() };
         while run.found.recv_timeout(SETTLE * 4).expect("an answer") != plays {}
-        assert!(ended.elapsed() < Duration::from_secs(5), "{:?} after its end", ended.elapsed());
+        assert!(ended.elapsed() < FRESH, "{:?} after its end", ended.elapsed());
         assert!(told(&run.all(QUIET)).is_empty());
         run.end();
         let _ = std::fs::remove_dir_all(dir);
@@ -2096,7 +2109,7 @@ mod tests {
         run.new_file(&picture);
         // The rest is on its way, for all anyone can tell: nothing is said of it yet.
         assert!(run.all(QUIET).is_empty());
-        let found = run.all(SETTLE + QUIET);
+        let found = run.until(|found| matches!(found, Found::Tell(_)));
         assert!(last_marks(&found).cut, "{found:?}");
         assert_eq!(last_marks(&found).cant, None, "it is shown all the same");
         assert_eq!(told(&found), [What::Cut]);
@@ -2109,21 +2122,41 @@ mod tests {
             allowed(0o000);
             assert!(std::fs::File::open(&picture).is_err(), "this test can't run as root");
             run.asks.send(Ask::Now(picture.clone())).expect("asked");
-            let found = run.all(SETTLE + QUIET);
+            let found = run.all(PICTURE_STILL + QUIET);
             assert!(found.is_empty(), "{found:?}");
             allowed(0o644);
         }
         std::fs::write(&picture, &whole).unwrap();
         run.asks.send(Ask::Now(picture.clone())).expect("asked");
-        let found = run.all(SETTLE + QUIET);
+        let found = run.until(|found| matches!(found, Found::Video { .. }));
         let quiet = Found::Quiet(picture.clone(), Stamp::of(&picture).unwrap());
         assert_eq!(found, [quiet, Found::Video { path: picture, marks: Marks::default() }]);
         // Any other kind says when it is quiet, and nothing else.
         let photo = old_file(&dir, "photo.jpg");
         run.new_file(&photo);
         let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
-        assert_eq!(run.all(SETTLE + QUIET), [quiet]);
+        assert_eq!(run.until(|found| matches!(found, Found::Quiet(..))), [quiet]);
+        assert_eq!(run.all(QUIET), []);
         run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// It is looked at as soon as it has been still for long enough, not at a video's next look after that.
+    #[test]
+    fn a_new_picture_is_read_as_soon_as_its_file_is_quiet() {
+        let dir = folder("quiet-picture");
+        let photo = old_file(&dir, "photo.jpg");
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        let before = Instant::now();
+        assert!(worker.step());
+        let (at, mut job) = worker.later.pop().expect("it waits");
+        assert!(at >= before + PICTURE_STILL && at <= Instant::now() + PICTURE_STILL);
+        job.copied.as_mut().expect("it may be being copied").since -= PICTURE_STILL;
+        worker.look(job);
+        let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
+        assert_eq!(found.try_iter().collect::<Vec<_>>(), [quiet]);
+        assert!(worker.later.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
