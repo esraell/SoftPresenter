@@ -53,8 +53,8 @@ const MOST_TEXT_IN_BOXES: usize = 4 * 1024 * 1024;
 /// each time a group names one, so a small document could otherwise name its slides hundreds of
 /// thousands of times. A song has tens, a long presentation a few hundred.
 pub const MOST_PRO_SLIDES: usize = 2_000;
-/// The most slides read from one document, and the most groups and arrangements; any more are
-/// counted and left out.
+/// The most slides a document may have, and the most groups and arrangements: one of more is
+/// refused. No song comes near it.
 const MOST_READ: usize = 20_000;
 /// The most text, in bytes, in the slides made from one document: each slide made has its own
 /// copy of its words, notes and names, however often one slide is named. Over it, the document
@@ -336,6 +336,9 @@ pub struct ProDocument {
     /// The name the document carries inside it (or its CCLI title), empty when it has none.
     /// Songs used to be named by it; see [`read_pro_file`] for why the file's name comes first.
     pub own_name: String,
+    /// How much text, in bytes, its slides hold, each slide's own copy counted: what many
+    /// documents read together are held to.
+    pub text: usize,
 }
 
 /// Reads a song from a `.pro` document. `file_title` is the title its file's name gives (its
@@ -382,7 +385,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         match number {
             3 => name = text_of(&value),
             10 => selected = first_text(bytes_of(&value), 1)?,
-            11 if arrangements.len() < MOST_READ => {
+            11 => {
                 let (mut id, mut arrangement_name, mut ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -395,7 +398,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 passed.note(Part::Arrangement, bytes_of(&value));
                 arrangements.push((id, arrangement_name, ids));
             }
-            12 if groups.len() < MOST_READ => {
+            12 => {
                 let mut group = GroupRead::default();
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -417,7 +420,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 passed.note(Part::SlidesInGroup, bytes_of(&value));
                 groups.push(group);
             }
-            13 if cue_order.len() < MOST_READ => {
+            13 => {
                 let (id, cue) = read_cue(bytes_of(&value))?;
                 cue_order.push(id.clone());
                 // Two slides of one id: the last is the one its groups show.
@@ -439,10 +442,10 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 passed.note(Part::Copyright, bytes_of(&value));
             }
-            // Past the most read.
-            11 | 12 => passed.add(ProKind::Unknown, 1),
-            13 => passed.add(ProKind::SlidesCut, 1),
             _ => {}
+        }
+        if arrangements.len().max(groups.len()).max(cue_order.len()) > MOST_READ {
+            return Err(Reason::DocumentTooLarge);
         }
     }
     // The slides to be made, as they are below: those the groups name, then those in no group.
@@ -605,7 +608,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         transition: None,
         catalog: None,
     };
-    Ok(ProDocument { song, media, boxes, left_out, to_check, own_name })
+    Ok(ProDocument { song, media, boxes, left_out, to_check, own_name, text })
 }
 
 /// A group of a document, as read.
@@ -1941,15 +1944,22 @@ mod tests {
     }
 
     #[test]
-    fn slides_past_the_most_read_are_not_read() {
-        let ids: Vec<String> = (0..=MOST_READ).map(|n| n.to_string()).collect();
-        let mut doc = field(12, &group("g", "Verse", &[ids[0].as_str(), ids[MOST_READ].as_str()]));
-        for id in &ids {
-            doc.extend(field(13, &cue(id, &[r"{\rtf1 Words}"], "", true)));
-        }
-        let document = read_pro_document(&doc, "x").unwrap();
-        assert_eq!(document.left_out.count(ProKind::SlidesCut), 1, "and it is counted");
-        assert_eq!(document.song.groups[0].slides.len(), 1, "the group's second slide is the one past the most");
+    fn a_document_of_more_slides_than_one_may_have_is_refused() {
+        let of = |count: usize| {
+            let mut doc = field(12, &group("g", "Verse", &["0"]));
+            for n in 0..count {
+                doc.extend(field(13, &cue(&n.to_string(), &[r"{\rtf1 Words}"], "", true)));
+            }
+            doc
+        };
+        assert_eq!(read_pro_document(&of(MOST_READ + 1), "x").err(), Some(Reason::DocumentTooLarge));
+        assert!(read_pro_document(&of(MOST_READ), "x").is_ok());
+        // Nor of more groups, or arrangements.
+        let words = field(13, &cue("a", &[r"{\rtf1 Words}"], "", true));
+        let groups = [words.clone(), field(12, &group("g", "", &["a"])).repeat(MOST_READ + 1)].concat();
+        assert_eq!(read_pro_document(&groups, "x").err(), Some(Reason::DocumentTooLarge));
+        let arrangements = [words, field(11, &field(2, b"Short")).repeat(MOST_READ + 1)].concat();
+        assert_eq!(read_pro_document(&arrangements, "x").err(), Some(Reason::DocumentTooLarge));
     }
 
     #[test]
