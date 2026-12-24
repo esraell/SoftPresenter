@@ -302,7 +302,7 @@ pub enum TestPicture {
 
 impl TestPicture {
     /// Whether it stands on this audience screen.
-    pub fn covers(self, screen: Uuid) -> bool {
+    pub fn covers(self, screen: sp_model::Uuid) -> bool {
         match self {
             TestPicture::Pattern(_) => true,
             TestPicture::Wall(test) => test.covers(screen),
