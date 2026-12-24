@@ -6294,8 +6294,7 @@ impl App {
             return None;
         }
         let (_, since) = self.live_since?;
-        let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
-        Some(since + Duration::from_secs_f32(seconds))
+        Some(since + self.show.live_slide()?.1.goes_on_after()?)
     }
 
     /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new

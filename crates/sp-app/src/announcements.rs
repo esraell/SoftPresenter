@@ -246,7 +246,7 @@ pub enum Announce {
 
 /// How long an announcement slide stays up when nothing says otherwise (a picture in a media
 /// playlist: `media::PICTURE_SECONDS`, the same).
-pub const SECONDS: f32 = 8.0;
+pub const SECONDS: Duration = Duration::from_secs(8);
 
 /// What plays on the Announcements layer now.
 pub struct Announcing {
@@ -936,15 +936,14 @@ impl crate::App {
         let (what, at, item, since) = self.announcing.as_ref().map(|on| (on.what, on.at, on.item, on.since))?;
         match what {
             Announce::Song(song) => {
-                let seconds = self
+                let wait = self
                     .show
                     .presentations()
                     .get(song)
                     .and_then(|s| s.slide(at))
-                    .and_then(|(_, s)| s.advance)
-                    .filter(|seconds| *seconds > 0.0)
+                    .and_then(|(_, slide)| slide.goes_on_after())
                     .unwrap_or(SECONDS);
-                let due = since + Duration::from_secs_f32(seconds);
+                let due = since + wait;
                 if Instant::now() < due {
                     return Some(due);
                 }
