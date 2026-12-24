@@ -15696,6 +15696,11 @@ impl App {
             let since = if only_when_it_fits && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
             *home_resize = Some((inner, Instant::now().checked_sub(since).unwrap_or_else(Instant::now)));
         }
+        // Minimised: a size it was told just before is no longer its own, and it is told one once
+        // it is back.
+        if only_when_it_fits && (inner.width == 0 || inner.height == 0) {
+            (*home_resize, *home_resize_since) = (None, None);
+        }
         if only_when_it_fits && home_resize.is_some() {
             *home_resize_held_back = true;
         }
