@@ -647,6 +647,58 @@
         state.itemPick = [key(4)]; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); ok('the Delete key asks too', !!state.sheet && /John 3:16/.test(q('#sheet').textContent)); closeSheet(); state.itemPick = []; }
     } finally { delete sock.send; dragging = null; if (state.sheet) closeSheet(); NOTES.splice(0, NOTES.length - n0); renderNote(); change(was); state.openItem = HK(); render(); await wait(60); }
   });
+  // What a Room box takes from its phone (you.room_box), and an ordinary computer doesn't. The app is played by hand.
+  await run('At a Room box', async () => {
+    const you = REMOTE.you, sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '', src0 = state.src, open0 = state.openItem, libs0 = DOC.libraries, song = byId(DOC.songs, HARB().song), id = song.appId;
+    const mine = a => ['themes', 'video level', 'song', 'audio playlist', 'audio playlists', 'library add'].some(x => a.join(' ').startsWith(x)) , said = {};      // a command's start → the answer; a function is asked each time
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !mine(m.args) || m.args[0] === 'songs') return real(text); got.push(m); const line = m.args.join(' '), k = Object.keys(said).filter(x => line.startsWith(x)).sort((a, b) => b.length - a.length)[0];
+      const r = k ? said[k] : { ok: true, text: `Done: ${line}` }; if (r) setTimeout(() => remoteTake({ type: 'reply', id: m.id, reply: r }), 1); };
+    const since = async (f, ms = 60) => { const i = got.length; await f(); await wait(ms); return got.slice(i).map(m => m.args.join(' ')); }, box = (on, more) => { REMOTE.you = { ...(you || {}), room_box: on, ...more }; render(); };
+    const A1 = 'aaaaaaaa-0000-4000-8000-0000000000a1', A2 = 'aaaaaaaa-0000-4000-8000-0000000000a2', NEW = 'aaaaaaaa-0000-4000-8000-0000000000a3', button = name => all('#sheet button').find(b => b.textContent.trim() === name), n0 = NOTES.length;
+    said['themes'] = { ok: true, text: '', data: { themes: [{ id: A1, name: 'Evening' }, { id: A2, name: 'Morning' }] } };
+    said[`song info ${id}`] = null; const info = { ok: true, text: '', data: { theme: 'Morning', transition: { kind: 'Dissolve', seconds: .7 }, loops: false } };
+    try {
+      // an ordinary computer
+      box(false); const lv = DOC.settings.sound.video.level; let r0 = refusals, s = await since(() => A.newSong([])); ok('at an ordinary computer, New says it is done there and asks for nothing', !s.length && !state.sheet && refusals === r0 + 1 && hint() === REASON.edit);
+      r0 = refusals; s = await since(() => A.audioNew([])); ok('and so does a new audio playlist', !s.length && !state.sheet && refusals === r0 + 1);
+      r0 = refusals; s = await since(() => TYPED.soundLevel('40', null), 400); ok('and the level videos play at, whose slider goes back', !s.length && refusals === r0 + 1 && /at the computer/.test(hint()) && DOC.settings.sound.video.level === lv);
+      ok('a song’s menu there has no theme, transition or loop', !M.song([song.id]).some(i => ['Theme', 'Transition', 'Loop to First Slide'].includes(i.t)));
+      // a box
+      said['video level'] = { ok: true, text: '', data: { level: 65 } }; box(true); s = await since(() => remoteLevel()); ok('at a box the level is read', s.join() === 'video level' && DOC.settings.sound.video.level === 65);
+      s = await since(() => { for (const v of ['60', '50', '40']) TYPED.soundLevel(v, null); }, 500); ok('the slider sends where it stops, once', s.length === 1 && /^video level 40$/.test(s[0]));
+      said['video level'] = { ok: false, text: 'The level is kept by the mixer.' }; r0 = refusals; s = await since(() => TYPED.soundLevel('90', null), 500); ok('refused, it goes back and says why', s[0] === 'video level 90' && refusals === r0 + 1 && hint() === 'The level is kept by the mixer.' && DOC.settings.sound.video.level !== 90);
+      // a song's look
+      let items; s = await since(() => { items = M.song([song.id]); }); const ln = name => items.find(i => i.t === name); ok('a song’s theme, transition and loop wait, grey, until the app says how they are', s.join() === `song info ${id}` && ['Theme', 'Transition', 'Loop to First Slide'].every(x => ln(x) && ln(x).dim));
+      said[`song info ${id}`] = info; await since(() => { items = M.song([song.id]); }); ok('and are then ticked as the app has them', !ln('Theme').dim && ln('Theme').sub.map(i => i.t + (i.on ? '*' : '')).join() === 'The songs theme,Evening,Morning*' && ln('Transition').sub.filter(i => i.on).map(i => i.t).join() === 'Dissolve' && !ln('Loop to First Slide').on);
+      s = await since(() => ln('Theme').sub[1].f()); ok('a theme goes by its id', s.join() === `song theme ${id} ${A1}`); s = await since(() => ln('Theme').sub[0].f()); ok('the songs’ theme is main', s.join() === `song theme ${id} main`);
+      s = await since(() => ln('Transition').sub.find(i => i.t === 'Fade Black').f()); ok('another transition keeps the seconds', s.join() === `song transition ${id} fade black 0.7`); s = await since(() => ln('Transition').sub[0].f()); ok('and the usual one clears it', s.join() === `song transition ${id} none`);
+      s = await since(() => ln('Loop to First Slide').f()); ok('the loop goes on', s.join() === `song loop ${id} on`); said[`song info ${id}`] = { ...info, data: { ...info.data, loops: true, theme: 'Main' } }; await since(() => { items = M.song([song.id]); }); s = await since(() => ln('Loop to First Slide').f()); ok('and off, when it is on', ln('Loop to First Slide').on && s.join() === `song loop ${id} off` && ln('Theme').sub[0].on);
+      // a new song
+      state.src = { type: 'pl', id: frontPl().id }; state.openItem = HK(); render(); const place = playlist().items.findIndex(i => i.id === HK()) + 2, name = playlist().name;
+      await since(() => A.newSong([])); ok('New Presentation opens with the app’s themes', !!state.sheet && [...q('#sheet .np-theme').options].map(o => o.textContent).join() === 'Main Theme,Evening,Morning');
+      const fill = (title, words) => { $('npName').value = title; $('npWords').value = words; $('npWords').dispatchEvent(new Event('input', { bubbles: true })); $('npAuthor').value = 'A. Writer'; $('npCcli').value = '1234'; };
+      fill('New Dawn', '[Verse 1]\nThe dawn, at 5'); said['song new'] = { ok: false, text: 'There is no room on the disk.' }; r0 = refusals; s = await since(() => click(button('Create')));
+      ok('refused, the sheet stays with what was typed', s.join() === `song new New Dawn --words [Verse 1]\nThe dawn, at 5 --playlist ${name} at ${place}` && !!state.sheet && $('npWords').value.includes('The dawn') && hint() === 'There is no room on the disk.' && !button('Create').disabled);
+      said['song new'] = { ok: true, text: 'Made New Dawn.', data: { id: NEW } }; s = await since(() => click(button('Create'))); ok('made, it goes in right after the open item, and its author and number follow', !state.sheet && s[1] === `song info ${NEW} author=A. Writer ccli=1234` && s.length === 2);
+      DOC.libraries = [...DOC.libraries, { id: 'lbHymns', name: 'Hymns', songs: [] }]; state.src = { type: 'lib', id: 'lbHymns' };
+      await since(() => A.newSong([])); click('npStart:blank'); $('npName').value = 'Notices'; s = await since(() => click(button('Create'))); ok('from a library’s list, blank slides are made and join that library', s.join(' | ') === `song new Notices --blank | library add ${NEW} to Hymns`);
+      state.src = src0; DOC.libraries = libs0;
+      // a new audio playlist
+      said['audio playlists'] = { ok: true, text: '', data: ['Playlist (3 tracks)', 'Before the service (1 tracks)'] }; await since(() => A.audioNew([])); ok('a new audio playlist offers a name that is free', !!state.sheet && $('askVal').value === 'Playlist 2');
+      s = await since(() => click(button('OK'))); ok('and is made by it', s.join() === 'audio playlist new Playlist 2');
+      // buttons only
+      box(true, { role: 'buttons' }); if (pageRole() === 'buttons') { r0 = refusals; s = await since(async () => { A.newSong([]); A.audioNew([]); TYPED.soundLevel('30', null); remoteLevel(); await remoteChange(['song', 'loop', id, 'on']); }, 500); ok('a page of buttons gets none of it', !s.length && refusals >= r0 + 3 && !state.sheet && !remoteHasMenu('song') && !remoteHasMenu('pl') && !remoteHasMenu('addItem')); }
+    } finally { delete sock.send; REMOTE.you = you; DOC.libraries = libs0; if (state.sheet) closeSheet(); state.src = src0; state.openItem = open0; NOTES.splice(0, NOTES.length - n0); renderNote(); render(); }
+  });
+  await run('New words are in the app’s languages', async () => {
+    const box = REMOTE.you, themes = REMOTE.themes; REMOTE.you = { ...(box || {}), room_box: true }; REMOTE.themes = []; const el = document.createElement('button'); el.className = 'sh-add'; const plain = document.createElement('button'); document.body.append(el, plain);
+    const seen = () => { const out = []; const w = document.createTreeWalker($('sheet'), NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() && !n.parentElement.closest('textarea, .rm-content')) out.push(n.nodeValue.trim()); for (const e of all('#sheet [title]')) out.push(e.title); return out; };
+    const sheets = { new: () => A.newPlaylist(), rename: () => renameAt('', 'Friday', () => false, 'Rename playlist', 'Name', APP_KEEPS), header: () => ask('New header', 'Name', '', () => false, APP_KEEPS), place: () => ask('New placeholder', 'What it keeps a place for', '', () => false, APP_KEEPS), song: () => remoteWrapped.newSong() };
+    const remoteWrapped = { newSong: () => { state.sheet = null; openNewSong(); } }, openNewSong = () => { const sock = REMOTE.socket, real = sock.send.bind(sock); sock.send = text => { const m = JSON.parse(text); if (m.args && m.args[0] === 'themes') return remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { themes: [] } } }); real(text); }; A.newSong([]); setTimeout(() => { delete sock.send; }, 20); };
+    try { for (const [name, open] of Object.entries(sheets)) { open(); await wait(40); const en = seen(); for (const l of ['es', 'ru', 'uk', 'de']) { await UI.set(l); await wait(40); const now = seen(), same = en.filter((w, i) => now[i] === w && !/^(OK|Name|Text)$/.test(w)); ok(`in ${l}, the ${name} sheet has no English left${same.length ? ': ' + same.join(' | ') : ''}`, en.length > 2 && !same.length); } await UI.set('en'); await wait(20); closeSheet(); }
+      el.textContent = 'New'; plain.textContent = 'New'; await UI.set('de'); await wait(40); ok('“New” over the songs isn’t “New timer”', el.textContent === 'Neu' && plain.textContent === 'Neuer Timer');
+    } finally { await UI.set('en'); el.remove(); plain.remove(); if (state.sheet) closeSheet(); REMOTE.you = box; REMOTE.themes = themes; render(); await wait(30); }
+  });
   await run('Disconnected', async () => {
     REMOTE.socket.close(4000); await wait(60);
     ok('disconnected at the computer, it stays so and says how to connect again', REMOTE.status === 'stopped' && !REMOTE.socket && q('#connBtn span').textContent === 'Connect');

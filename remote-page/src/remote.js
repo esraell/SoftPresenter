@@ -18,7 +18,7 @@ const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode:
 // A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
 const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
 const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
-const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
+const AT_THE_COMPUTER = 'Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.';
 // Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
 const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
@@ -28,7 +28,7 @@ const ID = /^[\w-]{1,64}$/, okId = x => typeof x === 'string' && ID.test(x), okC
 const ANSWERS = new Set(['outside:reload', 'outside:keep', 'mirror:allow', 'mirror:deny']);
 // An id from a name, with nothing in it an action could split on (a name may hold a comma or a colon).
 const nameId = (p, name) => p + [...String(name)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 2166136261).toString(36);
-const REASON = { bible: 'Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.', edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
+const REASON = { bible: 'Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.', edit: AT_THE_COMPUTER, settings: 'Settings are changed at the computer.' };
 // The sample's names, kept for the checks: none may show once the app's state has come.
 const SAMPLE_NAMES = [...DOC.songs.map(x => x.title), ...DOC.playlists.map(x => x.name), ...DOC.libraries.map(x => x.name), ...DOC.media.map(x => x.name), ...DOC.timers.map(x => x.name), ...DOC.messages.map(x => x.name),
   ...DOC.props.map(x => x.name), ...DOC.macros.map(x => x.name), ...DOC.screens.map(x => x.name), ...DOC.stageLayouts.map(x => x.name), ...((DOC.voxlive || {}).screens || []).map(x => x.name)];
@@ -315,7 +315,7 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
   REMOTE.listNames = { ...REMOTE.listNames, ...Object.fromEntries(DOC.playlists.map(p => [p.id, p.name])) };      // one renamed or deleted since is still named to the app, which says what became of it
   DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
@@ -675,13 +675,14 @@ function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
     const orig = M[kind]; M[kind] = args => REMOTE.on ? remoteLines(orig(args)) : orig(args); } }
 /* ───────── the playlists ───────── */
 // What show.js does to a playlist is a command of the app's here. An item goes by its own id, so it is that item wherever it has
-// been moved to; a playlist by its name, or by its number and the order it was read in when two share a name; a place is counted in
+// been moved to; a playlist by its name, or by its number and the order it was read in when the name wouldn't do (two share it, it is a number, or it
+// is the app's own name for it, shown in the app's language); a place is counted in
 // the playlist as this page shows it, and the app refuses it when that has changed.
 const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
 const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
 const remoteList = id => { const p = byId(DOC.playlists, id); if (!p) return { name: (REMOTE.listNames || {})[id] || '', rev: [] };      // gone since: the app says so
-  const same = DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1 && Number.isSafeInteger(p.num) && okId(p.orderRev);
-  return same ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
+  const byNumber = p.labelled || /^#?\d+$/.test(p.name.trim()) || DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1;
+  return byNumber && Number.isSafeInteger(p.num) && okId(p.orderRev) ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
 const remoteSongIds = songs => songs.map(id => songById(id)).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
 // A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
 const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => { if (r.ok && sheet && state.sheet === sheet) closeSheet(); }); return false; };
@@ -744,7 +745,7 @@ remoteWrap('newSongMake', (orig, a) => {
   const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
   const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
   remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
-    ...(pl ? ['--playlist', pl.name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])]).then(async r => {      // right after the open item, as at the computer
+    ...(pl ? ['--playlist', remoteList(pl.id).name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])], pl ? ['playlist', 'playlists'] : null).then(async r => {      // right after the open item, as at the computer
     const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
     if (open) closeSheet();
     const id = r.data && r.data.id; if (!okId(id)) return;

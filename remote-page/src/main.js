@@ -66,7 +66,7 @@ A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
-const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
+const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || AT_THE_COMPUTER), true) : false;
 // The Room phone (PROPOSED, 15 December, second drawing; not approved). It is Control's page with two differences. On Screen,
 // where Control has Settings and This Device, it has one row with the room's name: Leave This Room, and the way to the password
 // for whoever needs settings. And when this phone stops being the room's phone, the page says so on one plain card and offers

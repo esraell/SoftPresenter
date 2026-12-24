@@ -90,7 +90,6 @@ const REMOTE_WORDS = {
    "Cancel": "Abbrechen",
    "CCLI Song #": "CCLI-Liednummer",
    "Change it": "Ändern",
-   "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Lieder, Abläufe und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst kannst du von hier aus fahren.",
    "Changing things": "Ändern",
    "Checkerboard": "Schachbrett",
    "Choose": "Wählen",
@@ -294,7 +293,15 @@ const REMOTE_WORDS = {
    "Move Later": "Später",
    "Move Up": "Nach oben",
    "Mute": "Stummschalten",
-   "New": "Neuer Timer",
+   "New": {
+    "in": [
+     [
+      ".sh-add",
+      "Neu"
+     ]
+    ],
+    "else": "Neuer Timer"
+   },
    "New library": "Neue Bibliothek",
    "New Media Playlist…": "Neue Medienliste…",
    "New playlist": "Neuer Ablauf",
@@ -640,7 +647,51 @@ const REMOTE_WORDS = {
    "This sample only has": "Dieses Beispiel hat nur",
    "Unmute": "Ton einschalten",
    "VoxLive": "VoxLive",
-   "Words once…": "Schnellnachricht…"
+   "Words once…": "Schnellnachricht…",
+   "New Playlist…": "Neuer Ablauf…",
+   "Add to New Playlist…": "Zu neuem Ablauf hinzufügen…",
+   "Name": "Name",
+   "Remove": "Entfernen",
+   "Delete Playlist": "Ablauf löschen",
+   "Create": "Erstellen",
+   "New Presentation": "Neue Präsentation",
+   "Start with": "Beginnen mit",
+   "Blank slides": "Leere Folien",
+   "Main Theme": "Hauptdesign",
+   "Loop to First Slide": "Schleife: zurück zur ersten Folie",
+   "CCLI song number": "CCLI-Liednummer",
+   "Usual": "Üblich",
+   "New audio playlist": "Neue Audioliste",
+   "In this playlist": "In diesem Ablauf",
+   "Start from words you type or paste.": "Mit Text beginnen, den du tippst oder einfügst.",
+   "Start with one empty slide.": "Mit einer leeren Folie beginnen.",
+   "The song’s words, if you have them: a blank line starts a new slide.": "Der Liedtext, falls du ihn hast: Eine Leerzeile beginnt eine neue Folie.",
+   "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.": "Eine Zeile in eckigen Klammern beginnt einen Teil; eine Leerzeile beginnt eine neue Folie; -- vor einer Zeile beginnt ihre Übersetzung.",
+   "It starts with one slide. Add more, and what goes on them, in the Edit view.": "Sie beginnt mit einer Folie. Weitere Folien und ihren Inhalt fügst du in der Ansicht „Bearbeiten“ hinzu.",
+   "Who wrote the song, for its copyright line.": "Wer das Lied geschrieben hat, für die Copyright-Zeile.",
+   "The song’s number in the CCLI catalogue, for its copyright line.": "Die Nummer des Lieds im CCLI-Katalog, für die Copyright-Zeile.",
+   "New header": "Neue Überschrift",
+   "New placeholder": "Neuer Platzhalter",
+   "What it keeps a place for": "Wofür der Platz frei bleibt",
+   "OK": "OK",
+   "Rename playlist": "Ablauf umbenennen",
+   "The songs theme": "Das Design der Lieder",
+   "Choose a song": "Lied auswählen",
+   "No songs match": "Keine passenden Lieder",
+   "Its songs stay in the library.": "Seine Lieder bleiben in der Bibliothek.",
+   "Move up": "Nach oben",
+   "Move down": "Nach unten",
+   "Nothing in this service yet.": "In diesem Gottesdienst ist noch nichts.",
+   "An empty slide to lay out yourself": "Eine leere Folie, die du selbst gestaltest",
+   "Type or paste them. They are split into slides and parts, as a song’s are": "Tippe ihn oder füge ihn ein. Er wird wie ein Liedtext in Folien und Teile geteilt",
+   "The new presentation’s name.": "Der Name der neuen Präsentation.",
+   "The theme the new presentation is drawn with.": "Das Design, in dem die neue Präsentation gezeigt wird.",
+   "Make the presentation and open its slides.": "Die Präsentation erstellen und ihre Folien öffnen.",
+   "Worship": "Lobpreis",
+   "Sermon slides": "Predigtfolien",
+   "Sunday Morning": "Sonntagmorgen",
+   "Sunday Evening": "Sonntagabend",
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus."
   },
   "patterns": [
    {
@@ -837,6 +888,26 @@ const REMOTE_WORDS = {
     "re": "^(.+?) video$",
     "to": "{1} Video",
     "key": "notices.pack.videos_plain"
+   },
+   {
+    "re": "^Delete “(.+)”\\?$",
+    "to": "„{1}“ löschen?",
+    "key": "page.playlist.delete_ask"
+   },
+   {
+    "re": "^Remove (\\d+) Items from Playlist$",
+    "to": "{1} Einträge aus dem Ablauf entfernen",
+    "key": "left.item.remove_many"
+   },
+   {
+    "re": "^Move (\\d+) Up$",
+    "to": "{1} Einträge nach oben",
+    "key": "left.item.move_up_many"
+   },
+   {
+    "re": "^Move (\\d+) Down$",
+    "to": "{1} Einträge nach unten",
+    "key": "left.item.move_down_many"
    }
   ],
   "keys": {
@@ -935,7 +1006,6 @@ const REMOTE_WORDS = {
    "Cancel": "Cancelar",
    "CCLI Song #": "N.º CCLI de la canción",
    "Change it": "Cambiarlo",
-   "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Por ahora, las canciones, las listas y los ajustes se cambian en el ordenador. Llevar la presentación sí se puede desde aquí.",
    "Changing things": "Cambios",
    "Checkerboard": "Tablero",
    "Choose": "Elegir",
@@ -1139,7 +1209,15 @@ const REMOTE_WORDS = {
    "Move Later": "Mover después",
    "Move Up": "Subir",
    "Mute": "Silenciar",
-   "New": "Temporizador nuevo",
+   "New": {
+    "in": [
+     [
+      ".sh-add",
+      "Nueva"
+     ]
+    ],
+    "else": "Temporizador nuevo"
+   },
    "New library": "Biblioteca nueva",
    "New Media Playlist…": "Lista multimedia nueva…",
    "New playlist": "Lista nueva",
@@ -1485,7 +1563,51 @@ const REMOTE_WORDS = {
    "This sample only has": "Esta muestra solo tiene",
    "Unmute": "Activar sonido",
    "VoxLive": "VoxLive",
-   "Words once…": "Texto una vez…"
+   "Words once…": "Texto una vez…",
+   "New Playlist…": "Lista nueva…",
+   "Add to New Playlist…": "Añadir a una lista nueva…",
+   "Name": "Nombre",
+   "Remove": "Quitar",
+   "Delete Playlist": "Eliminar lista",
+   "Create": "Crear",
+   "New Presentation": "Presentación nueva",
+   "Start with": "Empezar con",
+   "Blank slides": "Diapositivas en blanco",
+   "Main Theme": "Tema principal",
+   "Loop to First Slide": "Repetir desde la primera diapositiva",
+   "CCLI song number": "Número de canción CCLI",
+   "Usual": "Habitual",
+   "New audio playlist": "Lista de audio nueva",
+   "In this playlist": "En esta lista",
+   "Start from words you type or paste.": "Empezar con una letra que escribes o pegas.",
+   "Start with one empty slide.": "Empezar con una diapositiva vacía.",
+   "The song’s words, if you have them: a blank line starts a new slide.": "La letra de la canción, si la tienes: una línea en blanco empieza una diapositiva nueva.",
+   "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.": "Una línea entre corchetes empieza un grupo; una línea en blanco empieza una diapositiva nueva; -- antes de una línea empieza su traducción.",
+   "It starts with one slide. Add more, and what goes on them, in the Edit view.": "Empieza con una diapositiva. Añade más, y lo que va en ellas, en la vista Editar.",
+   "Who wrote the song, for its copyright line.": "Quién escribió la canción, para su línea de derechos de autor.",
+   "The song’s number in the CCLI catalogue, for its copyright line.": "El número de la canción en el catálogo de CCLI, para su línea de derechos de autor.",
+   "New header": "Encabezado nuevo",
+   "New placeholder": "Hueco nuevo",
+   "What it keeps a place for": "Para qué guarda el sitio",
+   "OK": "Aceptar",
+   "Rename playlist": "Renombrar lista",
+   "The songs theme": "El tema de las canciones",
+   "Choose a song": "Elegir una canción",
+   "No songs match": "Ninguna canción coincide",
+   "Its songs stay in the library.": "Sus canciones se quedan en la biblioteca.",
+   "Move up": "Subir",
+   "Move down": "Bajar",
+   "Nothing in this service yet.": "Todavía no hay nada en este culto.",
+   "An empty slide to lay out yourself": "Una diapositiva vacía que compones a tu gusto",
+   "Type or paste them. They are split into slides and parts, as a song’s are": "Escríbela o pégala. Se divide en diapositivas y partes, como la de una canción",
+   "The new presentation’s name.": "El nombre de la presentación nueva.",
+   "The theme the new presentation is drawn with.": "El tema con el que se muestra la presentación nueva.",
+   "Make the presentation and open its slides.": "Crear la presentación y abrir sus diapositivas.",
+   "Worship": "Alabanza",
+   "Sermon slides": "Diapositivas del sermón",
+   "Sunday Morning": "Domingo por la mañana",
+   "Sunday Evening": "Domingo por la tarde",
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí."
   },
   "patterns": [
    {
@@ -1682,6 +1804,26 @@ const REMOTE_WORDS = {
     "re": "^(.+?) video$",
     "to": "{1} vídeo",
     "key": "notices.pack.videos_plain"
+   },
+   {
+    "re": "^Delete “(.+)”\\?$",
+    "to": "¿Eliminar “{1}”?",
+    "key": "page.playlist.delete_ask"
+   },
+   {
+    "re": "^Remove (\\d+) Items from Playlist$",
+    "to": "Quitar {1} elementos de la lista",
+    "key": "left.item.remove_many"
+   },
+   {
+    "re": "^Move (\\d+) Up$",
+    "to": "Subir los {1}",
+    "key": "left.item.move_up_many"
+   },
+   {
+    "re": "^Move (\\d+) Down$",
+    "to": "Bajar los {1}",
+    "key": "left.item.move_down_many"
    }
   ],
   "keys": {
@@ -1780,7 +1922,6 @@ const REMOTE_WORDS = {
    "Cancel": "Отмена",
    "CCLI Song #": "Номер CCLI",
    "Change it": "Изменить",
-   "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Песни, списки и настройки пока меняются за компьютером. Вести показ можно отсюда.",
    "Changing things": "Изменения",
    "Checkerboard": "Шахматы",
    "Choose": "Выбрать",
@@ -1984,7 +2125,15 @@ const REMOTE_WORDS = {
    "Move Later": "Позже",
    "Move Up": "Переместить вверх",
    "Mute": "Выключить звук",
-   "New": "Новый таймер",
+   "New": {
+    "in": [
+     [
+      ".sh-add",
+      "Создать"
+     ]
+    ],
+    "else": "Новый таймер"
+   },
    "New library": "Новая библиотека",
    "New Media Playlist…": "Новый медиасписок…",
    "New playlist": "Новый список",
@@ -2330,7 +2479,51 @@ const REMOTE_WORDS = {
    "This sample only has": "В этом примере есть только",
    "Unmute": "Включить звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Слова один раз…"
+   "Words once…": "Слова один раз…",
+   "New Playlist…": "Новый список…",
+   "Add to New Playlist…": "Добавить в новый список…",
+   "Name": "Название",
+   "Remove": "Убрать",
+   "Delete Playlist": "Удалить список",
+   "Create": "Создать",
+   "New Presentation": "Новая презентация",
+   "Start with": "С чего начать",
+   "Blank slides": "Пустые слайды",
+   "Main Theme": "Основная тема",
+   "Loop to First Slide": "По кругу к первому слайду",
+   "CCLI song number": "Номер песни CCLI",
+   "Usual": "Обычный",
+   "New audio playlist": "Новый аудиосписок",
+   "In this playlist": "В этом списке",
+   "Start from words you type or paste.": "Начать со слов, которые вы введёте или вставите.",
+   "Start with one empty slide.": "Начать с одного пустого слайда.",
+   "The song’s words, if you have them: a blank line starts a new slide.": "Слова песни, если они у вас есть: пустая строка начинает новый слайд.",
+   "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.": "Строка в квадратных скобках начинает часть; пустая строка начинает новый слайд; -- перед строкой начинает её перевод.",
+   "It starts with one slide. Add more, and what goes on them, in the Edit view.": "Сначала в ней один слайд. Добавить слайды и то, что на них будет, можно в режиме «Правка».",
+   "Who wrote the song, for its copyright line.": "Кто написал песню: для строки об авторских правах.",
+   "The song’s number in the CCLI catalogue, for its copyright line.": "Номер песни в каталоге CCLI: для строки об авторских правах.",
+   "New header": "Новый заголовок",
+   "New placeholder": "Новое пустое место",
+   "What it keeps a place for": "Для чего оставлено место",
+   "OK": "OK",
+   "Rename playlist": "Переименовать список",
+   "The songs theme": "Тема песен",
+   "Choose a song": "Выбрать песню",
+   "No songs match": "Нет подходящих песен",
+   "Its songs stay in the library.": "Его песни останутся в библиотеке.",
+   "Move up": "Переместить вверх",
+   "Move down": "Переместить вниз",
+   "Nothing in this service yet.": "В этом служении пока ничего нет.",
+   "An empty slide to lay out yourself": "Пустой слайд, который вы оформите сами",
+   "Type or paste them. They are split into slides and parts, as a song’s are": "Введите или вставьте их. Они разделятся на слайды и части, как в песне",
+   "The new presentation’s name.": "Название новой презентации.",
+   "The theme the new presentation is drawn with.": "Тема, в которой показывается новая презентация.",
+   "Make the presentation and open its slides.": "Создать презентацию и открыть её слайды.",
+   "Worship": "Прославление",
+   "Sermon slides": "Слайды проповеди",
+   "Sunday Morning": "Воскресенье утром",
+   "Sunday Evening": "Воскресенье вечером",
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда."
   },
   "patterns": [
    {
@@ -2527,6 +2720,26 @@ const REMOTE_WORDS = {
     "re": "^(.+?) video$",
     "to": "{1} видео",
     "key": "notices.pack.videos_plain"
+   },
+   {
+    "re": "^Delete “(.+)”\\?$",
+    "to": "Удалить «{1}»?",
+    "key": "page.playlist.delete_ask"
+   },
+   {
+    "re": "^Remove (\\d+) Items from Playlist$",
+    "to": "Убрать из списка ({1})",
+    "key": "left.item.remove_many"
+   },
+   {
+    "re": "^Move (\\d+) Up$",
+    "to": "Переместить вверх ({1})",
+    "key": "left.item.move_up_many"
+   },
+   {
+    "re": "^Move (\\d+) Down$",
+    "to": "Переместить вниз ({1})",
+    "key": "left.item.move_down_many"
    }
   ],
   "keys": {
@@ -2625,7 +2838,6 @@ const REMOTE_WORDS = {
    "Cancel": "Скасувати",
    "CCLI Song #": "№ пісні в CCLI",
    "Change it": "Змінити",
-   "Changing songs, playlists and settings is done at the computer for now. Running the show works from here.": "Пісні, списки й налаштування поки що змінюють за компʼютером. Керувати служінням можна звідси.",
    "Changing things": "Зміни",
    "Checkerboard": "Шахівниця",
    "Choose": "Вибрати",
@@ -2829,7 +3041,15 @@ const REMOTE_WORDS = {
    "Move Later": "Пізніше",
    "Move Up": "Перемістити вище",
    "Mute": "Вимкнути звук",
-   "New": "Новий таймер",
+   "New": {
+    "in": [
+     [
+      ".sh-add",
+      "Створити"
+     ]
+    ],
+    "else": "Новий таймер"
+   },
    "New library": "Нова бібліотека",
    "New Media Playlist…": "Новий медіасписок…",
    "New playlist": "Новий список",
@@ -3175,7 +3395,51 @@ const REMOTE_WORDS = {
    "This sample only has": "У цьому зразку є лише",
    "Unmute": "Увімкнути звук",
    "VoxLive": "VoxLive",
-   "Words once…": "Швидкий текст…"
+   "Words once…": "Швидкий текст…",
+   "New Playlist…": "Новий список…",
+   "Add to New Playlist…": "Додати до нового списку…",
+   "Name": "Назва",
+   "Remove": "Вилучити",
+   "Delete Playlist": "Видалити список",
+   "Create": "Створити",
+   "New Presentation": "Нова презентація",
+   "Start with": "З чого почати",
+   "Blank slides": "Порожні слайди",
+   "Main Theme": "Основна тема",
+   "Loop to First Slide": "Повертатися до першого слайда",
+   "CCLI song number": "Номер пісні CCLI",
+   "Usual": "Звичайний",
+   "New audio playlist": "Новий аудіосписок",
+   "In this playlist": "У цьому списку",
+   "Start from words you type or paste.": "Почати зі слів, які ви введете або вставите.",
+   "Start with one empty slide.": "Почати з одного порожнього слайда.",
+   "The song’s words, if you have them: a blank line starts a new slide.": "Слова пісні, якщо вони у вас є: порожній рядок починає новий слайд.",
+   "A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.": "Рядок у квадратних дужках починає частину; порожній рядок починає новий слайд; -- перед рядком починає його переклад.",
+   "It starts with one slide. Add more, and what goes on them, in the Edit view.": "Спочатку в ній один слайд. Додати слайди й те, що на них буде, можна в режимі «Редагування».",
+   "Who wrote the song, for its copyright line.": "Хто написав пісню: для рядка про авторські права.",
+   "The song’s number in the CCLI catalogue, for its copyright line.": "Номер пісні в каталозі CCLI: для рядка про авторські права.",
+   "New header": "Новий заголовок",
+   "New placeholder": "Нове порожнє місце",
+   "What it keeps a place for": "Для чого залишено місце",
+   "OK": "OK",
+   "Rename playlist": "Перейменувати список",
+   "The songs theme": "Тема пісень",
+   "Choose a song": "Вибрати пісню",
+   "No songs match": "Немає відповідних пісень",
+   "Its songs stay in the library.": "Його пісні залишаться в бібліотеці.",
+   "Move up": "Перемістити вище",
+   "Move down": "Перемістити нижче",
+   "Nothing in this service yet.": "У цьому служінні поки нічого немає.",
+   "An empty slide to lay out yourself": "Порожній слайд, який ви оформите самі",
+   "Type or paste them. They are split into slides and parts, as a song’s are": "Введіть або вставте їх. Вони поділяться на слайди й частини, як у пісні",
+   "The new presentation’s name.": "Назва нової презентації.",
+   "The theme the new presentation is drawn with.": "Тема, у якій показується нова презентація.",
+   "Make the presentation and open its slides.": "Створити презентацію й відкрити її слайди.",
+   "Worship": "Прославлення",
+   "Sermon slides": "Слайди проповіді",
+   "Sunday Morning": "Неділя вранці",
+   "Sunday Evening": "Неділя ввечері",
+   "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси."
   },
   "patterns": [
    {
@@ -3372,6 +3636,26 @@ const REMOTE_WORDS = {
     "re": "^(.+?) video$",
     "to": "{1} відео",
     "key": "notices.pack.videos_plain"
+   },
+   {
+    "re": "^Delete “(.+)”\\?$",
+    "to": "Видалити «{1}»?",
+    "key": "page.playlist.delete_ask"
+   },
+   {
+    "re": "^Remove (\\d+) Items from Playlist$",
+    "to": "Вилучити зі списку ({1})",
+    "key": "left.item.remove_many"
+   },
+   {
+    "re": "^Move (\\d+) Up$",
+    "to": "Перемістити вище ({1})",
+    "key": "left.item.move_up_many"
+   },
+   {
+    "re": "^Move (\\d+) Down$",
+    "to": "Перемістити нижче ({1})",
+    "key": "left.item.move_down_many"
    }
   ],
   "keys": {

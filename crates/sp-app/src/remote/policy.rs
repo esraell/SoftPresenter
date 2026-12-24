@@ -470,11 +470,35 @@ mod tests {
             &["notices", "answer", "3", "outside:reload"],
             &["notices", "clear"],
             &["notices", "seen"],
+            &["announce", "song-uid"],
+            &["announce", "media", "media-uid"],
+            &["version", "keep", "on"],
+            &["version", "keep", "off"],
+            // The playlists, arranged from the page
+            &["playlist", "new", "Friday Evening"],
+            &["playlist", "rename", "Friday Evening", "to", "Friday at 7"],
+            &["playlist", "rename", "4", "to", "Friday at 7", "--rev", rev],
+            &["playlist", "add", "song-uid", "at", "3"],
+            &["playlist", "add", "song-uid", "to", "Friday Evening"],
+            &["playlist", "header", "Worship", "at", "3"],
+            &["playlist", "placeholder", "Sermon slides", "in", "Friday Evening"],
+            &["playlist", "media", "media-uid", "at", "3"],
+            &["playlist", "media-playlist", "list-uid", "at", "3"],
+            &["playlist", "move", "item-uid", "to", "2"],
+            &["playlist", "move", "#item-uid", "#other-uid", "to", "2"],
+            &["playlist", "fill", "item-uid", "with", "song-uid"],
+            &["playlist", "fill", "item-uid", "with", "media", "media-uid"],
+            &["playlist", "remove", "item-uid"],
         ];
         let owned = |line: &[&str]| line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         for line in sent {
             assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
             assert_eq!(refusal(Role::Room, &owned(line)), None, "{line:?} for a room phone");
+        }
+        // Deleting a playlist: a page signed in with the password only, so a room phone isn't offered it.
+        for line in [&["playlist", "delete", "Friday Evening"][..], &["playlist", "delete", "4", "--rev", rev]] {
+            assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
+            assert!(refusal(Role::Room, &owned(line)).is_some(), "{line:?} for a room phone");
         }
     }
 
