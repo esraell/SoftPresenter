@@ -377,6 +377,7 @@ impl App {
                 (rest.map(Coming::Pack), ended)
             }
         };
+        self.imports_in += u64::from(ended);
         if let Some(rest) = rest {
             self.coming_in.push_front(rest);
         }

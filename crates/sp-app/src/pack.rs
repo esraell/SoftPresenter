@@ -21,14 +21,17 @@
 //! readers; anything else is left out and named. The app names every file it writes itself, so a
 //! name in a pack is only ever a label to look things up by. Nothing in a pack is run.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sp_model::{Object, ObjectKind, Presentation, ShowAction, Theme, Uuid};
+use sp_model::{MediaItem, Object, ObjectKind, Presentation, ShowAction, Theme, Uuid, VideoEnd, VideoSettings};
 
-use crate::i18n::{t, tf, tn};
+use crate::bundle::Placing;
+use crate::i18n::{quoted, t, tf, tn};
+use crate::media;
+use crate::pack_look::Thing;
 use crate::service::Item;
 
 /// A song pack's file ending.
@@ -71,6 +74,52 @@ pub struct MediaEntry {
     pub file: String,
     pub fit: sp_model::ImageFit,
     pub looping: bool,
+    /// Where a video starts and ends, and what it does then. Always written for a video; missing
+    /// from a pack made before it was, which says nothing of it. (A SoftPresenter from before
+    /// passes over it.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoSettings>,
+}
+
+/// No video is longer than a day: a point past it is none.
+const LONGEST_VIDEO: f64 = 86_400.0;
+
+/// A video's settings with only the points a video can have, whatever a pack says.
+fn with_real_points(video: VideoSettings) -> VideoSettings {
+    let real = |at: Option<f64>| at.filter(|at| *at > 0.0 && *at <= LONGEST_VIDEO);
+    let range = sp_video::PlaybackRange { starts_at: real(video.starts_at), ends_at: real(video.ends_at) };
+    let (start, ends_at) = range.bounds(None);
+    VideoSettings { starts_at: Some(start).filter(|start| *start > 0.0), ends_at, ..video }
+}
+
+impl MediaEntry {
+    /// The item it is in the media bin here, with its file at `path`.
+    pub(crate) fn item(&self, path: PathBuf) -> MediaItem {
+        let name = self.name.chars().filter(|c| !c.is_control()).collect();
+        let mut item = MediaItem::new(name, path).with_fit(self.fit);
+        item.looping = self.looping;
+        if media::is_video(&item.path) {
+            item.video = self.video.map(with_real_points).unwrap_or_default();
+        }
+        item
+    }
+
+    /// Whether a video here starts, ends and goes on after its end as this one. (A pack that
+    /// doesn't say is never different by it.)
+    pub(crate) fn plays_as(&self, here: &MediaItem) -> bool {
+        let Some(home) = self.video else { return true };
+        // With nothing chosen for its end, it loops on the Announcements layer whatever it is set to.
+        let at_end = |video: VideoSettings, looping: bool| {
+            (video.end_action.unwrap_or(VideoEnd::from_looping(looping)), video.end_action.unwrap_or(VideoEnd::Loop))
+        };
+        // (To the hundredth of a second: a point can come out of a file a hair from what went in.)
+        let hundredths = |at: Option<f64>| at.map(|at| (at * 100.0).round());
+        let points = |video: VideoSettings| {
+            let video = with_real_points(video);
+            (hundredths(video.starts_at), hundredths(video.ends_at))
+        };
+        at_end(home, self.looping) == at_end(here.video, here.looping) && points(home) == points(here.video)
+    }
 }
 
 /// A media playlist in a pack's playlist (an announcement loop, say): its name and the media bin
@@ -80,11 +129,95 @@ pub struct MediaPlaylistEntry {
     pub id: Uuid,
     pub name: String,
     pub items: Vec<Uuid>,
+    /// How it plays. Always written; missing from a pack made before it was, which says nothing
+    /// of it. (A SoftPresenter from before passes over it.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ListSettings>,
 }
 
-/// What a media bin item is, for a pack: its name, its file, how it fills the screen and whether
-/// it loops. `None` for an id the bin doesn't have.
-pub type MediaOf<'a> = dyn Fn(Uuid) -> Option<(String, PathBuf, sp_model::ImageFit, bool)> + 'a;
+/// How a media playlist of a pack plays: its time for each picture ([`media::PICTURE_SECONDS`]
+/// without), and what it keeps of single items of its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    items: BTreeMap<Uuid, ItemSettings>,
+}
+
+/// One item of it: switched off, and the time it has of its own, in seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct ItemSettings {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
+}
+
+impl ItemSettings {
+    fn of(playlist: &media::Playlist, file: &Path) -> ItemSettings {
+        ItemSettings { off: playlist.is_off(file), seconds: playlist.own_seconds(file).map(in_reach) }
+    }
+}
+
+/// A time as a media playlist can have it, whatever a pack says.
+fn in_reach(seconds: u32) -> u32 {
+    seconds.clamp(1, media::LONGEST_PICTURE)
+}
+
+impl MediaPlaylistEntry {
+    /// A media playlist of this computer, with the `members` of it that are in the media bin (each
+    /// one's id there, and its file). A folder it follows isn't named: that is a path.
+    pub fn of<'a>(
+        playlist: &media::Playlist,
+        members: impl IntoIterator<Item = (Uuid, &'a Path)>,
+    ) -> MediaPlaylistEntry {
+        let mut settings = ListSettings { seconds: playlist.seconds, items: BTreeMap::new() };
+        let mut items = Vec::new();
+        for (id, file) in members {
+            let own = ItemSettings::of(playlist, file);
+            if own != ItemSettings::default() {
+                settings.items.insert(id, own);
+            }
+            items.push(id);
+        }
+        MediaPlaylistEntry { id: playlist.id, name: playlist.name.clone(), items, settings: Some(settings) }
+    }
+
+    fn own(&self, item: Uuid) -> ItemSettings {
+        let own = self.settings.as_ref().and_then(|settings| settings.items.get(&item)).copied().unwrap_or_default();
+        ItemSettings { seconds: own.seconds.map(in_reach), ..own }
+    }
+
+    /// Fills a playlist made here with the items that came, each with the file it is here, to play
+    /// as at home.
+    pub(crate) fn fill(&self, made: &mut media::Playlist, came: Vec<(Uuid, PathBuf)>) {
+        made.seconds = self.settings.as_ref().and_then(|settings| settings.seconds).map(in_reach);
+        for (id, file) in came {
+            let ItemSettings { off, seconds } = self.own(id);
+            if off || seconds.is_some() {
+                let (seconds, video_seconds) = if media::is_video(&file) { (None, seconds) } else { (seconds, None) };
+                made.own.push(media::Own { file: file.clone(), off, seconds, video_seconds });
+            }
+            made.files.push(file);
+        }
+    }
+
+    /// Whether a playlist here has the same time for each picture. (A pack that doesn't say is
+    /// never different by it.)
+    pub(crate) fn same_time(&self, here: &media::Playlist) -> bool {
+        let usual = |seconds: Option<u32>| seconds.map_or(media::PICTURE_SECONDS, in_reach);
+        self.settings.as_ref().is_none_or(|settings| usual(settings.seconds) == usual(here.seconds))
+    }
+
+    /// Whether a playlist here keeps of its `file` what this one keeps of `item`.
+    pub(crate) fn same_own(&self, item: Uuid, here: &media::Playlist, file: &Path) -> bool {
+        self.settings.is_none() || self.own(item) == ItemSettings::of(here, file)
+    }
+}
+
+/// The media bin item of an id, for a pack. `None` for an id the bin doesn't have.
+pub type MediaOf<'a> = dyn Fn(Uuid) -> Option<MediaItem> + 'a;
 
 /// A pack ready to write: copies of the songs and themes, pointing at the pictures and videos by
 /// the names the pack gives them.
@@ -106,6 +239,9 @@ pub struct Export {
     pub media_playlists: Vec<MediaPlaylistEntry>,
     /// Pictures and videos the songs use that aren't on this computer.
     pub missing: usize,
+    /// What the slides and the playlist ask of this computer that a pack doesn't hold (a message,
+    /// say), with its name here, so that it can be named where it is missing.
+    pub(crate) things: Vec<(Thing, Uuid, String)>,
 }
 
 impl Export {
@@ -113,14 +249,14 @@ impl Export {
     /// playlist given, if any. `id_for` turns a song's key (a "go to song" action's, or a
     /// playlist item's) into its id, if it is a song it knows; a key it doesn't know is written as
     /// missing, never as the path it may be. `media_of` says what a media bin item is, and
-    /// `media_playlist_of` a media playlist's name and the bin items in it.
+    /// `media_playlist_of` a media playlist, with the bin items in it.
     pub fn plan(
         songs: Vec<Presentation>,
         themes: &[Theme],
         playlist: Option<PlaylistFile>,
         id_for: impl Fn(&str) -> Option<Uuid>,
         media_of: &MediaOf,
-        media_playlist_of: impl Fn(Uuid) -> Option<(String, Vec<Uuid>)>,
+        media_playlist_of: impl Fn(Uuid) -> Option<MediaPlaylistEntry>,
     ) -> Export {
         let mut export = Export {
             songs: Vec::new(),
@@ -133,6 +269,7 @@ impl Export {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let mut named: HashMap<PathBuf, String> = HashMap::new();
         let key_out = |key: &str| -> String {
@@ -164,6 +301,10 @@ impl Export {
                             ShowAction::Media { id }
                             | ShowAction::Announce { what: sp_model::Announced::Media { id } } => {
                                 export.carry_media(*id, media_of);
+                            }
+                            // And a media playlist a slide puts there, with what is in it.
+                            ShowAction::Announce { what: sp_model::Announced::MediaPlaylist { id } } => {
+                                export.carry_list(*id, media_of, &media_playlist_of);
                             }
                             _ => {}
                         }
@@ -197,15 +338,7 @@ impl Export {
                     Item::Media { id, .. } => {
                         export.carry_media(*id, media_of);
                     }
-                    Item::MediaPlaylist { id, .. } => match media_playlist_of(*id) {
-                        Some(_) if export.media_playlists.iter().any(|have| have.id == *id) => {}
-                        Some((name, members)) => {
-                            let items =
-                                members.into_iter().filter(|member| export.carry_media(*member, media_of)).collect();
-                            export.media_playlists.push(MediaPlaylistEntry { id: *id, name, items });
-                        }
-                        None => export.missing += 1,
-                    },
+                    Item::MediaPlaylist { id, .. } => export.carry_list(*id, media_of, &media_playlist_of),
                     Item::Passage(_) | Item::Header { .. } | Item::Placeholder { .. } => {}
                 }
             }
@@ -224,6 +357,24 @@ impl Export {
         if newer { VERSION } else { 1 }
     }
 
+    /// Puts a media playlist in the pack, once, with the pictures and videos in it.
+    fn carry_list(
+        &mut self,
+        id: Uuid,
+        media_of: &MediaOf,
+        media_playlist_of: impl Fn(Uuid) -> Option<MediaPlaylistEntry>,
+    ) {
+        if self.media_playlists.iter().any(|have| have.id == id) {
+            return;
+        }
+        let Some(mut entry) = media_playlist_of(id) else {
+            self.missing += 1;
+            return;
+        };
+        entry.items.retain(|member| self.carry_media(*member, media_of));
+        self.media_playlists.push(entry);
+    }
+
     /// Puts a media bin item in the pack, once: its file (with the pictures, or the videos) and
     /// its entry in the manifest. False, and counted as missing, if it isn't on this computer.
     fn carry_media(&mut self, id: Uuid, media_of: &MediaOf) -> bool {
@@ -231,18 +382,21 @@ impl Export {
             return true;
         }
         match media_of(id) {
-            Some((name, path, fit, looping)) if path.is_file() && crate::media::is_media(&path) => {
+            Some(MediaItem { name, path, fit, looping, video, .. })
+                if path.is_file() && crate::media::is_media(&path) =>
+            {
                 let ending =
                     path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
                 let packed = format!("{}{ending}", Uuid::new_v4());
-                let file = if crate::media::is_video(&path) {
+                let video = crate::media::is_video(&path).then_some(video);
+                let file = if video.is_some() {
                     self.videos.push((packed.clone(), path));
                     format!("media/{packed}")
                 } else {
                     self.pictures.push((packed.clone(), path));
                     format!("images/{packed}")
                 };
-                self.media_items.push(MediaEntry { id, name, file, fit, looping });
+                self.media_items.push(MediaEntry { id, name, file, fit, looping, video });
                 true
             }
             _ => {
@@ -310,21 +464,32 @@ impl Export {
         self.videos_left_out.append(&mut self.videos);
     }
 
-    /// Writes the pack to `to` (beside it first, flushed to the disk, then moved into place), and
-    /// says what is in it: once it says Saved, the stick can be taken out.
+    /// Writes the pack to `to`: beside it first, where there is room for it, flushed to the disk
+    /// and read back whole; then it is moved into place. A pack there before stays until then.
+    /// Says what is in it, and to eject a stick before it is taken out.
     pub fn write(&self, to: &Path) -> Result<String, String> {
         crate::bringing::window_reads("a song pack written");
         let partial = to.with_extension(format!("{ENDING}.part"));
-        let result = self.write_to(&partial);
-        let moved = result.and_then(|()| {
-            crate::whole_file::rename_into_place(&partial, to).map_err(|e| crate::notices::write_problem(&e))
-        });
-        match moved {
+        let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let size = self.size();
+        let result = match refused(size, free_space(folder), holds_4_gb_at_most(folder)) {
+            Some(why) => Err(why),
+            None => self.write_to(&partial).map_err(|why| {
+                // A disk whose kind couldn't be asked: the file came to its limit with room to spare.
+                let came = std::fs::metadata(&partial).map_or(0, |meta| meta.len());
+                let room = free_space(folder).is_none_or(|free| free > KEEP_FREE);
+                if size > MOST_ON_FAT && room && came >= MOST_ON_FAT - KEEP_FREE { too_large_for_it() } else { why }
+            }),
+        };
+        match result.and_then(|entries| read_back_into_place(&partial, to, entries)) {
             Ok(()) => {
-                if let Some(folder) = to.parent() {
-                    crate::whole_file::flush_folder(folder);
+                crate::whole_file::flush_folder(folder);
+                let mut said = self.summary(to);
+                if on_another_disk(folder) {
+                    said.push(' ');
+                    said.push_str(t("pack.eject", "If it is on a stick, eject the stick before you take it out."));
                 }
-                Ok(self.summary(to))
+                Ok(said)
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
@@ -333,13 +498,33 @@ impl Export {
         }
     }
 
-    fn write_to(&self, path: &Path) -> Result<(), String> {
+    /// About how large the pack will be: its pictures and videos are put in as they are, and its
+    /// songs and themes come to little beside them.
+    fn size(&self) -> u64 {
+        let files = self.pictures.iter().chain(&self.videos);
+        let sizes = files.filter_map(|(_, path)| std::fs::metadata(path).ok()).map(|meta| meta.len());
+        sizes.fold(0, u64::saturating_add)
+    }
+
+    /// Writes the pack, and says how many entries it has.
+    fn write_to(&self, path: &Path) -> Result<usize, String> {
         use zip::write::SimpleFileOptions;
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let problem = |e: std::io::Error| crate::notices::write_problem(&e);
+        let zip_problem = |e: zip::result::ZipError| match e {
+            zip::result::ZipError::Io(e) => crate::notices::write_problem(&e),
+            e => e.to_string(),
+        };
+        let file = std::fs::File::create(path).map_err(problem)?;
         let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
         let words = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         // Pictures and videos are compressed already.
         let stored = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        // The videos left out, by the names the slides have for them, with their sizes; and the names
+        // of what isn't in it. (An older SoftPresenter passes over both.)
+        let left_out: HashMap<&String, u64> = (self.videos_left_out.iter())
+            .filter_map(|(name, path)| Some((name, std::fs::metadata(path).ok()?.len())))
+            .collect();
+        let names: HashMap<Uuid, &String> = self.things.iter().map(|(_, id, name)| (*id, name)).collect();
         let manifest = serde_json::json!({
             "format": FORMAT,
             "version": self.version(),
@@ -351,10 +536,12 @@ impl Export {
             "playlist": self.playlist.as_ref().map(|playlist| playlist.name.clone()),
             "media_items": self.media_items,
             "media_playlists": self.media_playlists,
+            "videos_left_out": left_out,
+            "names": names,
         });
         let mut put = |name: String, text: String| -> Result<(), String> {
-            zip.start_file(name, words).map_err(|e| e.to_string())?;
-            zip.write_all(text.as_bytes()).map_err(|e| e.to_string())
+            zip.start_file(name, words).map_err(zip_problem)?;
+            zip.write_all(text.as_bytes()).map_err(problem)
         };
         put("manifest.json".to_owned(), serde_json::to_string_pretty(&manifest).unwrap_or_default())?;
         for song in &self.songs {
@@ -371,17 +558,19 @@ impl Export {
                 let size = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
                 // A file of 4 GB or more needs the larger form of zip entry.
                 let options = stored.large_file(size >= u64::from(u32::MAX));
-                zip.start_file(format!("{folder}/{name}"), options).map_err(|e| e.to_string())?;
+                zip.start_file(format!("{folder}/{name}"), options).map_err(zip_problem)?;
                 let mut from = std::fs::File::open(source).map_err(|e| format!("{}: {e}", file_name(source)))?;
-                std::io::copy(&mut from, &mut zip).map_err(|e| e.to_string())?;
+                std::io::copy(&mut from, &mut zip).map_err(problem)?;
             }
         }
-        let file = zip.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
-        crate::whole_file::flush(&file).map_err(|e| crate::notices::write_problem(&e))
+        let file = zip.finish().map_err(zip_problem)?.into_inner().map_err(|e| problem(e.into_error()))?;
+        crate::whole_file::flush(&file).map_err(problem)?;
+        let words = 1 + self.songs.len() + self.themes.len() + usize::from(self.playlist.is_some());
+        Ok(words + self.pictures.len() + self.videos.len())
     }
 
-    /// What the pack holds, in words.
-    pub fn summary(&self, to: &Path) -> String {
+    /// How many songs, themes, pictures and videos go in it.
+    fn counted(&self) -> String {
         let mut parts = vec![tn("notices.pack.songs", self.songs.len() as u64, "{n} song", "{n} songs", &[])];
         if !self.themes.is_empty() {
             parts.push(tn("notices.pack.themes", self.themes.len() as u64, "{n} theme", "{n} themes", &[]));
@@ -400,8 +589,25 @@ impl Export {
                 &[("size", &size)],
             ));
         }
-        let (file, list) = (file_name(to), parts.join(", "));
-        let mut text = match &self.playlist {
+        parts.join(", ")
+    }
+
+    /// What a pack about to be written holds, in words, and what it can't.
+    pub(crate) fn holds(&self) -> String {
+        let list = self.counted();
+        let text = match &self.playlist {
+            Some(playlist) => {
+                tf("pack.take.holds", "{name}: {list}.", &[("name", &shown(&playlist.name)), ("list", &list)])
+            }
+            None => tf("pack.take.holds_songs", "In the file: {list}.", &[("list", &list)]),
+        };
+        self.with_what_stays(text)
+    }
+
+    /// What the pack holds, in words.
+    pub fn summary(&self, to: &Path) -> String {
+        let (file, list) = (file_name(to), self.counted());
+        let text = match &self.playlist {
             Some(playlist) => tf(
                 "notices.pack.saved_with_playlist",
                 "Saved {file}: {list}, and the playlist {playlist}.",
@@ -409,6 +615,11 @@ impl Export {
             ),
             None => tf("notices.pack.saved", "Saved {file}: {list}.", &[("file", &file), ("list", &list)]),
         };
+        self.with_what_stays(text)
+    }
+
+    /// The sentence, and one for each thing that didn't go in.
+    fn with_what_stays(&self, mut text: String) -> String {
         if !self.videos_left_out.is_empty() {
             let left = self.videos_left_out.len() as u64;
             text.push(' ');
@@ -447,6 +658,90 @@ impl Export {
         }
         text
     }
+}
+
+/// The largest file a disk formatted as FAT32 holds, as many USB sticks are: one byte short of 4 GB.
+const MOST_ON_FAT: u64 = u32::MAX as u64;
+
+fn too_large_for_it() -> String {
+    t("pack.over_4_gb", "this stick can't hold a file over 4 GB. Leave the videos out, or use another stick.")
+        .to_owned()
+}
+
+/// Why a pack of about `size` bytes can't go where it is to go, told before it is written: the
+/// room there (`free`, when it is known), and whether a file there may be 4 GB at most.
+fn refused(size: u64, free: Option<u64>, most_4_gb: bool) -> Option<String> {
+    if most_4_gb && size > MOST_ON_FAT {
+        return Some(too_large_for_it());
+    }
+    let free = free.filter(|free| size > *free)?;
+    Some(tf(
+        "pack.no_room",
+        "it needs {needed}, and there is {free} free there.",
+        &[("needed", &size_words(size)), ("free", &size_words(free))],
+    ))
+}
+
+/// Whether the disk holding `folder` is formatted as FAT, as far as the system says without being
+/// asked much. (Windows isn't asked: there a file that is too large is told when it comes to that.)
+fn holds_4_gb_at_most(folder: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        nix::sys::statfs::statfs(folder).is_ok_and(|disk| disk.filesystem_type_name() == "msdos")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sys::statfs::{MSDOS_SUPER_MAGIC, statfs};
+        statfs(folder).is_ok_and(|disk| disk.filesystem_type() == MSDOS_SUPER_MAGIC)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
+/// Whether `folder` is on another disk than SoftPresenter's own data: a stick, likely.
+fn on_another_disk(folder: &Path) -> bool {
+    let Some(own) = crate::bible_store::data_dir() else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let disk = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+        disk(folder).zip(disk(&own)).is_some_and(|(one, other)| one != other)
+    }
+    #[cfg(not(unix))]
+    {
+        let disk = |path: &Path| match std::fs::canonicalize(path).ok()?.components().next()? {
+            std::path::Component::Prefix(disk) => Some(disk.as_os_str().to_ascii_lowercase()),
+            _ => None,
+        };
+        disk(folder).zip(disk(&own)).is_some_and(|(one, other)| one != other)
+    }
+}
+
+/// Reads a written pack back, all of it (each entry has a checksum), and moves it into place once
+/// it is as it was written.
+fn read_back_into_place(partial: &Path, to: &Path, entries: usize) -> Result<(), String> {
+    let whole = || -> Option<bool> {
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(partial).ok()?)).ok()?;
+        for at in 0..zip.len() {
+            let mut entry = zip.by_index(at).ok()?;
+            let size = entry.size();
+            if std::io::copy(&mut entry, &mut std::io::sink()).ok()? != size {
+                return Some(false);
+            }
+        }
+        Some(zip.len() == entries)
+    };
+    if whole() != Some(true) {
+        return Err(t(
+            "pack.not_read_back",
+            "what was written can't be read back as it was. Try again, or use another stick.",
+        )
+        .to_owned());
+    }
+    crate::whole_file::rename_into_place(partial, to).map_err(|e| crate::notices::write_problem(&e))
 }
 
 /// A size in words: "1.2 GB", "340 MB".
@@ -506,7 +801,101 @@ pub(crate) fn shown(name: &str) -> String {
     if clean.is_empty() { t("notices.pack.no_name", "(an entry with no name)").to_owned() } else { clean }
 }
 
+/// Why something couldn't be read: in words for the person, and as the log has it.
+#[derive(Debug)]
+pub(crate) struct NotRead {
+    pub(crate) said: String,
+    pub(crate) log: String,
+}
+
+impl NotRead {
+    /// Read, and it isn't what it should be: `log` says how.
+    fn damaged(log: String) -> NotRead {
+        NotRead { said: t("notices.bundle.damaged", "damaged").to_owned(), log }
+    }
+}
+
+impl From<String> for NotRead {
+    fn from(said: String) -> NotRead {
+        NotRead { log: said.clone(), said }
+    }
+}
+
+impl From<std::io::Error> for NotRead {
+    fn from(error: std::io::Error) -> NotRead {
+        use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+        // What a zip's reader says of bytes that aren't the ones that were written.
+        let said = match error.kind() {
+            InvalidData | InvalidInput | UnexpectedEof => {
+                t("notices.pack.not_whole", "damaged: it wasn't copied whole").to_owned()
+            }
+            _ => crate::notices::write_problem(&error),
+        };
+        NotRead { said, log: error.to_string() }
+    }
+}
+
+/// An entry of a pack that isn't taken.
+struct Refused {
+    /// What it is called in the pack, for the log: a made-up name, for all that was written here.
+    raw: String,
+    kind: Option<Entry>,
+    why: Why,
+}
+
+enum Why {
+    /// It is nothing a pack holds.
+    Unknown,
+    Twice,
+    /// The song of this title is in the pack already.
+    SecondCopyOf(String),
+    /// It couldn't be read, for this reason.
+    NotRead(String),
+}
+
+impl Refused {
+    fn new(raw: &str, kind: Option<Entry>, why: Why) -> Refused {
+        Refused { raw: shown(raw), kind, why }
+    }
+
+    /// One that couldn't be read: the log says which file it is and what was wrong with it.
+    fn not_read(pack: &str, raw: &str, kind: Entry, why: NotRead) -> Refused {
+        crate::applog::problem("pack", &format!("{pack}: {} left out: {}", shown(raw), why.log));
+        Refused::new(raw, Some(kind), Why::NotRead(why.said))
+    }
+
+    /// The entry as the person knows it, and why it was left out: a picture or video by its name in the
+    /// media bin, or on the slide that shows it.
+    fn said(&self, opened: &Opened) -> String {
+        let named = |file: &str, unnamed: &str| {
+            opened.called(&self.raw, file).map_or_else(|| unnamed.to_owned(), |name| quoted(&shown(name)))
+        };
+        if let (Some(Entry::Playlist), Why::NotRead(why)) = (&self.kind, &self.why) {
+            return tf("notices.pack.bad_playlist", "the playlist ({error})", &[("error", why)]);
+        }
+        let name = match &self.kind {
+            Some(Entry::Picture(file)) => named(file, t("notices.pack.a_picture", "a picture")),
+            Some(Entry::Video(file)) => named(&format!("{MEDIA_PREFIX}{file}"), t("notices.pack.a_video", "a video")),
+            Some(Entry::Song) => t("notices.pack.a_song", "a song").to_owned(),
+            Some(Entry::Theme) => t("notices.pack.a_theme", "a theme").to_owned(),
+            Some(Entry::Playlist | Entry::Manifest) | None => self.raw.clone(),
+        };
+        match &self.why {
+            Why::Unknown => {
+                tf("notices.pack.unknown_kind", "{name} (this kind of file isn't known here)", &[("name", &name)])
+            }
+            Why::Twice => tf("notices.pack.twice", "{name} (twice)", &[("name", &name)]),
+            Why::SecondCopyOf(title) => {
+                let title = quoted(&shown(title));
+                tf("notices.pack.second_copy", "{name} (a second copy of a song)", &[("name", &title)])
+            }
+            Why::NotRead(why) => format!("{name} ({why})"),
+        }
+    }
+}
+
 /// A pack read and checked, its pictures and videos put in a folder of the app's own.
+#[derive(Default)]
 pub struct Opened {
     /// The pack's file, as it is called.
     pub name: String,
@@ -521,10 +910,30 @@ pub struct Opened {
     pub media_items: Vec<MediaEntry>,
     /// The media playlists in the playlist, as the manifest lists them.
     pub media_playlists: Vec<MediaPlaylistEntry>,
-    /// What was left out, and why.
+    /// What was left out, and why, in words for the person ([`Refused::said`]).
     pub ignored: Vec<String>,
+    /// The videos its makers left out, by the names its slides have for them, with their sizes.
+    pub left_out: HashMap<String, u64>,
+    /// The names of what its slides and playlist ask for that a pack doesn't hold.
+    pub names: HashMap<Uuid, String>,
     /// The folder the pictures and videos were put in, removed once the pack is in.
     pub staging: PathBuf,
+}
+
+impl Opened {
+    /// What people call the picture or video that is `entry` in the pack and `file` on its slides: its
+    /// name in the media bin at home, or the one a slide has for it.
+    fn called(&self, entry: &str, file: &str) -> Option<&str> {
+        let in_bin = self.media_items.iter().find(|item| item.file == entry).map(|item| item.name.as_str());
+        let on_a_slide = || {
+            let mut objects = self.songs.iter().flat_map(Presentation::slides).flat_map(|(_, slide)| &slide.objects);
+            objects.find_map(|object| match &object.kind {
+                ObjectKind::Image { file: shows, file_name, .. } if shows == file => file_name.as_deref(),
+                _ => None,
+            })
+        };
+        in_bin.or_else(on_a_slide).filter(|name| !name.trim().is_empty())
+    }
 }
 
 /// Whether a file starts as a pack written here does: a zip whose first entry is the manifest, or
@@ -571,7 +980,7 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
     }
     // First, what each entry is, and the room the pictures and videos say they need.
     let mut kinds = Vec::new();
-    let mut ignored = Vec::new();
+    let mut refused = Vec::new();
     let mut seen = HashSet::new();
     let mut said_size: u64 = 0;
     for at in 0..zip.len() {
@@ -584,12 +993,12 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         let kind = if entry.is_symlink() || entry.encrypted() { None } else { classify(&raw) };
         let kind = match kind {
             Some(kind) if seen.insert(raw.to_lowercase()) => Some(kind),
-            Some(_) => {
-                ignored.push(tf("notices.pack.twice", "{name} (twice)", &[("name", &shown(&raw))]));
+            Some(kind) => {
+                refused.push(Refused::new(&raw, Some(kind), Why::Twice));
                 None
             }
             None => {
-                ignored.push(shown(&raw));
+                refused.push(Refused::new(&raw, None, Why::Unknown));
                 None
             }
         };
@@ -621,7 +1030,9 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         playlist: None,
         media_items: Vec::new(),
         media_playlists: Vec::new(),
-        ignored,
+        ignored: Vec::new(),
+        left_out: HashMap::new(),
+        names: HashMap::new(),
         staging: staging.to_path_buf(),
         name: name.clone(),
     };
@@ -642,45 +1053,42 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
                 ));
             }
         }
+        let mut refuse = |kind: Entry, why: NotRead| refused.push(Refused::not_read(&name, &raw, kind, why));
         match kind {
-            Entry::Manifest => manifest = Some(read_words(&mut entry).map_err(|why| format!("{name}: {why}"))?),
+            Entry::Manifest => manifest = Some(read_words(&mut entry).map_err(|why| format!("{name}: {}", why.said))?),
             Entry::Playlist => {
-                match read_words(&mut entry).and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string())) {
+                let read = read_words(&mut entry);
+                match read.and_then(|text| serde_json::from_str(&text).map_err(|why| NotRead::damaged(why.to_string())))
+                {
                     Ok(playlist) => opened.playlist = Some(playlist),
-                    Err(why) => opened.ignored.push(tf(
-                        "notices.pack.bad_playlist",
-                        "the playlist ({error})",
-                        &[("error", &why)],
-                    )),
+                    Err(why) => refuse(kind, why),
                 }
             }
             Entry::Song => match read_words(&mut entry)
-                .and_then(|text| sp_model::from_json(&text).map_err(|why| crate::load::reason_words(&why)))
+                .and_then(|text| sp_model::from_json(&text).map_err(|why| crate::load::reason_words(&why).into()))
             {
                 Ok(song) if opened.songs.iter().any(|have| have.id == song.id) => {
-                    opened.ignored.push(tf(
-                        "notices.pack.second_copy",
-                        "{name} (a second copy of a song)",
-                        &[("name", &shown(&raw))],
-                    ));
+                    refused.push(Refused::new(&raw, Some(kind), Why::SecondCopyOf(song.title)));
                 }
                 Ok(song) => opened.songs.push(song),
-                Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
+                Err(why) => refuse(kind, why),
             },
-            Entry::Theme => match read_words(&mut entry).and_then(|text| Theme::from_json(&text)) {
-                Ok(theme) => {
-                    opened.themes.insert(theme.id, theme);
+            Entry::Theme => {
+                match read_words(&mut entry).and_then(|text| Theme::from_json(&text).map_err(NotRead::damaged)) {
+                    Ok(theme) => {
+                        opened.themes.insert(theme.id, theme);
+                    }
+                    Err(why) => refuse(kind, why),
                 }
-                Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
-            },
-            Entry::Picture(label) | Entry::Video(label) => {
-                let video = crate::media::is_video(Path::new(&label));
+            }
+            Entry::Picture(ref label) | Entry::Video(ref label) => {
+                let video = crate::media::is_video(Path::new(label));
                 let cap = if video {
                     room.saturating_sub(written)
                 } else {
                     LARGEST_PICTURE.min(room.saturating_sub(written))
                 };
-                let ending = Path::new(&label)
+                let ending = Path::new(label)
                     .extension()
                     .map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
                 let into = staging.join(format!("{}{ending}", Uuid::new_v4()));
@@ -688,9 +1096,9 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
                     Ok(size) => {
                         written += size;
                         let list = if video { &mut opened.videos } else { &mut opened.pictures };
-                        list.insert(label, into);
+                        list.insert(label.clone(), into);
                     }
-                    Err(why) => opened.ignored.push(format!("{} ({why})", shown(&raw))),
+                    Err(why) => refuse(kind, why),
                 }
             }
         }
@@ -716,33 +1124,37 @@ pub fn open(path: &Path, staging: &Path) -> Result<Opened, String> {
         .get("media_playlists")
         .and_then(|lists| serde_json::from_value::<Vec<MediaPlaylistEntry>>(lists.clone()).ok())
         .unwrap_or_default();
+    opened.left_out =
+        manifest.get("videos_left_out").and_then(|sizes| HashMap::deserialize(sizes).ok()).unwrap_or_default();
+    opened.names = manifest.get("names").and_then(|names| HashMap::deserialize(names).ok()).unwrap_or_default();
+    opened.ignored = refused.iter().map(|entry| entry.said(&opened)).collect();
     Ok(opened)
 }
 
 /// Reads a song, theme, manifest or playlist: at most `LARGEST_TEXT`, whatever the entry says.
-fn read_words(entry: &mut impl Read) -> Result<String, String> {
+fn read_words(entry: &mut impl Read) -> Result<String, NotRead> {
     let mut bytes = Vec::new();
-    entry.take(LARGEST_TEXT + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    entry.take(LARGEST_TEXT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LARGEST_TEXT {
-        return Err(t("notices.pack.too_large", "too large").to_owned());
+        return Err(t("notices.pack.too_large", "too large").to_owned().into());
     }
-    String::from_utf8(bytes).map_err(|_| t("notices.pack.not_text", "not text").to_owned())
+    String::from_utf8(bytes).map_err(|_| t("notices.pack.not_text", "not text").to_owned().into())
 }
 
 /// Copies a picture or video out of the pack into `into`: at most `cap` bytes, whatever the
 /// entry says. Returns its size.
-pub(crate) fn put_file(entry: &mut impl Read, into: &Path, cap: u64) -> Result<u64, String> {
-    let mut out = std::fs::File::create(into).map_err(|e| e.to_string())?;
+pub(crate) fn put_file(entry: &mut impl Read, into: &Path, cap: u64) -> Result<u64, NotRead> {
+    let mut out = std::fs::File::create(into)?;
     let copied = std::io::copy(&mut entry.take(cap.saturating_add(1)), &mut out);
     match copied {
         Ok(size) if size <= cap => Ok(size),
         Ok(_) => {
             let _ = std::fs::remove_file(into);
-            Err(t("notices.pack.too_large", "too large").to_owned())
+            Err(t("notices.pack.too_large", "too large").to_owned().into())
         }
         Err(e) => {
             let _ = std::fs::remove_file(into);
-            Err(e.to_string())
+            Err(e.into())
         }
     }
 }
@@ -780,17 +1192,6 @@ pub fn safe_file_name(title: &str) -> String {
         name if name.is_empty() => "Untitled".to_owned(),
         name if kept => format!("{name}_"),
         name => name.chars().take(120).collect(),
-    }
-}
-
-/// The choice made in a dialog of three buttons, as 0, 1 or 2: by the button's words, or by its
-/// place on a system whose dialogs answer Yes, No or Cancel. `None` when it was closed.
-pub fn three_way(result: rfd::MessageDialogResult, words: [&str; 3]) -> Option<usize> {
-    match result {
-        rfd::MessageDialogResult::Custom(choice) => words.iter().position(|word| *word == choice),
-        rfd::MessageDialogResult::Yes | rfd::MessageDialogResult::Ok => Some(0),
-        rfd::MessageDialogResult::No => Some(1),
-        rfd::MessageDialogResult::Cancel => Some(2),
     }
 }
 
@@ -958,14 +1359,23 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
     let named = match file.strip_prefix(MEDIA_PREFIX) {
         Some(name) if plain(name).is_some() => match opened.videos.get(name) {
             Some(from) => {
-                place(from, name, &library.join("Media"), brought, true).map(|n| format!("{MEDIA_PREFIX}{n}"))
+                // (One that is in the media bin too is one file here, though the pack holds it twice.)
+                let size = |file: &Path| std::fs::metadata(file).ok().map(|meta| meta.len());
+                let same = |other: &PathBuf| size(other) == size(from) && same_contents(other, from);
+                let called = || {
+                    let in_bin = opened.media_items.iter().find(|item| media_file(item, opened).is_some_and(same));
+                    in_bin.map(|item| item.name.as_str()).or_else(|| opened.called(&format!("media/{name}"), file))
+                };
+                let placed = place(from, name, called, &library.join("Media"), brought, true);
+                placed.map(|name| format!("{MEDIA_PREFIX}{name}"))
             }
             // Left out of the pack: kept, so the slide shows the video as missing.
             None => Some(file.to_owned()),
         },
-        None if plain(file).is_some() => {
-            opened.pictures.get(file).and_then(|from| place(from, file, &library.join("Images"), brought, false))
-        }
+        None if plain(file).is_some() => opened
+            .pictures
+            .get(file)
+            .and_then(|from| place(from, file, || None, &library.join("Images"), brought, false)),
         _ => None,
     };
     brought.names.insert(file.to_owned(), named.clone());
@@ -973,20 +1383,33 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
 }
 
 /// Puts a picture or video from the pack in `dir`: the file there with the same contents if
-/// there is one, else a copy under a new name. Returns its name there.
-pub(crate) fn place(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Option<String> {
+/// there is one, else a copy under a new name. Returns its name there. One of the media bin is
+/// `called` by its name there: the bin names an item by its file, so at the next start one with a
+/// made-up name would be shown by that. (Asked only when it isn't there yet: files may be read for it.)
+fn place<'a>(
+    from: &Path,
+    label: &str,
+    called: impl FnOnce() -> Option<&'a str>,
+    dir: &Path,
+    brought: &mut Brought,
+    video: bool,
+) -> Option<String> {
     let named = |path: PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned());
     if let Some(done) = brought.placed(from, dir) {
         return done.and_then(named);
     }
     crate::bringing::window_reads("a song pack's file put in the library");
-    let placed = place_now(from, label, dir, brought, video);
+    let placed = place_now(from, label, called(), dir, brought, video);
     brought.note(from, dir, placed).and_then(named)
 }
 
-fn place_now(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Placed {
+fn place_now(from: &Path, label: &str, name: Option<&str>, dir: &Path, brought: &mut Brought, video: bool) -> Placed {
     let moved = brought.moved(from).filter(|_| !from.exists());
     let from = moved.as_deref().unwrap_or(from);
+    if let Some(name) = name {
+        let placing = if moved.is_some() { Placing::Copy } else { Placing::Move };
+        return crate::bundle::place_file_now(from, name, video, dir, brought, placing).unwrap_or(Placed::Not);
+    }
     if let Some(ours) = brought.same_of_ours(from, dir) {
         return ours;
     }
@@ -1058,18 +1481,32 @@ fn fill(from: &mut impl Read, buffer: &mut [u8]) -> Option<usize> {
     Some(filled)
 }
 
+/// Whether a song or a theme of the pack keeps the object that names this file ([`bring_file`]).
+pub(crate) fn would_bring(file: &str, opened: &Opened) -> bool {
+    match file.strip_prefix(MEDIA_PREFIX) {
+        Some(name) => plain(name).is_some(),
+        None => opened.pictures.contains_key(file),
+    }
+}
+
+/// The file the pack holds for one of its media bin items.
+pub(crate) fn media_file<'a>(entry: &MediaEntry, opened: &'a Opened) -> Option<&'a PathBuf> {
+    let (folder, name) = entry.file.split_once('/')?;
+    match folder {
+        "images" => opened.pictures.get(plain(name)?),
+        "media" => opened.videos.get(plain(name)?),
+        _ => None,
+    }
+}
+
 /// A media bin item from a pack: its file (only one the pack holds) put in the library's Media
 /// folder, or the file there with the same contents. Returns where it is.
 pub fn bring_media_item(entry: &MediaEntry, opened: &Opened, library: &Path, brought: &mut Brought) -> Option<PathBuf> {
+    let from = media_file(entry, opened)?;
     let (folder, name) = entry.file.split_once('/')?;
-    let name = plain(name)?;
-    let (from, video) = match folder {
-        "images" => (opened.pictures.get(name)?, false),
-        "media" => (opened.videos.get(name)?, true),
-        _ => return None,
-    };
+    let video = folder == "media";
     let dir = library.join("Media");
-    place(from, name, &dir, brought, video).map(|placed| dir.join(placed))
+    place(from, name, || Some(&entry.name), &dir, brought, video).map(|placed| dir.join(placed))
 }
 
 /// Points every picture and video of a song from a pack at the library's copies (see
@@ -1459,6 +1896,8 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             ignored: Vec::new(),
+            left_out: HashMap::new(),
+            names: HashMap::new(),
             staging: staging.clone(),
         };
         let mut brought = Brought::default();
@@ -1503,6 +1942,8 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             ignored: Vec::new(),
+            left_out: HashMap::new(),
+            names: HashMap::new(),
             staging,
         };
         let mut brought = Brought::default();
@@ -1553,6 +1994,7 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let pack = dir.join("Sunday.sppack");
         assert!(export.write(&pack).unwrap().contains("1 song"));
@@ -1587,6 +2029,151 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_that_would_not_fit_is_told_before_it_is_written() {
+        use crate::i18n::{Language, with_language};
+        const GB: u64 = 1024 * 1024 * 1024;
+        let refused = |size, free, fat| with_language(Language::English, || refused(size, free, fat));
+        assert_eq!(refused(GB, Some(2 * GB), true), None);
+        assert_eq!(refused(GB, None, false), None, "nothing is known of the room");
+        assert_eq!(
+            refused(GB / 2 * 5, Some(GB / 2 * 3), false).unwrap(),
+            "it needs 2.5 GB, and there is 1.5 GB free there."
+        );
+        assert_eq!(refused(5 * GB, Some(60 * GB), false), None);
+        assert!(refused(5 * GB, Some(60 * GB), true).unwrap().contains("over 4 GB"));
+    }
+
+    #[test]
+    fn a_pack_that_does_not_read_back_leaves_the_one_there_as_it_was() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-back");
+        let dir = &folder.0;
+        let picture = dir.join("Bay.png");
+        std::fs::write(&picture, vec![9u8; 20_000]).unwrap();
+        let mut song = sp_model::parse_song_text("River Song", "Light rises\n");
+        song.groups[0].slides[0].objects.push(Object::image(
+            picture.to_string_lossy().into_owned(),
+            "Bay".to_owned(),
+            4,
+            3,
+        ));
+        let export = Export::plan(vec![song], &[], None, |_| None, &|_| None, |_| None);
+        let (partial, to) = (dir.join("Sunday.sppack.part"), dir.join("Sunday.sppack"));
+        std::fs::write(&to, "last week's").unwrap();
+        let entries = export.write_to(&partial).unwrap();
+        assert_eq!(entries, 3);
+        // One byte of the picture, as a worn stick gives it.
+        let mut bytes = std::fs::read(&partial).unwrap();
+        let at = bytes.windows(100).position(|part| part.iter().all(|byte| *byte == 9)).unwrap();
+        bytes[at + 5_000] = 8;
+        std::fs::write(&partial, &bytes).unwrap();
+        let why = with_language(Language::English, || read_back_into_place(&partial, &to, entries)).unwrap_err();
+        assert!(why.contains("can't be read back"), "{why}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"last week's");
+        // Whole, but with an entry fewer than was written.
+        bytes[at + 5_000] = 9;
+        std::fs::write(&partial, &bytes).unwrap();
+        assert!(read_back_into_place(&partial, &to, entries + 1).is_err());
+        read_back_into_place(&partial, &to, entries).unwrap();
+        assert!(!partial.exists() && open(&to, &dir.join("staging")).is_ok());
+    }
+
+    /// The media bin names an item by its file, so a pack's pictures and videos are in the library under
+    /// the names they had in the bin at home, not under those of the pack.
+    #[test]
+    fn what_a_pack_brings_to_the_media_bin_keeps_its_name() {
+        let folder = crate::whole_file::tests::TestDir::new("pack-names");
+        let dir = &folder.0;
+        let library = dir.join("library");
+        let item = |name: &str, file: &str, byte: u8| {
+            let path = dir.join(file);
+            std::fs::write(&path, vec![byte; 500]).unwrap();
+            MediaItem::new(name.to_owned(), path)
+        };
+        let items = [
+            item("Sunrise over the hills.png", "a.png", 1),
+            item("Sunrise over the hills.png", "b.png", 2),
+            item("Countdown.mp4", "c.mp4", 3),
+        ];
+        let mut song = sp_model::parse_song_text("River Song", "One\n\nTwo\n\nThree\n");
+        for (slide, item) in song.groups[0].slides.iter_mut().zip(&items) {
+            slide.actions = vec![ShowAction::Media { id: item.id }];
+        }
+        // The video is on a slide by itself too.
+        let shown = Object::image(items[2].path.to_string_lossy().into_owned(), "Video".to_owned(), 4, 3);
+        song.groups[0].slides[0].objects.push(shown);
+        let bin = |id: Uuid| items.iter().find(|item| item.id == id).cloned();
+        let pack = dir.join("Sunday.sppack");
+        Export::plan(vec![song], &[], None, |_| None, &bin, |_| None).write(&pack).unwrap();
+        for again in [false, true] {
+            let opened = open(&pack, &dir.join(format!("staging-{again}"))).unwrap();
+            let mut brought = Brought::ahead();
+            let mut song = opened.songs[0].clone();
+            bring_song_files(&mut song, &opened, &library, &mut brought);
+            let names = items.iter().map(|item| {
+                let entry = opened.media_items.iter().find(|entry| entry.id == item.id).expect("in the pack");
+                let path = bring_media_item(entry, &opened, &library, &mut brought).expect("in the library");
+                assert_eq!(path.parent(), Some(library.join("Media").as_path()));
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            });
+            let names: Vec<String> = names.collect();
+            assert_eq!(names, ["Sunrise over the hills.png", "Sunrise over the hills 2.png", "Countdown.mp4"]);
+            let on_the_slide = format!("{MEDIA_PREFIX}Countdown.mp4");
+            assert!(files_shown(&song).any(|file| file == on_the_slide), "the same file");
+            // (Kept, as what shows them does.)
+            brought.placed.values().for_each(|placed| {
+                if let Placed::Made(made) = placed {
+                    made.keep();
+                }
+            });
+            assert_eq!(std::fs::read_dir(library.join("Media")).unwrap().count(), 3, "again, nothing is added");
+        }
+    }
+
+    /// A picture whose bytes changed on the way is named as the media bin has it, else as its slide
+    /// does; the pack's own name for it and what the zip's reader says are for the log.
+    #[test]
+    fn what_was_damaged_on_the_way_is_said_by_the_names_people_know() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-damaged");
+        let dir = &folder.0;
+        let (sunrise, clip) = (dir.join("Sunrise.png"), dir.join("Clip.mp4"));
+        std::fs::write(&sunrise, vec![5u8; 4000]).unwrap();
+        std::fs::write(&clip, vec![7u8; 4000]).unwrap();
+        let item = MediaItem::new("Sunrise over the hills.png".to_owned(), sunrise.clone());
+        let mut song = sp_model::parse_song_text("River Song", "Light rises\n\nEvening falls\n");
+        song.groups[0].slides[0].actions = vec![ShowAction::Media { id: item.id }];
+        let mut video = Object::image(clip.to_string_lossy().into_owned(), "Video".to_owned(), 4, 3);
+        if let ObjectKind::Image { file_name, .. } = &mut video.kind {
+            *file_name = Some("Waves.mp4".to_owned());
+        }
+        song.groups[0].slides[1].objects.push(video);
+        let bin = |id: Uuid| (id == item.id).then(|| item.clone());
+        let pack = dir.join("Sunday.sppack");
+        let export = Export::plan(vec![song], &[], None, |_| None, &bin, |_| None);
+        export.write(&pack).unwrap();
+        let mut bytes = std::fs::read(&pack).unwrap();
+        for of in [5u8, 7] {
+            let at =
+                bytes.windows(100).position(|part| part.iter().all(|byte| *byte == of)).expect("the file, as it is");
+            bytes[at + 50] ^= 0x5a;
+        }
+        std::fs::write(&pack, bytes).unwrap();
+        let ignored = |language| with_language(language, || open(&pack, &dir.join("staging"))).unwrap().ignored;
+        assert_eq!(
+            ignored(Language::English),
+            [
+                "\u{201c}Sunrise over the hills.png\u{201d} (damaged: it wasn't copied whole)",
+                "\u{201c}Waves.mp4\u{201d} (damaged: it wasn't copied whole)"
+            ]
+        );
+        assert_eq!(
+            ignored(Language::German)[0],
+            "\u{201e}Sunrise over the hills.png\u{201c} (beschädigt: nicht vollständig kopiert)"
+        );
+    }
+
+    #[test]
     fn a_pack_copied_in_part_is_told_as_that_and_another_file_as_no_pack() {
         use crate::i18n::{Language, with_language};
         let folder = crate::whole_file::tests::TestDir::new("pack-cut");
@@ -1602,6 +2189,7 @@ mod tests {
             media_items: Vec::new(),
             media_playlists: Vec::new(),
             missing: 0,
+            things: Vec::new(),
         };
         let pack = dir.join("Sunday.sppack");
         export.write(&pack).unwrap();

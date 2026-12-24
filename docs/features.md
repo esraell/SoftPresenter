@@ -80,18 +80,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   question as its button does, and `sp notices seen` and `sp notices clear` do what closing the
   list and Clear All do; a Remote Control page mirrors the button with the same commands.
 - **The system's windows for choosing files** (Add in the media bin and the Audio tab, the
-  Import and Export choices, Install from File…, a folder for a media playlist to follow, a song
-  pack's question about songs that are here already) never stop the app while they are open:
-  the window goes on drawing and taking clicks, `sp` and Remote Control are answered, and a
-  picture or video dragged from that window onto the media bin comes in at once. On a Mac they
-  open as a sheet on the window; on Windows and Linux as a window of their own (on Windows,
-  clicking Add again while one is open brings it back in front, and when one closes the
-  operator's window has the keyboard again, not a screen's). One is open at a time; a window
-  that leads to another (Export's question about videos, then where to save) goes before a
-  question that waits its turn. What is chosen goes to the slide, theme (by the theme itself,
-  wherever it is in the list) or media playlist it was asked for, if that is still open. On
-  Windows the questions show their own buttons ("A Folder…", "Files…", "Cancel"), as task
-  dialogs.
+  Import and Export choices, Install from File…, a folder for a media playlist to follow) never
+  stop the app while they are open: the window goes on drawing and taking clicks, `sp` and Remote
+  Control are answered, and a picture or video dragged from that window onto the media bin comes in
+  at once. On a Mac they open as a sheet on the window; on Windows and Linux as a window of their
+  own (on Windows, clicking Add again while one is open brings it back in front, and when one closes
+  the operator's window has the keyboard again, not a screen's). One is open at a time. What is
+  chosen goes to the slide, theme (by the theme itself, wherever it is in the list) or media
+  playlist it was asked for, if that is still open.
 - **Resizing the window** redraws the operator's window at its new size as it is dragged, so the
   layout reflows live and nothing is stretched. If setting the window up for a new size ever
   holds the graphics card long enough to risk the audience screens' pictures, the rest of that
@@ -231,21 +227,42 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is left out (the built-in theme takes its place for the run), said in the log, and never saved
   over until the app starts again.
 - **Song packs** (`.sppack`), to carry songs prepared at home to the church computer by
-  AirDrop, email or a USB stick. A song's (or the songs picked out) or a playlist's right-click
-  Export…, or `sp song export SONG… [--playlist NAME] --to
+  AirDrop, email or a USB stick. A song's right-click Export… (several picked out go together),
+  a playlist's Take to Another Computer…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). The export leaves out VoxLive live display boxes and says how many were left out.
+  on request). The playlist's window says what the file will hold and what it can't: fonts,
+  Bibles, messages, props, timers, macros and the main theme stay behind, and are named. The disk
+  is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
+  the file comes to that on Windows); the file is read back before it takes its place, and a stick
+  is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.
   No path or user name from the computer goes in. Opening one (drop it on the
   window, the Import files button or File › Import…, or `sp song import FILE.sppack`) brings the
   songs into the library (into the library listed or aimed at, if any, never into a playlist),
   their pictures into Images and videos into Media, the themes they need as new themes (a song
   using the main theme takes on this computer's), and the playlist as a new playlist, with its
-  pictures and videos (into the media bin) and its media playlists (with theirs; one this
-  computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). A song
-  already here (the same id) is replaced, kept beside as a copy, or skipped (the window asks once;
-  `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
+  pictures and videos (into the media bin, a video with where it starts and ends and what it does
+  at its end; one that is here already keeps its own, and the window says where they differ) and its
+  media playlists (with theirs, the time each is shown and which are switched off, but not a folder
+  one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
+  asks to be updated to open). A pack opened in the window is asked about in the notices, and when
+  nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
+  service (between two songs neither), while a field is being typed in, or with Settings, the editor or
+  another window open, so that it never comes over the show: Look Inside… in the notice opens it when
+  the person wants it. With two packs, the second waits until the first is in, and is compared with
+  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
+  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
+  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
+  says what is new (up to three titles, then how many more), how many pictures and videos are in the
+  file, and what is the same, different and missing here, and shows each song that is different
+  slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
+  "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
+  by all that is in them, pictures too, and one typed on both computers is found by its title.
+  Closing the window brings in nothing. A theme or media playlist that is different here comes in
+  beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
+  opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
+  `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
+  are named). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
   which the notice names (the song waiting on Reload or Keep mine too), with the song as
   SoftPresenter has it where the file isn't that. The copies are made and written to the disk

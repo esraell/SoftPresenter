@@ -139,7 +139,7 @@ impl Route {
 }
 
 /// Testing aid: SOFTPRESENTER_IMPORT_PANIC=NAME makes the thread making slides from, or opening,
-/// a file of that name panic before it starts, as a fault nobody has found yet would. Without the
+/// a file of that name (or comparing a song pack of that name again) panic before it starts, as a fault nobody has found yet would. Without the
 /// switch (and in any copy that isn't a test copy) there is nothing to do.
 pub(crate) fn pretend_import_panic(name: &str) {
     if crate::testing_aids::var("SOFTPRESENTER_IMPORT_PANIC").is_some_and(|panics| panics == name) {
@@ -276,9 +276,9 @@ impl App {
                     }
                 }
                 Route::Slides => self.prepare_import_deck(deck::Source::File(path), &ctx),
-                // Its own playlist, and the question about songs here already (`open_pack`).
+                // Its own playlist, and what comes of songs here already (`open_pack`).
                 Route::Pack => {
-                    let said = self.open_pack(path, None, pack_library).said();
+                    let said = self.open_pack(path, crate::pack_look::Asked::Window, pack_library).said();
                     self.say_file_import(said);
                     continue;
                 }

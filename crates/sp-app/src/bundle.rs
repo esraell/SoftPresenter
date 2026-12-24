@@ -415,7 +415,8 @@ fn take_out(
             Some(opened.files.len() - 1)
         }
         Err(why) => {
-            refuse(opened, &why);
+            crate::applog::problem("import", &format!("{} left out of a song bundle: {}", shown(&file), why.log));
+            refuse(opened, &why.said);
             None
         }
     }
@@ -538,7 +539,8 @@ pub(crate) fn place_file(
     brought.note(from, dir, placed)
 }
 
-fn place_file_now(
+/// The same for one on whose behalf it was looked for already ([`pack::Brought::placed`]).
+pub(crate) fn place_file_now(
     from: &Path,
     name: &str,
     video: bool,

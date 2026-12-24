@@ -3422,11 +3422,11 @@ pub const CATALOG: &[Spec] = &[
     row("song.import-pack", Import, &["song", "import"], Prepare, Computer)
         .params(&[
             Param::File { key: "file", exists: true },
-            Param::Optional(&Param::Choice { key: "same", values: &["--skip", "--replace", "--keep-both"] }),
+            Param::Optional(&Param::Choice { key: "same", values: &["--check", "--skip", "--replace", "--keep-both", "--keep-different"] }),
         ])
         .finishes(Job)
         .says("A song pack's songs; ones already here are skipped unless told.")
-        .ex(&["song import grace.sppack --keep-both"]),
+        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check"]),
     row("job", Import, &["job"], Read, Everyone)
         .room()
         .params(&[Param::Number { key: "job", min: 1.0, max: f64::MAX, unit: Unit::Place }])

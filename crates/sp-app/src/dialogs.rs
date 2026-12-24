@@ -1,5 +1,5 @@
-//! The system's windows for choosing files, a folder or where to save, and its questions with
-//! three answers, shown without holding up the window's thread.
+//! The system's windows for choosing files, a folder or where to save, shown without holding up
+//! the window's thread.
 //!
 //! Shown the old way (`rfd::FileDialog::pick_files()` called from an event), such a window
 //! stopped the app's event loop until it was closed: the operator's window stood still, `sp`,
@@ -18,10 +18,7 @@
 //!
 //! One at a time. What the operator asks for while one is open brings the open one to the
 //! front (on Windows, where it may have gone behind the app's window) and is otherwise let go.
-//! A question that work in the background asks (a song pack's songs that are here already)
-//! waits for the open one to close.
 
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -73,18 +70,9 @@ impl Files {
     }
 }
 
-/// A question with three buttons; the third is the one closing the window gives.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Question {
-    pub title: String,
-    pub words: String,
-    pub buttons: [String; 3],
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Window {
     Files(Files),
-    Question(Question),
 }
 
 #[cfg(test)]
@@ -92,42 +80,29 @@ impl Window {
     pub fn title(&self) -> &str {
         match self {
             Window::Files(files) => &files.title,
-            Window::Question(question) => &question.title,
         }
     }
 }
 
-/// What came of a window: the files or folder chosen (none when it was cancelled), or the
-/// button pressed (0, 1 or 2; `None` when it was closed).
+/// What came of a window: the files or folder chosen (none when it was cancelled).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Paths(Vec<PathBuf>),
-    Button(Option<usize>),
 }
 
 impl Answer {
     pub fn paths(self) -> Vec<PathBuf> {
         match self {
             Answer::Paths(paths) => paths,
-            Answer::Button(_) => Vec::new(),
         }
     }
 
-    pub fn button(&self) -> Option<usize> {
-        match self {
-            Answer::Button(button) => *button,
-            Answer::Paths(_) => None,
-        }
-    }
-
-    /// For the log: how many were chosen, or the button's place; never a file's name.
+    /// For the log: how many were chosen; never a file's name.
     fn said(&self) -> String {
         match self {
             Answer::Paths(paths) if paths.is_empty() => "cancelled".to_owned(),
             Answer::Paths(paths) if paths.len() == 1 => "1 file chosen".to_owned(),
             Answer::Paths(paths) => format!("{} files chosen", paths.len()),
-            Answer::Button(None) => "closed".to_owned(),
-            Answer::Button(Some(button)) => format!("button {} pressed", button + 1),
         }
     }
 }
@@ -169,8 +144,6 @@ pub enum Asked {
     Shown,
     /// Another was open: it was brought forward, and this one let go.
     Busy,
-    /// Another was open: this one is shown once it closes.
-    Waiting,
 }
 
 /// A window that closed, with what it was for.
@@ -187,18 +160,17 @@ struct Open<P> {
     drawn: u32,
 }
 
-/// The one window open (and those waiting their turn), and what each is for.
+/// The one window open, and what it is for.
 pub struct Dialogs<P> {
     shows: Box<dyn Shows>,
     deliver: Deliver,
     open: Option<Open<P>>,
-    waiting: VecDeque<(P, Window)>,
     next: u64,
 }
 
 impl<P: Purpose> Dialogs<P> {
     pub fn new(shows: Box<dyn Shows>, deliver: Deliver) -> Dialogs<P> {
-        Dialogs { shows, deliver, open: None, waiting: VecDeque::new(), next: 1 }
+        Dialogs { shows, deliver, open: None, next: 1 }
     }
 
     #[cfg(test)]
@@ -226,18 +198,6 @@ impl<P: Purpose> Dialogs<P> {
         Asked::Shown
     }
 
-    /// Shows a window asked for by work done in the background, now if none is open, else
-    /// once the open one (and any waiting before it) has closed.
-    pub fn ask_in_turn(&mut self, purpose: P, window: Window, parent: Option<&dyn Parent>, drawn: u32) -> Asked {
-        if self.open.is_some() {
-            applog::event("dialog", &format!("{} waits for the window open to close", purpose.name()));
-            self.waiting.push_back((purpose, window));
-            return Asked::Waiting;
-        }
-        self.show(purpose, window, parent, drawn);
-        Asked::Shown
-    }
-
     fn show(&mut self, purpose: P, window: Window, parent: Option<&dyn Parent>, drawn: u32) {
         let id = self.next;
         self.next += 1;
@@ -249,10 +209,8 @@ impl<P: Purpose> Dialogs<P> {
     }
 
     /// Takes in an answer: what the window was for and what came of it, or `None` for an
-    /// answer to no window open (which can't happen, but is let go). A window waiting its turn
-    /// isn't shown here: what the answer is for is done first, and may ask for the next window
-    /// of its own (Export's videos question, then where to save), which then goes first. The
-    /// caller shows the next one waiting after ([`Dialogs::show_waiting`]).
+    /// answer to no window open (which can't happen, but is let go). What the
+    /// answer is for may ask for a window of its own.
     pub fn answered(&mut self, answered: Answered, drawn: u32) -> Option<Closed<P>> {
         if self.open.as_ref().is_none_or(|open| open.id != answered.id) {
             return None;
@@ -270,25 +228,6 @@ impl<P: Purpose> Dialogs<P> {
             ),
         );
         Some(Closed { purpose: open.purpose, answer: answered.answer })
-    }
-
-    /// Shows the next window waiting its turn, if none is open.
-    pub fn show_waiting(&mut self, parent: Option<&dyn Parent>, drawn: u32) {
-        if self.open.is_none()
-            && let Some((purpose, window)) = self.waiting.pop_front()
-        {
-            self.show(purpose, window, parent, drawn);
-        }
-    }
-}
-
-/// Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 shows no file window or question, and never answers
-/// one, so a test can do something else, or quit, while the app waits for the answer.
-pub struct Unseen;
-
-impl Shows for Unseen {
-    fn show(&mut self, _window: Window, _parent: Option<&dyn Parent>, _done: Box<dyn FnOnce(Answer) + Send>) {
-        applog::event("dialog", "it isn't shown, nor answered (a test)");
     }
 }
 
@@ -397,7 +336,7 @@ impl Drop for Answering {
     fn drop(&mut self) {
         if self.done.is_some() {
             applog::event("dialog", "the window's thread ended without an answer: taken as cancelled");
-            let cancelled = self.cancelled.take().unwrap_or(Answer::Button(None));
+            let cancelled = self.cancelled.take().unwrap_or(Answer::Paths(Vec::new()));
             self.answer(cancelled);
         }
     }
@@ -426,11 +365,10 @@ fn on_its_own_thread(answering: Answering, show: impl FnOnce() -> Answer + Send 
 }
 
 impl Answer {
-    /// What a window that couldn't be shown answers: nothing chosen, or closed.
+    /// What a window that couldn't be shown answers: nothing chosen.
     fn cancelled(window: &Window) -> Answer {
         match window {
             Window::Files(_) => Answer::Paths(Vec::new()),
-            Window::Question(_) => Answer::Button(None),
         }
     }
 }
@@ -440,7 +378,6 @@ impl Answer {
 #[cfg(not(target_os = "macos"))]
 enum Built {
     Files(rfd::FileDialog, Choose),
-    Question(rfd::MessageDialog, [String; 3]),
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -463,20 +400,6 @@ impl Built {
                 }
                 Built::Files(dialog, files.choose)
             }
-            Window::Question(question) => {
-                let mut dialog = rfd::MessageDialog::new()
-                    .set_title(&question.title)
-                    .set_description(&question.words)
-                    .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                        question.buttons[0].clone(),
-                        question.buttons[1].clone(),
-                        question.buttons[2].clone(),
-                    ));
-                if let Some(owner) = owner {
-                    dialog = dialog.set_parent(owner);
-                }
-                Built::Question(dialog, question.buttons)
-            }
         }
     }
 
@@ -489,11 +412,6 @@ impl Built {
                 Choose::Folder => dialog.pick_folder().into_iter().collect(),
                 Choose::Save => dialog.save_file().into_iter().collect(),
             }),
-            Built::Question(dialog, buttons) => {
-                let result = dialog.show();
-                let [first, second, third] = &buttons;
-                Answer::Button(pack::three_way(result, [first, second, third]))
-            }
         }
     }
 }
@@ -537,23 +455,6 @@ fn mac_sheet(window: Window, parent: &dyn Parent) -> std::pin::Pin<Box<dyn Futur
                     Box::pin(async move { handle(chosen.await) })
                 }
             }
-        }
-        Window::Question(question) => {
-            let result = rfd::AsyncMessageDialog::new()
-                .set_title(&question.title)
-                .set_description(&question.words)
-                .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
-                    question.buttons[0].clone(),
-                    question.buttons[1].clone(),
-                    question.buttons[2].clone(),
-                ))
-                .set_parent(parent)
-                .show();
-            Box::pin(async move {
-                let result = result.await;
-                let [first, second, third] = &question.buttons;
-                Answer::Button(pack::three_way(result, [first, second, third]))
-            })
         }
     }
 }
@@ -611,24 +512,13 @@ pub enum For {
     LocateMedia {
         item: Uuid,
     },
-    /// Whether to put a song pack's videos in it, then where to save it.
-    ExportVideos {
-        export: Box<pack::Export>,
-        file: String,
-    },
+    /// Where to save a song pack.
     ExportTo {
         export: Box<pack::Export>,
     },
     /// Where to save the CSV for the chosen dates.
     SongReport {
         text: String,
-    },
-    /// What to do with a song pack's songs that are here already (asked once for all of them),
-    /// with the command line's job for it, if any.
-    PackSame {
-        opened: Box<pack::Opened>,
-        library: Option<Uuid>,
-        job: Option<u64>,
     },
     /// Pictures chosen from New Presentation, with what it asked of them (name, playlist, theme).
     ImportPictures(crate::home::NewFiles),
@@ -659,10 +549,8 @@ impl Purpose for For {
             For::AddMedia { .. } => "Add Media",
             For::LocateMedia { .. } => "Locate Media",
             For::Backdrop => "Backdrop Picture",
-            For::ExportVideos { .. } => "Export Songs (videos?)",
-            For::ExportTo { .. } => "Export Songs (where?)",
+            For::ExportTo { .. } => "Export Songs",
             For::SongReport { .. } => "Save Song Report",
-            For::PackSame { .. } => "Import Song Pack (songs here already?)",
             For::ImportPictures(_) => "Import Pictures as Slides",
             For::ImportPresentations(_) => "Import a Presentation",
             For::ImportFiles(_) => "Import Files",
@@ -694,17 +582,6 @@ impl crate::App {
         let asked = self.dialogs.ask(purpose, window, Some(parent), running.frames);
         running.home_window.request_redraw();
         asked == Asked::Shown
-    }
-
-    /// Shows a window that work done in the background needs answered, once none is open.
-    pub(crate) fn ask_in_turn(&mut self, purpose: For, window: Window) {
-        let Some(running) = self.running.as_ref() else { return };
-        let Some(home_window) = running.home_window.window() else {
-            crate::applog::event("dialog", "not shown: a screens-only copy has no window of its own");
-            return;
-        };
-        let parent: &dyn Parent = &**home_window;
-        self.dialogs.ask_in_turn(purpose, window, Some(parent), running.frames);
     }
 
     /// Carries out what a window was answered with.
@@ -747,14 +624,6 @@ impl crate::App {
                     self.locate_media(item, path);
                 }
             }
-            For::ExportVideos { mut export, file } => match answer.button() {
-                Some(0) => self.ask_where_to_save(export, file),
-                Some(1) => {
-                    export.leave_out_videos();
-                    self.ask_where_to_save(export, file);
-                }
-                _ => {}
-            },
             For::SongReport { text } => {
                 if let Some(to) = answer.paths().into_iter().next() {
                     self.write_song_report(&to, &text);
@@ -768,17 +637,6 @@ impl crate::App {
                     if let Some(running) = self.running.as_mut().filter(|_| long) {
                         running.home_state.notices.outcome(Ok(said));
                     }
-                }
-            }
-            For::PackSame { opened, library, job } => {
-                let same = match answer.button() {
-                    Some(0) => pack::Same::Replace,
-                    Some(1) => pack::Same::KeepBoth,
-                    _ => pack::Same::Skip,
-                };
-                // (Or its copies are being made; the job ends once it is in.)
-                if let crate::pack_keep::Step::Done(result) = self.bring_in_pack(*opened, Some(same), library, job) {
-                    self.pack_finished(job, result);
                 }
             }
             For::ImportPictures(asked) => {
@@ -851,13 +709,7 @@ impl crate::App {
         {
             applog::event("dialog", "the operator's window took the front back from another of the app's windows");
         }
-        // Then a question that waited its turn, unless what was done asked for a window of its
-        // own (that one goes first; the question comes once it closes).
-        if let Some(running) = self.running.as_ref()
-            && let Some(home_window) = running.home_window.window()
-        {
-            let parent: &dyn Parent = &**home_window;
-            self.dialogs.show_waiting(Some(parent), running.frames);
+        if let Some(running) = self.running.as_ref() {
             running.home_window.request_redraw();
         }
     }
@@ -889,34 +741,6 @@ impl crate::App {
             .file_name(file)
             .filter(crate::i18n::t("notices.dialog.filter.pack", "Song pack"), &[pack::ENDING]);
         self.ask(For::ExportTo { export }, Window::Files(window));
-    }
-
-    /// Asks what to do with an opened song pack's songs that are here already, once for all of
-    /// them; they come in with the answer.
-    pub(crate) fn ask_pack_same(
-        &mut self,
-        opened: pack::Opened,
-        library: Option<Uuid>,
-        job: Option<u64>,
-        already: usize,
-    ) {
-        let buttons = [
-            crate::i18n::t("notices.pack.replace", "Replace").to_owned(),
-            crate::i18n::t("notices.pack.keep_both", "Keep Both").to_owned(),
-            crate::i18n::t("notices.pack.skip", "Skip").to_owned(),
-        ];
-        let question = Question {
-            title: crate::i18n::t("notices.pack.import_title", "Import Song Pack").to_owned(),
-            words: crate::i18n::tn(
-                "notices.pack.ask_same",
-                already as u64,
-                "{n} song in the pack is already here. Replace them with the pack's, keep both, or skip them?",
-                "{n} songs in the pack are already here. Replace them with the pack's, keep both, or skip them?",
-                &[],
-            ),
-            buttons,
-        };
-        self.ask_in_turn(For::PackSame { opened: Box::new(opened), library, job }, Window::Question(question));
     }
 }
 
@@ -1014,65 +838,6 @@ mod tests {
         assert_eq!(stand.titles(), ["Add Audio"]);
     }
 
-    /// A window whose answer asks for the next one (Export's videos question, then where to
-    /// save) gets it, even when a question from the background is waiting: that one comes after.
-    #[test]
-    fn a_follow_up_window_goes_before_a_waiting_question() {
-        let (mut dialogs, stand, answers) = dialogs();
-        let videos = Window::Question(Question {
-            title: "Export Songs".to_owned(),
-            words: "Put the videos in the song pack?".to_owned(),
-            buttons: ["Include Videos".to_owned(), "Leave Them Out".to_owned(), "Cancel".to_owned()],
-        });
-        dialogs.ask("export videos", videos, None, 0);
-        let pack = Window::Question(Question {
-            title: "Import Song Pack".to_owned(),
-            words: "2 songs in the pack are already here.".to_owned(),
-            buttons: ["Replace".to_owned(), "Keep Both".to_owned(), "Skip".to_owned()],
-        });
-        assert_eq!(dialogs.ask_in_turn("pack", pack, None, 1), Asked::Waiting);
-        stand.answer(0, Answer::Button(Some(0)));
-        let closed = dialogs.answered(answers.recv_timeout(Duration::from_secs(5)).unwrap(), 2).unwrap();
-        assert_eq!(closed.purpose, "export videos");
-        // What the answer is for asks where to save: shown now, not refused.
-        let save = Window::Files(Files::new(Choose::Save, "Export Songs"));
-        assert_eq!(dialogs.ask("export to", save, None, 2), Asked::Shown, "the save window was refused");
-        assert_eq!(stand.titles(), ["Export Songs"]);
-        // The question still waits while the save window is open, and comes once it closes.
-        dialogs.show_waiting(None, 3);
-        assert_eq!(stand.titles(), ["Export Songs"]);
-        stand.answer(0, Answer::Paths(vec![PathBuf::from("Sunday.sppack")]));
-        let closed = dialogs.answered(answers.recv_timeout(Duration::from_secs(5)).unwrap(), 4).unwrap();
-        assert_eq!(closed.purpose, "export to");
-        dialogs.show_waiting(None, 4);
-        assert_eq!(stand.titles(), ["Import Song Pack"]);
-    }
-
-    #[test]
-    fn a_question_from_the_background_waits_its_turn() {
-        let (mut dialogs, stand, answers) = dialogs();
-        dialogs.ask("add media", add_media(), None, 0);
-        let question = Window::Question(Question {
-            title: "Import Song Pack".to_owned(),
-            words: "2 songs in the pack are already here.".to_owned(),
-            buttons: ["Replace".to_owned(), "Keep Both".to_owned(), "Skip".to_owned()],
-        });
-        assert_eq!(dialogs.ask_in_turn("pack", question, None, 1), Asked::Waiting);
-        assert_eq!(stand.titles(), ["Add Pictures and Videos"]);
-        stand.answer(0, Answer::Paths(vec![PathBuf::from("hills.jpg")]));
-        let closed = dialogs.answered(answers.recv_timeout(Duration::from_secs(5)).unwrap(), 2).unwrap();
-        assert_eq!(closed.purpose, "add media");
-        // The question is shown once what the file window was for is done, and answered in its
-        // turn.
-        assert!(stand.titles().is_empty());
-        dialogs.show_waiting(None, 2);
-        assert_eq!(stand.titles(), ["Import Song Pack"]);
-        stand.answer(0, Answer::Button(Some(1)));
-        let closed = dialogs.answered(answers.recv_timeout(Duration::from_secs(5)).unwrap(), 3).unwrap();
-        assert_eq!((closed.purpose, closed.answer.button()), ("pack", Some(1)));
-        assert!(!dialogs.is_open());
-    }
-
     /// The system's window code can panic on its thread (rfd's Windows code unwraps a file name
     /// that isn't whole UTF-16): the app is still answered, as for a window cancelled, so the
     /// next window can open.
@@ -1092,7 +857,7 @@ mod tests {
     #[test]
     fn an_answer_for_no_window_open_is_let_go() {
         let (mut dialogs, _stand, _answers) = dialogs();
-        assert!(dialogs.answered(Answered { id: 7, answer: Answer::Button(Some(0)) }, 0).is_none());
+        assert!(dialogs.answered(Answered { id: 7, answer: Answer::Paths(Vec::new()) }, 0).is_none());
     }
 
     #[test]
@@ -1100,7 +865,5 @@ mod tests {
         assert_eq!(Answer::Paths(Vec::new()).said(), "cancelled");
         assert_eq!(Answer::Paths(vec![PathBuf::from("/secret/name.mp4")]).said(), "1 file chosen");
         assert_eq!(Answer::Paths(vec![PathBuf::from("a"), PathBuf::from("b")]).said(), "2 files chosen");
-        assert_eq!(Answer::Button(None).said(), "closed");
-        assert_eq!(Answer::Button(Some(0)).said(), "button 1 pressed");
     }
 }

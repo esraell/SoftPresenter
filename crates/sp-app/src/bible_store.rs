@@ -175,7 +175,7 @@ pub struct Known {
 }
 
 /// The Bible offered for download under this short name for files, in any case.
-fn offered(id: &str) -> Option<&'static crate::bible::Offered> {
+pub(crate) fn offered(id: &str) -> Option<&'static crate::bible::Offered> {
     crate::bible::OFFERED.iter().find(|bible| bible.id.eq_ignore_ascii_case(id))
 }
 

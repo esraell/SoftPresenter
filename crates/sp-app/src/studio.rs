@@ -4111,7 +4111,7 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 ui.close();
             }
             if ui
-                .button(t("left.export", "Export\u{2026}"))
+                .button(t("left.playlist.take", "Take to Another Computer\u{2026}"))
                 .hint(t("left.export.hint", "Save the playlist and its songs as a song pack"))
                 .clicked()
             {
@@ -13094,7 +13094,7 @@ pub mod tests {
             let output = frame(vec![]);
             assert!(place_on_top(&output, "Rename").is_some());
             assert!(place_on_top(&output, delete).is_some());
-            assert_eq!(place_on_top(&output, "Export\u{2026}").is_some(), export);
+            assert_eq!(place_on_top(&output, "Take to Another Computer\u{2026}").is_some(), export);
             assert!(place_on_top(&output, "Move Up").is_none());
             assert!(place_on_top(&output, "Move Down").is_none());
             output.drop_without_applying_deltas();

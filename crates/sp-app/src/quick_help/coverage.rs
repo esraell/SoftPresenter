@@ -203,6 +203,15 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState { move_offer: Some(offer), ..HomeState::default() };
         case(&format!("Move to Applications, {name}"), home(&show, &mut state));
     }
+    // A song pack's two windows: one to be made, with a video, and one that came, with a song that
+    // is different here.
+    let export = || crate::pack::Export::plan(Vec::new(), &[], None, |_| None, &|_| None, |_| None);
+    let taking = crate::home::pack_sheet::Taking::new(export(), "Sunday".into(), Vec::new(), Some("1 GB".into()));
+    let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
+    case("Take to Another Computer", home(&show, &mut state));
+    let mut state = HomeState::default();
+    state.packs_to_bring.push_back(crate::home::pack_sheet::Bringing::sample(2));
+    case("Bring In", home(&show, &mut state));
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {

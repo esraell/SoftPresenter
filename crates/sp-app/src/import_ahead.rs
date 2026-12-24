@@ -498,9 +498,11 @@ fn read_file(
 
 /// Puts in the library everything a song pack brings that this computer hasn't got (`items` of
 /// the media bin and `themes` it has), for all its songs: which of them come in is settled after.
+/// `how` says which of its themes come in beside this computer's.
 /// (Part of it only, once `stop` says so.)
 pub(crate) fn pack_files(
     opened: &pack::Opened,
+    how: &crate::pack_look::How,
     items: &HashSet<Uuid>,
     themes: &HashSet<Uuid>,
     data: &Path,
@@ -515,15 +517,24 @@ pub(crate) fn pack_files(
             brought.picture_opens(&path);
         }
     };
+    let list = |id: &Uuid, brought: &mut Brought| {
+        let entry = opened.media_playlists.iter().find(|entry| entry.id == *id);
+        entry.into_iter().flat_map(|entry| &entry.items).for_each(|id| item(id, brought));
+    };
     for song in opened.songs.iter().take_while(|_| !stop.load(Relaxed)) {
         let mut song = song.clone();
         pack::bring_song_files(&mut song, opened, data, &mut brought);
         for action in song.slides().flat_map(|(_, slide)| &slide.actions) {
-            if let ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } = action {
-                item(id, &mut brought);
+            match action {
+                ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } => {
+                    item(id, &mut brought);
+                }
+                ShowAction::Announce { what: Announced::MediaPlaylist { id } } => list(id, &mut brought),
+                _ => {}
             }
         }
-        let theme = song.theme.filter(|id| *id != crate::theme_store::BLANK_THEME_ID && !themes.contains(id));
+        let here = |id: Uuid| themes.contains(&how.theme(id).0);
+        let theme = song.theme.filter(|id| *id != crate::theme_store::BLANK_THEME_ID && !here(*id));
         if let Some(theme) = theme.and_then(|id| opened.themes.get(&id)) {
             pack::bring_theme_files(&mut theme.clone(), opened, data, &mut brought);
         }
@@ -532,10 +543,7 @@ pub(crate) fn pack_files(
     for listed in listed.take_while(|_| !stop.load(Relaxed)) {
         match listed {
             service::Item::Media { id, .. } => item(id, &mut brought),
-            service::Item::MediaPlaylist { id, .. } => {
-                let entry = opened.media_playlists.iter().find(|entry| entry.id == *id);
-                entry.into_iter().flat_map(|entry| &entry.items).for_each(|id| item(id, &mut brought));
-            }
+            service::Item::MediaPlaylist { id, .. } => list(id, &mut brought),
             _ => {}
         }
     }

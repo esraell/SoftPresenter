@@ -2762,17 +2762,26 @@ SoftPresenter runs on.
 | Command | Does |
 |---|---|
 | `song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]` | Writes a pack (`.sppack` is added if missing), in the background as a job: `sp` waits for it, or with videos only when given `--wait` |
-| `song import FILE.sppack [--skip\|--replace\|--keep-both] [--library NAME\|none]` | Opens a pack. A song already here (the same id) is skipped unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) or `--keep-both` (a copy with a new id; of a pack SoftPresenter closed before all of it was in, the same again brings only the copies still missing) |
+| `song import FILE.sppack [--check\|--skip\|--replace\|--keep-both\|--keep-different] [--library NAME\|none]` | Opens a pack. `--check` brings in nothing: it says which songs are new, the same and different here, and what the pack needs that this computer lacks (fonts, Bibles, messages). A song already here (the same id) is skipped, and one that is different is named, unless `--replace` (written over; one in use waits for Reload; each one is copied first into "Backup before replacing" and the date, in the library's folder, which the reply names, while the window goes on and `sp` waits; one that can't be copied isn't replaced, and the reply names it and says why) `--keep-both` (a copy with a new id, of the same ones too; of a pack SoftPresenter closed before all of it was in, the same again brings only the copies still missing) or `--keep-different` (a copy only of those that are different, "Amazing Grace (from home)", as the window does unless another is chosen). `--check` and `--keep-different` are refused, with nothing imported, unless every file is a `.sppack` |
 
 - Songs that use the main theme take on the receiving computer's main theme. A theme a song
   sets for itself comes along if the receiving computer doesn't have it; the receiving
   computer's own themes are never changed.
 - A playlist comes in as a new playlist ("Sunday (2)" if the name is taken) unless the same one
-  is already there. Its pictures and videos come into the media bin, and its media playlists
-  with theirs (a media playlist the receiving computer has already, the same one, is used as it
-  is there; a placeholder comes as it is). With `--no-videos`, a video in the playlist is left
-  out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a file
-  already there with the same contents is reused.
+  is already there. Its pictures and videos come into the media bin, a video with where it starts
+  and ends and what it does at its end (one that is there already keeps its own, and the reply
+  names it where they differ), and its media playlists with theirs, the time each is shown and
+  which are switched off (a media playlist the receiving computer has already, the same one, is
+  used as it is there; a placeholder comes as it is). With `--no-videos`, a video in the playlist
+  is left out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a
+  file already there with the same contents is reused.
+- Opened in the window, a pack is asked about first: `sp notices` has the question, and
+  `sp notices answer N pack:bring-in` or `pack:cancel` answers it. `pack:look` opens its window, which
+  opens by itself only when nothing has been on the screens for ten minutes and nothing else is open. Once it is in, `pack:go-to`
+  on its notice opens its playlist.
+- Before a pack is written, the disk is asked for room; it is read back before it takes the
+  place of one there. That it reads back shows the file was written whole, not that a stick is
+  sound: eject it before you take it out.
 - A pack whose playlist holds a picture or video, a media playlist or a placeholder is written
   as pack version 2, which an older SoftPresenter refuses with "update SoftPresenter to open
   it"; any other pack is still version 1.
@@ -2783,9 +2792,9 @@ SoftPresenter runs on.
       $ sp song export "Blessed Assurance" "River Song" --playlist Sunday --to sunday --wait
       Saved sunday.sppack: 3 songs, and the playlist Sunday.
       $ sp song import sunday.sppack          # here, where they are already
-      Skipped, already here: Blessed Assurance, River Song, Harbour Lights. The playlist Sunday is here already.
+      Skipped, already here: “Blessed Assurance”, “River Song”, “Harbour Lights”. The playlist Sunday is here already.
       $ sp song import sunday.sppack --keep-both
-      Imported 3 songs: Blessed Assurance, River Song, Harbour Lights. Added the playlist Sunday (2).
+      Imported 3 songs: “Blessed Assurance”, “River Song”, “Harbour Lights”. Added the playlist Sunday (2).
 
 ## Recipes
 

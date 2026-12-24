@@ -1140,6 +1140,7 @@ mod tests {
         "install",
         "sources",
         "outputs",
+        "pack",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a

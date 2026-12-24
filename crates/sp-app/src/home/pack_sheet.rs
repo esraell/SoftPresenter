@@ -1,0 +1,914 @@
+//! A song pack's two windows, in Choose a Backdrop's look (the page dimmed behind).
+//!
+//! **Take to Another Computer**, from a playlist's menu: what the file will hold, what it can't
+//! hold (fonts, messages, Bibles), whether the videos go in it, and Save to a File….
+//!
+//! **Bring In**, once a pack is opened and before anything of it is in the library: what is new,
+//! what is the same and what is missing here; each song that is different here, slide by slide
+//! beside the one here, with what is to come of it (both are kept unless it is said otherwise);
+//! and Bring It In. Closing it any other way brings in nothing. It opens by itself only when nothing
+//! has been on the screens for ten minutes, no field has the keyboard and no other window is open:
+//! otherwise the pack waits in the notices, whose Look Inside opens it, so that it never comes
+//! between the operator and the show.
+//!
+//! The app does what was answered (`App::answer_packs`); the windows only take the answer. What
+//! they say was worked out as they were opened: nothing here reads a file.
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use egui::{Align, Align2, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use sp_model::Uuid;
+
+use super::HomeState;
+use crate::i18n::{count, t, tf};
+use crate::kit;
+use crate::on_screen::LastUp;
+use crate::pack::{Export, Opened, Same};
+use crate::pack_look::{Found, Look, SlideBeside};
+use crate::quick_help::Hint;
+use crate::studio::{
+    Flat, LINE, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, flat_button, flat_button_width, semibold, spaced_within,
+};
+
+/// The room inside a window's frame (`kit::sheet_frame` adds 18 each side).
+const INSIDE: f32 = 684.0;
+const TITLE_ROW: f32 = 30.0;
+/// What is told: as tall as it needs, and past this it scrolls by itself. Less in a low window ([`Rooms`]).
+const TOLD: f32 = 132.0;
+/// The slides side by side: this tall whatever they hold, scrolling by themselves. Less in a low window.
+const SLIDES: f32 = 176.0;
+/// All else of the Bring In window with a song that is different here, its lead on two lines.
+const REST: f32 = 316.0;
+/// The least there is of the operator's window above and under one of these.
+const EDGE: f32 = 4.0;
+/// How far above the middle a window stands, where there is room.
+const ABOVE_MIDDLE: f32 = 20.0;
+const SONG_ROW: f32 = 30.0;
+const COLUMN_HEAD: f32 = 20.0;
+const BETWEEN: f32 = 10.0;
+/// A key: this tall, and at least this wide.
+const KEY: egui::Vec2 = vec2(96.0, 32.0);
+/// How tall the two keys at the foot are, as in the app's other windows.
+const FOOT_KEY: f32 = 30.0;
+
+/// A song pack opened, waiting for an answer.
+pub(crate) struct Bringing {
+    /// `None` while a thread compares it again.
+    pub(crate) opened: Option<Box<Opened>>,
+    pub(crate) look: Look,
+    pub(crate) library: Option<Uuid>,
+    pub(crate) job: u64,
+    /// What was chosen for the songs that are different here, where it isn't Keep Both.
+    pub(crate) picked: HashMap<Uuid, Same>,
+    /// Bring It In (true), or closed any other way.
+    pub(crate) answer: Option<bool>,
+    /// Its window is open; otherwise it waits in the notices.
+    pub(crate) open: bool,
+    /// Its window was asked for (Look Inside), and opens as soon as it may.
+    wanted: bool,
+    /// What there is to tell wasn't in a window: it is told once the pack is in.
+    pub(crate) tells: bool,
+    told: Vec<String>,
+    /// The songs that are different here, and the one shown.
+    different: Vec<Different>,
+    at: usize,
+    /// The one whose first change was scrolled to.
+    seen: Option<usize>,
+}
+
+struct Different {
+    id: Uuid,
+    title: String,
+    kept_as: String,
+}
+
+/// The songs of a pack that are different here.
+fn different_here(look: &Look) -> Vec<Different> {
+    let different = look.songs.iter().filter_map(|song| match &song.found {
+        Found::Differs(differs) => {
+            Some(Different { id: song.id, title: song.title.clone(), kept_as: crate::pack::shown(&differs.kept_as) })
+        }
+        _ => None,
+    });
+    different.collect()
+}
+
+impl Bringing {
+    pub(crate) fn new(opened: Opened, look: Look, library: Option<Uuid>, job: u64) -> Bringing {
+        Bringing {
+            different: different_here(&look),
+            told: look.told(),
+            opened: Some(Box::new(opened)),
+            look,
+            library,
+            job,
+            picked: HashMap::new(),
+            answer: None,
+            open: false,
+            wanted: false,
+            tells: false,
+            at: 0,
+            seen: None,
+        }
+    }
+
+    /// The pack compared again, as songs came in since it was. What was chosen for a song stays; both
+    /// are kept of one that is different only now, and that is told if the window was answered.
+    pub(crate) fn looked_again(&mut self, opened: Box<Opened>, look: Look) {
+        (self.different, self.told) = (different_here(&look), look.told());
+        (self.opened, self.look) = (Some(opened), look);
+        (self.at, self.seen) = (0, None);
+        self.tells |= self.answer == Some(true);
+    }
+
+    /// Whether what was answered can be done now, with the library as `stands` says
+    /// (`App::library_stands`). A pack comes in only as it was compared with the library as it is.
+    pub(crate) fn is_settled(&self, stands: Option<u64>) -> bool {
+        match self.answer {
+            None => false,
+            Some(false) => true,
+            Some(true) => self.opened.is_some() && stands == Some(self.look.stood),
+        }
+    }
+
+    /// A pack's window open, with this many songs that are different here, each of twenty slides
+    /// (for tests).
+    #[cfg(test)]
+    pub(crate) fn sample(songs: usize) -> Bringing {
+        let mut look = Look { file: "Sunday.sppack".to_owned(), ..Look::default() };
+        for n in 0..songs {
+            let id = Uuid::new_v4();
+            let differs =
+                crate::pack_look::Differs { with: id, by_title: false, kept_as: format!("Song {n} (from home)") };
+            let found = Found::Differs(differs);
+            look.songs.push(crate::pack_look::SongLook { id, title: format!("Song {n}"), found });
+            let slide = |at: usize| SlideBeside {
+                home: Some(format!("Line {at} from home\nand another")),
+                here: Some(format!("Line {at}")),
+                same: at < 12,
+            };
+            look.beside.insert(id, (0..20).map(slide).collect());
+        }
+        Bringing { open: true, ..Bringing::new(Opened::default(), look, None, 1) }
+    }
+
+    fn title(&self) -> String {
+        let name = self.look.playlist.as_ref().unwrap_or(&self.look.file);
+        tf("pack.in.title", "Bring In {name}", &[("name", name)])
+    }
+}
+
+/// A song pack about to be made.
+pub(crate) struct Taking {
+    pub(crate) export: Box<Export>,
+    /// What the file is called at first.
+    pub(crate) file: String,
+    /// Whether the videos go in it.
+    pub(crate) videos: bool,
+    /// Save to a File… (true), or closed any other way.
+    pub(crate) answer: Option<bool>,
+    told: Vec<String>,
+    /// How large the videos are, when there are any.
+    size: Option<String>,
+}
+
+impl Taking {
+    pub(crate) fn new(export: Export, file: String, told: Vec<String>, size: Option<String>) -> Taking {
+        Taking { export: Box::new(export), file, videos: true, answer: None, told, size }
+    }
+}
+
+impl HomeState {
+    /// Whether another window is over the page: it keeps the front, and its Escape.
+    fn other_window_open(&self) -> bool {
+        self.new_song_sheet.is_some()
+            || self.choosing_input.is_some()
+            || self.backdrop_choosing.is_some()
+            || self.move_offer.is_some()
+            || self.question_open()
+    }
+
+    /// Whether a pack's window may open by itself. Not when something was on the screens `lately` (they
+    /// are empty between two songs too), when a field or another control has the keyboard, nor when
+    /// Settings, the editor or another window or menu is open: a window that comes by itself then
+    /// would take the clicks and some of the keys from under the operator's hands. The pack waits in
+    /// the notices.
+    pub(crate) fn may_open_a_pack(&self, ctx: &egui::Context, lately: bool) -> bool {
+        !lately
+            && crate::enter_key_is_free(self, ctx)
+            && !self.other_window_open()
+            && !self.show_view_overlay_open()
+            && self.version_sheet.is_none()
+    }
+
+    /// The place of the pack to go on with at `now`, if one is: [`HomeState::next_pack`], a window
+    /// opening by itself only if it still may, by what was last on the screens (`last_up`).
+    pub(crate) fn pack_to_go_on_with(&mut self, ctx: &egui::Context, last_up: &LastUp, now: Instant) -> Option<usize> {
+        self.pack_offered = self.pack_offered && self.may_open_a_pack(ctx, last_up.lately(now));
+        self.next_pack()
+    }
+
+    /// The pack with this job goes, and its question with it. False if it had gone already.
+    pub(crate) fn let_pack_go(&mut self, job: u64) -> bool {
+        let packs = self.packs_to_bring.len();
+        self.packs_to_bring.retain(|pack| pack.job != job);
+        self.notices.settle(crate::outside::Waiting::Pack(job));
+        let went = self.packs_to_bring.len() < packs;
+        // The window of the next may open by itself.
+        self.pack_offered |= went;
+        went
+    }
+
+    /// The place of the pack to go on with: one that is to come in, else the one whose window was asked
+    /// for, else, when a window may open by itself (`pack_offered`), the first that waits.
+    pub(crate) fn next_pack(&self) -> Option<usize> {
+        let first = |which: &dyn Fn(&Bringing) -> bool| self.packs_to_bring.iter().position(which);
+        first(&|pack| pack.answer == Some(true))
+            .or_else(|| first(&|pack| pack.answer.is_none() && pack.wanted))
+            .or_else(|| first(&|pack| pack.answer.is_none() && self.pack_offered))
+    }
+
+    /// Look Inside: the window of the pack with this job is to open, in place of another's. What the
+    /// pack is called; `None` if it waits no more.
+    pub(crate) fn want_pack(&mut self, job: u64) -> Option<String> {
+        let waits = |pack: &&Bringing| pack.job == job && pack.answer.is_none();
+        let name = self.packs_to_bring.iter().find(waits)?.look.file.clone();
+        self.packs_to_bring.iter_mut().for_each(|pack| pack.wanted = pack.job == job);
+        Some(name)
+    }
+
+    /// Opens the window of the pack at this place, and shuts another's.
+    pub(crate) fn open_pack_window(&mut self, at: usize) {
+        self.pack_offered = false;
+        if let Some(pack) = self.packs_to_bring.get(at) {
+            self.notices.came_that_far(pack.job);
+        }
+        for (n, pack) in self.packs_to_bring.iter_mut().enumerate() {
+            pack.open = n == at;
+            pack.wanted &= n != at;
+        }
+    }
+
+    /// The pack whose window is open.
+    pub(crate) fn pack_looked_in(&mut self) -> Option<&mut Bringing> {
+        self.packs_to_bring.iter_mut().find(|pack| pack.open)
+    }
+}
+
+/// How tall the parts that scroll may be, so that the keys at the foot are always in the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rooms {
+    told: f32,
+    slides: f32,
+    /// Where the window stands from the middle.
+    offset: egui::Vec2,
+}
+
+impl Rooms {
+    fn of(screen: f32) -> Rooms {
+        let all = TOLD + SLIDES;
+        let part = ((screen - REST - 2.0 * EDGE) / all).clamp(0.25, 1.0);
+        let over = (screen - REST - all * part) / 2.0 - EDGE;
+        Rooms {
+            told: (TOLD * part).floor(),
+            slides: (SLIDES * part).floor(),
+            offset: vec2(0.0, -over.clamp(0.0, ABOVE_MIDDLE)),
+        }
+    }
+}
+
+fn in_id() -> egui::Id {
+    egui::Id::unique("Bring In a Song Pack")
+}
+
+fn out_id() -> egui::Id {
+    egui::Id::unique("Take to Another Computer")
+}
+
+/// The window open, if one is: one at a time, the pack being made before those that came.
+pub(crate) fn window(ui: &mut egui::Ui, state: &mut HomeState) {
+    if state.other_window_open() {
+        return;
+    }
+    let answered = if let Some(taking) = state.pack_to_take.as_mut() {
+        taking.answer.is_none() && {
+            take_window(ui, taking);
+            taking.answer.is_some()
+        }
+    } else if let Some(bringing) = state.pack_looked_in() {
+        bringing.answer.is_none() && {
+            bring_window(ui, bringing);
+            bringing.answer.is_some()
+        }
+    } else {
+        false
+    };
+    if answered {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn take_window(ui: &egui::Ui, taking: &mut Taking) {
+    let mut answer = ui.input(|input| input.key_pressed(egui::Key::Escape)).then_some(false);
+    let rooms = Rooms::of(ui.ctx().content_rect().height());
+    kit::sheet(ui.ctx(), out_id(), rooms.offset, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.set_width(INSIDE);
+        if head(ui, t("pack.take.title", "Take to Another Computer")) {
+            answer = Some(false);
+        }
+        ui.add_space(BETWEEN);
+        sentences(ui, &taking.told, rooms.told + rooms.slides);
+        if let Some(size) = &taking.size {
+            ui.add_space(14.0);
+            let (row, _) = ui.allocate_exact_size(vec2(INSIDE, SONG_ROW), Sense::hover());
+            let min = pos2(row.min.x, row.center().y - kit::ROCKER / 2.0);
+            let wide = kit::off_on_width(ui);
+            let (keys, chosen) = kit::off_on(ui, min, ui.scope_id().with("videos"), taking.videos);
+            for key in keys {
+                key.hint(t(
+                    "quickhelp.pack.videos",
+                    "Whether the videos go in the file. Left out, their slides show their words without them, unless the other computer has them.",
+                ));
+            }
+            taking.videos = chosen.unwrap_or(taking.videos);
+            let words = tf("pack.take.videos", "Put the videos in ({size})", &[("size", size)]);
+            let at = pos2(min.x + wide + 12.0, row.center().y);
+            ui.painter().text(at, Align2::LEFT_CENTER, words, FontId::proportional(13.0), TEXT);
+        }
+        ui.add_space(14.0);
+        let save = t("pack.take.save", "Save to a File\u{2026}");
+        let hint = t(
+            "quickhelp.pack.save",
+            "Choose where the file goes: a stick, or a folder that reaches the other computer.",
+        );
+        let cancel = t("quickhelp.pack.take_cancel", "Close this window. No file is made.");
+        answer = foot(ui, (save, hint), cancel).or(answer);
+    });
+    taking.answer = answer;
+}
+
+fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
+    let mut answer = ui.input(|input| input.key_pressed(egui::Key::Escape)).then_some(false);
+    let rooms = Rooms::of(ui.ctx().content_rect().height());
+    kit::sheet(ui.ctx(), in_id(), rooms.offset, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        ui.set_width(INSIDE);
+        if head(ui, &bringing.title()) {
+            answer = Some(false);
+        }
+        ui.add_space(BETWEEN);
+        let lead = t(
+            "pack.in.lead",
+            "Nothing has changed in your library yet. The screens and the playlist you have open stay as they are.",
+        );
+        ui.add(egui::Label::new(egui::RichText::new(lead).size(13.0).color(TEXT_DIM)).wrap());
+        ui.add_space(BETWEEN);
+        // (With no slides under them there is room for the sentences in any window.)
+        sentences(ui, &bringing.told, if bringing.different.is_empty() { TOLD } else { rooms.told });
+        if !bringing.different.is_empty() {
+            ui.add_space(12.0);
+            different(ui, bringing, rooms.slides);
+        }
+        ui.add_space(14.0);
+        let bring = if bringing.look.damaged.is_empty() {
+            t("pack.in.bring", "Bring It In")
+        } else {
+            t("pack.in.bring_rest", "Bring In the Rest")
+        };
+        let hint = t(
+            "quickhelp.pack.bring",
+            "Put the songs, the playlist and what they show in your library. Nothing on the screens changes.",
+        );
+        let cancel = t("quickhelp.pack.cancel", "Close this window. Nothing comes in.");
+        answer = foot(ui, (bring, hint), cancel).or(answer);
+    });
+    bringing.answer = answer;
+}
+
+/// The title, cut short where it is long, and the close key. True once that was pressed.
+fn head(ui: &mut egui::Ui, title: &str) -> bool {
+    let (row, _) = ui.allocate_exact_size(vec2(INSIDE, TITLE_ROW), Sense::hover());
+    let room = INSIDE - 44.0;
+    let line = spaced_within(ui, &title.to_uppercase(), fixed_semibold(11.0), TEXT_DIM, 1.1, room);
+    ui.painter().galley(pos2(row.min.x, row.center().y - line.size().y / 2.0), line, TEXT_DIM);
+    let key = Rect::from_min_size(row.right_top() - vec2(24.0, 0.0), vec2(30.0, 30.0));
+    let x = kit::sheet_close(ui, key, ui.scope_id().with("close"));
+    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
+    x.hint(t("quickhelp.sheet.close", "Close this window.")).clicked()
+}
+
+/// A sentence to a line, scrolling by themselves past `tall`.
+fn sentences(ui: &mut egui::Ui, all: &[String], tall: f32) {
+    egui::ScrollArea::vertical().id_salt("pack told").max_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 5.0);
+        for one in all {
+            ui.add(egui::Label::new(egui::RichText::new(one).size(13.0).color(TEXT)).wrap());
+        }
+    });
+}
+
+/// The two keys at the foot, as in the app's other windows: Cancel, and at the right the one that goes
+/// on, which is the main one.
+fn foot(ui: &mut egui::Ui, (go, hint): (&str, &str), cancel_hint: &str) -> Option<bool> {
+    let (foot, _) = ui.allocate_exact_size(vec2(INSIDE, KEY.y + 2.0), Sense::hover());
+    let mut right = foot.max.x;
+    let mut key = |id: &str, words: &str, look: Flat, hint: &str| {
+        let font = FontId::proportional(12.5);
+        let wide = flat_button_width(ui, &[words], &font, 13.0);
+        let rect = Rect::from_min_size(pos2(right - wide, foot.min.y), vec2(wide, FOOT_KEY));
+        right = rect.min.x - 8.0;
+        let response = flat_button(ui, rect, ui.scope_id().with(id), words, font, look, true);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        response.hint(hint).clicked()
+    };
+    let gone = key("go", go, Flat::Main, hint);
+    let cancelled = key("cancel", t("dialogs.new_song.cancel", "Cancel"), Flat::Plain, cancel_hint);
+    if gone { Some(true) } else { cancelled.then_some(false) }
+}
+
+/// A key that ends at `right`, which then is where the next one ends.
+fn key_left_of(ui: &egui::Ui, right: &mut f32, top: f32, id: &str, words: &str) -> egui::Response {
+    let look = kit::CapsKey::sheet();
+    let wide = kit::caps_key_width(ui, words, look).max(KEY.x);
+    let rect = Rect::from_min_size(pos2(*right - wide, top), vec2(wide, KEY.y));
+    *right = rect.min.x - 8.0;
+    kit::caps_key(ui, rect, ui.scope_id().with(id), words, look)
+}
+
+/// The songs that are different here, one at a time: its title, its slides beside the ones here,
+/// and what is to come of it.
+fn different(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
+    let many = bringing.different.len();
+    bringing.at = bringing.at.min(many - 1);
+    let at = bringing.at;
+    let (row, _) = ui.allocate_exact_size(vec2(INSIDE, KEY.y + 2.0), Sense::hover());
+    let mut right = row.max.x;
+    let title = if many == 1 {
+        bringing.different[at].title.clone()
+    } else {
+        let next = key_left_of(ui, &mut right, row.min.y, "next song", t("pack.in.next", "Next Song"));
+        if next.hint(t("quickhelp.pack.next", "The next song that is different here.")).clicked() {
+            bringing.at = (at + 1) % many;
+        }
+        let back = key_left_of(ui, &mut right, row.min.y, "previous song", t("pack.in.previous", "Previous Song"));
+        if back.hint(t("quickhelp.pack.previous", "The song before it that is different here.")).clicked() {
+            bringing.at = (at + many - 1) % many;
+        }
+        tf(
+            "pack.in.which",
+            "{title} ({n} of {all})",
+            &[("title", &bringing.different[at].title), ("n", &count(at as u64 + 1)), ("all", &count(many as u64))],
+        )
+    };
+    let line = spaced_within(ui, &title, semibold(14.0), TEXT, 0.0, right - 4.0 - row.min.x);
+    ui.painter().galley(pos2(row.min.x, row.min.y + (KEY.y - line.size().y) / 2.0), line, TEXT);
+    ui.add_space(6.0);
+    let id = bringing.different[at].id;
+    let rows = bringing.look.beside.get(&id).map_or(&[][..], Vec::as_slice);
+    let to_change = bringing.seen != Some(at);
+    bringing.seen = Some(at);
+    side_by_side(ui, id, rows, to_change, tall);
+    ui.add_space(8.0);
+    let choices = [Same::KeepBoth, Same::Replace, Same::Skip];
+    let words = [
+        t("pack.in.keep_both", "Keep Both"),
+        t("pack.in.use_home", "Use the One from Home"),
+        t("pack.in.use_here", "Use the One at Church"),
+    ];
+    let hints = [
+        t(
+            "quickhelp.pack.keep_both",
+            "The one from home comes in beside yours, and its playlist uses it. Yours stays.",
+        ),
+        t(
+            "quickhelp.pack.use_home",
+            "The one from home takes the place of the church's. A copy of the church's is kept first, in a folder of the library named \u{201c}Backup before replacing\u{201d} and the date.",
+        ),
+        t("quickhelp.pack.use_here", "Yours stays, and the playlist uses it. The one from home doesn't come in."),
+    ];
+    let picked = bringing.picked.get(&id).copied().unwrap_or(Same::KeepBoth);
+    let chosen = choices.iter().position(|choice| *choice == picked).unwrap_or(0);
+    let (bar, _) = ui.allocate_exact_size(vec2(INSIDE, kit::STRIP), Sense::hover());
+    let parts = kit::strip(ui, bar, ui.scope_id().with(("what comes of it", id)), &words, chosen);
+    for ((part, choice), hint) in parts.into_iter().zip(choices).zip(hints) {
+        if part.hint(hint).clicked() {
+            bringing.picked.insert(id, choice);
+        }
+    }
+    ui.add_space(6.0);
+    let (row, _) = ui.allocate_exact_size(vec2(INSIDE, KEY.y + 2.0), Sense::hover());
+    let mut right = row.max.x;
+    if many > 1
+        && key_left_of(ui, &mut right, row.min.y, "for all", t("pack.in.for_all", "Same for All"))
+            .hint(t("quickhelp.pack.for_all", "Choose this for every song that is different here."))
+            .clicked()
+    {
+        bringing.picked = bringing.different.iter().map(|song| (song.id, picked)).collect();
+    }
+    let comes = match picked {
+        Same::KeepBoth => tf("pack.in.comes_as", "Comes in as {name}.", &[("name", &bringing.different[at].kept_as)]),
+        Same::Replace => {
+            t("pack.in.copied_first", "A copy of the church's song is kept in the library's folder first.").to_owned()
+        }
+        Same::Skip => t("pack.in.stays_out", "The one from home doesn't come in.").to_owned(),
+    };
+    let line = spaced_within(ui, &comes, FontId::proportional(12.5), TEXT_DIM, 0.0, right - 4.0 - row.min.x);
+    ui.painter().galley(pos2(row.min.x, row.min.y + (KEY.y - line.size().y) / 2.0), line, TEXT_DIM);
+}
+
+/// A song's slides beside those of the one here, the ones that aren't the same marked. With
+/// `to_change`, the first of those is brought in sight.
+fn side_by_side(ui: &mut egui::Ui, id: Uuid, rows: &[SlideBeside], to_change: bool, tall: f32) {
+    let column = (INSIDE - BETWEEN) / 2.0;
+    let (heads, _) = ui.allocate_exact_size(vec2(INSIDE, COLUMN_HEAD), Sense::hover());
+    let names = [t("pack.in.from_home", "From Home"), t("pack.in.at_church", "At Church")];
+    for (place, name) in names.into_iter().enumerate() {
+        let left = heads.min.x + place as f32 * (column + BETWEEN);
+        let line = spaced_within(ui, &name.to_uppercase(), fixed_semibold(10.5), TEXT_FAINT, 0.63, column);
+        ui.painter().galley(pos2(left, heads.min.y), line, TEXT_FAINT);
+    }
+    let (well, _) = ui.allocate_exact_size(vec2(INSIDE, tall), Sense::hover());
+    kit::sheet_well(ui.painter(), well, false);
+    let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(well.shrink(6.0)));
+    let first = rows.iter().position(|row| !row.same);
+    egui::ScrollArea::vertical().id_salt(("pack song", id)).auto_shrink([false, false]).show(&mut inside, |ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+        let wide = ui.available_width();
+        let column = (wide - BETWEEN) / 2.0;
+        let font = FontId::proportional(12.5);
+        if first.is_none() {
+            let words = t("pack.in.same_slides", "The slides are the same. Its look or its details are different.");
+            ui.add(egui::Label::new(egui::RichText::new(words).size(12.5).color(TEXT_DIM)).wrap());
+        }
+        for (place, row) in rows.iter().enumerate() {
+            let ink = if row.same { TEXT_DIM } else { TEXT };
+            let sides = [&row.home, &row.here].map(|words| {
+                let (words, ink) = match words.as_deref() {
+                    None => (t("pack.in.no_slide", "(no slide)"), TEXT_FAINT),
+                    Some("") => (t("pack.in.no_words", "(a slide with no words)"), TEXT_FAINT),
+                    Some(words) => (words, ink),
+                };
+                (ui.painter().layout(words.to_owned(), font.clone(), ink, column - 16.0), ink)
+            });
+            let mark = if row.same { 0.0 } else { 16.0 };
+            let tall = sides.iter().map(|(words, _)| words.size().y).fold(0.0, f32::max) + 12.0 + mark;
+            let (whole, _) = ui.allocate_exact_size(vec2(wide, tall), Sense::hover());
+            if to_change && first == Some(place) {
+                ui.scroll_to_rect(whole, Some(Align::Min));
+            }
+            if !ui.is_rect_visible(whole) {
+                continue;
+            }
+            for (side, (words, ink)) in sides.into_iter().enumerate() {
+                let left = whole.min.x + side as f32 * (column + BETWEEN);
+                let cell = Rect::from_min_size(pos2(left, whole.min.y), vec2(column, tall));
+                let line = if row.same { Stroke::new(1.0, LINE) } else { Stroke::new(1.5, TEXT_DIM) };
+                ui.painter().rect_stroke(cell, 6.0, line, StrokeKind::Inside);
+                if !row.same {
+                    let changed = t("pack.in.changed", "Different").to_uppercase();
+                    let changed = spaced_within(ui, &changed, fixed_semibold(9.5), TEXT_DIM, 0.6, column - 16.0);
+                    ui.painter().galley(cell.min + vec2(8.0, 6.0), changed, TEXT_DIM);
+                }
+                ui.painter().galley(cell.min + vec2(8.0, 6.0 + mark), words, ink);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::{Language, with_language};
+    use crate::pack_look::Here;
+    use crate::whole_file::tests::TestDir;
+
+    /// The smallest the operator's window goes.
+    const SMALLEST: egui::Vec2 = vec2(1100.0, 700.0);
+    /// A window on a small screen at a large scale.
+    const LOW: egui::Vec2 = vec2(1054.0, 502.0);
+
+    fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+        match shape {
+            egui::Shape::Text(text) => into.push((text.galley.text().to_owned(), text.visual_bounding_rect())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+            _ => {}
+        }
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut HomeState, events: Vec<egui::Event>) -> Vec<(String, Rect)> {
+        frame_in(ctx, state, SMALLEST, events)
+    }
+
+    fn frame_in(
+        ctx: &egui::Context,
+        state: &mut HomeState,
+        size: egui::Vec2,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run_ui(raw, |ui| window(ui, state));
+        let mut words = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut words));
+        output.drop_without_applying_deltas();
+        words
+    }
+
+    fn settled(ctx: &egui::Context, state: &mut HomeState) -> Vec<(String, Rect)> {
+        (0..3).map(|_| frame(ctx, state, Vec::new())).last().expect("three frames")
+    }
+
+    fn click(ctx: &egui::Context, state: &mut HomeState, words: &str) {
+        let drawn = settled(ctx, state);
+        let at =
+            drawn.iter().find(|(said, _)| said == words).unwrap_or_else(|| panic!("{words}: {drawn:?}")).1.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(ctx, state, vec![egui::Event::PointerMoved(at), press(true)]);
+        frame(ctx, state, vec![press(false)]);
+    }
+
+    fn ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::studio::apply_style(&ctx);
+        ctx
+    }
+
+    fn export() -> Export {
+        let song = sp_model::parse_song_text("River Song", "Light rises over the bay\n");
+        Export::plan(vec![song], &[], None, |_| None, &|_| None, |_| None)
+    }
+
+    fn opened(dir: &TestDir) -> Opened {
+        let file = dir.0.join("Sunday.sppack");
+        export().write(&file).unwrap();
+        crate::pack::open(&file, &dir.0.join("opened")).unwrap()
+    }
+
+    fn asking(songs: usize) -> HomeState {
+        let mut state = HomeState::default();
+        state.packs_to_bring.push_back(Bringing::sample(songs));
+        state
+    }
+
+    #[test]
+    fn the_window_fits_the_smallest_window_with_one_song_and_with_five_hundred() {
+        let sizes = [(1, SMALLEST), (500, SMALLEST), (1, LOW), (500, LOW)];
+        for language in Language::ALL {
+            with_language(language, || {
+                for (songs, size) in sizes {
+                    let mut state = asking(songs);
+                    // As much to tell as there can be.
+                    let told = "The font Montserrat is not on this computer, so its words are shown in another.";
+                    state.packs_to_bring[0].told = vec![told.to_owned(); 12];
+                    let ctx = ctx();
+                    let frames = (0..3).map(|_| frame_in(&ctx, &mut state, size, Vec::new()));
+                    let drawn = frames.last().expect("three frames");
+                    let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let title = state.packs_to_bring[0].title().to_uppercase();
+                    let (_, at) = drawn.iter().find(|(said, _)| *said == title).unwrap_or_else(|| panic!("{title}"));
+                    assert!(screen.contains_rect(*at), "{size:?}, {title}: {at:?}");
+                    let mut keys = vec![t("pack.in.bring", "Bring It In"), t("dialogs.new_song.cancel", "Cancel")];
+                    if songs > 1 {
+                        keys.push(t("pack.in.for_all", "Same for All"));
+                        keys.push(t("pack.in.next", "Next Song"));
+                    }
+                    for key in keys {
+                        let (_, at) = drawn
+                            .iter()
+                            .find(|(said, _)| *said == key || *said == key.to_uppercase())
+                            .unwrap_or_else(|| panic!("{key}"));
+                        assert!(screen.contains_rect(*at), "{size:?}, {songs} songs, {key}: {at:?}");
+                    }
+                }
+            });
+        }
+    }
+
+    /// What comes of the song shown stands beside Same for All, whole, in every language.
+    #[test]
+    fn what_comes_of_a_song_is_never_cut_short() {
+        fn cut(shape: &egui::Shape) -> Vec<String> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.elided => vec![text.galley.text().to_owned()],
+                egui::Shape::Vec(shapes) => shapes.iter().flat_map(cut).collect(),
+                _ => Vec::new(),
+            }
+        }
+        for language in Language::ALL {
+            with_language(language, || {
+                for choice in [Same::KeepBoth, Same::Replace, Same::Skip] {
+                    let mut state = asking(2);
+                    let pack = &mut state.packs_to_bring[0];
+                    pack.picked = pack.different.iter().map(|song| (song.id, choice)).collect();
+                    let ctx = ctx();
+                    let mut frame = || {
+                        let size = Rect::from_min_size(egui::Pos2::ZERO, SMALLEST);
+                        let raw = egui::RawInput { screen_rect: Some(size), ..Default::default() };
+                        let output = ctx.run_ui(raw, |ui| window(ui, &mut state));
+                        let cut: Vec<String> = output.shapes.iter().flat_map(|clipped| cut(&clipped.shape)).collect();
+                        output.drop_without_applying_deltas();
+                        cut
+                    };
+                    frame();
+                    assert_eq!(frame(), Vec::<String>::new(), "{language:?}, {choice:?}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn both_are_kept_unless_another_is_pressed_and_cancel_and_escape_bring_in_nothing() {
+        with_language(Language::English, || {
+            let ctx = ctx();
+            let mut state = asking(2);
+            assert!(state.alert_open() && !state.question_open(), "the show's keys go on");
+            let ids: Vec<Uuid> = state.packs_to_bring[0].look.songs.iter().map(|song| song.id).collect();
+            click(&ctx, &mut state, "NEXT SONG");
+            click(&ctx, &mut state, "Use the One from Home");
+            click(&ctx, &mut state, "Bring It In");
+            let bringing = state.packs_to_bring.pop_front().unwrap();
+            assert_eq!(bringing.answer, Some(true));
+            let how = crate::pack_look::How::Each(bringing.look.choices(&bringing.picked));
+            assert_eq!((how.of(ids[0]), how.of(ids[1])), (Same::KeepBoth, Same::Replace));
+            // One choice for all of them.
+            let mut state = asking(3);
+            click(&ctx, &mut state, "Use the One at Church");
+            click(&ctx, &mut state, "SAME FOR ALL");
+            let picked = &state.packs_to_bring[0].picked;
+            assert!(picked.len() == 3 && picked.values().all(|same| *same == Same::Skip), "{picked:?}");
+            click(&ctx, &mut state, "Cancel");
+            assert_eq!(state.packs_to_bring[0].answer, Some(false));
+            let mut state = asking(1);
+            settled(&ctx, &mut state);
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, &mut state, vec![escape]);
+            assert_eq!(state.packs_to_bring[0].answer, Some(false));
+        });
+    }
+
+    #[test]
+    fn a_pack_opens_its_window_by_itself_only_with_nothing_on_the_screens() {
+        with_language(Language::English, || {
+            let ctx = ctx();
+            let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+            let title = |drawn: &[(String, Rect)]| drawn.iter().any(|(said, _)| said == "BRING IN SUNDAY.SPPACK");
+            let mut state = HomeState::default();
+            state.packs_to_bring.extend([waiting(1), waiting(2)]);
+            state.pack_offered = state.may_open_a_pack(&ctx, true);
+            assert_eq!(state.next_pack(), None);
+            assert!(!title(&settled(&ctx, &mut state)), "it waits in the notices");
+            // Look Inside, for the one asked for.
+            assert_eq!(state.want_pack(3), None);
+            assert_eq!(state.want_pack(2).as_deref(), Some("Sunday.sppack"));
+            assert_eq!(state.next_pack(), Some(1));
+            state.open_pack_window(1);
+            assert!(title(&settled(&ctx, &mut state)));
+            assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(2));
+            assert_eq!(state.next_pack(), None, "opened once");
+            // With nothing on the screens the first comes by itself, but never over another window.
+            let mut state = HomeState::default();
+            state.packs_to_bring.extend([waiting(1), waiting(2)]);
+            state.choosing_input = Some(crate::video_inputs::Choosing { item: None });
+            assert!(!state.may_open_a_pack(&ctx, false));
+            state.choosing_input = None;
+            // Nor over Settings, the editor, or a field being typed in.
+            state.preferences_open = true;
+            assert!(!state.may_open_a_pack(&ctx, false), "Settings is open");
+            state.preferences_open = false;
+            state.props_editor_open = true;
+            assert!(!state.may_open_a_pack(&ctx, false), "the editor is open");
+            state.props_editor_open = false;
+            let field = egui::Id::unique("a field");
+            ctx.memory_mut(|memory| memory.request_focus(field));
+            assert!(!state.may_open_a_pack(&ctx, false), "a field has the keyboard");
+            ctx.memory_mut(|memory| memory.surrender_focus(field));
+            state.pack_offered = state.may_open_a_pack(&ctx, false);
+            assert_eq!(state.next_pack(), Some(0));
+            state.open_pack_window(0);
+            assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(1));
+        });
+    }
+
+    #[test]
+    fn a_packs_window_comes_by_itself_ten_minutes_after_the_last_song_and_not_between_two() {
+        let ctx = ctx();
+        let began = Instant::now();
+        let at = |minutes: u64| began + std::time::Duration::from_secs(minutes * 60);
+        let mut last_up = LastUp::default();
+        last_up.note(true, at(0));
+        last_up.note(false, at(30));
+        // The pack is opened between two songs: it waits in the notices, and nothing opens later.
+        let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+        let mut state = HomeState::default();
+        state.packs_to_bring.push_back(waiting(1));
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(31)), None);
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(50)), None, "it was left to the notices");
+        // One opened ten minutes after the last song opens its window.
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(39)), None);
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(40)), Some(0));
+        // Look Inside opens it whatever is up.
+        last_up.note(true, at(41));
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(41)), None);
+        assert!(state.want_pack(1).is_some());
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(41)), Some(0));
+    }
+
+    #[test]
+    fn a_pack_that_cant_be_compared_goes_and_the_next_one_goes_on() {
+        let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+        let mut state = HomeState::default();
+        state.packs_to_bring.extend([waiting(1), waiting(2)]);
+        // The first was answered, and is being compared: it is before all others, and can't be cancelled.
+        state.packs_to_bring[0].answer = Some(true);
+        state.packs_to_bring[0].opened = None;
+        state.notices.ask_about_pack(1, "One".to_owned());
+        assert!(state.want_pack(2).is_some());
+        assert_eq!(state.next_pack(), Some(0));
+        assert!(state.let_pack_go(1) && !state.let_pack_go(1));
+        assert!(!state.notices.asks_about(crate::outside::Waiting::Pack(1)));
+        assert_eq!(state.next_pack().map(|at| state.packs_to_bring[at].job), Some(2));
+    }
+
+    #[test]
+    fn a_pack_comes_in_only_as_it_was_compared_with_the_library_as_it_is() {
+        with_language(Language::English, || {
+            let mut pack = Bringing::sample(1);
+            let kept = pack.look.songs[0].id;
+            assert!(!pack.is_settled(Some(0)), "not answered");
+            pack.picked.insert(kept, Same::Replace);
+            pack.answer = Some(true);
+            assert!(pack.is_settled(Some(0)));
+            assert!(!pack.is_settled(None) && !pack.is_settled(Some(1)), "songs are coming in, or came");
+            let opened = pack.opened.take().unwrap();
+            assert!(!pack.is_settled(Some(0)), "it is being compared");
+            // Another song of it is different now: both are kept of that one, and it is told.
+            let mut look = pack.look.clone();
+            look.songs.extend(Bringing::sample(1).look.songs);
+            let new = look.songs[1].id;
+            look.stood = 1;
+            pack.looked_again(opened, look);
+            assert!(pack.is_settled(Some(1)) && pack.tells);
+            let how = crate::pack_look::How::Each(pack.look.choices(&pack.picked));
+            assert_eq!((how.of(kept), how.of(new)), (Same::Replace, Same::KeepBoth));
+            // Cancel needs nothing compared.
+            pack.answer = Some(false);
+            assert!(pack.is_settled(None));
+        });
+    }
+
+    #[test]
+    fn a_pack_with_nothing_different_asks_about_no_song() {
+        with_language(Language::English, || {
+            let dir = TestDir::new("sheet-new");
+            let opened = opened(&dir);
+            let look = Here::default().look(&opened);
+            let mut state = HomeState::default();
+            state.packs_to_bring.push_back(Bringing::new(opened, look, None, 1));
+            state.open_pack_window(0);
+            let drawn = settled(&ctx(), &mut state);
+            let has = |words: &str| drawn.iter().any(|(said, _)| said == words);
+            assert!(
+                has("BRING IN SUNDAY.SPPACK")
+                    && has("1 song is new: \u{201c}River Song\u{201d}.")
+                    && has("Bring It In"),
+                "{drawn:?}"
+            );
+            assert!(!has("Keep Both"), "{drawn:?}");
+        });
+    }
+
+    #[test]
+    fn the_videos_are_put_in_unless_it_is_switched_off() {
+        with_language(Language::English, || {
+            let ctx = ctx();
+            let told = vec!["1 song.".to_owned()];
+            let taking = Taking::new(export(), "Sunday.sppack".to_owned(), told, Some("1.8 GB".to_owned()));
+            let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
+            let drawn = settled(&ctx, &mut state);
+            assert!(drawn.iter().any(|(said, _)| said == "Put the videos in (1.8 GB)"), "{drawn:?}");
+            click(&ctx, &mut state, "OFF");
+            click(&ctx, &mut state, "Save to a File\u{2026}");
+            let taking = state.pack_to_take.take().unwrap();
+            assert_eq!((taking.videos, taking.answer), (false, Some(true)));
+        });
+    }
+}

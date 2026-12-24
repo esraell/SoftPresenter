@@ -2390,10 +2390,28 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     };
     let paths = words
         .iter()
-        .filter(|w| !matches!(w.as_str(), "--skip" | "--replace" | "--keep-both" | "--as-written"))
+        .filter(|w| {
+            !matches!(
+                w.as_str(),
+                "--check" | "--skip" | "--replace" | "--keep-both" | "--keep-different" | "--as-written"
+            )
+        })
         .map(std::path::PathBuf::from)
         .collect();
     (paths, mode)
+}
+
+/// Refuses `song import`'s `--check` and `--keep-different` unless every file is a song pack: only a
+/// pack can be looked at, or compared, before it comes in, and `--check` promises that nothing does.
+fn only_for_packs(words: &[String], paths: &[std::path::PathBuf]) -> Result<(), String> {
+    let told = ["--check", "--keep-different"].into_iter().find(|told| words.iter().any(|word| word == told));
+    match (told, paths.iter().find(|path| !crate::pack::is_pack(path))) {
+        (Some(told), Some(other)) => {
+            let name = other.file_name().unwrap_or(other.as_os_str()).to_string_lossy();
+            Err(format!("{told} is for song packs (.sppack), and {name} isn't one. Nothing was imported."))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The app doesn't share the terminal's folder, so a file or folder a command's row takes is sent
@@ -3031,8 +3049,10 @@ Themes
   song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]
                                a song pack of the songs (and the playlist), with the themes
                                they set, their pictures and videos, to open on another computer
-  song import FILE.sppack [--skip|--replace|--keep-both]
+  song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]
                                a song pack's songs; ones already here are skipped unless told
+                               (--check only says what is new, different and missing here;
+                               --keep-different keeps both of those that are different)
                                (a pack with videos goes on in the background: add --wait to
                                wait for it, or ask with job N)
   song import FILE.pptx [--as slides|pictures]
@@ -5190,7 +5210,12 @@ impl crate::App {
                     .notices
                     .answer(id, answer)
                     .ok_or_else(|| format!("Notice {id} isn't a question that takes the answer {answer}."))?;
-                if matches!(what, crate::outside::Waiting::AsWritten(_)) {
+                if matches!(
+                    what,
+                    crate::outside::Waiting::AsWritten(_)
+                        | crate::outside::Waiting::Pack(_)
+                        | crate::outside::Waiting::LookInPack(_)
+                ) {
                     self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 }
                 // An assistant's question is the person's, at the computer: never a page's, nor an
@@ -6509,12 +6534,17 @@ impl crate::App {
             Some("import") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::ImportSongs)?;
                 // Song packs: what to do with songs the library has already (skip, unless told).
-                let same = if args.iter().any(|w| w == "--replace") {
-                    crate::pack::Same::Replace
-                } else if args.iter().any(|w| w == "--keep-both") {
-                    crate::pack::Same::KeepBoth
+                let has = |word: &str| args.iter().any(|w| w == word);
+                let who = if has("--check") {
+                    crate::pack_look::Asked::Look
+                } else if has("--replace") {
+                    crate::pack_look::Asked::All(crate::pack::Same::Replace)
+                } else if has("--keep-both") {
+                    crate::pack_look::Asked::All(crate::pack::Same::KeepBoth)
+                } else if has("--keep-different") {
+                    crate::pack_look::Asked::Different
                 } else {
-                    crate::pack::Same::Skip
+                    crate::pack_look::Asked::All(crate::pack::Same::Skip)
                 };
                 // `--as slides` or `--as pictures`: how presentation files come in (otherwise as
                 // each kind was last brought in).
@@ -6532,6 +6562,7 @@ impl crate::App {
                 if paths.is_empty() {
                     return Err("song import FILE…".to_owned());
                 }
+                only_for_packs(&words, &paths)?;
                 if options.any() && paths.iter().any(|path| crate::pack::is_pack(path)) {
                     return Err("--playlist, --name and --theme aren't for song packs: import a pack on its own.".to_owned());
                 }
@@ -6543,7 +6574,7 @@ impl crate::App {
                 let mut any_in = false;
                 for path in packs {
                     let before = self.last_job.take();
-                    let said = self.open_pack(path, Some(same), library).said();
+                    let said = self.open_pack(path, who, library).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
@@ -7019,6 +7050,26 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `song import --check` and `--keep-different` bring in nothing of a file that is no pack, alone
+    /// or among packs.
+    #[test]
+    fn only_a_song_pack_is_looked_at_before_it_comes_in() {
+        let refused = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            super::only_for_packs(&words, &super::song_import_paths(&words).0).err()
+        };
+        assert_eq!(
+            refused(&["notes.txt", "--check"]).as_deref(),
+            Some("--check is for song packs (.sppack), and notes.txt isn't one. Nothing was imported.")
+        );
+        assert!(
+            refused(&["--keep-different", "Sunday.sppack", "songs"]).is_some_and(|why| why.contains("songs isn't"))
+        );
+        assert_eq!(refused(&["--check", "Sunday.sppack", "Evening.SPPACK"]), None);
+        assert_eq!(refused(&["--keep-different", "Sunday.sppack"]), None);
+        assert_eq!(refused(&["notes.txt", "--replace"]), None);
+    }
+
     /// `songs` asks the disk about each song's file once, and marks the one that changed in its
     /// words and in its data.
     #[test]

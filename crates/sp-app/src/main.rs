@@ -113,6 +113,7 @@ mod outside_changes;
 mod pack;
 mod pack_in;
 mod pack_keep;
+mod pack_look;
 mod passage_split;
 mod picture_reading;
 mod pictures;
@@ -1857,9 +1858,18 @@ enum PackJob {
     },
     Opened {
         job: u64,
-        result: Box<Result<pack::Opened, String>>,
-        same: Option<pack::Same>,
+        /// The pack, and how it stands to what is here.
+        result: Box<Result<(pack::Opened, pack_look::Look), String>>,
+        /// Who says what is to come of songs here already.
+        asked: pack_look::Asked,
         library: Option<Uuid>,
+    },
+    /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
+    /// the comparing went wrong (a panic).
+    LookedAgain {
+        job: u64,
+        opened: Box<pack::Opened>,
+        look: Option<Box<pack_look::Look>>,
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
@@ -2572,7 +2582,7 @@ fn show_key_command(
     show: &Show,
     f_keys: bool,
 ) -> Option<KeyPress> {
-    if state.new_song_sheet.is_some() || state.alert_open() {
+    if state.new_song_sheet.is_some() || state.question_open() {
         return None;
     }
     let press = held_down(show_key_press(key, &state.keys, show, f_keys)?, repeat);
@@ -2789,12 +2799,13 @@ fn home_key_command(
     Some(press)
 }
 
-/// Whether the window that chooses a video input keeps `key`, pressed in the home window. It is
-/// opened while media runs, so the show goes on under it (a clicker's Page Down, the clears, the F
-/// rows): it keeps only its own keys (Escape, Return, Space, ← and →), as an open menu does
-/// (`popup_takes_show_keys`). The screens' windows don't have it, so every key runs the show there.
+/// Whether the window that chooses a video input, or a song pack's, keeps `key`, pressed in the
+/// home window. They are open while the show runs, so it goes on under them (a clicker's Page
+/// Down, the clears, the F rows): they keep only their own keys (Escape, Return, Space, ← and →),
+/// as an open menu does (`popup_takes_show_keys`). The screens' windows don't have them, so every
+/// key runs the show there.
 fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
-    state.choosing_input.is_some()
+    (state.choosing_input.is_some() || state.pack_sheet_open())
         && matches!(
             key.logical,
             Key::Named(
@@ -4674,6 +4685,8 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
+    /// How many imports have come in since the start (`App::library_stands`).
+    imports_in: u64,
     /// Every song pack opened whose job hasn't ended, with the file's name.
     packs_under_way: Vec<(u64, String)>,
     /// Bible files read and installed on threads of their own report here.
@@ -4893,6 +4906,8 @@ struct App {
     /// Where the show is (the slide on screen, its builds, its place in the play order) and
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
+    /// When something was last on the screens (`HomeState::pack_to_go_on_with`).
+    last_up: on_screen::LastUp,
     advanced: bool,
     /// Where the box's own show was as the main computer's picture took its screens (`room::
     /// follow`): that slide's Go to Next is cancelled, and it doesn't go on by itself once its
@@ -12868,6 +12883,9 @@ impl App {
             | outside::Waiting::Drop(_)
             | outside::Waiting::AsWritten(_)
             | outside::Waiting::Import(_)
+            | outside::Waiting::Pack(_)
+            | outside::Waiting::LookInPack(_)
+            | outside::Waiting::Playlist(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13283,6 +13301,18 @@ impl App {
             self.stop_reading(id);
             return;
         }
+        if let outside::Waiting::Pack(job) = what {
+            self.answer_pack(job, reload);
+            return;
+        }
+        if let outside::Waiting::LookInPack(job) = what {
+            self.look_in_pack(job);
+            return;
+        }
+        if let outside::Waiting::Playlist(id) = what {
+            self.go_to_playlist_in(id);
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -13299,6 +13329,9 @@ impl App {
                 | outside::Waiting::Drop(_)
                 | outside::Waiting::AsWritten(_)
                 | outside::Waiting::Import(_)
+                | outside::Waiting::Pack(_)
+                | outside::Waiting::LookInPack(_)
+                | outside::Waiting::Playlist(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13553,38 +13586,30 @@ impl App {
         if songs.is_empty() && playlist_file.is_none() {
             return Err(crate::i18n::t("notices.pack.no_songs", "No songs to pack.").to_owned());
         }
-        let media_of = |id: Uuid| {
-            self.show
-                .media()
-                .iter()
-                .find(|item| item.id == id && item.ndi.is_none())
-                .map(|item| (item.name.clone(), item.path.clone(), item.fit, item.looping))
-        };
-        // A media playlist's name and the bin items in it, in its order.
+        let media_of = |id: Uuid| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()).cloned();
+        // A media playlist, with the bin items in it, in its order.
         let media_playlist_of = |id: Uuid| {
             state.media_playlists.iter().find(|playlist| playlist.id == id).map(|playlist| {
-                let members = playlist
-                    .files
-                    .iter()
-                    .filter_map(|file| {
-                        self.show
-                            .media()
-                            .iter()
-                            .find(|item| &item.path == file && item.ndi.is_none())
-                            .map(|item| item.id)
-                    })
-                    .collect();
-                (playlist.name.clone(), members)
+                let members = playlist.files.iter().filter_map(|file| {
+                    let item = self.show.media().iter().find(|item| &item.path == file && item.ndi.is_none());
+                    item.map(|item| (item.id, file.as_path()))
+                });
+                pack::MediaPlaylistEntry::of(playlist, members)
             })
         };
-        Ok(pack::Export::plan(
+        let items = playlist_file.as_ref().map_or(&[][..], |list| list.items.as_slice());
+        let things = pack_look::things_of(&songs, items).into_iter();
+        let things = things.filter_map(|(thing, id)| Some((thing, id, self.thing_name(thing, id)?))).collect();
+        let mut export = pack::Export::plan(
             songs,
             &self.themes,
             playlist_file,
             |key| self.song_id_for_key(key),
             &media_of,
             media_playlist_of,
-        ))
+        );
+        export.things = things;
+        Ok(export)
     }
 
     /// Writes a planned pack on a thread of its own; the window says when it is done. Returns
@@ -13614,8 +13639,10 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: asks whether to put the videos in (with their size)
-    /// and where to save it, in windows that leave the app going meanwhile (`dialogs`).
+    /// Makes a song pack from the window: says what will be in the file and what won't, asks
+    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
+    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
+    /// told of, are only asked where to.
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13639,38 +13666,23 @@ impl App {
             ),
             pack::ENDING
         );
-        if export.videos.is_empty() {
+        let left_out = self.not_in_pack(&export);
+        if playlist.is_none() && export.videos.is_empty() && left_out.is_empty() {
             return self.ask_where_to_save(Box::new(export), file);
         }
-        let size = pack::size_words(export.video_bytes());
-        let videos = if export.videos.len() == 1 {
-            crate::i18n::t("notices.export.a_video", "a video").to_owned()
-        } else {
-            crate::i18n::tf(
-                "notices.export.videos",
-                "{n} videos",
-                &[("n", &crate::i18n::count(export.videos.len() as u64))],
-            )
-        };
-        let question = dialogs::Question {
-            title: crate::i18n::t("notices.export.title", "Export Songs").to_owned(),
-            words: crate::i18n::tf(
-                "notices.export.ask_videos",
-                "The songs use {videos} ({size}). Put them in the song pack?",
-                &[("videos", &videos), ("size", &size)],
-            ),
-            buttons: [
-                crate::i18n::tf("notices.export.include", "Include Videos ({size})", &[("size", &size)]),
-                crate::i18n::t("notices.export.leave_out", "Leave Them Out").to_owned(),
-                crate::i18n::t("notices.dialog.cancel", "Cancel").to_owned(),
-            ],
-        };
-        self.ask(dialogs::For::ExportVideos { export: Box::new(export), file }, dialogs::Window::Question(question));
+        let mut told = vec![export.holds()];
+        told.extend(left_out);
+        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_window.request_redraw();
+        }
     }
 
-    /// Opens a song pack on a thread of its own, and returns that it is under way. `same` says what to do with songs the
-    /// library has already; `None` asks. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, same: Option<pack::Same>, library: Option<Uuid>) -> pack_keep::Step {
+    /// Opens a song pack on a thread of its own, where it is compared with what is here
+    /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
+    /// songs the library has already. Songs go into `library`, if one is named.
+    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
         use pack_keep::Step::Done;
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
@@ -13680,38 +13692,60 @@ impl App {
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // With no window yet, there is nothing to keep going.
-        if self.running.is_none() {
+        let Some(here) = self.pack_here(&dir) else {
+            let same = match asked {
+                pack_look::Asked::All(same) => same,
+                pack_look::Asked::Window | pack_look::Asked::Different => pack::Same::Skip,
+                pack_look::Asked::Look => {
+                    return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
+                }
+            };
             let opened = pack::open(&path, &staging).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
-                Ok(opened) => self.bring_in_pack(opened, same, library, None),
+                Ok(opened) => {
+                    let how = pack_look::How::All(same);
+                    self.bring_in_pack(opened, how, None, library, None)
+                }
                 Err(problem) => Done(Err(problem)),
             };
             if let Done(Ok(said) | Err(said)) = &step {
                 applog::event("pack", said);
             }
             return step;
-        }
+        };
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
+        let called = pack::shown(&name);
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            let result = pack::open(&path, &staging);
+            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pack::open(&path, &staging).map(|opened| {
+                    let look = here.look(&opened);
+                    (opened, look)
+                })
+            }));
+            let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
             if result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), same, library });
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Done(Ok(crate::i18n::tf(
+        let said = crate::i18n::tf(
             "notices.pack.opening",
             "Opening {name}; the window says when its songs are in.",
             &[("name", &name)],
-        )))
+        );
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.under_way(job, &said);
+        }
+        Done(Ok(said))
     }
 
     /// Numbers a song pack job started in the background (the last 50 are kept).
@@ -13762,48 +13796,66 @@ impl App {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
                 PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, same, library } => match *result {
-                    // Some of its songs are here already: the job ends with the answer.
-                    Ok(opened) if let Some(already) = self.pack_songs_to_ask(&opened, same) => {
-                        self.ask_pack_same(opened, library, Some(job), already);
-                        continue;
+                PackJob::Opened { job, result, asked, library } => match *result {
+                    Ok((opened, look)) => {
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.notices.came_that_far(job);
+                        }
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        let how = match asked {
+                            pack_look::Asked::Look => {
+                                pack_look::throw_away(opened.staging);
+                                self.finish_job(Some(job), Ok(look.told().join("\n")));
+                                continue;
+                            }
+                            pack_look::Asked::Window if self.asks_about_packs() => {
+                                self.ask_about_pack(opened, look, library, job);
+                                continue;
+                            }
+                            // Nobody to ask: both are kept of what is different, and it is told.
+                            pack_look::Asked::Window | pack_look::Asked::Different => {
+                                self.keep_both_of_pack(opened, look, library, job);
+                                continue;
+                            }
+                            pack_look::Asked::All(same) => pack_look::How::All(same),
+                        };
+                        match self.bring_in_pack(opened, how, Some(look), library, Some(job)) {
+                            pack_keep::Step::Done(said) => (job, said),
+                            pack_keep::Step::Copying(_) => continue,
+                        }
                     }
-                    Ok(opened) => match self.bring_in_pack(opened, same, library, Some(job)) {
-                        pack_keep::Step::Done(said) => (job, said),
-                        pack_keep::Step::Copying(_) => continue,
-                    },
                     Err(problem) => (job, Err(problem)),
                 },
+                PackJob::LookedAgain { job, opened, look } => {
+                    self.pack_looked_again(job, opened, look.map(|look| *look));
+                    continue;
+                }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result);
+                        self.pack_finished(job, result, None);
                     }
                     continue;
                 }
             };
-            self.pack_finished(Some(job), result);
+            self.pack_finished(Some(job), result, None);
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
+    /// opens the playlist that came, if one did.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.outcome(result);
+            if let Some(job) = job {
+                running.home_state.notices.came_that_far(job);
+            }
+            match (result, playlist) {
+                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+                (result, _) => running.home_state.notices.outcome(result),
+            }
             running.home_window.request_redraw();
         }
-    }
-
-    /// How many of an opened pack's songs the library has already, when it isn't said what to
-    /// do with them and the window is there to ask; `None` when there is nothing to ask.
-    fn pack_songs_to_ask(&self, opened: &pack::Opened, same: Option<pack::Same>) -> Option<usize> {
-        if self.running.is_none() || same.is_some() || self.quitting.is_some() {
-            return None;
-        }
-        let here = self.places_by_id();
-        let already = opened.songs.iter().filter(|song| here.contains_key(&song.id)).count();
-        (already > 0).then_some(already)
     }
 
     /// Makes the new song that was asked for, and gives a song the title just typed for it.
@@ -13993,7 +14045,7 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), None, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
@@ -18393,7 +18445,11 @@ impl App {
             A::CloseWindow => {
                 // A screen's own window closes by switching that screen off; Settings (Screens
                 // too, one of its pages), open in the main window, closes as its window did.
-                if state.alert_open() {
+                if let Some(taking) = state.pack_to_take.as_mut() {
+                    taking.answer = Some(false);
+                } else if let Some(bringing) = state.pack_looked_in() {
+                    bringing.answer = Some(false);
+                } else if state.alert_open() {
                     state.confirm_delete_theme = None;
                     state.confirm_delete_songs.clear();
                     state.confirm_delete_media.clear();
@@ -19517,13 +19573,14 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
-        // Export…, from a song's or a playlist's right-click menu.
+        // Export…, from a song's right-click menu, or Take to Another Computer…, from a playlist's.
         if let Some(request) = self.running.as_mut().and_then(|r| r.home_state.export_request.take()) {
             match request {
                 home::ExportRequest::Songs(songs) => self.export_from_window(&songs, None),
                 home::ExportRequest::Playlist(at) => self.export_from_window(&[], Some(at)),
             }
         }
+        self.answer_packs();
         if let Some(range) = self.running.as_mut().and_then(|r| r.home_state.song_report_save.take()) {
             self.save_song_report(range);
         }
@@ -20816,6 +20873,7 @@ impl App {
         self.open_item_asked_by_a_test();
         self.put_by_a_test();
         self.tick_advance();
+        self.note_on_screen();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
             log_late_placements(&running.home_state.displays);
@@ -22006,13 +22064,7 @@ fn main() -> ExitCode {
                 let _ = proxy.send_event(AppEvent::Dialog(answered));
             }
         });
-        // Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 (see `dialogs::Unseen`).
-        let shows: Box<dyn dialogs::Shows> = if testing_aids::set("SOFTPRESENTER_DIALOGS_UNSEEN") {
-            Box::new(dialogs::Unseen)
-        } else {
-            Box::new(dialogs::System::default())
-        };
-        dialogs::Dialogs::new(shows, deliver)
+        dialogs::Dialogs::new(Box::new(dialogs::System::default()), deliver)
     };
     // A run that only saves a picture, or is asked to stay out of the way, never announces
     // itself to phones (the same test as `App::quiet`, made before `options` is given away).
@@ -22026,6 +22078,7 @@ fn main() -> ExitCode {
         pack_tx,
         pack_rx,
         packs_copying: Vec::new(),
+        imports_in: 0,
         packs_under_way: Vec::new(),
         bible_tx,
         bible_rx,
@@ -22112,6 +22165,7 @@ fn main() -> ExitCode {
         edit_mark: 0,
         action_depth: None,
         live_since: None,
+        last_up: on_screen::LastUp::default(),
         advanced: false,
         step_cancelled: None,
         by_itself: false,
@@ -27089,6 +27143,61 @@ mod tests {
         assert_eq!(from_a_screen(&f3, false), does(KeyAction::RemoveFromPlaylist));
         assert_eq!(from_a_screen(&f2, false), does(KeyAction::AddToPlaylist));
         assert_eq!(from_a_screen(&Key::Named(NamedKey::Space), true), does(KeyAction::Next), "Space held goes on");
+    }
+
+    #[test]
+    fn the_show_runs_on_while_a_song_pack_asks_and_escape_only_closes_its_window() {
+        use NamedKey as N;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(home::pack_sheet::Bringing::sample(1));
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::PageDown));
+        assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
+        for key in [N::Space, N::ArrowRight, N::Enter] {
+            keyboard.press(Key::Named(key));
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
+            assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
+        }
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and cleared nothing");
+    }
+
+    #[test]
+    fn a_pack_that_waits_in_the_notices_takes_no_key_from_the_show() {
+        use NamedKey as N;
+        let mut bringing = home::pack_sheet::Bringing::sample(1);
+        bringing.open = false;
+        let mut state = home::HomeState::default();
+        state.packs_to_bring.push_back(bringing);
+        // Something is on a screen: the pack stays in the notices.
+        state.pack_offered = true;
+        let now = Instant::now();
+        let mut last_up = on_screen::LastUp::default();
+        last_up.note(true, now);
+        assert_eq!(state.pack_to_go_on_with(&egui::Context::default(), &last_up, now), None);
+        assert!(!state.pack_sheet_open() && !state.alert_open());
+        let mut keyboard = Keyboard::new(state);
+        keyboard.press(Key::Named(N::Space));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 1)), "Space went to the next slide");
+        keyboard.press(Key::Named(N::ArrowRight));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), Some((0, 2)), "and so did the arrow");
+        // Its window, opened by the person: a Clear key goes on clearing, and Escape closes it.
+        assert!(keyboard.state.want_pack(1).is_some());
+        assert_eq!(keyboard.state.next_pack(), Some(0));
+        keyboard.state.open_pack_window(0);
+        keyboard.draw();
+        keyboard.press(Key::Character(".".into()));
+        keyboard.draw();
+        assert_eq!(keyboard.live(), None, "\".\" set to Clear All cleared");
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "and the window is still open");
+        keyboard.press(Key::Named(N::Escape));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");
     }
 
     #[test]

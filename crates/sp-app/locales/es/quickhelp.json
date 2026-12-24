@@ -257,5 +257,16 @@
   "quickhelp.remote.overlays.pair": "Mostrar un código para escribirlo en una fuente de navegador de otro ordenador.",
   "quickhelp.remote.overlays.copy": "Copiar la dirección, para abrirla en un navegador.",
   "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
-  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada."
+  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada.",
+  "quickhelp.pack.videos": "Si los vídeos van en el archivo. Sin ellos, sus diapositivas muestran solo el texto, salvo que el otro ordenador los tenga.",
+  "quickhelp.pack.save": "Elige dónde va el archivo: una memoria USB o una carpeta que llegue al otro ordenador.",
+  "quickhelp.pack.take_cancel": "Cierra esta ventana. No se crea ningún archivo.",
+  "quickhelp.pack.bring": "Pone en tu biblioteca las canciones, la lista y lo que muestran. En las pantallas no cambia nada.",
+  "quickhelp.pack.cancel": "Cierra esta ventana. No entra nada.",
+  "quickhelp.pack.next": "La siguiente canción que es distinta aquí.",
+  "quickhelp.pack.previous": "La anterior canción que es distinta aquí.",
+  "quickhelp.pack.keep_both": "La de casa entra junto a la tuya, y su lista la usa. La tuya se queda.",
+  "quickhelp.pack.use_home": "La de casa ocupa el lugar de la de la iglesia. Primero se guarda una copia de esta en una carpeta de la biblioteca llamada «Backup before replacing» y la fecha.",
+  "quickhelp.pack.use_here": "La tuya se queda y la lista la usa. La de casa no entra.",
+  "quickhelp.pack.for_all": "Elegir esto para todas las canciones que son distintas aquí."
 }

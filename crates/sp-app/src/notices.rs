@@ -66,6 +66,12 @@ pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
 /// The answer the notice that songs are still being read offers.
 pub const STOP_IMPORT: &str = "import:stop";
+/// The answers to a song pack opened: its window, and that window's two keys.
+pub const LOOK: &str = "pack:look";
+pub const BRING_IN: &str = "pack:bring-in";
+pub const LEAVE_OUT: &str = "pack:cancel";
+/// Opens the playlist a song pack brought.
+pub const GO_TO: &str = "pack:go-to";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -240,6 +246,10 @@ pub struct Notices {
     keychain_retrying: bool,
     keychain_retries: std::collections::VecDeque<keychain::SignIn>,
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
+    /// The playlists song packs brought, by the notice whose Go to It opens each.
+    playlists_in: HashMap<u64, String>,
+    /// What was said of song packs still on their way, by their jobs ([`Notices::under_way`]).
+    packs_said: Vec<(u64, String)>,
     next: u64,
     /// The list was open when last drawn: closing it marks everything seen.
     pub was_open: bool,
@@ -408,6 +418,62 @@ impl Notices {
 
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+        self.playlists_in.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+    }
+
+    /// What is said of a song pack while it is on its way (it is being opened, its songs are being
+    /// copied) is true only so long: these words go from the list when it has come that far
+    /// ([`Notices::came_that_far`]).
+    pub fn under_way(&mut self, job: u64, words: &str) {
+        self.packs_said.push((job, crate::applog::plain_paths(words.trim()).into_owned()));
+    }
+
+    /// A song pack is ready, in, or given up: what was said of it on its way goes, unless another of
+    /// the same name is still there. Said among other words (of songs imported with it), those stay.
+    pub fn came_that_far(&mut self, job: u64) {
+        let (gone, stay): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.packs_said).into_iter().partition(|said| said.0 == job);
+        self.packs_said = stay;
+        for (_, words) in gone {
+            if self.packs_said.iter().any(|(_, others)| *others == words) {
+                continue;
+            }
+            for notice in
+                self.list.iter_mut().filter(|notice| notice.kind == Kind::Info && notice.text.contains(&words))
+            {
+                let around = notice.text.split(words.as_str()).map(str::trim).filter(|part| !part.is_empty());
+                notice.text = around.collect::<Vec<_>>().join(" ");
+            }
+            self.list.retain(|notice| !notice.text.is_empty());
+        }
+    }
+
+    /// Says that a song pack is in, with a key that opens its playlist.
+    pub fn came_in(&mut self, text: String, playlist: String) {
+        let id = self.next + 1;
+        let action = Action { id: GO_TO.to_owned(), label: t("pack.go_to", "Go to It").to_owned() };
+        self.push(Kind::Info, text, Some(Waiting::Playlist(id)), vec![action]);
+        self.playlists_in.insert(id, playlist);
+    }
+
+    /// The playlist a notice's Go to It opens. What the notice says stays; its key goes.
+    pub fn take_playlist_in(&mut self, id: u64) -> Option<String> {
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.id == id) {
+            notice.actions.clear();
+            notice.about = None;
+        }
+        self.playlists_in.remove(&id)
+    }
+
+    /// A song pack waits for an answer: it can be given here, or in its window, which Look Inside
+    /// opens.
+    pub fn ask_about_pack(&mut self, job: u64, text: String) {
+        let actions = vec![
+            Action { id: LOOK.to_owned(), label: t("pack.in.look", "Look Inside\u{2026}").to_owned() },
+            Action { id: BRING_IN.to_owned(), label: t("pack.in.bring", "Bring It In").to_owned() },
+            Action { id: LEAVE_OUT.to_owned(), label: t("dialogs.new_song.cancel", "Cancel").to_owned() },
+        ];
+        self.push(Kind::Question, text, Some(Waiting::Pack(job)), actions);
     }
 
     /// Asks whether to take a file's version of something changed outside SoftPresenter
@@ -535,7 +601,10 @@ impl Notices {
     /// Allow, Keep on, Add). `None` when there is no such question or answer.
     pub fn answer(&self, id: u64, action: &str) -> Option<(Waiting, bool)> {
         let notice = self.list.iter().find(|notice| notice.id == id)?;
-        let about = notice.about?;
+        let about = match notice.about? {
+            Waiting::Pack(job) if action == LOOK => Waiting::LookInPack(job),
+            about => about,
+        };
         notice.actions.iter().any(|offered| offered.id == action).then_some((
             about,
             action == RELOAD
@@ -543,6 +612,9 @@ impl Notices {
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
                 || action == AS_WRITTEN
+                || action == BRING_IN
+                || action == GO_TO
+                || action == LOOK
                 || action == AGENT_ALLOW,
         ))
     }
@@ -1071,9 +1143,19 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
         } else if let Some(act) = crate::camera_access::Act::of(&action) {
             state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
+            if leads_away(&action) {
+                egui::Popup::close_id(ui.ctx(), list_id());
+            }
             state.waiting_choice = Some(choice);
         }
     }
+}
+
+/// Whether a notice's key opens something in the window (a window over the page, or a playlist in the
+/// left column): the list then closes, as it would be in front of it. Every other key is answered in the
+/// list, which stays for the next.
+fn leads_away(action: &str) -> bool {
+    action == LOOK || action == GO_TO
 }
 
 /// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
@@ -1513,6 +1595,19 @@ mod tests {
     }
 
     #[test]
+    fn a_song_pack_is_looked_into_or_answered_from_its_notice() {
+        let mut notices = Notices::default();
+        notices.ask_about_pack(4, "Sunday.sppack is ready. Bring it in?".to_owned());
+        let question = notices.entries().next().unwrap().clone();
+        assert_eq!(question.actions.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), [LOOK, BRING_IN, LEAVE_OUT]);
+        assert_eq!(notices.answer(question.id, LOOK), Some((Waiting::LookInPack(4), true)));
+        assert_eq!(notices.answer(question.id, BRING_IN), Some((Waiting::Pack(4), true)));
+        assert_eq!(notices.answer(question.id, LEAVE_OUT), Some((Waiting::Pack(4), false)));
+        // Looked into, it still waits for its answer.
+        assert!(notices.asks_about(Waiting::Pack(4)));
+    }
+
+    #[test]
     fn a_device_that_wants_to_show_its_screen_is_a_question_with_allow_and_dont_allow() {
         let mut notices = Notices::default();
         notices.ask_to_show(7, "Anna's iPhone wants to show its screen.");
@@ -1622,6 +1717,78 @@ mod tests {
         // The same question moved down the list: it waits where it is now.
         frame(&other, 60.0, 3.0, away, None);
         assert_eq!(click(&other, 60.0, 3.1, allow + vec2(0.0, 60.0)), None, "moved under the pointer");
+    }
+
+    /// A key that opens something closes the list over it; one that is answered in place doesn't.
+    #[test]
+    fn a_key_that_opens_something_closes_the_list() {
+        let form = crate::clock::TimeForm::default();
+        let key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        // The notice, the place of the key pressed, and whether the list is open after it.
+        let open_after = |raise: fn(&mut Notices), which: usize| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = crate::home::HomeState::default();
+            raise(&mut state.notices);
+            let id = state.notices.entries().next().expect("a notice").id;
+            let mut frame = |step: u32, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                    time: Some(f64::from(step) * 0.1),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if step == 1 {
+                        egui::Popup::open_id(ui.ctx(), list_id());
+                    }
+                    button(ui, &mut state, key, &form);
+                })
+                .drop_without_applying_deltas();
+            };
+            (0..4).for_each(|step| frame(step, Vec::new()));
+            assert!(list_open(&ctx));
+            let at = ctx.read_response(list_id().with((id, which))).expect("the key").rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            frame(4, vec![egui::Event::PointerMoved(at), press(true)]);
+            frame(5, vec![press(false)]);
+            let open = list_open(&ctx);
+            assert!(state.waiting_choice.is_some(), "the key was pressed");
+            open
+        };
+        assert!(!open_after(|notices| notices.came_in("In.".to_owned(), "Sunday".to_owned()), 0), "Go to It");
+        let pack = |notices: &mut Notices| notices.ask_about_pack(1, "Sunday.sppack is ready.".to_owned());
+        assert!(!open_after(pack, 0), "Look Inside");
+        assert!(open_after(pack, 2), "Cancel: the next can be answered");
+        assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
+    }
+
+    /// What is said of a song pack on its way goes once it is there; what else was said stays.
+    #[test]
+    fn a_pack_on_its_way_is_not_said_any_more_once_it_is_there() {
+        let texts = |notices: &Notices| notices.entries().map(|notice| notice.text.clone()).collect::<Vec<_>>();
+        let mut notices = Notices::default();
+        let (sunday, evening) = ("Opening Sunday.sppack.", "Opening Evening.sppack.");
+        for (job, words) in [(1, sunday), (2, sunday), (3, evening)] {
+            notices.under_way(job, words);
+        }
+        notices.info(sunday);
+        notices.info(format!("Imported 2 songs. {evening} Added to the playlist Service."));
+        notices.came_that_far(1);
+        assert_eq!(texts(&notices).len(), 2, "another of that name is still being opened");
+        notices.came_that_far(2);
+        assert_eq!(texts(&notices).len(), 1);
+        notices.came_that_far(3);
+        assert_eq!(texts(&notices), ["Imported 2 songs. Added to the playlist Service."]);
+        // Nothing was said of it: nothing goes.
+        notices.info(sunday);
+        notices.came_that_far(4);
+        assert_eq!(texts(&notices).len(), 2);
     }
 
     /// A list left open grows for a longer notice that comes, as tall as one opened then.

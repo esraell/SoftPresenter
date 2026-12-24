@@ -16183,8 +16183,9 @@ fn openlyrics_songs_come_in_where_you_are_from_the_import_key_and_a_drop() {
     copy.quit().assert_clean(&run);
 }
 
-/// A song pack imported with All Presentations listed comes in as a pack always has: its songs
-/// into the library and its playlist as a new playlist; the left column stays where it was.
+/// A song pack imported with All Presentations listed asks first, and nothing of it is in before
+/// the answer. Cancelled, nothing came; brought in, its songs are in the library and its playlist is
+/// a new playlist, and the left column stays where it was until Go to It.
 #[test]
 fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     let Some(run) = Run::new("a_pack_imported_with_all_songs_listed_brings_its_own_playlist") else { return };
@@ -16202,8 +16203,26 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
 
     let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack.to_string_lossy())]);
     copy.ok(&["library", "open", "all"]);
-    copy.ok(&["menu", "Import"]);
     let playlists = || copy.ok(&["playlists"]).data.to_string();
+    // The notice with this answer, by its number.
+    let offers = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+    };
+    // Looked at from the command line: told, and nothing is in.
+    let said = copy.ok(&["song", "import", &pack.to_string_lossy(), "--check"]).text;
+    assert!(said.contains("1 song is new: \u{201c}Harbour Hymn\u{201d}."), "{said}");
+    assert!(!copy.ok(&["songs"]).text.contains("Harbour Hymn"));
+    for answer in ["pack:cancel", "pack:bring-in"] {
+        copy.ok(&["menu", "Import"]);
+        wait_until(&run, "the pack's window", Duration::from_secs(15), || offers(answer).is_some());
+        assert!(!playlists().contains("Harbour Evening") && !copy.ok(&["songs"]).text.contains("Harbour Hymn"));
+        copy.ok(&["notices", "answer", &offers(answer).expect("the question"), answer]);
+        assert!(offers(answer).is_none(), "answered once");
+    }
     wait_until(&run, "the pack's playlist", Duration::from_secs(15), || playlists().contains("Harbour Evening"));
     let items: Vec<String> = copy
         .ok(&["playlist", "Harbour Evening"])
@@ -16216,9 +16235,14 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert_eq!(items, ["Harbour Hymn"]);
     assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     let notices = copy.ok(&["notices"]).text;
-    assert!(notices.contains("Imported 1 song: Harbour Hymn."), "{notices}");
+    assert!(notices.contains("Imported 1 song: \u{201c}Harbour Hymn\u{201d}."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
+    copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
+    let status = copy.status();
+    assert_eq!(status["playlist"]["listed"], true);
+    assert_eq!(status["playlist"]["name"], "Harbour Evening");
+    assert!(status["live"].is_null(), "nothing went on screen");
     copy.quit().assert_clean(&run);
 }
 
@@ -16365,7 +16389,7 @@ fn songs_a_pack_replaces_are_copied_first() {
             allow(0o000);
             copy.refused(
                 &["song", "import", &alone, "--replace"],
-                "no copy could be kept first (SoftPresenter isn't allowed to read the file): Harbour",
+                "no copy could be kept first (SoftPresenter isn't allowed to read the file): \u{201c}Harbour\u{201d}.",
             );
             assert!(words(&copy, "Harbour").contains("at church"), "as it was{}", run.context());
             assert_eq!(backups(), Vec::<PathBuf>::new(), "no empty folder is left");
@@ -16383,7 +16407,7 @@ fn songs_a_pack_replaces_are_copied_first() {
     for title in songs {
         assert!(kept.iter().any(|text| text.contains(&format!("{title} at church"))), "{title}: {kept:?}");
     }
-    assert!(said.contains("Replaced: Harbour.") && said.contains("Keep mine"), "{said}");
+    assert!(said.contains("Replaced: \u{201c}Harbour\u{201d}.") && said.contains("Keep mine"), "{said}");
     assert!(words(&copy, "Harbour").contains("from home"));
 
     // Again, the same day: a folder of its own, never over the first.
@@ -26759,8 +26783,61 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     copy.quit().assert_clean(&run);
 }
 
-/// A quit while a pack is being opened, and while it waits for what to do with songs here already:
-/// the next start names it.
+/// Two packs with the same songs, brought in together: the second is compared with what the first
+/// brought, so a song new in both, or different here in both, comes in once.
+#[test]
+fn a_song_in_two_packs_brought_in_together_comes_in_once() {
+    let Some(run) = Run::new("a_song_in_two_packs_brought_in_together_comes_in_once") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let packs = ["One", "Two"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    copy.ok(&["song", "delete", "Lamp 0001", "--yes"]);
+    copy.ok(&["song", "import", &packs[0], &packs[1], "--keep-different"]);
+    let mut came: Vec<String> = titles(&copy).into_iter().filter(|title| title.starts_with("Lamp")).collect();
+    came.sort();
+    assert_eq!(came, ["Lamp 0000", "Lamp 0000 (from home)", "Lamp 0001"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A pack whose comparing again goes wrong is said and doesn't come in; the one before it is in, and
+/// the next isn't held up by it.
+#[test]
+fn a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in() {
+    let Some(run) = Run::new("a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack")]);
+    copy.ok(&["song", "import", &folder]);
+    // Called the same, as either may be opened first: only the second is compared again.
+    let packs = ["One", "Two"].map(|folder| {
+        std::fs::create_dir_all(run.file(folder)).expect("a folder");
+        run.file(folder).join("Lamps.sppack").to_string_lossy().into_owned()
+    });
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    let said = copy.ok(&["song", "import", &packs[0], &packs[1], "--keep-different"]).text;
+    let wrong = "Something went wrong while reading Lamps.sppack";
+    assert_eq!(said.matches(wrong).count(), 1, "{said}");
+    assert_eq!(copy.ok(&["notices"]).text.matches(wrong).count(), 1, "{}", run.context());
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "the first is in{}", run.context());
+    let next = copy.ok(&["song", "import", &packs[1], "--keep-different"]).text;
+    assert!(!next.contains(wrong), "{next}");
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "its songs are here{}", run.context());
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+    let aid = "Testing aid: reading Lamps.sppack to import panics here";
+    assert_eq!(quitted.log.matches(aid).count(), 1, "{}", quitted.log);
+}
+
+/// A quit while a pack is being opened, and while it waits for its answer: the next start names it.
 #[test]
 fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     let Some(run) = Run::new("a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start") else { return };
@@ -26777,12 +26854,12 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     wait_for(&run, "it is being opened", &|| copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"));
     copy.quit().assert_clean(&run);
 
-    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_DIALOGS_UNSEEN", "1")]);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack)]);
     let said = copy.ok(&["notices"]).text;
     assert!(said.contains(named), "as it was opened: {said}");
-    let from = run.log().len();
     copy.ok(&["menu", "Import"]);
-    wait_for_log(&run, from, "isn't shown, nor answered (a test)", Duration::from_secs(20));
+    wait_for(&run, "it asks", &|| copy.ok(&["notices"]).text.contains("Lamps.sppack is ready."));
+    assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
     copy.quit().assert_clean(&run);
 
     let copy = run.start(&[]);
