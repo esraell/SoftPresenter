@@ -2118,6 +2118,10 @@ impl Pictures {
         if info.codec == Codec::Av1 && no_av1_aid() {
             command.args(["-c:v", "av1"]);
         }
+        #[cfg(test)]
+        if hardware.is_some() && path.to_string_lossy().contains(tests::STOPS_ON_THE_CHIP) {
+            command.arg("-xerror");
+        }
         input(&mut command, path, Some(from), goes_round);
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
@@ -2653,7 +2657,10 @@ impl Direct {
         let (clock_v, stop_v, ended_v) = (clock.clone(), stop.clone(), ended.clone());
         let name = shown_name(&self.path);
         let first = self.first.clone();
-        let end = limit.map(|limit| from + limit).or(self.info.pictures).filter(|_| !goes_round);
+        // Where the run's pictures end, the first time round where FFmpeg takes it round by itself: one
+        // that stops with errors before that has given up in the middle, and started again from its
+        // start with the same decoder it would show its first part over and over.
+        let end = limit.map(|limit| from + limit).or(self.info.pictures);
         let began = Instant::now();
         let picture_out_v = picture_out.clone();
         run.threads.push(std::thread::spawn(move || {
@@ -4908,6 +4915,45 @@ mod tests {
         assert!(problem.is_none() && ended, "{problem:?} {said:?}");
         assert!(took >= Duration::from_millis(2800), "it played its 3 seconds, not {took:?}: {said:?}");
         assert!(pictures > 50, "{pictures} pictures: {said:?}");
+    }
+
+    /// Part of the name of a file FFmpeg stops at the first damaged picture of when asked for the
+    /// graphics chip (`-xerror`, see [`Pictures::command`]): a run that ends part way with errors.
+    pub(super) const STOPS_ON_THE_CHIP: &str = "stops on the chip";
+
+    /// A video that loops from its start, and that FFmpeg gives up on the chip part way through, goes on
+    /// on the processor from there: its first part isn't shown over and over.
+    #[test]
+    fn a_looping_video_the_chip_gives_up_in_the_middle_goes_on_past_it() {
+        // Three seconds; the first damaged picture is the 21st.
+        const DAMAGED: &[u8] = include_bytes!("../testdata/h264-damaged.mkv");
+        if tool("ffmpeg").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: a looping video the chip gives up wasn't checked");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("softpresenter-loop-given-up-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("Loop that {STOPS_ON_THE_CHIP}.mkv"));
+        std::fs::write(&path, DAMAGED).unwrap();
+        let begin = Begin { looping: true, ..Begin::default() };
+        // Each system's own: Linux's is chosen by the graphics that draw, so any will do there.
+        let chip = HARDWARE.or(Some("vaapi"));
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), begin, chip, Duration::ZERO).expect("it opens");
+        player.play();
+        let (began, mut furthest) = (Instant::now(), 0.0_f64);
+        while began.elapsed() < Duration::from_secs(12) && furthest < 2.5 && player.problem().is_none() {
+            std::thread::sleep(player.tick().min(Duration::from_millis(5)));
+            let came = player.slot.lock().unwrap().frame.take().map(|frame| frame.at);
+            furthest = furthest.max(came.unwrap_or_default());
+        }
+        let (problem, asked) = (player.problem(), player.asked());
+        let said: Vec<_> = std::iter::from_fn(|| player.take_note()).collect();
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(problem.is_none() && furthest >= 2.5, "it came to {furthest:.2} of 3 s: {problem:?} {said:?}");
+        assert!(asked.starts_with("decoding on the processor;"), "{asked}");
+        assert!(said.iter().any(|note| note.contains("it decodes on the processor instead")), "{said:?}");
     }
 
     /// A video no decoder can decode ends with its reason, FFmpeg's first words, soon and with
