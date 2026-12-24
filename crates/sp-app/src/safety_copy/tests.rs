@@ -888,6 +888,41 @@ fn two_hard_links_to_one_song_are_both_put_back() {
     }
 }
 
+/// Whether `Songs/Foo` may go where the copy has `Songs/foo` and the folder lists these files.
+fn capitals_may_go(listed: &[&str]) -> bool {
+    let copy = songs(&["foo", "same words"], "{}");
+    let listed = |folder: &str| -> io::Result<Vec<String>> {
+        assert_eq!(folder, "Songs");
+        Ok(listed.iter().map(|name| format!("{name}.sppres")).collect())
+    };
+    may_go("Songs/Foo.sppres", &by_letters(&copy), &listed).unwrap()
+}
+
+/// A disk that ignores capitals has one of the two, by either name: it is the copy's song.
+#[test]
+fn one_file_by_two_capitals_never_goes() {
+    assert!(!capitals_may_go(&["foo", "same words"]), "listed as the copy calls it");
+    assert!(!capitals_may_go(&["Foo", "same words"]), "listed as it was renamed");
+}
+
+/// Which it is can't be told where the folder can't be listed.
+#[test]
+fn capitals_never_go_where_the_folder_cant_be_listed() {
+    let copy = songs(&["foo"], "{}");
+    let refused = |_: &str| -> io::Result<Vec<String>> { Err(io::ErrorKind::PermissionDenied.into()) };
+    assert!(may_go("Songs/Foo.sppres", &by_letters(&copy), &refused).is_err());
+}
+
+/// A disk that tells capitals apart has both: the one that isn't the copy's may go. And one the
+/// copy has by no capitals may, without the folder being asked.
+#[test]
+fn two_files_by_two_capitals_are_two() {
+    assert!(capitals_may_go(&["Foo", "foo", "same words"]));
+    let copy = songs(&["foo"], "{}");
+    let never = |_: &str| -> io::Result<Vec<String>> { panic!("asked") };
+    assert!(may_go("Songs/bar.sppres", &by_letters(&copy), &never).unwrap());
+}
+
 /// Where capitals make two files, they are two: one that came since is taken away though it holds
 /// the same, and the copy's own stays; and both stay where the copy has both.
 #[test]

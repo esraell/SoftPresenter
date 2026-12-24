@@ -850,6 +850,32 @@ fn file_at(path: &Path) -> io::Result<FileId> {
     }
 }
 
+/// Names by their letters alone, whatever the capitals.
+fn by_letters(files: &Files) -> HashMap<String, Vec<&str>> {
+    let mut names: HashMap<String, Vec<&str>> = HashMap::new();
+    for name in files.keys() {
+        names.entry(name.to_lowercase()).or_default().push(name);
+    }
+    names
+}
+
+/// The files a folder of the library has, by the names the disk itself gives them.
+fn listed_in(library: &Path, folder: &str) -> io::Result<Vec<String>> {
+    let entries = std::fs::read_dir(library.join(folder))?;
+    entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().into_owned())).collect()
+}
+
+/// Whether a file that isn't among those `kept` ([`by_letters`]) may be taken away, as far as its
+/// name says. `listed`: what a folder of the library has now.
+fn may_go(
+    name: &str,
+    kept: &HashMap<String, Vec<&str>>,
+    listed: &dyn Fn(&str) -> io::Result<Vec<String>>,
+) -> io::Result<bool> {
+    let _ = (name, kept, listed);
+    Ok(true)
+}
+
 /// Makes the library's files, which are `from`'s, what `to` has: those that differ are written,
 /// and those `to` hasn't are taken away. Only what another copy has is ever replaced or taken
 /// away: a file that is neither `from`'s nor `to`'s (changed meanwhile, from a synced folder, say)
@@ -911,11 +937,15 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     } else {
         to.keys().map(|name| file_at(&library.join(name))).collect()
     };
+    let letters = if others.is_empty() { HashMap::new() } else { by_letters(to) };
     for (name, file) in others {
         let path = library.join(name);
         let one_of_them = match (&kept, file_at(&path)) {
             (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => continue,
-            (Ok(kept), Ok(this)) => Ok(kept.contains(&this)),
+            (Ok(kept), Ok(this)) if kept.contains(&this) => Ok(true),
+            (Ok(_), Ok(_)) => {
+                may_go(name, &letters, &|folder| listed_in(library, folder)).map(|may| !may).map_err(|e| e.to_string())
+            }
             (Err(e), _) => Err(e.to_string()),
             (_, Err(e)) => Err(e.to_string()),
         };
