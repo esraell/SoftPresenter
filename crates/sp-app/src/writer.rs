@@ -312,6 +312,16 @@ impl Writer {
         self.left() == 0
     }
 
+    /// [`Writer::left`], for another thread to ask.
+    #[cfg(unix)]
+    pub fn left_asked_elsewhere(&self) -> impl Fn() -> usize + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let state = shared.lock();
+            state.queue.len() + usize::from(state.busy.is_some())
+        }
+    }
+
     /// Waits until everything handed over is done.
     pub fn drain(&self) {
         let _stall = crate::stall::inside(crate::stall::Doing::Saving);

@@ -521,7 +521,6 @@ impl Copy<'_> {
     }
 
     /// Waits for a copy that ends without being asked through `sp` (the system ends it).
-    #[cfg(any(target_os = "macos", windows))]
     fn ended_within(mut self, within: Duration) -> Quitted {
         let status = self.wait_exit(within).unwrap_or_else(|| {
             self.kill();
@@ -9867,6 +9866,272 @@ fn terminated_by_the_system_the_app_saves_and_stops_its_ndi_sources_as_its_own_q
     assert!(ended.log.contains("was stopped before closing"), "the NDI source was still running{}", run.context());
     let saved = song_file_with(&run.data, "Morning light on the hill").expect("the song's file in Songs");
     assert!(saved.contains("Sing out, the day is here"), "the changed words were not saved: {saved}");
+}
+
+/// Tells these programs to stop, as systemd tells a service and a desktop its programs at a log-out.
+#[cfg(unix)]
+fn tell_to_stop(programs: &[u32]) {
+    let programs = programs.iter().map(u32::to_string);
+    let told = Command::new("/bin/kill").arg("-TERM").args(programs).status().expect("kill runs");
+    assert!(told.success(), "told to stop: {told}");
+}
+
+/// The process numbers of the watchers running for the app with this one.
+#[cfg(unix)]
+fn watcher_numbers(app: u32) -> Vec<u32> {
+    let listed = Command::new("ps").args(["-axo", "pid=,command="]).output().expect("the list of processes");
+    let wanted = format!("--report-watcher {app}");
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let watchers = listed.lines().filter(|line| line.trim_end().ends_with(&wanted));
+    watchers.filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect()
+}
+
+/// The lines of a log that say how a run before ended.
+#[cfg(unix)]
+fn last_runs_said(log: &str) -> Vec<&str> {
+    log.lines().filter(|line| line.contains("[start] the last run")).collect()
+}
+
+/// A service stopped, a computer shutting down and a desktop's log-out tell the app to stop
+/// (SIGTERM), its helpers with it: words changed a moment before and a setting whose save waits its
+/// turn are saved, the NDI source is stopped first, and the next start neither says nor reports that
+/// the run ended without quitting. (The signal ended the app where it stood.)
+#[cfg(unix)]
+#[test]
+fn told_to_stop_the_app_saves_and_stops_as_its_own_quit_does_and_the_next_start_reports_no_crash() {
+    let name = "told_to_stop_the_app_saves_and_stops_as_its_own_quit_does_and_the_next_start_reports_no_crash";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let run = &it.run;
+    let file = run.file("Hill Road.txt");
+    let words = song_text(&[("Verse 1", "Morning light on the hill"), ("Chorus", "Sing out, the day is new")]);
+    std::fs::write(&file, words).expect("the song's file");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()),
+        ("SOFTPRESENTER_NDI", "Told to stop"),
+        ("SOFTPRESENTER_PRETEND_NDI", "1"),
+        ("SOFTPRESENTER_SLOW_WRITES", "700"),
+    ]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["go", "Hill Road"]);
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    // A program the app starts can still be told to stop: what the app does with
+    // the signal isn't handed on to it.
+    let watcher = watcher_numbers(app);
+    tell_to_stop(&watcher);
+    it.wait("its watcher stops when told to", || !watcher_numbers(app).iter().any(|now| watcher.contains(now)));
+    copy.ok(&["settings", "set", "columns=5"]);
+    copy.ok(&["settings", "set", "columns=7"]);
+    copy.ok(&["slide", "text", "Hill Road", "2", "Sing out, the day is here"]);
+    let mut all = watcher_numbers(app);
+    all.push(app);
+    tell_to_stop(&all);
+    let began = Instant::now();
+    let ended = copy.ended_within(Duration::from_secs(30));
+    say(&format!("{name}: gone {:.1} s after it was told to stop", began.elapsed().as_secs_f64()));
+    ended.assert_clean(run);
+    assert!(ended.log.contains("told to stop by the system (SIGTERM)"), "{}", run.context());
+    assert!(ended.log.contains("was stopped before closing"), "the NDI source was still running{}", run.context());
+    assert_eq!(watchers_of(app), 0, "its watcher went with it");
+    let saved = song_file_with(&run.data, "Morning light on the hill").expect("the song's file in Songs");
+    assert!(saved.contains("Sing out, the day is here"), "the changed words were not saved: {saved}");
+    let prefs = std::fs::read_to_string(run.data.join("preferences.json")).expect("the settings file");
+    let prefs: Value = serde_json::from_str(&prefs).expect("the settings file reads");
+    assert_eq!(prefs["columns"], 7, "the last setting is on disk: {prefs}");
+    let next = it.start();
+    it.wait("a report comes", || !it.server.reports().is_empty());
+    let quitted = next.quit();
+    quitted.assert_clean(run);
+    assert_eq!(last_runs_said(&quitted.log), [""; 0], "{}", run.context());
+    assert_eq!(it.ends(), [""; 0], "{}", run.context());
+}
+
+/// Told to stop with changes that can be saved nowhere, not even in "Not saved": nobody is there to
+/// answer, so the app goes, and the next start says which changes were lost, once, in its notices
+/// too. That run is none that crashed.
+#[cfg(unix)]
+fn told_to_stop_with_no_room_the_next_start_says_which(name: &'static str, full: impl Fn(&Run, bool)) {
+    let Some(run) = Run::new(name) else { return };
+    let alpha = put_song(&run, "Alpha", "Alpha words");
+    let copy = run.start(&[]);
+    full(&run, true);
+    copy.ok(&["slide", "text", "Alpha", "1", "Only in the app"]);
+    tell_to_stop(&[copy.child.id()]);
+    let ended = copy.ended_within(Duration::from_secs(30));
+    full(&run, false);
+    assert!(ended.status.success() && !ended.log.contains("[crash]"), "{}{}", ended.status, run.context());
+    // (On a full disk a small save can still fit: then nothing was lost, and nothing is said.)
+    let saved = std::fs::read_to_string(&alpha).expect("its file").contains("Only in the app")
+        || kept_not_saved(&run, "Only in the app");
+    say(&format!("{name}: the change was {}", if saved { "saved after all" } else { "lost" }));
+    let copy = run.start(&[]);
+    let notices = copy.ok(&["notices"]).text;
+    if saved {
+        assert!(!notices.contains("could not save"), "{notices}{}", run.context());
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    let told = notices.contains("could not save your last changes to:") && notices.contains("Alpha");
+    assert!(told, "{notices}{}", run.context());
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let said = last_runs_said(&quitted.log);
+    assert!(said.len() == 1 && said[0].contains(") quit with changes it could not save: "), "{said:?}");
+    assert!(said[0].contains("Alpha"), "{said:?}");
+    let copy = run.start(&[]);
+    assert!(!copy.ok(&["notices"]).text.contains("could not save"), "said once{}", run.context());
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    assert_eq!(last_runs_said(&quitted.log).len(), 1, "said once{}", run.context());
+}
+
+#[cfg(unix)]
+#[test]
+fn told_to_stop_with_changes_that_can_be_saved_nowhere_the_next_start_says_which() {
+    told_to_stop_with_no_room_the_next_start_says_which(
+        "told_to_stop_with_changes_that_can_be_saved_nowhere_the_next_start_says_which",
+        close_folders,
+    );
+}
+
+/// The same on a disk really full: run with `SOFTPRESENTER_E2E_FOLDER` on a small disk image.
+#[cfg(unix)]
+#[test]
+#[ignore = "fills the disk its folder is on: only with SOFTPRESENTER_E2E_FOLDER on a small image"]
+fn told_to_stop_on_a_full_disk_the_next_start_says_what_was_lost() {
+    assert!(std::env::var_os("SOFTPRESENTER_E2E_FOLDER").is_some(), "only on a small image: see the reason above");
+    told_to_stop_with_no_room_the_next_start_says_which(
+        "told_to_stop_on_a_full_disk_the_next_start_says_what_was_lost",
+        fill_disk,
+    );
+}
+
+/// Told to stop a second time while it still saves, the app ends at once, and the next start says that
+/// run ended without quitting.
+#[cfg(unix)]
+#[test]
+fn told_to_stop_twice_the_app_ends_at_once() {
+    use std::os::unix::process::ExitStatusExt;
+    let Some(run) = Run::new("told_to_stop_twice_the_app_ends_at_once") else { return };
+    put_song(&run, "Alpha", "Alpha words");
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WRITES", "20000")]);
+    copy.ok(&["slide", "text", "Alpha", "1", "Changed"]);
+    let app = copy.child.id();
+    tell_to_stop(&[app]);
+    let began = Instant::now();
+    while !run.log().contains("told to stop by the system (SIGTERM)") {
+        assert!(began.elapsed() < Duration::from_secs(20), "it wasn't told{}", run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    tell_to_stop(&[app]);
+    let ended = copy.ended_within(Duration::from_secs(5));
+    assert_eq!(ended.status.signal(), Some(15), "ended by the signal{}", run.context());
+    let _ = std::fs::remove_file(&run.socket);
+    let quitted = run.start(&[]).quit();
+    quitted.assert_clean(&run);
+    let said = last_runs_said(&quitted.log);
+    assert!(said.len() == 1 && said[0].contains(") ended without quitting: "), "{said:?}");
+}
+
+/// Told to stop while it is still starting, wherever that is: the app goes, and the next start says
+/// nothing of a crash.
+#[cfg(unix)]
+#[test]
+fn told_to_stop_while_it_starts_the_app_goes_and_no_crash_is_said() {
+    let Some(run) = Run::new("told_to_stop_while_it_starts_the_app_goes_and_no_crash_is_said") else { return };
+    for after in [0, 100, 300, 700, 1500] {
+        let _ = std::fs::remove_file(&run.socket);
+        let mut copy = run.launch(&[]);
+        let began = Instant::now();
+        while !std::fs::read_to_string(run.data.join("running")).is_ok_and(|note| note.contains("starting")) {
+            assert!(began.elapsed() < START_WITHIN, "it noted that it runs{}", run.context());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        std::thread::sleep(Duration::from_millis(after));
+        tell_to_stop(&[copy.child.id()]);
+        let status = copy.ended_within(Duration::from_secs(30));
+        assert!(status.is_some(), "{after} ms on, it didn't stop{}", run.context());
+    }
+    let _ = std::fs::remove_file(&run.socket);
+    let quitted = run.start(&[]).quit();
+    quitted.assert_clean(&run);
+    assert_eq!(last_runs_said(&quitted.log), [""; 0], "{}", run.context());
+}
+
+/// Files that take longer to write than the app has for stopping (12 s) are waited for, and so is
+/// what it does after the last of them: it ends as it should, and isn't called a crash.
+#[cfg(unix)]
+#[test]
+fn told_to_stop_with_a_slow_disk_the_app_still_finishes_after_its_last_file() {
+    let name = "told_to_stop_with_a_slow_disk_the_app_still_finishes_after_its_last_file";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let run = &it.run;
+    let songs = ["Alpha", "Beta", "Gamma", "Delta"];
+    let files: Vec<_> = songs.iter().map(|song| put_song(run, song, &format!("{song} words"))).collect();
+    let copy =
+        run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_SLOW_WRITES", "5000")]);
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    for song in songs {
+        copy.ok(&["slide", "text", song, "1", &format!("{song} changed")]);
+    }
+    tell_to_stop(&[app]);
+    let began = Instant::now();
+    let ended = copy.ended_within(Duration::from_secs(90));
+    let took = began.elapsed();
+    say(&format!("{name}: gone {:.1} s after it was told to stop", took.as_secs_f64()));
+    assert!(took > Duration::from_secs(12), "the files took longer than the limit: {took:?}");
+    ended.assert_clean(run);
+    for (song, file) in songs.iter().zip(&files) {
+        let saved = std::fs::read_to_string(file).expect("its file");
+        assert!(saved.contains(&format!("{song} changed")), "{song}: {saved}");
+    }
+    assert!(!run.data.join("running").exists(), "it left no note of a run that ended badly{}", run.context());
+}
+
+/// A start that hangs, ended from outside by someone who gave up on it, counts as one that never
+/// finished: after two, the next says so and tries software graphics (where there are any).
+#[cfg(unix)]
+#[test]
+fn told_to_stop_after_it_hung_a_start_counts_as_one_that_never_finished() {
+    let name = "told_to_stop_after_it_hung_a_start_counts_as_one_that_never_finished";
+    let Some(run) = Run::new(name) else { return };
+    let running = run.data.join("running");
+    let note = || std::fs::read_to_string(&running).unwrap_or_default();
+    let signal = |signal: &str, app: u32| {
+        let sent = Command::new("/bin/kill").args([signal, &app.to_string()]).status();
+        assert!(sent.is_ok_and(|status| status.success()), "kill {signal}");
+    };
+    for before in 0..2 {
+        let _ = std::fs::remove_file(&run.socket);
+        let mut copy = run.launch(&[]);
+        let app = copy.child.id();
+        let began = Instant::now();
+        // (Its own note: the one left before it no longer says `quiet`.)
+        while !note().contains("\nquiet\n") || !note().contains("\nstarting\n") {
+            assert!(began.elapsed() < START_WITHIN, "it noted that it runs{}", run.context());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Held where it stands for longer than a start takes (20 s), then told.
+        signal("-STOP", app);
+        std::thread::sleep(Duration::from_secs(21));
+        tell_to_stop(&[app]);
+        signal("-CONT", app);
+        assert!(copy.ended_within(Duration::from_secs(30)).is_some(), "it didn't stop{}", run.context());
+        let left = note();
+        assert!(left.contains("\nstarting\n") && !left.contains("\nopened\n"), "{left:?}{}", run.context());
+        assert_eq!(left.contains("\nunfinished 1\n"), before == 1, "{left:?}");
+        // A quiet copy's start never counts: this one is made a person's.
+        std::fs::write(&running, left.replace("quiet\n", "")).expect("the note without it");
+    }
+    let _ = std::fs::remove_file(&run.socket);
+    let copy = run.start(&[]);
+    let log = run.log();
+    let last = log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+    assert!(last.contains("[start] unfinished starts: the last 2 times, "), "{}", run.context());
+    assert_eq!(last.contains("This start tries software graphics first"), !cfg!(target_os = "macos"), "{last}");
+    copy.quit().assert_clean(&run);
 }
 
 /// On Windows, a log-off, a restart and a shut-down end the app without its own Quit: Windows
@@ -19447,13 +19712,17 @@ fn a_quit_with_no_room_is_stopped_once(name: &'static str, full: impl Fn(&Run, b
 #[cfg(unix)]
 #[test]
 fn a_quit_is_stopped_once_when_changes_can_be_saved_nowhere() {
+    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_when_changes_can_be_saved_nowhere", close_folders);
+}
+
+/// The library's folders closed to the app, or open again.
+#[cfg(unix)]
+fn close_folders(run: &Run, closed: bool) {
     use std::os::unix::fs::PermissionsExt;
-    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_when_changes_can_be_saved_nowhere", |run, full| {
-        let mode = if full { 0o555 } else { 0o755 };
-        for folder in [run.data.join("Songs"), run.data.clone()] {
-            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
-        }
-    });
+    let mode = if closed { 0o555 } else { 0o755 };
+    for folder in [run.data.join("Songs"), run.data.clone()] {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).expect("its rights");
+    }
 }
 
 /// The same on a disk really full: run with `SOFTPRESENTER_E2E_FOLDER` on a small disk image.
@@ -19461,24 +19730,27 @@ fn a_quit_is_stopped_once_when_changes_can_be_saved_nowhere() {
 #[ignore = "fills the disk its folder is on: only with SOFTPRESENTER_E2E_FOLDER on a small image"]
 fn a_quit_is_stopped_once_on_a_full_disk() {
     assert!(std::env::var_os("SOFTPRESENTER_E2E_FOLDER").is_some(), "only on a small image: see the reason above");
-    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_on_a_full_disk", |run, full| {
-        let filler = run.data.join("filler");
-        let _ = std::fs::remove_file(&filler);
-        if full {
-            let mut file = std::fs::File::create(&filler).expect("the filler");
-            // Until it stays full: the system gives some room back a moment after the disk filled.
-            let mut stayed_full = 0;
-            while stayed_full < 10 {
-                stayed_full += 1;
-                for size in [1 << 20, 1 << 12, 1 << 8] {
-                    while file.write_all(&vec![1; size]).and_then(|()| file.sync_all()).is_ok() {
-                        stayed_full = 0;
-                    }
+    a_quit_with_no_room_is_stopped_once("a_quit_is_stopped_once_on_a_full_disk", fill_disk);
+}
+
+/// Fills the disk the run's folder is on, or gives its room back.
+fn fill_disk(run: &Run, full: bool) {
+    let filler = run.data.join("filler");
+    let _ = std::fs::remove_file(&filler);
+    if full {
+        let mut file = std::fs::File::create(&filler).expect("the filler");
+        // Until it stays full: the system gives some room back a moment after the disk filled.
+        let mut stayed_full = 0;
+        while stayed_full < 10 {
+            stayed_full += 1;
+            for size in [1 << 20, 1 << 12, 1 << 8] {
+                while file.write_all(&vec![1; size]).and_then(|()| file.sync_all()).is_ok() {
+                    stayed_full = 0;
                 }
-                std::thread::sleep(Duration::from_millis(200));
             }
+            std::thread::sleep(Duration::from_millis(200));
         }
-    });
+    }
 }
 
 /// Two songs with the same title, both changed in the app and in their files: a quit keeps the

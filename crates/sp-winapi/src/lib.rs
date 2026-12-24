@@ -1,9 +1,14 @@
 //! The few Windows calls SoftPresenter makes itself. On other systems they do nothing (and the
-//! ones about who may open a file exist only on Windows).
+//! ones about who may open a file exist only on Windows). And one of a Mac's and Linux's: being told
+//! to stop (`stop_signal`).
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
+
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub mod stop_signal;
 
 pub mod ended;
 

@@ -117,6 +117,8 @@ mod stage;
 mod stage_editor;
 mod stall;
 mod starting;
+#[cfg(unix)]
+mod stop_signal;
 mod studio;
 mod surface_setup;
 mod sweep;
@@ -1038,6 +1040,9 @@ enum AppEvent {
     UpdateChecked,
     /// An updater got further with a newer version: the Updates row shows something else.
     UpdateStepped,
+    /// The system told the app to stop (see `stop_signal`).
+    #[cfg(unix)]
+    Stop,
     /// A fetch of the videos' FFmpeg began or ended (see `ffmpeg_fetch`).
     FfmpegFetch,
     /// NDI that the app fetched by itself was downloaded or installed (see `ndi_download`).
@@ -1091,6 +1096,8 @@ impl AppEvent {
             AppEvent::DisplaysChanged => "DisplaysChanged",
             AppEvent::Dialog(_) => "Dialog",
             AppEvent::FilesDropped => "FilesDropped",
+            #[cfg(unix)]
+            AppEvent::Stop => "Stop",
             #[cfg(target_os = "linux")]
             AppEvent::FilesDragged(_) => "FilesDragged",
         }
@@ -4225,6 +4232,8 @@ struct App {
     /// How many starts in a row before this one ended before the window was up
     /// (`applog::last_run`): said as this one starts (`unfinished_start`).
     unfinished_starts: u32,
+    /// What the last run couldn't save as it ended (`applog::last_run::not_saved`), until it is said.
+    lost_last_time: Vec<String>,
     /// This start tries software graphics, because of those (`unfinished_start::tries_software`).
     software_first: bool,
     /// The start opened the home window: a problem the window system has after that isn't a
@@ -10852,7 +10861,10 @@ impl App {
                     file_name(&kept)
                 ),
             ),
-            Err(e) => applog::problem("saving", &format!("{title}: changes not saved ({e})")),
+            Err(e) => {
+                applog::last_run::not_saved(&title);
+                applog::problem("saving", &format!("{title}: changes not saved ({e})"));
+            }
         }
     }
 
@@ -11568,7 +11580,10 @@ impl App {
                         file_name(&file)
                     ),
                 ),
-                Err(e) => applog::problem("outside", &format!("{}: changes not saved ({e})", song.title)),
+                Err(e) => {
+                    applog::last_run::not_saved(&song.title);
+                    applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
+                }
             }
         }
         for index in self.held_themes.clone() {
@@ -11586,7 +11601,10 @@ impl App {
                         file_name(&file)
                     ),
                 ),
-                Err(e) => applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name)),
+                Err(e) => {
+                    applog::last_run::not_saved(&theme.name);
+                    applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
+                }
             }
         }
     }
@@ -17729,6 +17747,18 @@ impl App {
         el.exit();
     }
 
+    /// The system told the app to stop (`stop_signal`: a service stopped, a computer shutting down):
+    /// everything the app's Quit does is done now (`leave_at_once`), with nobody asked
+    /// anything, then the loop is told to end.
+    #[cfg(unix)]
+    fn leave_as_told(&mut self, el: &ActiveEventLoop) {
+        applog::event("quit", "told to stop by the system (SIGTERM): saving and stopping first");
+        if !self.left {
+            self.leave_at_once();
+        }
+        el.exit();
+    }
+
     /// The operator quits (the menu, the window's close button). With changes not saved and no room
     /// even for the copies a quit keeps in "Not saved" (a full disk), it is stopped, once, and the
     /// notices say why; asked again within [`QUIT_ANYWAY`], the app goes. A quit the system makes
@@ -18173,8 +18203,23 @@ impl ApplicationHandler<AppEvent> for App {
                 self.check_folders(true);
                 start_steps::mark("start finished");
                 self.show_home_window(el);
+                // What the last run couldn't save as it ended, not even in Not saved.
+                if !self.lost_last_time.is_empty() {
+                    let names = std::mem::take(&mut self.lost_last_time).join(", ");
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.trouble(crate::i18n::tf(
+                            "notices.quit.lost",
+                            "When SoftPresenter last closed, it could not save your last changes to: {names}.",
+                            &[("names", &names)],
+                        ));
+                    }
+                }
                 applog::last_run::opened();
                 starting::window_is_up();
+                #[cfg(unix)]
+                if let Some(waker) = self.waker.clone() {
+                    stop_signal::started(waker, self.writer.left_asked_elsewhere());
+                }
             }
             // Nothing was started (a question answered, or a start that failed): there is nothing
             // for `exiting` to save or stop, and the run isn't one that ended.
@@ -18254,6 +18299,11 @@ impl ApplicationHandler<AppEvent> for App {
             AppEvent::Remote(asked) => {
                 let _stall = stall::inside(stall::Doing::Command);
                 self.remote_event(el, asked);
+                return;
+            }
+            #[cfg(unix)]
+            AppEvent::Stop => {
+                self.leave_as_told(el);
                 return;
             }
             AppEvent::LivePreview => String::new(),
@@ -19000,6 +19050,11 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        // The app has left, and its loop makes one more pass before it ends: the rest of a Quit is
+        // not made after an end the system asked for (it would put a waiting update in).
+        if self.left {
+            return;
+        }
         // Woken before its time, and no event came (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`):
         // nothing has changed and nothing is due, so the loop sleeps on to the time it set at
         // its last pass, which the window library keeps, without making this one.
@@ -19654,6 +19709,11 @@ fn main() -> ExitCode {
     };
     // How long each step before the log opens took is said in the log too (`start_steps`).
     start_steps::mark("options read");
+    // The system telling the app to stop is heard from here on.
+    #[cfg(unix)]
+    if !options.list_displays {
+        stop_signal::take();
+    }
     // Folders kept under the project's old name are renamed to the new one, once, before the
     // log opens in its new place.
     let moved = renamed::move_old_folders();
@@ -19708,12 +19768,13 @@ fn main() -> ExitCode {
     // Says in the log how the last run ended if it didn't quit, and notes this one until the app
     // has quit (any return from here on). A list of the displays, which may run beside the copy
     // running on this folder, leaves that copy's note alone.
-    let last_run = (!options.list_displays).then(|| {
+    let mut last_run = (!options.list_displays).then(|| {
         let quiet = options.capture_home.is_some() || std::env::var_os("SOFTPRESENTER_QUIET").is_some();
         applog::last_run::begin(quiet, unfinished_start::may_try_here())
     });
     let (unfinished_starts, software_first) =
         last_run.as_ref().map_or((0, false), |last_run| (last_run.unfinished, last_run.software));
+    let lost_last_time = last_run.as_mut().map(|last_run| std::mem::take(&mut last_run.lost)).unwrap_or_default();
     // On Windows a small window says that SoftPresenter is starting, from here, before the songs
     // are read (5 s with 9,900 of them), until its own window is up. What comes before
     // takes some 10 ms, and this copy now has the folder. Not yet when the last start never finished: that is
@@ -20223,6 +20284,7 @@ fn main() -> ExitCode {
         failed: false,
         no_graphics: None,
         unfinished_starts,
+        lost_last_time,
         software_first,
         opened: false,
         capture_done: false,

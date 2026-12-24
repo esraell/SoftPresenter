@@ -444,6 +444,7 @@
   "notices.canva.keeping": "Die Canva-Anmeldung wird gespeichert… SoftPresenter schließt, sobald sie gespeichert ist.",
   "notices.saving_before_quit": ["{n} Datei wird gespeichert… SoftPresenter schließt, sobald sie gespeichert ist.", "{n} Dateien werden gespeichert… SoftPresenter schließt, sobald sie gespeichert sind."],
   "notices.quit.stopped": "SoftPresenter ist noch geöffnet: Deine letzten Änderungen können nicht gespeichert werden ({error}). Schaffe Platz auf dem Datenträger und beende es dann noch einmal. Beendest du es noch einmal ohne das, gehen diese Änderungen verloren.",
+  "notices.quit.lost": "Beim letzten Schließen konnte SoftPresenter deine letzten Änderungen hier nicht speichern: {names}.",
   "notices.opening.song": "die Präsentation {title}",
   "notices.opening.song_gone": "eine Präsentation, die nicht mehr in der Bibliothek ist; deshalb läuft nichts, bis du wählst, was es abspielen soll",
   "notices.opening.media_playlist": "die Medienliste {name}",
