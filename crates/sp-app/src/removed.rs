@@ -103,6 +103,24 @@ impl RemovedItems {
     }
 }
 
+/// Where the playlist is that a [`Removed::PlaylistReplaced`] step left as `from`: the one just so,
+/// or the one with its mark that the church hasn't changed since. To put the church's `back`, that
+/// is one still as TimelyChurch's service made it, whether made again meanwhile (TimelyChurch
+/// changed it once more) or with a song's new title in it; to redo, one with the same items.
+fn replaced_at(services: &Services, from: &Service, back: bool) -> Option<usize> {
+    let list = &services.list;
+    list.iter().position(|list| list == from).or_else(|| {
+        let mark = from.origin.as_ref()?;
+        list.iter().position(|list| {
+            list.origin.as_ref().is_some_and(|origin| {
+                let as_left =
+                    if back { origin.made == list.fingerprint() } else { list.fingerprint() == from.fingerprint() };
+                origin.source == mark.source && origin.key == mark.key && as_left
+            })
+        })
+    })
+}
+
 /// What goes for good, so that no step of Undo or Redo is to bring it back: songs being deleted
 /// ([`GoneSongs`]), or files the media bin turned away ([`GoneMedia`]).
 pub trait Gone {
@@ -867,9 +885,9 @@ impl Removed {
                 }
             }
             Removed::PlaylistReplaced { was, now } => {
-                // Only while it is as the step left it: a later change isn't undone with it.
+                // Only while the church hasn't changed it since: a change isn't undone with it.
                 let (from, to) = if back { (now, was) } else { (was, now) };
-                let Some(at) = state.services.list.iter().position(|list| *list == **from) else { return false };
+                let Some(at) = replaced_at(&state.services, from, back) else { return false };
                 let live = state.live_item;
                 crate::timelychurch::replace_playlist(state, at, (**to).clone(), live);
                 true
@@ -1085,11 +1103,16 @@ impl Removed {
                 true
             }
             Removed::PlaylistReplaced { was, now } => {
-                // The playlist is as the step left it, and is the other one once it is taken.
+                // The playlist is as the step left it, or was made again since (then it is known by
+                // its name, if only one has it), and is the other one once the step is taken.
                 let (from, to) = if redo { (&*was, &*now) } else { (&*now, &*was) };
                 let (there, then) = (gone.places_of(from), gone.places_of(to));
-                if let Some(list) = places.iter_mut().find(|list| **list == there) {
-                    *list = then;
+                let at = places.iter().position(|list| *list == there).or_else(|| {
+                    let mut named = (0..places.len()).filter(|at| places[*at].name == there.name);
+                    named.next().filter(|_| named.next().is_none())
+                });
+                if let Some(at) = at {
+                    places[at] = then;
                 }
                 for playlist in [was, now] {
                     if !gone.places_of(playlist).at.is_empty() {
@@ -1707,6 +1730,50 @@ mod tests {
         assert!(step.forget_gone(&gone, &mut places, false));
         assert_eq!(places[0].at, Vec::<usize>::new());
         assert_eq!(step, Removed::PlaylistReplaced { was: Box::new(was), now: Box::new(list(&["b", "a"])) });
+    }
+
+    /// Undo of a newer playlist taken goes on working after a song in it got another title, and after
+    /// TimelyChurch changed the service again and it was made anew: nobody here has changed it. Once
+    /// somebody has, it is left alone.
+    #[test]
+    fn a_newer_playlist_made_again_since_can_still_be_undone() {
+        let list = |key: &str, songs: &[(&str, &str)]| {
+            let mut made = Service {
+                name: "Sunday".to_owned(),
+                items: songs.iter().map(|(key, title)| Item::song(*key, *title)).collect(),
+                uids: Default::default(),
+                origin: None,
+            };
+            made.origin = Some(crate::service::ServiceOrigin {
+                source: "timelychurch".to_owned(),
+                key: key.to_owned(),
+                made: made.fingerprint(),
+                keeps_repeats: true,
+                date: None,
+                newer: None,
+                removed: false,
+            });
+            made
+        };
+        let mut was = list("c/setlist/1", &[("a", "A")]);
+        was.items.push(Item::song("ours", "Ours"));
+        let now = list("c/setlist/1", &[("b", "B")]);
+        let step = Removed::PlaylistReplaced { was: Box::new(was.clone()), now: Box::new(now.clone()) };
+        let mut state = three_of_each();
+        // Another service's playlist, untouched too, is never taken for it.
+        state.services.list[0] = list("c/setlist/2", &[("b", "B")]);
+        let mut renamed = now;
+        assert_eq!(renamed.refresh_song_titles(|_| Some("B, renamed")), 1);
+        for since in [renamed, list("c/setlist/1", &[("b", "B"), ("c", "C")])] {
+            state.services.list[1] = since;
+            assert!(step.redo(&mut state, true));
+            assert_eq!(state.services.list[1], was, "the church's own is back");
+        }
+        let mut changed = list("c/setlist/1", &[("b", "B")]);
+        changed.items.push(Item::song("d", "D"));
+        state.services.list[1] = changed.clone();
+        assert!(!step.redo(&mut state, true));
+        assert_eq!(state.services.list[1], changed);
     }
 
     /// A window with three of everything a delete here covers, each named One, Two, Three.
