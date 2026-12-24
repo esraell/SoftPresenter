@@ -567,8 +567,20 @@ impl App {
         let name = media[index].name.clone();
         crate::applog::event("media", &format!("{name}: its copy is gone, and it shows {} again", file.display()));
         self.library_copies.added(original.id);
-        self.media_file_is(index, file, name);
+        self.file_takes_over(index, file, name);
         true
+    }
+
+    /// The item at this place has this file from now on. A video of it that plays goes on from the file it has,
+    /// and this one takes over where it would go round or end: the old one may not be there to be opened again.
+    fn file_takes_over(&mut self, index: usize, file: &Path, name: String) {
+        let (id, old) = (self.show.media()[index].id, self.show.media()[index].path.clone());
+        self.media_file_is(index, file, name);
+        if crate::media::is_video(file)
+            && let Err(problem) = self.play_new_file_next(id, file)
+        {
+            crate::applog::event("video", &format!("{} plays on as it was: {problem}", old.display()));
+        }
     }
 
     /// Copy into the Library, or `media copy`: refused with why.
@@ -897,12 +909,7 @@ impl App {
             let from = CopiedFrom { path: waits.from.clone(), file };
             self.library_copies.was_copied(waits.id, copy.to_owned(), from);
         }
-        self.media_file_is(index, copy, name.clone());
-        if crate::media::is_video(copy)
-            && let Err(problem) = self.play_new_file_next(waits.id, copy)
-        {
-            crate::applog::event("video", &format!("{} plays on from its drive: {problem}", waits.from.display()));
-        }
+        self.file_takes_over(index, copy, name.clone());
         // A video in a box names its file itself, and goes on naming the old one.
         let still = self.still_named_by(&waits.from);
         let said = if still.is_empty() {

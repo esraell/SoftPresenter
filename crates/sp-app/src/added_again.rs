@@ -2,8 +2,9 @@
 //! whether that copy is still there: the file added again brings back an item whose copy is gone.
 //!
 //! The drives are asked on threads of their own, one for each, all at once: a share that has gone may never
-//! answer, and the window can't wait for it, nor can Clear and Next. What isn't known in time counts as not
-//! in the bin, and a drive that still owes an answer isn't asked again.
+//! answer, and the window can't wait for it, nor can Clear and Next. So it waits only while answers keep
+//! coming, and never for long. What isn't known in time counts as not in the bin, and a drive that still owes
+//! an answer isn't asked again.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -18,8 +19,10 @@ use sp_model::Uuid;
 use crate::bundle::FileMark;
 use crate::library_copies::{CopiedFrom, drive_of};
 
-/// How long the window waits for what the drives say, for all the files added together.
-const WITHIN: Duration = Duration::from_millis(250);
+/// How long the window waits for the next answer, whichever drive gives it, and how long for them all, however
+/// many files are added together.
+const NEXT_WITHIN: Duration = Duration::from_millis(250);
+const ALL_WITHIN: Duration = Duration::from_secs(1);
 
 /// An item with a copy: its id, the copy, and what the file was that it was made of.
 type Copied = (Uuid, PathBuf, FileMark);
@@ -76,10 +79,11 @@ fn look(file: &Path) -> std::io::Result<FileMark> {
 impl Drives {
     /// Which of `files` the items `made` have copies of.
     pub(crate) fn originals(&mut self, files: &[PathBuf], made: MadeOf) -> Originals {
-        self.ask(files, made, look, WITHIN)
+        self.ask(files, made, look, (NEXT_WITHIN, ALL_WITHIN))
     }
 
-    fn ask(&mut self, files: &[PathBuf], mut made: MadeOf, look: Look, within: Duration) -> Originals {
+    /// The same, looking at each file with `look`, and waiting for `next` and for `all` at most.
+    fn ask(&mut self, files: &[PathBuf], mut made: MadeOf, look: Look, (next, all): (Duration, Duration)) -> Originals {
         self.0.retain(|(_, back)| !back.load(Ordering::Acquire));
         let mut by_drive: HashMap<PathBuf, Vec<(PathBuf, Vec<Copied>)>> = HashMap::new();
         for (file, copied) in files.iter().filter_map(|file| made.0.remove_entry(file)) {
@@ -90,7 +94,7 @@ impl Drives {
         if by_drive.is_empty() {
             return originals;
         }
-        let until = Instant::now() + within;
+        let until = Instant::now() + all;
         let (tx, found) = channel();
         for (drive, asked) in by_drive {
             let (back, tx) = (Arc::new(AtomicBool::new(false)), tx.clone());
@@ -99,9 +103,9 @@ impl Drives {
                 // (Said before `tx` goes, so whoever has heard everything finds the drive free.)
                 let _back = Back(done);
                 for (file, copied) in asked {
-                    if let Some(original) = original(&file, &copied, look)
-                        && tx.send((file, original)).is_err()
-                    {
+                    // (Said of each, also of one that is no original: the drive answers.)
+                    let original = original(&file, &copied, look);
+                    if tx.send((file, original)).is_err() {
                         // Nobody waits any more.
                         return;
                     }
@@ -112,8 +116,13 @@ impl Drives {
             }
         }
         drop(tx);
-        while let Ok((file, original)) = found.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            originals.0.insert(file, original);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok((file, original)) = found.recv_timeout(left.min(next)) else { break };
+            originals.0.extend(original.map(|original| (file, original)));
+            if left.is_zero() {
+                break;
+            }
         }
         originals
     }
@@ -156,7 +165,7 @@ mod tests {
         let mark = look(&stick).unwrap();
         let ask = |file: &Path| {
             let made = made(&[(1, &first, &stick, mark), (2, &second, &stick, mark)]);
-            Drives::default().ask(&[file.to_owned()], made, look, LONG).of(file)
+            Drives::default().ask(&[file.to_owned()], made, look, (LONG, LONG)).of(file)
         };
         let original = |id, copy_gone| Some(Original { id: Uuid::from_u128(id), copy_gone });
         assert_eq!(ask(&stick), original(1, false));
@@ -198,10 +207,10 @@ mod tests {
         };
         let mut drives = Drives::default();
         let began = Instant::now();
-        let found = drives.ask(&files, all(), hangs, Duration::from_secs(1));
+        let found = drives.ask(&files, all(), hangs, (Duration::from_secs(1), LONG));
         assert!(began.elapsed() < Duration::from_secs(10), "not once for each");
         assert!(found.of(&files[20]).is_some() && found.0.len() == 1, "{found:?}");
-        assert_eq!(drives.ask(&files, all(), hangs, Duration::from_secs(1)).0.len(), 1);
+        assert_eq!(drives.ask(&files, all(), hangs, (Duration::from_secs(1), LONG)).0.len(), 1);
         assert_eq!(ASKED.load(Ordering::SeqCst), 1, "one thread, and one question");
         // It answers after all.
         ANSWERS.store(true, Ordering::SeqCst);
@@ -210,6 +219,28 @@ mod tests {
             assert!(began.elapsed() < LONG);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(drives.ask(&files, all(), hangs, LONG).0.len(), 21);
+        assert_eq!(drives.ask(&files, all(), hangs, (LONG, LONG)).0.len(), 21);
+    }
+
+    /// Many files from a slow share that answers are all known, though they take longer together than the wait
+    /// for one; and the wait for them all has an end.
+    #[test]
+    fn many_files_from_a_slow_share_are_waited_for_while_it_answers() {
+        fn slow(_: &Path) -> std::io::Result<FileMark> {
+            std::thread::sleep(Duration::from_millis(5));
+            Ok(MARK)
+        }
+        let files: Vec<PathBuf> = (0..200).map(|n| PathBuf::from(format!("/Volumes/Share/{n}.png"))).collect();
+        let copy = Path::new("/library/Media/Copy.png");
+        let all = || {
+            let copies: Vec<_> = (1..).zip(&files).map(|(id, file)| (id, copy, file.as_path(), MARK)).collect();
+            made(&copies)
+        };
+        let next = Duration::from_millis(500);
+        let began = Instant::now();
+        assert_eq!(Drives::default().ask(&files, all(), slow, (next, LONG)).0.len(), 200);
+        assert!(began.elapsed() > next, "longer than the wait for one");
+        let some = Drives::default().ask(&files, all(), slow, (next, Duration::from_millis(100))).0.len();
+        assert!(some < 200, "not for ever: {some}");
     }
 }

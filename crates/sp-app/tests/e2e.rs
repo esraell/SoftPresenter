@@ -28058,6 +28058,31 @@ fn a_file_added_again_after_its_copy_is_gone_gives_the_picture_back() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video that plays from a copy that is deleted meanwhile goes on, and its file added again takes over at the
+/// end of the pass. (Not on Windows, where a file that is playing isn't deleted.)
+#[cfg(not(windows))]
+#[test]
+fn a_video_whose_copy_is_gone_goes_on_from_its_file_added_again() {
+    let name = "a_video_whose_copy_is_gone_goes_on_from_its_file_added_again";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Loop.mkv", 8) else { return };
+    let video = video.to_string_lossy().into_owned();
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video]);
+    copy.ok(&["media", "set", "1", "loop=on"]);
+    copy.ok(&["media", "copy", "1"]);
+    copy.ok(&["media", "show", "1"]);
+    wait_for(&run, "the video on", &|| copy.sp(&["video", "status"]).data["ends_at"].is_number());
+    std::fs::remove_file(run.data.join("Media").join("Loop.mkv")).expect("the copy deleted");
+    let from = run.log().len();
+    copy.ok(&["media", "add", &video]);
+    wait_for_log(&run, from, "Loop.mkv takes over at the end of the pass", Duration::from_secs(10));
+    wait_for_log(&run, from, "Loop.mkv took over at the end of the pass", Duration::from_secs(60));
+    assert_eq!(copy.status()["media"], "Loop.mkv");
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A large picture that is up while it is copied into the library stays sharp: its copy is the same file, so
 /// it isn't read for the screens again.
 #[test]
