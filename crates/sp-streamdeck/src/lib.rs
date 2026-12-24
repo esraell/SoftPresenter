@@ -19,6 +19,10 @@
 #[allow(unsafe_code)]
 mod feature;
 
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
+
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -467,7 +471,7 @@ mod tests {
         assert_eq!(elgato_in("HID_ID=nonsense\n"), None);
         assert_eq!(elgato_in(""), None);
 
-        let folder = std::env::temp_dir().join(format!("sp-streamdeck-find-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-streamdeck-find-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         for (name, uevent) in [("hidraw3", xl), ("hidraw1", keyboard), ("hidraw0", xl)] {
             let device = folder.join("sys").join(name).join("device");
@@ -484,7 +488,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_other_program_with_a_deck_open_is_named() {
-        let proc = std::env::temp_dir().join(format!("sp-streamdeck-proc-{}", std::process::id()));
+        let proc = crate::test_folder::folder().join(format!("sp-streamdeck-proc-{}", std::process::id()));
         let deck = Path::new("/dev/hidraw0");
         let program = |pid: &str, name: &str, open: &str| {
             let files = proc.join(pid).join("fd");

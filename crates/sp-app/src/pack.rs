@@ -1844,7 +1844,7 @@ mod tests {
     /// two that are the same are one, and the rest goes again.
     #[test]
     fn what_is_put_ahead_stays_only_once_something_shows_it() {
-        let dir = std::env::temp_dir().join(format!("sp-pack-ahead-{}", Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-pack-ahead-{}", Uuid::new_v4()));
         let media = dir.join("Media");
         std::fs::create_dir_all(&media).unwrap();
         let file = |name: &str, holds: &str| {
@@ -1900,7 +1900,7 @@ mod tests {
         let theme_entry = format!("themes/{}.sptheme", theme.id);
         let export = Export::plan(vec![song], &[theme], None, |_| None, &|_| None, |_| None);
 
-        let dir = std::env::temp_dir().join(format!("sp-pack-voxlive-{}", Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-pack-voxlive-{}", Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let pack = dir.join("Sunday.sppack");
         let summary = with_language(Language::English, || export.write(&pack)).unwrap();
@@ -2087,7 +2087,7 @@ mod tests {
 
     #[test]
     fn a_picture_or_video_is_only_ever_one_the_pack_holds() {
-        let dir = std::env::temp_dir().join(format!("sp-pack-bring-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-pack-bring-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let staging = dir.join("staging");
         let library = dir.join("library");
@@ -2131,7 +2131,7 @@ mod tests {
 
     #[test]
     fn a_picture_the_library_has_already_is_not_copied_again() {
-        let dir = std::env::temp_dir().join(format!("sp-pack-again-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-pack-again-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let library = dir.join("library");
         std::fs::create_dir_all(library.join("Images")).unwrap();
@@ -2177,7 +2177,7 @@ mod tests {
 
     #[test]
     fn a_pack_written_here_opens_the_same_anywhere() {
-        let dir = std::env::temp_dir().join(format!("sp-pack-round-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-pack-round-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("picture.png"), [137u8, 80, 78, 71]).unwrap();

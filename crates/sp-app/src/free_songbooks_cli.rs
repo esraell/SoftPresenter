@@ -1101,7 +1101,7 @@ mod tests {
     /// disk's own stamp never has one. One whose file was changed is made ready.
     #[test]
     fn only_a_songbooks_song_that_may_stay_is_copied() {
-        let dir = std::env::temp_dir().join(format!("sp-songbook-looked-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-songbook-looked-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("one.sppres");
         std::fs::write(&path, "as written").unwrap();

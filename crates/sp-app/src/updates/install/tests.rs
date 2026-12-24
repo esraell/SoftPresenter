@@ -754,7 +754,7 @@ fn the_helper_script_takes_everything_as_arguments() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_helper_registers_the_new_copy_also_when_it_starts_nothing() {
-    let root = std::env::temp_dir().join(format!("sp-register-{}", std::process::id()));
+    let root = crate::test_folder::folder().join(format!("sp-register-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     // The helper's own start(), with lsregister and opening standing in as notes of what was asked.
     let script = helper_script_mac();
@@ -783,7 +783,7 @@ fn the_helper_registers_the_new_copy_also_when_it_starts_nothing() {
 #[cfg(target_os = "macos")]
 #[test]
 fn the_helper_opens_a_test_copy_with_its_own_settings_only() {
-    let root = std::env::temp_dir().join(format!("sp-open-{}", std::process::id()));
+    let root = crate::test_folder::folder().join(format!("sp-open-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     // The helper's own open_app, with `open` standing in as a script that lists its arguments.
     let script = helper_script_mac();

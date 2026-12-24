@@ -508,6 +508,44 @@ mod tests {
         assert!(straight.is_empty(), "read without the test copy's gate: {straight:#?}");
     }
 
+    /// A test makes its files in `test_folder::folder()`, which goes with it, never in the system's
+    /// temporary folder itself: what tests left there once filled a build machine.
+    #[test]
+    fn no_test_makes_its_files_in_the_temporary_folder_itself() {
+        // Who names that folder on purpose, and how often.
+        let on_purpose = [
+            // The program: where a computer has no data folder, and to tell a copy run from there.
+            ("sp-app/src/canva.rs", 2),
+            ("sp-app/src/cli_install.rs", 1),
+            ("sp-app/src/start_at_login.rs", 1),
+            // The program: a PDF's pages, drawn there on Windows and taken away.
+            ("sp-video/src/pdf_windows.rs", 1),
+            // The tests' own folder is made in it.
+            ("sp-app/src/test_folder.rs", 2),
+            // On Windows (`/tmp` elsewhere): short, for the copy's socket, and a failed test's stays, as
+            // its log says why.
+            ("sp-app/tests/e2e.rs", 1),
+            ("sp-app/tests/agent_contract.rs", 1),
+            // No test: run by hand, and it takes its folder away.
+            ("sp-video/examples/zero_copy.rs", 1),
+        ];
+        let named = concat!("temp", "_dir");
+        let mut wrong = Vec::new();
+        for (path, text) in every_source_file() {
+            let words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+            let times = words.filter(|word| *word == named).count();
+            let meant = on_purpose.iter().find(|(file, _)| path.ends_with(file)).map_or(0, |(_, times)| *times);
+            if times != meant {
+                wrong.push(format!("{}: {times}, not {meant}", path.display()));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "the temporary folder named itself: a test uses test_folder::folder(), and the program is named in \
+             the list here: {wrong:#?}"
+        );
+    }
+
     #[test]
     fn a_copy_without_a_data_folder_of_its_own_is_not_a_test_copy() {
         let with = |set: &'static [(&'static str, &'static str)]| {

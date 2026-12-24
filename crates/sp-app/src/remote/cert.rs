@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn a_certificate_names_the_computer_not_its_address_and_keeps_its_key() {
-        let folder = std::env::temp_dir().join(format!("sp-remote-cert-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-remote-cert-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let here = here();
         assert_eq!(here.names, ["localhost", "127.0.0.1", "church-mac.local"]);

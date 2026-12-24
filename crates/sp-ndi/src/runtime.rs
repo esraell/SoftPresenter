@@ -438,7 +438,7 @@ mod places_tests {
 
     #[test]
     fn finds_the_runtime_in_every_ndi_folder_newest_first() {
-        let root = std::env::temp_dir().join(format!("sp-ndi-places-{}", std::process::id()));
+        let root = crate::test_folder::folder().join(format!("sp-ndi-places-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for dir in ["NDI 5 Tools/Runtime", "NDI 6 Runtime/v6", "NDI 6.1 Tools/Runtime", "Other/Runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
@@ -1100,7 +1100,7 @@ mod tests {
 
     #[test]
     fn the_runtime_inside_ndis_own_apps_is_found_and_other_apps_are_left_alone() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         for app in ["NDI Virtual Input.app", "NDI Scan Converter.app", "Other Show.app"] {
             std::fs::create_dir_all(folder.join(app).join("Contents/Frameworks")).unwrap();
@@ -1154,7 +1154,7 @@ mod tests {
 
     #[test]
     fn a_runtime_in_the_apps_own_folder_counts_only_when_it_passes_the_check() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-trusted-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-trusted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let (own, system) = (folder.join("own"), folder.join("system"));
         for place in [&own, &system] {
@@ -1190,7 +1190,7 @@ mod tests {
 
     #[test]
     fn a_bad_runtime_in_the_apps_folder_never_stands_in_the_way_of_the_computers_own() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-fall-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-fall-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let (own, system) = (folder.join("own"), folder.join("system"));
         for place in [&own, &system] {
@@ -1233,7 +1233,7 @@ mod tests {
     /// over for the next, and said.
     #[test]
     fn with_every_runtime_checked_one_without_ndis_signature_is_never_opened() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-every-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-every-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let (own, planted, ndis) = (folder.join("own"), folder.join("planted"), folder.join("ndis"));
         for place in [&planted, &ndis] {

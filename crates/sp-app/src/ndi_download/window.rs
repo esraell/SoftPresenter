@@ -795,7 +795,8 @@ mod tests {
     #[test]
     fn the_licence_is_ndis_own_words_and_accept_works_as_soon_as_it_shows() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            let folder = std::env::temp_dir().join(format!("softpresenter-ndi-window-licence-{}", std::process::id()));
+            let folder =
+                crate::test_folder::folder().join(format!("softpresenter-ndi-window-licence-{}", std::process::id()));
             let mut download = fresh("licence");
             download.stage = licence_stage(&folder);
             let words = drawn(&mut download, &[]);

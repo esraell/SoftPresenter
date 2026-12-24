@@ -2094,7 +2094,7 @@ mod tests {
         let mut drawn = ctx.run_ui(egui::RawInput::default(), |ui| {
             let timelychurch = timelychurch.as_deref_mut().unwrap_or(&mut not_connected);
             let mut download =
-                crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
+                crate::ndi_download::NdiDownload::in_folder(crate::test_folder::folder().join("softpresenter-no-ndi"));
             let ndi = Ndi { download: &mut download, found: false, open: &mut false };
             let mut ask = crate::report_request::ReportRequest::default();
             let mut gear = crate::studio_cards::View::default();
@@ -2198,8 +2198,9 @@ mod tests {
             let output = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
                     let Services { voxlive, canva, timelychurch, gear } = services;
-                    let mut download =
-                        crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
+                    let mut download = crate::ndi_download::NdiDownload::in_folder(
+                        crate::test_folder::folder().join("softpresenter-no-ndi"),
+                    );
                     let ndi = Ndi { download: &mut download, found: false, open: &mut false };
                     let mut ask = crate::report_request::ReportRequest::default();
                     pane(ui, voxlive, canva, None, timelychurch, ndi, gear, &mut ask);

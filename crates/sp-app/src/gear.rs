@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn each_has_its_off_switch_and_comes_back_with_the_app() {
-        let dir = std::env::temp_dir().join(format!("sp-gear-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-gear-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let files = || (dir.join(mixer::store::FILE), dir.join(atem::FILE));
         let open_at = |computer: &str| {
@@ -1087,7 +1087,7 @@ mod tests {
     /// never had gear is offered what was saved last, and keeps its own once something is set there.
     #[test]
     fn two_rooms_with_one_library_each_keep_their_own_gear() {
-        let dir = std::env::temp_dir().join(format!("sp-gear-rooms-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-gear-rooms-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let open_at = |computer: &str| {
             let computer = Some(computer.to_owned());

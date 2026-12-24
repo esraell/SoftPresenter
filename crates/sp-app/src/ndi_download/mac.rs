@@ -704,7 +704,7 @@ mod tests {
     #[ignore = "needs NDI's own package, downloaded from NDI by whoever runs it"]
     fn ndis_real_package_is_checked_laid_out_and_its_library_taken() {
         let package = PathBuf::from(std::env::var_os("SOFTPRESENTER_NDI_MAC_PACKAGE").expect("the package's path"));
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-mac-real-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-mac-real-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("scratch")).unwrap();
         let none = AtomicBool::new(false);
@@ -752,7 +752,8 @@ mod tests {
         println!("another program: {other:?}");
         assert!(other.is_err());
         // NDI's library with one byte changed no longer has a whole signature.
-        let changed = std::env::temp_dir().join(format!("softpresenter-ndi-changed-{}.dylib", std::process::id()));
+        let changed =
+            crate::test_folder::folder().join(format!("softpresenter-ndi-changed-{}.dylib", std::process::id()));
         let mut bytes = std::fs::read(&library).unwrap();
         let middle = bytes.len() / 2;
         bytes[middle] ^= 0xff;
@@ -770,7 +771,8 @@ mod tests {
     #[test]
     fn a_signature_that_only_says_it_is_ndis_team_is_refused() {
         let codesign = Tools::system().codesign;
-        let made_up = std::env::temp_dir().join(format!("softpresenter-ndi-made-up-{}.dylib", std::process::id()));
+        let made_up =
+            crate::test_folder::folder().join(format!("softpresenter-ndi-made-up-{}.dylib", std::process::id()));
         std::fs::copy(std::env::current_exe().unwrap(), &made_up).unwrap();
         let sign = |words: &[&str]| {
             Command::new(&codesign)

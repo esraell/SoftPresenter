@@ -942,7 +942,7 @@ mod tests {
     fn a_computer_takes_the_librarys_settings_once_and_keeps_its_own() {
         use crate::mixer::store::{Settings, load as mixer, saver};
         use crate::mixer::{Strip, follow::Row};
-        let dir = std::env::temp_dir().join(format!("sp-here-own-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-here-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("mixer.json");
         let at = |computer: &str| mixer(Some(&path), Some(computer)).0;

@@ -445,7 +445,7 @@ mod tests {
 
     #[test]
     fn a_line_from_a_start_turned_away_goes_at_the_end_of_the_log_and_makes_none() {
-        let dir = std::env::temp_dir().join(format!("softpresenter-applog-outside-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-applog-outside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("SoftPresenter.log");

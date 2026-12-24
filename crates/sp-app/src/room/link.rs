@@ -1667,7 +1667,7 @@ mod tests {
 
     #[test]
     fn the_fingerprint_seen_is_the_one_the_box_shows() {
-        let folder = std::env::temp_dir().join(format!("sp-room-link-fp-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-room-link-fp-{}", std::process::id()));
         let cert = crate::remote::cert::make(&folder, &crate::remote::cert::Names::now(None), false).expect("cert");
         assert_eq!(fingerprint_of(&cert.chain[0]).as_deref(), Some(cert.fingerprint.as_str()));
         let _ = std::fs::remove_dir_all(folder);
@@ -1751,7 +1751,7 @@ mod tests {
     #[test]
     fn the_right_certificate_with_another_private_key_is_refused() {
         let made = |name: &str| {
-            let folder = std::env::temp_dir().join(format!("sp-room-link-{name}-{}", std::process::id()));
+            let folder = crate::test_folder::folder().join(format!("sp-room-link-{name}-{}", std::process::id()));
             let cert = crate::remote::cert::make(&folder, &crate::remote::cert::Names::now(None), false).expect("cert");
             let _ = std::fs::remove_dir_all(folder);
             cert

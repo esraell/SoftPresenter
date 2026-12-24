@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn imports_keep_source_and_bin_names_separate_from_storage() {
-        let dir = std::env::temp_dir().join(format!("sp-image-name-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-image-name-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Sunday Morning.png");
         image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&path).unwrap();
@@ -412,7 +412,7 @@ mod tests {
     /// name without the ending. What its file is called stays whole.
     #[test]
     fn an_object_is_called_the_same_whichever_way_its_file_comes() {
-        let dir = std::env::temp_dir().join(format!("sp-image-called-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-image-called-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Green.png");
         image::RgbImage::from_pixel(16, 9, image::Rgb([20, 200, 20])).save(&path).unwrap();
@@ -435,7 +435,7 @@ mod tests {
     /// of the same picture makes its own; once it is kept, the next add uses it.
     #[test]
     fn a_copy_not_kept_yet_is_nobody_elses() {
-        let dir = std::env::temp_dir().join(format!("sp-image-taken-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-image-taken-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Red.png");
         image::RgbImage::from_pixel(16, 9, image::Rgb([200, 20, 30])).save(&path).unwrap();
@@ -456,7 +456,7 @@ mod tests {
     /// where it is.
     #[test]
     fn a_picture_sent_from_a_page_is_copied_for_a_slide() {
-        let dir = std::env::temp_dir().join(format!("sp-image-sent-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-image-sent-{}", sp_model::Uuid::new_v4()));
         let sent = dir.join("Media").join(crate::media::UPLOADS).join("Sky.png");
         let kept = dir.join("Media").join("Sea.png");
         std::fs::create_dir_all(sent.parent().unwrap()).unwrap();
@@ -519,7 +519,7 @@ mod tests {
 
     #[test]
     fn bin_pictures_reuse_files_already_kept_in_the_library() {
-        let dir = std::env::temp_dir().join(format!("sp-bin-picture-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-bin-picture-{}", sp_model::Uuid::new_v4()));
         let images = dir.join("Images");
         let media = dir.join("Media");
         std::fs::create_dir_all(&media).unwrap();
@@ -541,7 +541,7 @@ mod tests {
     /// the file it was made of stay. A copy cut short goes, but not one just begun.
     #[test]
     fn a_copy_nothing_shows_does_not_stay() {
-        let dir = std::env::temp_dir().join(format!("sp-brought-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-brought-{}", sp_model::Uuid::new_v4()));
         let images = dir.join("Images");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("picture.png");

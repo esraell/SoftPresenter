@@ -269,7 +269,7 @@ fn a_sound_output_that_never_tells_its_level_is_named_and_leaves_all_good() {
 /// that changed a moment ago, one the media bin knows of, and one that grows while the check runs.
 #[test]
 fn a_file_still_being_copied_is_never_good() {
-    let folder = std::env::temp_dir().join(format!("sp-ready-{}", Uuid::new_v4()));
+    let folder = crate::test_folder::folder().join(format!("sp-ready-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&folder).unwrap();
     for kind in [FileKind::Picture, FileKind::Video, FileKind::Sound, FileKind::OtherSound] {
         for (known, lately, grows) in
@@ -527,7 +527,7 @@ fn the_second_languages_words_are_measured_too() {
 /// The real look at files: good, cut short, empty, not a picture, and gone.
 #[test]
 fn real_files_are_opened_and_a_bad_one_is_known() {
-    let folder = std::env::temp_dir().join(format!("sp-ready-{}", Uuid::new_v4()));
+    let folder = crate::test_folder::folder().join(format!("sp-ready-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&folder).unwrap();
     let good = folder.join("good.png");
     let dots = |x: u32, y: u32| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
@@ -583,7 +583,7 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
 /// hasn't been looked at, whatever was said of the first, and the bin is to look again.
 #[test]
 fn a_video_saved_again_under_its_name_is_not_known_to_play() {
-    let path = std::env::temp_dir().join(format!("sp-ready-{}.mp4", Uuid::new_v4()));
+    let path = crate::test_folder::folder().join(format!("sp-ready-{}.mp4", Uuid::new_v4()));
     std::fs::write(&path, b"the first").unwrap();
     let looked = Stamp::of(&path);
     assert!(looked.is_some());
@@ -767,7 +767,7 @@ fn the_data_is_in_english_for_sp_and_in_the_apps_language_for_a_page() {
 /// most, also while something is on the screens and the check rests half the time.
 #[test]
 fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
-    let folder = std::env::temp_dir().join(format!("sp-ready-{}", Uuid::new_v4()));
+    let folder = crate::test_folder::folder().join(format!("sp-ready-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&folder).unwrap();
     let words: String =
         (1..=5).map(|n| format!("Verse {n}\nAmazing grace how sweet the sound\nThat saved a soul\n\n")).collect();

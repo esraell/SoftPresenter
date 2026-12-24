@@ -863,7 +863,7 @@ mod tests {
     /// said, answering as the command always did.
     #[test]
     fn a_song_planned_is_made_as_it_was_said() {
-        let folder = std::env::temp_dir().join(format!("sp-songs-made-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-songs-made-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("words.txt");
         std::fs::write(&file, "[Verse 1]\nFrom a file\n\n[Verse 2]\nAnd more").expect("words");

@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn a_part_of_a_file_is_read_wherever_it_stands() {
-        let path = std::env::temp_dir().join(format!("softpresenter-part-{}", std::process::id()));
+        let path = crate::test_folder::folder().join(format!("softpresenter-part-{}", std::process::id()));
         std::fs::write(&path, vec![7; 3_000_000]).unwrap();
         for (from, length) in [(10.0, Some(30.0)), (39.9, Some(30.0)), (10.0, None), (10.0, Some(0.01))] {
             assert!(read_part(&path, from, length).is_ok(), "from {from} of {length:?}");

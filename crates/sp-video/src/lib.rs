@@ -2370,7 +2370,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: the wait with a file lined up wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-resume-wait-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-resume-wait-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
         marker_video_of(&ffmpeg, &red, true, 3);
@@ -2414,7 +2414,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: going on after a failure wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-goes-on-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-goes-on-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let red = dir.join("red.mkv");
         marker_video_of(&ffmpeg, &red, true, 20);
@@ -2476,7 +2476,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: ending after a failure wasn't checked");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("softpresenter-ends-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-ends-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // On a slow disk its eight damaged seconds take longer to read than a film that never gave a
         // picture is given.
@@ -2514,7 +2514,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: the ranged loop wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-ranged-loop-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-ranged-loop-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let red = dir.join("red.mkv");
         marker_video(&ffmpeg, &red, true);
@@ -2593,7 +2593,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: the system's player giving up wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-system-open-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-system-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let red = dir.join("red.mkv");
         marker_video(&ffmpeg, &red, true);
@@ -2664,7 +2664,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: the hand-over wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-handover-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-handover-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
         marker_video(&ffmpeg, &red, true);
@@ -2757,7 +2757,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: a file lined up that never opens wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-stuck-next-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-stuck-next-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (red, blue) = (dir.join("red.mkv"), dir.join("blue.mkv"));
         marker_video(&ffmpeg, &red, true);
@@ -2839,7 +2839,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: moving the end of a video that has ended wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-end-moved-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-end-moved-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("red.mkv");
         marker_video_of(&ffmpeg, &path, true, 3);
@@ -2951,7 +2951,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: the colours weren't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-planes-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-planes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let limited = |matrix| Colours { matrix, full_range: false };
         let lossless: &[&str] = &["-c:v", "ffv1"];

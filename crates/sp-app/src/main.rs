@@ -23285,7 +23285,7 @@ mod tests {
     /// themes) are both there, each with its own words.
     #[test]
     fn two_kept_not_saved_under_one_name_are_both_kept() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-not-saved-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-not-saved-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("made");
         for ending in [crate::load::SONG_EXTENSION, "sptheme"] {
             let kept = ["one", "two", "three"].map(|words| {
@@ -24777,7 +24777,7 @@ mod tests {
 
     #[test]
     fn the_history_knows_a_video_its_steps_can_bring_back() {
-        let video = std::env::temp_dir().join("Clip.mp4");
+        let video = crate::test_folder::folder().join("Clip.mp4");
         let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
         let bare = Arc::new(sp_model::parse_song_text("A", "One\n"));
         let mut with = (*bare).clone();
@@ -25734,7 +25734,7 @@ mod tests {
     #[test]
     fn a_bundles_songs_go_into_a_playlist_in_order_and_one_here_already_isnt_added_twice() {
         use std::io::Write;
-        let dir = std::env::temp_dir().join(format!("softpresenter-main-bundle-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-main-bundle-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let song = |title: &str| sp_model::pro_example::titled_song_showing(title, &[]);

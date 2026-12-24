@@ -1298,7 +1298,7 @@ pub(crate) mod tests {
     #[test]
     fn a_library_song_that_cant_be_read_is_kept_with_its_title_id_and_why() {
         use super::*;
-        let folder = std::env::temp_dir().join(format!("softpresenter-unreadable-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-unreadable-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let good = sp_model::parse_song_text("Morning Light", "Morning light on the hill\n");
@@ -1348,7 +1348,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sound_or_a_binary_file_is_not_imported_as_a_song() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-binary-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-binary-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let sound = folder.join("Welcome.m4a");
         std::fs::write(&sound, [0u8, 0, 0, 0x20, b'f', b't', b'y', b'p', 0, 1, 2, 3, 4, 5]).unwrap();

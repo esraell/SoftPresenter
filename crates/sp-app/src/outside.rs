@@ -322,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_file_written_or_removed_since_is_told_apart_from_one_left_alone() {
-        let dir = std::env::temp_dir().join(format!("sp-outside-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-outside-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("song.sppres");
@@ -344,7 +344,7 @@ mod tests {
     /// noting it is noting the file: a folder has none, as with `stamp`.
     #[test]
     fn a_stamp_taken_with_a_read_is_the_one_a_look_takes() {
-        let dir = std::env::temp_dir().join(format!("sp-outside-read-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-outside-read-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("song.sppres");
@@ -380,7 +380,7 @@ mod tests {
         let ahead = Stamp::new(SystemTime::now() + Duration::from_secs(600), 3);
         assert!(ahead.just_read(b"one").is_close(), "another computer's clock");
         // Found to hold something else, it is changed until the app has it again.
-        let dir = std::env::temp_dir().join(format!("sp-outside-other-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-outside-other-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("song.sppres");
@@ -422,7 +422,7 @@ mod tests {
     #[test]
     fn the_apps_own_saves_on_their_way_are_never_taken_for_changes_made_outside() {
         use crate::writer::{Done, Kind, Save, Writer};
-        let dir = std::env::temp_dir().join(format!("sp-outside-own-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-outside-own-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let song = dir.join("song.sppres");

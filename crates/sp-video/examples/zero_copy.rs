@@ -27,19 +27,29 @@ mod mac {
 
     use sp_video::{GpuImport, GpuNext, Player};
 
+    /// The folder the clips are made in, taken away at the end, also when a check fails.
+    struct Clips(PathBuf);
+
+    impl Drop for Clips {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     pub fn run() {
         let (device, queue) = device();
         let import = GpuImport::new(&device).expect("this GPU can make textures of decoded pictures");
         let given = std::env::args().nth(1).map(PathBuf::from);
         let dir = std::env::temp_dir().join(format!("softpresenter-zero-copy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a folder for the clips");
+        let clips = Clips(dir);
+        let dir = &clips.0;
         let (clip, marker) = match &given {
             Some(path) => (path.clone(), path.clone()),
-            None => (make(&dir, "clip.mp4", "testsrc2=size=1920x1080:rate=30:duration=3"), marker(&dir)),
+            None => (make(dir, "clip.mp4", "testsrc2=size=1920x1080:rate=30:duration=3"), marker(dir)),
         };
         same_pixels(&clip, &device, &queue, &import);
         held_textures_keep_their_pictures(&marker, &device, &queue, &import);
-        let _ = std::fs::remove_dir_all(&dir);
         println!("ok");
     }
 

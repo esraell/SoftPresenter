@@ -650,7 +650,7 @@ mod tests {
 
     #[test]
     fn a_wave_file_is_decoded_ahead_at_the_cards_rate_at_its_pitch_and_from_a_place() {
-        let dir = std::env::temp_dir().join(format!("sp-audio-stream-{}", sp_model::Uuid::new_v4()));
+        let dir = crate::test_folder::folder().join(format!("sp-audio-stream-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Tone.wav");
         wav(&path, 44_100, 2.0, 1000.0);

@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn the_last_check_is_kept_and_read_back() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-check-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-check-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         assert_eq!(Checked::read(&folder), None);

@@ -6325,7 +6325,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a turned video wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-turned-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-turned-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let run = |args: &[&str], file: &Path| {
             let status = Command::new(&ffmpeg).args(["-nostdin", "-v", "error", "-y"]).args(args).arg(file).status();
@@ -6484,7 +6484,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: the sound's first packet wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-sound-start-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-sound-start-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("start.mkv");
         let made = quiet(&ffmpeg)
@@ -6886,7 +6886,7 @@ pub(crate) mod tests {
     /// A file's stamp changes when it is written again, longer or at another time.
     #[test]
     fn a_files_stamp_is_its_length_and_its_time_of_change() {
-        let dir = std::env::temp_dir().join(format!("softpresenter-stamp-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-stamp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mkv");
         std::fs::write(&path, b"four").unwrap();
@@ -7495,7 +7495,7 @@ pub(crate) mod tests {
             );
             return;
         }
-        let dir = std::env::temp_dir().join(format!("softpresenter-loop-given-up-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-loop-given-up-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("Loop that {STOPS_ON_THE_CHIP}.mkv"));
         std::fs::write(&path, DAMAGED).unwrap();
@@ -7591,7 +7591,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a video with damaged pictures wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-damaged-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-damaged-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Damaged.mkv");
         std::fs::write(&path, DAMAGED).unwrap();
@@ -7756,7 +7756,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a run begun inside damage wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-inside-damage-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-inside-damage-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("film.mkv");
         std::fs::write(&path, DAMAGED_FOR_6).unwrap();
@@ -7941,7 +7941,7 @@ pub(crate) mod tests {
         if !decodes_with(&["png"]) || tool("ffprobe").is_none() {
             return crate::skipped("no FFmpeg that reads a PNG here: a picture past the largest wasn't checked");
         }
-        let dir = std::env::temp_dir().join(format!("softpresenter-most-pixels-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-most-pixels-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = |name: &str, bytes: &[u8]| {
             let path = dir.join(name);
@@ -9434,7 +9434,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a file that is no video wasn't checked");
             return;
         }
-        let dir = std::env::temp_dir().join(format!("softpresenter-no-video-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-no-video-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("words.mkv");
         std::fs::write(&path, "not a video at all").unwrap();
@@ -9574,7 +9574,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: decoding sound wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-sound-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-sound-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.wav");
         // The app's own FFmpeg has no encoders but WAV's needs none: one second, mono.
@@ -9611,7 +9611,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: video sound at the output rate wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-video-sound-rate-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-video-sound-rate-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("minute.wav");
         let made = quiet(&ffmpeg)
@@ -9670,7 +9670,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: the video with sound wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-video-sound-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-video-sound-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.mkv");
         let made = Command::new(ffmpeg)
@@ -9754,7 +9754,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a looping video's sound passes weren't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-sound-passes-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-sound-passes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let rate = 48_000u32;
         for sound_seconds in ["1.0", "1.03"] {
@@ -9823,7 +9823,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a sound pass FFmpeg couldn't start for wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-sound-pass-again-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-sound-pass-again-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("passes.mkv");
@@ -9948,7 +9948,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a first sound pass cut short wasn't checked");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-sound-pass-cut-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-sound-pass-cut-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("passes.mkv");
@@ -10560,7 +10560,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: the first picture wasn't timed");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-first-picture-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-first-picture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let made = dir.join("made.mp4");
         let make = |codec: &[&str]| {
@@ -10873,7 +10873,7 @@ pub(crate) mod tests {
     /// that can't be read is passed over.
     #[test]
     fn how_light_a_kind_had_to_be_decoded_is_kept_in_a_file() {
-        let folder = std::env::temp_dir().join(format!("sp-learned-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-learned-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("video-decoding.txt");
         let memory = Mutex::new(Learned::default());

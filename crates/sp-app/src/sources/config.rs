@@ -586,7 +586,7 @@ mod tests {
 
     #[test]
     fn the_settings_are_written_whole_and_only_for_this_user() {
-        let folder = std::env::temp_dir().join(format!("sp-sources-config-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-sources-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         assert_eq!(load(&folder), Loaded::default(), "nothing saved is none");
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn a_damaged_settings_file_is_kept_aside_not_saved_over() {
-        let folder = std::env::temp_dir().join(format!("sp-sources-damaged-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-sources-damaged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(path_in(&folder), b"{ not json").expect("written");
@@ -645,7 +645,7 @@ mod tests {
     /// left out, and the file is kept beside itself as it was.
     #[test]
     fn a_source_in_the_file_that_couldnt_be_added_is_left_out_and_kept_aside() {
-        let folder = std::env::temp_dir().join(format!("sp-sources-unchecked-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-sources-unchecked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let text = r#"{"version": 1, "sources": [

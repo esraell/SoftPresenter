@@ -457,7 +457,7 @@ mod tests {
     #[test]
     fn windows_makes_a_folder_private_from_the_start() {
         let user = sp_winapi::current_user().expect("which user this is");
-        let folder = std::env::temp_dir().join(format!("sp-made-private-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-made-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(sp_winapi::make_folder(&folder, &private_security(&user, "")), Ok(true), "made");
         let made = sp_winapi::security_of(&folder).expect("its owner and access list");

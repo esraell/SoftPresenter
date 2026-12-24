@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn the_installer_is_checked_again_right_before_it_runs_and_not_run_if_it_fails() {
         use std::os::unix::fs::PermissionsExt;
-        let folder = std::env::temp_dir().join(format!("softpresenter-ndi-windows-run-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-ndi-windows-run-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         // A stand-in installer that leaves a mark when it runs.

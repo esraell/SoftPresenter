@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn a_file_is_said_with_its_size_and_a_refusal_with_it_in_brackets() {
-        let dir = std::env::temp_dir().join(format!("softpresenter-file-kind-test-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-file-kind-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("Made up.spb");
         let mut bytes = b"##spDataVersion: 1\n".to_vec();

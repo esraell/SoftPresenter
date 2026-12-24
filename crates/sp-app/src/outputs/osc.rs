@@ -660,7 +660,7 @@ mod tests {
             inbox: inbox.clone(),
             status: Arc::new(Status::default()),
             hub: crate::outputs::Hub::for_tests(),
-            secrets: crate::secrets::Store::TestCopy(std::env::temp_dir()),
+            secrets: crate::secrets::Store::TestCopy(crate::test_folder::folder()),
         };
         let status = ctx.status.clone();
         let thread = std::thread::spawn(move || run(ctx));
@@ -730,7 +730,7 @@ mod tests {
             inbox: inbox.clone(),
             status: Arc::new(Status::default()),
             hub: crate::outputs::Hub::for_tests(),
-            secrets: crate::secrets::Store::TestCopy(std::env::temp_dir()),
+            secrets: crate::secrets::Store::TestCopy(crate::test_folder::folder()),
         };
         let thread = std::thread::spawn(move || run(ctx));
         let mut buffer = [0u8; 4096];

@@ -1497,7 +1497,7 @@ fn a_channel_that_never_answers_is_left_out_and_holds_nothing_up() {
 /// (`not_saved`), which doesn't say they stay, until they are saved.
 #[test]
 fn a_change_that_couldnt_be_saved_says_so_for_its_reply() {
-    let dir = std::env::temp_dir().join(format!("sp-mixer-not-saved-{}", std::process::id()));
+    let dir = crate::test_folder::folder().join(format!("sp-mixer-not-saved-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&dir);
     let mut mixer = Connection::at(Some(dir.join(super::store::FILE)), quick(), Some("here".to_owned()));
@@ -1519,7 +1519,7 @@ fn a_change_that_couldnt_be_saved_says_so_for_its_reply() {
 
 #[test]
 fn the_follow_rule_is_set_by_commands_and_kept() {
-    let dir = std::env::temp_dir().join(format!("sp-mixer-follow-{}", std::process::id()));
+    let dir = crate::test_folder::folder().join(format!("sp-mixer-follow-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let file = dir.join(super::store::FILE);
     let mut mixer = Connection::at(Some(file.clone()), quick(), Some("here".to_owned()));

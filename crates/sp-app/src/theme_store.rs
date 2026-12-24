@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn saved_themes_come_back_and_a_saved_built_in_takes_its_place() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-themes-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-test-themes-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!(load_from(&folder), vec![Theme::builtin()]);
 
@@ -430,7 +430,8 @@ mod tests {
     /// over the file as the app last saw it, unless Keep mine.
     #[test]
     fn a_theme_is_saved_whole_by_the_library_writer_and_never_over_a_change_made_outside() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-writer-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-test-theme-writer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let mut theme = Theme { id: Uuid::new_v4(), name: "Evening".to_owned(), ..Theme::builtin() };
         let save = to_save_in(&folder, &theme, crate::writer::Guard::Unchanged(None));
@@ -465,7 +466,8 @@ mod tests {
     /// over it until the app starts again.
     #[test]
     fn a_built_in_themes_file_that_cant_be_read_is_never_saved_over_that_run() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-unread-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-test-theme-unread-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join(format!("{}.sptheme", Uuid::nil()));
@@ -483,7 +485,8 @@ mod tests {
     /// One over the limit too, and it is told of.
     #[test]
     fn a_theme_file_over_the_limit_is_told_and_never_saved_over() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-large-{}", std::process::id()));
+        let folder =
+            crate::test_folder::folder().join(format!("softpresenter-test-theme-large-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         // (A name of this test's own: the notices are shared with the others.)
@@ -513,7 +516,7 @@ mod tests {
     /// whole, its folder made if need be, and read back as it was left.
     #[test]
     fn the_note_of_the_theme_in_use_is_written_whole_by_the_library_writer() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-test-theme-note-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-test-theme-note-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let (alpha, beta) = (
             Theme { id: Uuid::new_v4(), name: "Alpha".to_owned(), ..Theme::builtin() },

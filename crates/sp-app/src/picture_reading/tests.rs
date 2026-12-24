@@ -722,7 +722,7 @@ fn only_a_png_is_said_to_be_cut_short() {
 /// the picture, which a Mac draws.
 #[test]
 fn a_png_with_no_row_of_its_picture_holds_nothing() {
-    let file = std::env::temp_dir().join(format!("sp-holds-nothing-{}.png", std::process::id()));
+    let file = crate::test_folder::folder().join(format!("sp-holds-nothing-{}.png", std::process::id()));
     let holds_nothing = |bytes: &[u8]| {
         std::fs::write(&file, bytes).unwrap();
         holds_nothing(&file)

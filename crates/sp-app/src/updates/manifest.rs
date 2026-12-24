@@ -566,7 +566,7 @@ mod tests {
 
     #[test]
     fn a_kept_record_is_checked_again_each_time_it_is_read() {
-        let root = std::env::temp_dir().join(format!("sp-release-key-{}", std::process::id()));
+        let root = crate::test_folder::folder().join(format!("sp-release-key-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         // Nothing kept: the built-in keys.
         assert_eq!(trusted(Some(&root)), Keys::built_in());

@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn only_earlier_downloads_are_cleared_from_the_folder() {
-        let folder = std::env::temp_dir().join(format!("sp-fetch-clear-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-fetch-clear-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         for name in [
@@ -1154,7 +1154,7 @@ mod tests {
     fn a_mac_app_not_signed_with_the_developer_id_is_refused() {
         // A made-up app: no signature at all; then signed ad hoc, as a build off this repository
         // is by default, which is whole but not SoftPresenter's.
-        let root = std::env::temp_dir().join(format!("sp-fetch-sign-{}", std::process::id()));
+        let root = crate::test_folder::folder().join(format!("sp-fetch-sign-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let macos = root.join("SoftPresenter.app/Contents/MacOS");
         std::fs::create_dir_all(&macos).unwrap();

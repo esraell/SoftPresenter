@@ -511,7 +511,8 @@ process, and nextest gives each test a process of its own). One test alone:
 - **A test makes its files in `crate::test_folder::folder()`** (`crates/sp-app/src/test_folder.rs`, which
   another crate takes in with `#[path]`), never in `std::env::temp_dir()` itself: that folder is the test's
   own and goes when the test ends, also when it fails. A run that was killed leaves
-  `sp-tests/<process>` in the temporary folder; after any other, `sp-tests` there is empty.
+  `sp-tests/<process>` in the temporary folder; after any other, `sp-tests` there is empty. A test in
+  `testing_aids.rs` goes red where that folder is named itself, but for the few places it lists.
 
 ## Commits
 
