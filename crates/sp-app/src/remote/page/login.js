@@ -732,8 +732,24 @@ const REMOTE_WORDS = {
    "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut.",
    "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück.",
    "The usual look": "Das übliche Aussehen",
-   "Up": "Hoch",
-   "Down": "Runter",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Hoch"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Runter"
+     ]
+    ],
+    "else": "Down"
+   },
    "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
    "Show the screens in": "Bildschirme zeigen in",
    "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
@@ -1698,8 +1714,24 @@ const REMOTE_WORDS = {
    "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
    "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio.",
    "The usual look": "El aspecto habitual",
-   "Up": "Arriba",
-   "Down": "Abajo",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Arriba"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Abajo"
+     ]
+    ],
+    "else": "Down"
+   },
    "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
    "Show the screens in": "Mostrar las pantallas en",
    "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
@@ -2664,8 +2696,24 @@ const REMOTE_WORDS = {
    "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
    "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере.",
    "The usual look": "Обычный вид",
-   "Up": "Вверх",
-   "Down": "Вниз",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вверх"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
    "Keep It Until Switched Back": "Оставить до возврата",
    "Show the screens in": "Показывать экраны в варианте",
    "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
@@ -3630,8 +3678,24 @@ const REMOTE_WORDS = {
    "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
    "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері.",
    "The usual look": "Звичайний вигляд",
-   "Up": "Вгору",
-   "Down": "Вниз",
+   "Up": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вгору"
+     ]
+    ],
+    "else": "Up"
+   },
+   "Down": {
+    "in": [
+     [
+      ".ph-ed-row",
+      "Вниз"
+     ]
+    ],
+    "else": "Down"
+   },
    "Keep It Until Switched Back": "Залишити, доки не повернете назад",
    "Show the screens in": "Показувати екрани у версії",
    "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."

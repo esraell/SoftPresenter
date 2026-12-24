@@ -224,7 +224,7 @@ TAB_VIDEO = () => { const r = rowVideo(); return html`<div class="lv-h"><span cl
 const TAB = {}; TAB.Video = () => TAB_VIDEO();
 // On a page that runs the app nothing is offered that is done at the computer: no + (but for an audio playlist, which a Room box
 // takes: it says where it is done elsewhere), no ⋯ with nothing in it, and a card whose settings can't be kept doesn't open.
-const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}${onApp() && action !== 'audioNew' ? '' : html`<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button>`}</div>`;
+const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}${onApp() && !(action === 'audioNew' && atBox()) ? '' : html`<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button>`}</div>`;
 const cardOpens = (a, open) => onApp() ? {} : { 'data-a': a, role: 'button', tabindex: '0', 'aria-expanded': String(open) };
 const more = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
 
