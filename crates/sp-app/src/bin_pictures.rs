@@ -171,6 +171,24 @@ fn short_for_a_test(path: &Path) -> bool {
     })
 }
 
+/// Testing aid: SOFTPRESENTER_PICTURES_TOGETHER=<how many>:<part of a name> has the media bin's readers hand
+/// over what they read of files with that in their names only once there is that much of it, all at once
+/// and in the order of their names. What is to be handed over now: nothing yet, or all of it.
+fn together_for_a_test(path: &Path, read: Read) -> Vec<Read> {
+    static HELD: Mutex<Vec<(PathBuf, Read)>> = Mutex::new(Vec::new());
+    let many = crate::testing_aids::var("SOFTPRESENTER_PICTURES_TOGETHER").and_then(|said| {
+        let (many, part) = said.split_once(':')?;
+        path.file_name()?.to_string_lossy().contains(part).then(|| many.trim().parse::<usize>().ok())?
+    });
+    let (Some(many), Ok(mut held)) = (many, HELD.lock()) else { return vec![read] };
+    held.push((path.to_owned(), read));
+    if held.len() < many {
+        return Vec::new();
+    }
+    held.sort_by(|(one, _), (other, _)| one.cmp(other));
+    held.drain(..).map(|(_, read)| read).collect()
+}
+
 /// A reader: reads job after job until none is left, and says each is done.
 fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Read>, wake: &Wake) {
     loop {
@@ -221,7 +239,8 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file }).is_err() {
+        let read = Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file };
+        if together_for_a_test(&job.path, read).into_iter().any(|read| done.send(read).is_err()) {
             if let Ok(mut queue) = queue.lock() {
                 queue.1 -= 1;
             }

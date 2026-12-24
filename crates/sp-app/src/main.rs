@@ -9602,6 +9602,9 @@ impl App {
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
         let turned_away = self.turned_away(&arrived);
+        // A media playlist whose picture was refused starts again once every item here has been dealt
+        // with: it could otherwise come upon another that was refused too, and put it up without a picture.
+        let mut start_again = None;
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -9691,9 +9694,7 @@ impl App {
                                 running.home_state.notices.trouble(problem.clone());
                             }
                             refresh |= self.remove_bin_item(index);
-                            if let Some(playlist) = playing {
-                                let _ = self.play_media_playlist(playlist);
-                            }
+                            start_again = playing.or(start_again);
                         }
                         continue;
                     }
@@ -9726,12 +9727,13 @@ impl App {
                         if live == Some(id) {
                             self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
                         }
-                        if let Some(playlist) = playing {
-                            let _ = self.play_media_playlist(playlist);
-                        }
+                        start_again = playing.or(start_again);
                     }
                 }
             }
+        }
+        if let Some(playlist) = start_again {
+            let _ = self.play_media_playlist(playlist);
         }
         if let Some((started, count)) = self.bin_started
             && !self.bin_pictures.any_coming()

@@ -14960,6 +14960,37 @@ fn next_goes_on_past_an_open_picture_there_is_no_memory_for_and_it_comes_once_th
     copy.quit().assert_clean(&run);
 }
 
+/// Pictures of a media playlist refused together (their drive is away as the app starts), with nothing else
+/// in it: what was up stays up.
+#[test]
+fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are() {
+    let name = "a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are";
+    let Some(run) = Run::new(name) else { return };
+    let gone = ["Gone 1.png", "Gone 2.png", "Gone 3.png"];
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", gone[0], gone[1], gone[2]], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", gone[0], gone[1], gone[2], "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for name in gone {
+        std::fs::remove_file(run.file(name)).expect("the picture is there");
+    }
+    // Testing aids: all three are refused at once, after four seconds.
+    let from = run.log().len();
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone"), ("SOFTPRESENTER_PICTURES_TOGETHER", "3:Gone")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
+        copy.wait_for("the first to be asked for", Duration::from_secs(3), |status| {
+            status["media_coming"] == "Gone 1.png"
+        });
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+        copy.wait_for("the playlist to stop", Duration::from_secs(10), |status| status["media_playlist"].is_null());
+    });
+    assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
 /// leaves the screens as they are.
 #[test]
