@@ -402,7 +402,8 @@ pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible])
 /// first and last verses, found in a Bible of `from` among `bibles` when one is in use (else as
 /// given, a chapter's end matched through its first verse), each turned through the
 /// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
-/// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43.
+/// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43. The end of
+/// a chapter that stands in another chapter there is left out (see [`last_together`]).
 pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: &[&Bible]) -> sp_bible::Range {
     let verses = bibles.iter().find(|bible| bible.info.numbering == from).map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
@@ -426,9 +427,23 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
-        sp_bible::parts(last, from, to).end
+        sp_bible::parts(last_together(first, last, from, to), from, to).end
     };
     sp_bible::Range { start: convert(first, from, to), end }
+}
+
+/// The last verse of a passage that stands with the rest of it in the other Bible: its last, but
+/// for Romans, whose 16:25-27 are the Synodal's 14:24-26. The whole of chapter 16 ends there at
+/// 16:24, and the whole of the Synodal's 14 at the English 14:23.
+fn last_together(first: VerseRef, last: VerseRef, from: Counted, to: Counted) -> VerseRef {
+    let chapter = |verse: VerseRef| convert(verse, from, to).chapter;
+    let moved = |verse: VerseRef| i32::from(chapter(verse)) - i32::from(verse.chapter);
+    if moved(first).abs_diff(moved(last)) < 2 {
+        return last;
+    }
+    let start = if first.chapter == last.chapter { first.verse } else { 1 };
+    let at = |verse| VerseRef { verse, ..last };
+    (start..last.verse).find(|verse| chapter(at(*verse)).abs_diff(chapter(at(verse + 1))) > 1).map_or(last, at)
 }
 
 /// A passage named in one numbering (`name`, its book read as the first Bible reads books), as
@@ -616,6 +631,7 @@ impl Making {
     /// Verses as the Bible names them (each slide's name, read back to find the verse on screen),
     /// or as people read them (`read`: the reference on the slide, "Psalm 23:1").
     fn label(&self, row: &RowChoice, from: VerseRef, to: VerseRef, read: bool) -> String {
+        let to = last_together(from, to, self.lead(row).into(), (&*row.bible).into());
         let (from, to) = (self.in_row(row, from).start, self.in_row(row, to).end);
         let text =
             if read { sp_bible::reading_label(&row.bible.info.language, from, to) } else { row.bible.label(from, to) };
@@ -2702,6 +2718,12 @@ mod tests {
             // A psalm's title stays out at the start, as before.
             ("Psalm 90", (89, 2), (89, 17)),
             ("Psalm 51", (50, 3), (50, 21)),
+            // Its last three verses end the Synodal's chapter 14.
+            ("Romans 16", (16, 1), (16, 24)),
+            ("Romans 14-16", (14, 1), (16, 24)),
+            ("Romans 16:20-26", (16, 20), (16, 24)),
+            ("Romans 16:25-27", (14, 24), (14, 26)),
+            ("Daniel 4", (3, 31), (4, 34)),
         ] {
             assert_eq!(turned(typed, "en", English, Synodal, &both), (start, end), "{typed}");
         }
@@ -2713,6 +2735,10 @@ mod tests {
             ("2 Коринфянам 13:12", (13, 12), (13, 13)),
             ("Псалом 12:6", (13, 5), (13, 6)),
             ("1 Царств 20:42-43", (20, 42), (20, 42)),
+            ("К Римлянам 14", (14, 1), (14, 23)),
+            ("К Римлянам 13-14", (13, 1), (14, 23)),
+            ("К Римлянам 14:24-26", (16, 25), (16, 27)),
+            ("Псалом 113", (114, 1), (115, 18)),
             // The proverb English Bibles haven't, at an end.
             ("Притчи 13:10-14", (13, 10), (13, 13)),
             ("Притчи 13:14-16", (13, 14), (13, 15)),
@@ -2902,6 +2928,10 @@ mod tests {
         let shown = slides("1 Samuel 20:42", &english, true).remove(0);
         assert_eq!((count(&shown[1], "иди с миром"), count(&shown[1], "И встал Давид")), (1, 1), "{shown:?}");
         assert!(shown[2].ends_with("20:42-43"), "{shown:?}");
+        // The end of a chapter that ends another there: its words, and the chapter's reference.
+        let shown = slides("Romans 16", &english, false).remove(0);
+        assert_eq!(count(&shown[1], "Могущему же утвердить вас"), 1, "{shown:?}");
+        assert!(shown[2].starts_with("Romans 16:1-27") && shown[2].ends_with(" 16:1-24"), "{}", shown[2]);
         // Nothing beside it, and the next has its own words.
         let shown = slides("Притчи 13:14-15", &russian, true);
         assert_eq!(shown[0].len(), 1, "{shown:?}");
