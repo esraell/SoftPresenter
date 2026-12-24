@@ -361,7 +361,7 @@ fn group_name(name: &str) -> String {
 /// ("Verse 1", "Chorus 2", "Мост 3"), and where the number is past the menu's ("Verse 7"), that
 /// name with its number changed. The first chorus, bridge and pre-chorus, and the ending, have no
 /// number, as the menu has them (`c1` is the Chorus, as `c` is).
-fn part_name(kind: &'static str, number: Option<u32>) -> String {
+pub(super) fn part_name(kind: &'static str, number: Option<u32>) -> String {
     let said = |key: &'static str, english: &'static str| tg(key, english).to_owned();
     match (kind, number) {
         ("verse", Some(1)) => said("slides.group.verse_1", "Verse 1"),

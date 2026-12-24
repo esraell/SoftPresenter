@@ -18,6 +18,8 @@ zip.workspace = true
 flate2.workspace = true
 # Letters written as a letter and a mark joined into one (NFC), when songs are tidied.
 icu_normalizer.workspace = true
+# Song files in XML: the tree reader sp-app reads presentation files and OpenLyrics with.
+roxmltree.workspace = true
 
 [lints]
 workspace = true

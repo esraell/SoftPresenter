@@ -118,9 +118,9 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 }
 
 /// What a file looks like from outside, to tell whether it changed.
-type Look = (u64, Option<std::time::SystemTime>);
+pub(super) type Look = (u64, Option<std::time::SystemTime>);
 
-fn look(path: &Path) -> Result<Look, Why> {
+pub(super) fn look(path: &Path) -> Result<Look, Why> {
     let meta = std::fs::metadata(path).map_err(|e| Why::System(e.to_string()))?;
     Ok((meta.len(), meta.modified().ok()))
 }
