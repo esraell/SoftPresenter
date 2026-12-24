@@ -282,19 +282,28 @@ impl MediaPass {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// One device for the tests here that need one, never destroyed; `None`, said, with no GPU.
+    pub(crate) fn device(test: &str) -> Option<&'static wgpu::Device> {
+        static MADE: std::sync::OnceLock<Option<wgpu::Device>> = std::sync::OnceLock::new();
+        let made = MADE.get_or_init(|| {
+            let context: &'static mut _ = Box::leak(Box::new(vello::util::RenderContext::new()));
+            let at = pollster::block_on(context.device(None))?;
+            Some(context.devices[at].device.clone())
+        });
+        if made.is_none() {
+            println!("SKIPPED: {test}: no GPU here");
+        }
+        made.as_ref()
+    }
 
     /// The graphics give back a pipeline that can never be used where they refuse one, and
     /// drawing with it would say that a picture was drawn: it is known as the pass is made.
     #[test]
     fn a_pass_the_graphics_refuse_is_no_pass() {
-        let mut context = vello::util::RenderContext::new();
-        if pollster::block_on(context.device(None)).is_none() {
-            println!("SKIPPED: a_pass_the_graphics_refuse_is_no_pass: no GPU here");
-            return;
-        }
-        let device = &context.devices[0].device;
+        let Some(device) = device("a_pass_the_graphics_refuse_is_no_pass") else { return };
         assert!(MediaPass::new(device).is_ok());
         let other = SHADER.replace("fn lay(", "fn another(");
         let made = refused(device, || MediaPass::with_shader(device, &other));
