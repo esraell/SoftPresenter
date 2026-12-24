@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
 
 use crate::i18n::{t, tf};
+use crate::media::AfterItem;
 use crate::output::{Announcement, OutputMsg};
 use crate::video_sound::{self, Place};
 
@@ -277,6 +278,8 @@ pub struct Announcing {
     pub on_slide_screens: bool,
     /// How long the video has played toward a time of its own in its media playlist.
     pub video_time: crate::media::VideoTime,
+    /// The videos of its media playlist gone on from in a row as they wouldn't play.
+    pub failed: crate::media::FailedRound,
 }
 
 /// The picture or video the layer shows, as the window shows it.
@@ -663,6 +666,7 @@ impl crate::App {
             took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
+            failed: crate::media::FailedRound::default(),
         });
         self.refresh_preview(false);
     }
@@ -710,9 +714,7 @@ impl crate::App {
                     if !self.gone_from_followed_folder(&item.path) {
                         // FFmpeg missing: fetched again where it can be, and said so.
                         let problem = self.video_problem(&item.path, problem);
-                        if let Some(running) = self.running.as_mut() {
-                            running.home_state.notices.trouble(problem);
-                        }
+                        self.say_announcement_trouble(what, problem);
                     }
                 }
             }
@@ -755,6 +757,7 @@ impl crate::App {
             took_over: false,
             relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
+            failed: crate::media::FailedRound::default(),
         });
         self.refresh_preview(false);
         self.read_ahead_on_layer();
@@ -965,20 +968,39 @@ impl crate::App {
                     on.video_time.look(Instant::now(), is_video && plays && has_others)
                 });
                 let timed = crate::media::video_timed(played, video_seconds);
+                // One that won't play (it has no player, or no picture of it has come within the most
+                // one is waited for) is gone on from once it has been up as long as a picture.
+                let wont_play = is_video
+                    && self.announcing.as_ref().is_some_and(|on| {
+                        (on.video.as_ref())
+                            .is_none_or(|video| !video.ready() && since.elapsed() >= crate::video_wait::limit())
+                    });
+                let dwell = Duration::from_secs(u64::from(crate::media::PICTURE_SECONDS));
+                let dwelt = since.elapsed() >= dwell;
                 // The item shown has gone from the playlist, or has had its time: the next one.
                 let done = match round {
                     // Taken out of the playlist (or gone missing) while it is up: at once.
                     Some(round) if !round.listed() => true,
-                    Some(round) if is_video => round.others() && (ended || timed),
+                    Some(round) if is_video => crate::media::video_done(round.others(), ended, timed, wont_play, dwelt),
                     Some(round) => round.picture_done(since.elapsed(), seconds),
                     None => true,
                 };
-                if done {
+                // A whole round of videos that wouldn't play: it stays on the last of them, and says so.
+                let counts = wont_play && !ended && round.is_some_and(|round| round.counts_toward_round());
+                let after = self.announcing.as_mut().filter(|_| done).map(|on| on.failed.done(counts, items.len()));
+                if after == Some(AfterItem::Stops) {
+                    self.say_none_would_play("announcements", id);
+                }
+                if after == Some(AfterItem::GoesOn) {
+                    let failed = self.announcing.as_ref().map(|on| on.failed);
                     // After the one shown, wherever it is now (the playlist may have been
                     // reordered while it played); if it was switched off, the next that is on;
                     // if it was taken out, the one in its place.
                     let next_at = round.map_or(at % items.len(), |round| round.next());
                     self.show_media_announcement(what, next_at, items[next_at]);
+                    if let (Some(on), Some(failed)) = (self.announcing.as_mut(), failed) {
+                        on.failed = failed;
+                    }
                     return Some(Instant::now() + Duration::from_millis(50));
                 }
                 // A video loops while nothing else in the playlist is on, and plays to its end
@@ -991,7 +1013,10 @@ impl crate::App {
                 let picture_due = (!is_video && others).then(|| since + Duration::from_secs(u64::from(seconds)));
                 // A video with a time of its own is looked at often enough to count it.
                 let timed_due = video_seconds.filter(|_| others).map(|_| Instant::now() + Duration::from_millis(200));
-                [video_due, picture_due, timed_due].into_iter().flatten().min()
+                // One with no player is gone on from in its time, unless the playlist has stopped on it.
+                let no_player = |on: &Announcing| is_video && others && on.video.is_none() && !on.failed.has_stopped();
+                let failed_due = self.announcing.as_ref().is_some_and(no_player).then(|| since + dwell);
+                [video_due, picture_due, timed_due, failed_due].into_iter().flatten().min()
             }
         }
     }
@@ -1095,11 +1120,19 @@ impl crate::App {
                 on.video = None;
                 // What was said of it not having started is over (`show_announcement_in_window`).
                 on.first_picture = None;
-                if let Some(running) = self.running.as_mut() {
-                    running.home_state.notices.trouble(problem);
-                }
+                self.say_announcement_trouble(what, problem);
                 None
             }
+        }
+    }
+
+    /// Tells the operator that a video can't play on the layer: once for one of a media playlist,
+    /// which comes back to it every round.
+    fn say_announcement_trouble(&mut self, what: Announce, problem: String) {
+        let Some(running) = self.running.as_mut() else { return };
+        match what {
+            Announce::MediaPlaylist(_) => running.home_state.notices.lasting_trouble(problem),
+            Announce::Song(_) | Announce::Media(_) => running.home_state.notices.trouble(problem),
         }
     }
 

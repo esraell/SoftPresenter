@@ -4357,7 +4357,9 @@ fn a_video_that_failed_on_a_stage_layout_plays_there_once_it_is_mended() {
 /// A file replaced while a media playlist plays it fails in a box on the slide put up next. Where it
 /// plays already it plays on: on the Announcements layer, whose playlist has nothing else (it was
 /// cleared), and on the Media layer, whose playlist has a picture to go on to (it went on to it after
-/// 8 s, in the middle of the video).
+/// 8 s, in the middle of the video). A lobby screen keeps the announcements up beside the slide.
+/// (Not on Windows, where a file that FFmpeg has open isn't replaced.)
+#[cfg(not(windows))]
 #[test]
 fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
     let name = "a_video_failing_in_a_box_plays_on_where_a_layer_plays_it";
@@ -4376,6 +4378,8 @@ fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
     }
     copy.ok(&["song", "new", "Hill Road", "--words", "Morning light"]);
     copy.ok(&["object", "add", "slide", "Hill Road", "1", "media", "Long.mkv"]);
+    copy.ok(&["screen", "add", "audience", "Lobby", "on", "window"]);
+    copy.ok(&["screen", "set", "Lobby", "layers=announcements"]);
     copy.ok(&["announce", "media-playlist", "Alone"]);
     copy.ok(&["media-playlist", "play", "Loop"]);
     let place = |layer: &str| {
@@ -4394,9 +4398,52 @@ fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
     std::thread::sleep(Duration::from_secs(10));
     let status = copy.status();
     assert_eq!(status["media"], "Long.mkv", "the Media layer plays on{}", run.context());
-    assert_eq!(status["announcements"], "Alone (Long.mkv)", "so do the announcements{}", run.context());
+    let announced = status["announcements"].as_str().unwrap_or_default();
+    assert!(announced.starts_with("Alone (Long.mkv)"), "so do the announcements: {announced}{}", run.context());
     let after = [place("media"), place("announcements")];
     assert!(after[0] > before[0] + 5.0 && after[1] > before[1] + 5.0, "{before:?} then {after:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist on the Announcements layer goes on from a video that can't play after 8 s, round
+/// and round (it stayed on it until someone acted); one with nothing else stops after a round, and
+/// says so once.
+#[test]
+fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them() {
+    let name = "an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let junk = [run.file("Junk one.mkv"), run.file("Junk two.mkv")];
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    let copy = run.start(&[]);
+    for path in &junk {
+        std::fs::copy(&made, path).expect("a video");
+    }
+    copy.ok(&["media", "add", &junk[0].to_string_lossy(), &junk[1].to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for (list, items) in [("Mixed", ["junk one", "blue"]), ("Spoiled", ["junk one", "junk two"])] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", items[0], items[1], "to", list]);
+    }
+    for path in &junk {
+        replace_file(&run, path, b"not a video at all");
+    }
+    let shows = |what: &str| copy.status()["announcements"] == what;
+    copy.ok(&["announce", "media-playlist", "Mixed"]);
+    let began = Instant::now();
+    for item in ["Mixed (Blue.png)", "Mixed (Junk one.mkv)", "Mixed (Blue.png)"] {
+        wait_until(&run, item, Duration::from_secs(20), || shows(item));
+    }
+    assert!(began.elapsed() > Duration::from_secs(20), "each was up for its 8 s{}", run.context());
+
+    copy.ok(&["announce", "media-playlist", "Spoiled"]);
+    let stop = "None of the videos in \u{201c}Spoiled\u{201d} would play, so it stopped going round.";
+    let said = || copy.ok(&["notices"]).data.as_array().into_iter().flatten().filter(|n| n["text"] == stop).count();
+    wait_until(&run, "it stopping", Duration::from_secs(40), || said() == 1);
+    std::thread::sleep(Duration::from_secs(10));
+    assert_eq!(said(), 1, "said once{}", run.context());
+    assert!(shows("Spoiled (Junk two.mkv)"), "it stays on the last of them{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
