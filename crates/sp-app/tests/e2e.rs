@@ -27363,22 +27363,22 @@ fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
     slow.until("on a prop", || !slow.pictures(&["prop", "Logo"]).is_empty());
     assert!(slow.pictures(&["prop", "Banner"]).is_empty());
     slow.hand(&["close"]);
-    let template = ["template", "Evening", "One language"];
+    // (The one a theme's editor opens with.)
+    let template = ["template", "Evening", "Two languages"];
     slow.hand(&["theme", "Evening"]);
     slow.hand(&["drop", red]);
     slow.hand(&["close"]);
-    let templates = || {
-        let listed = copy.ok(&["object", "list", "template", "Evening", "One language"]);
-        listed.text.contains("(media)")
-    };
-    slow.until("on a template", templates);
+    slow.until("on a template", || !slow.pictures(&template).is_empty());
     copy.ok(&["undo"]);
     assert!(slow.pictures(&template).is_empty(), "one step for undo");
 
     // Behind a theme, whose editor is closed meanwhile.
     let kept_behind = || {
         let themes = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
-        themes.filter_map(|file| std::fs::read_to_string(file.path()).ok()).any(|theme| theme.contains("Red.png"))
+        let mut kept =
+            themes.filter_map(|file| serde_json::from_slice::<Value>(&std::fs::read(file.path()).ok()?).ok());
+        // (Its own picture, not one a template showed before the undo was saved.)
+        kept.any(|file| file["theme"]["background_picture_name"] == "Red.png")
     };
     slow.hand(&["theme", "Evening"]);
     slow.hand(&["behind", red]);
