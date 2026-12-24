@@ -11948,6 +11948,36 @@ mod tests {
         assert!(again > Instant::now() + Duration::from_secs(4));
     }
 
+    /// Two windows never given a picture: looked at again and again, as the other's tries and late
+    /// pictures have them be, each is tried at its own pace, and told of after its own tries.
+    #[test]
+    fn two_windows_never_given_a_picture_are_each_tried_at_their_own_pace() {
+        let test = "two_windows_never_given_a_picture_are_each_tried_at_their_own_pace";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        const MANY: usize = 100_000;
+        output.targets =
+            ["One", "Two"].map(|name| screen_that_refuses(&device, name, vec![Why::NoPicture; MANY])).into();
+        let began = Instant::now();
+        output.draw(true);
+        let told = |output: &Output| output.targets.iter().all(|target| target.debt.told().is_some());
+        while !told(&output) {
+            output.show_windows_again();
+            for index in 0..2 {
+                // (The first is the drawing's own.)
+                let tried = u32::try_from(MANY - refusals_left(&output, index)).expect("a few");
+                let time_for = 1 + (began.elapsed().as_millis() / debt::DRAW_AGAIN_AFTER.as_millis()) as u32;
+                assert!(tried <= time_for, "{index} was tried {tried} times, with time for {time_for}");
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "the operator is told");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for target in &output.targets {
+            assert_eq!(target.debt.told(), Some(Undrawn::NotInTime));
+            let again = target.debt.again_at().expect("tried now and then");
+            assert!(again > Instant::now() + Duration::from_secs(4));
+        }
+    }
+
     /// A covered window owes nothing. Uncovered while another screen fades, and not given its
     /// picture then, it is drawn once the fade has ended.
     #[test]

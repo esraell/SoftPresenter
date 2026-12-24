@@ -1684,11 +1684,16 @@ only: a source's name never becomes a path, and no picture of it is sent.
 **`media`** — what plays on the media layer:
 
     {"showing": {"id", "name"},
+     "coming": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
                "end_action", "goes_on", "starts_at", "ends_at", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
+
+`coming` is what is to go up and isn't there yet, null when nothing is: a picture asked for that
+is still being read (`showing` stays up until then), or the video in `showing` before its first
+picture.
 
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.

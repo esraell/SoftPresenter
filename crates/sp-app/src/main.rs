@@ -5840,7 +5840,7 @@ impl App {
         running.home_state.notices.lasting_trouble(text.clone());
         running.home_window.request_redraw();
         for held in &mut self.held_adding {
-            held.refused(asked.id, &text);
+            held.not_shown(asked.id, &text);
         }
         self.go_on_in_cycle(playlist, place, item);
         // (Its next may still be being read too.)

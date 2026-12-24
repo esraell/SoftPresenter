@@ -17627,7 +17627,7 @@ fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
 fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
     let Some(run) = Run::new("a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read") else { return };
     write_png(&run.file("Blue.png"), [30, 90, 200]);
-    let slow = ["Slow 1.png", "Slow 2.png", "Slow 3.png"];
+    let slow = ["Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"];
     for name in slow {
         let broken = [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat();
         std::fs::write(run.file(name), broken).expect("a broken picture");
@@ -17652,7 +17652,7 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
     assert_eq!(again.data["did_nothing"][0]["step"], 1, "{}", again.text);
     std::thread::scope(|scope| {
         copy.ok(&["media-playlist", "new", "Loop"]);
-        adding(scope, &run, &slow[1..]);
+        adding(scope, &run, &slow[1..2]);
         copy.ok(&["media-playlist", "add", slow[1], "Blue.png", "to", "Loop"]);
         let done = copy.ok(&["media-playlist", "play", "Loop"]);
         assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
@@ -17665,10 +17665,23 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
     copy.ok(&["clear"]);
     std::thread::scope(|scope| {
         copy.ok(&["media-playlist", "new", "Alone"]);
-        adding(scope, &run, &slow[2..]);
+        adding(scope, &run, &slow[2..3]);
         copy.ok(&["media-playlist", "add", slow[2], "to", "Alone"]);
         copy.refused(&["media-playlist", "play", "Alone"], "Slow 3.png: could not be opened");
         assert!(copy.status()["media_playlist"].is_null(), "{}{}", copy.status(), run.context());
+    });
+    // Started as a playlist's item, it is answered as by its own command.
+    std::thread::scope(|scope| {
+        copy.ok(&["playlist", "new", "Sunday"]);
+        copy.ok(&["media-playlist", "new", "Later"]);
+        adding(scope, &run, &slow[3..]);
+        copy.ok(&["media-playlist", "add", slow[3], "Blue.png", "to", "Later"]);
+        copy.ok(&["playlist", "media-playlist", "Later", "in", "Sunday"]);
+        copy.ok(&["playlist", "open", "Sunday"]);
+        let done = copy.ok(&["playlist", "go", "1"]);
+        assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
+        assert!(done.text.contains("Slow 4.png: could not be opened"), "{}{}", done.text, run.context());
+        copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
     });
     copy.quit().assert_clean(&run);
 }

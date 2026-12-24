@@ -67,6 +67,14 @@ impl Held {
             self.refused.push((id, problem.to_owned()));
         }
     }
+
+    /// Notes that a picture isn't shown now, if this reply says that it is. One about its being
+    /// added goes on waiting: it stays in the bin, and is still being read.
+    pub(crate) fn not_shown(&mut self, id: Uuid, why: &str) {
+        if self.shows == Some(id) {
+            self.refused(id, why);
+        }
+    }
 }
 
 /// What came of each file given to `media add`.
