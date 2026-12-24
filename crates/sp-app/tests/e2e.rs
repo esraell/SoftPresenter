@@ -3885,6 +3885,9 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
         let (_, mut shown) = first_slide_goes_on(&run, &copy);
         let mut took = Vec::new();
         for press in 0..10 {
+            // At another moment of the window's 0.9 s each time: pressed as soon as the slide before
+            // had rested, each came at the same one.
+            std::thread::sleep(Duration::from_millis(90) * press);
             let from = run.log().len();
             let pressed = Instant::now();
             copy.ok(&[if press % 2 == 0 { "next" } else { "previous" }]);
