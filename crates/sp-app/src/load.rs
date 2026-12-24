@@ -13,6 +13,8 @@ use sp_model::{
 mod reasons;
 pub use reasons::{Why, said_words, words as reason_words};
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod json_project;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod json_show;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 mod library_folder;

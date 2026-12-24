@@ -787,7 +787,7 @@ pub(crate) fn unknown(name: &str, value: &Value, tally: &mut Tally) {
 }
 
 /// How many things a list or an object has; any other value that says something is one.
-fn how_many(value: &Value) -> usize {
+pub(crate) fn how_many(value: &Value) -> usize {
     match value {
         Value::Array(all) => all.len(),
         Value::Object(all) => all.len(),

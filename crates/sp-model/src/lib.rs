@@ -9,6 +9,7 @@ mod chorus_after;
 mod format;
 mod html_references;
 mod import;
+mod json_project;
 mod json_show;
 mod link;
 mod marked_set;
@@ -39,6 +40,7 @@ pub use import::{
     MOST_LINES, SongTextMode, decode_text, import_song_text, section_name, share_out, without_chords,
     year_and_publisher,
 };
+pub use json_project::{begins_as_json_project, read_json_project};
 pub use json_show::{begins_as_json_show, read_json_show};
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
 pub use marked_set::read_marked_set;
