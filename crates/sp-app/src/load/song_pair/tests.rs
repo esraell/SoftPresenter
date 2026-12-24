@@ -89,6 +89,77 @@ fn a_library_open_in_its_program_is_never_read_in_part() {
     });
 }
 
+/// A link to a file; false on a Windows that makes them only for some users.
+fn link_to_file(link: &Path, to: &Path) -> bool {
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(to, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(to, link);
+    assert!(cfg!(windows) || made.is_ok(), "{made:?}");
+    made.is_ok()
+}
+
+#[test]
+fn a_library_chosen_by_a_link_is_open_when_the_real_one_is() {
+    let journal = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7 and what the change is undone with";
+    for (beside, bytes) in [
+        ("Library/Songs.db-wal", &b"changes"[..]),
+        ("Library/SongWords.db-wal", b"changes"),
+        ("Library/Songs.db-journal", journal),
+        ("Library/SongWords.db-journal", journal),
+        // Opened by the link's own name.
+        ("Desktop/Songs.db-wal", b"changes"),
+    ] {
+        let tree = Tree::new("open-by-link");
+        written(&tree, ["Library/Songs.db", "Library/SongWords.db"]);
+        for name in ["Songs.db", "SongWords.db"] {
+            if !link_to_file(&tree.0.join("Desktop").join(name), &tree.0.join("Library").join(name)) {
+                return;
+            }
+        }
+        let chosen = tree.0.join("Desktop/Songs.db");
+        assert_eq!(read(&chosen).unwrap().len(), 3, "a link a person chose is read");
+        tree.write(beside, bytes);
+        assert_eq!(read(&chosen).unwrap_err().why, Why::OpenElsewhere, "{beside}");
+    }
+}
+
+#[test]
+fn a_library_in_a_folder_that_is_a_link_is_open_when_the_real_one_is() {
+    let tree = Tree::new("open-by-folder");
+    written(&tree, ["Library/Songs.db", "Library/SongWords.db"]);
+    let (link, real) = (tree.0.join("Link"), tree.0.join("Library"));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    // A junction, which any user can make. (The command reads no path that begins with `\\?\`.)
+    #[cfg(windows)]
+    {
+        let plain = |path: &Path| path.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+        let made =
+            std::process::Command::new(shell).args(["/C", "mklink", "/J", &plain(&link), &plain(&real)]).output();
+        assert!(made.as_ref().is_ok_and(|made| made.status.success()), "{made:?}");
+    }
+    let chosen = link.join("Songs.db");
+    assert_eq!(read(&chosen).unwrap().len(), 3);
+    tree.write("Library/SongWords.db-wal", b"changes");
+    assert_eq!(read(&chosen).unwrap_err().why, Why::OpenElsewhere);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_beside_a_library_is_not_waited_for() {
+    let tree = Tree::new("pipe");
+    let songs = written(&tree, ["Songs.db", "SongWords.db"]);
+    for ending in ["Songs.db-wal", "Songs.db-journal"] {
+        assert!(std::process::Command::new("mkfifo").arg(tree.0.join(ending)).status().unwrap().success());
+    }
+    let (done, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(read(&songs).map(|songs| songs.len())));
+    assert_eq!(said.recv_timeout(std::time::Duration::from_secs(20)).expect("it waits for the pipe").unwrap(), 3);
+}
+
 #[test]
 fn files_changed_while_they_are_read_are_read_again_and_then_given_up() {
     let tree = Tree::new("changing");
