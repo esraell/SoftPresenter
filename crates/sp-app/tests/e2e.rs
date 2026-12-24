@@ -4579,8 +4579,14 @@ fn an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_pic
     wait_until(&run, "it to be shown whole", Duration::from_secs(8), || saved_fit(&run, "/Slow phone.mp4") == "fit");
     // Decided before the video has opened, so before the screens go to it: the same for one FFmpeg plays.
     let decided_first = |file: &str| {
-        let opened = wait_for_log(&run, 0, &format!("opened {file} with"), Duration::from_secs(10));
+        // (The log names what the system's player opens by its name, and what FFmpeg opens by its path.)
+        let opened_at = |log: &str| {
+            let mut opened = log.match_indices(" opened ").map(|(at, _)| at);
+            opened.find(|&at| log[at..].lines().next().is_some_and(|line| line.contains(file)))
+        };
+        wait_until(&run, "it to be opened", Duration::from_secs(10), || opened_at(&run.log()).is_some());
         let log = run.log();
+        let opened = opened_at(&log).expect("its line");
         let decided = log.find(&format!("{file} is taller than it is wide"));
         assert!(decided.is_some_and(|at| at < opened), "{file}: {decided:?}, opened {opened}{}", run.context());
     };
