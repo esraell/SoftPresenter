@@ -35,8 +35,8 @@
 //! smallest of its full width, a quarter of the layout's width, and the width its preview's
 //! picture fills at the height the column has for it; and never under the least width its
 //! words need whole (`studio::right_least`: three layer keys in a row with their names at 10
-//! points or more, and the preview's head line, measured in the language in use). The middle
-//! column has all the rest. In a column narrower than the usual one the picture fills its
+//! points or more, the preview's head line and the tool tabs' keys, measured in the language
+//! in use). The middle column has all the rest, and is always the wider of the two. In a column narrower than the usual one the picture fills its
 //! width, and the block is as much lower ([`preview`]); where the picture is too low to fill
 //! even the least width, it stands in the middle of it. The readout stays under the picture:
 //! the room there is the one a video's two rows take in a low window, so beside the picture it
@@ -148,9 +148,17 @@ pub const ROUND_PICTURE: f32 = 2.0 * RIGHT_INSET + 20.0;
 /// width the picture fills at that height, at most a quarter of the layout and at most `full`
 /// (the usual width), and never under `least`, what the words in the column need. Each part
 /// follows the window's size by degrees, so the width does too.
-pub fn right_width(layout_wide: f32, picture_tall: f32, least: f32, full: f32) -> f32 {
+///
+/// Whatever its words need, it is never as wide as the middle column: `others` is what the
+/// left column and the room between and round the three take of the layout, and the right
+/// column has less than half of the rest. That holds it under `least` only in a window
+/// narrower than the least the app keeps its window at ([`crate::interface_size`]), and only
+/// in a language whose words are long; the names then show their short forms, and the words
+/// at the right of the preview's head are cut short.
+pub fn right_width(layout_wide: f32, picture_tall: f32, least: f32, full: f32, others: f32) -> f32 {
     let filled = picture_tall * 16.0 / 9.0 + ROUND_PICTURE;
-    filled.min(layout_wide * RIGHT_SHARE).min(full).max(least.min(full))
+    let wanted = filled.min(layout_wide * RIGHT_SHARE).min(full).max(least.min(full));
+    wanted.min((layout_wide - others) / 2.0 - 1.0)
 }
 
 /// How the preview block stands in a right column `width` points wide.
@@ -257,11 +265,13 @@ mod tests {
     /// The usual width of the right column, and a least width as the names may make it.
     const FULL: f32 = 360.0;
     const LEAST: f32 = 300.0;
+    /// What the left column and the room between and round the three columns take.
+    const OTHERS: f32 = 284.0;
 
     /// The right column's width and its preview in a layout of `wide` by `tall`.
     fn right(wide: f32, tall: f32) -> (f32, PreviewForm, RightColumn) {
         let form = at(tall);
-        let width = right_width(wide, PICTURE - form.picture_less, LEAST, FULL);
+        let width = right_width(wide, PICTURE - form.picture_less, LEAST, FULL, OTHERS);
         (width, preview(width, &form), form)
     }
 
@@ -275,7 +285,9 @@ mod tests {
             for tall in (420..=1100).step_by(9) {
                 let (width, shown, form) = right(wide as f32, tall as f32);
                 let what = format!("{wide} x {tall}: {width} {shown:?}");
-                assert!(width >= LEAST - 0.01 && width <= FULL + 0.01, "{what}");
+                // (A window under 885 wide has no room for the least beside a wider middle.)
+                let held = (wide as f32 - OTHERS) / 2.0 - 1.0 < LEAST;
+                assert!((held || width >= LEAST - 0.01) && width <= FULL + 0.01, "{what}");
                 assert!(width <= (wide as f32 * RIGHT_SHARE).max(LEAST) + 0.01, "{what}");
                 // The picture is never taller than the column has height for it, nor wider than
                 // the column; where it does not fill the column's width the column is at its
@@ -285,16 +297,13 @@ mod tests {
                 assert!(shown.picture <= has + 0.01 && shown.picture * 16.0 / 9.0 <= inner + 0.01, "{what}");
                 assert!(shown.picture >= LEAST_PICTURE.min(inner * 9.0 / 16.0) - 0.01, "{what}");
                 if shown.picture * 16.0 / 9.0 < inner - 0.5 {
-                    assert!((width - LEAST).abs() < 0.01, "{what}");
+                    assert!(held || (width - LEAST).abs() < 0.01, "{what}");
                 }
                 // The block is never taller for any of it, and the picture with what the block
                 // is lower by is the height the column had for the picture.
                 assert!(shown.less >= 0.0 && (shown.picture + shown.less - has).abs() < 0.01, "{what}");
-                // The middle column is wider than the right one in every layout a window has
-                // (the left column is 244 wide, and four gaps of 10 stand between and round).
-                if wide as f32 >= 889.0 {
-                    assert!(wide as f32 - 244.0 - 40.0 - width > width, "{what}");
-                }
+                // The middle column is wider than the right one in every layout.
+                assert!(wide as f32 - OTHERS - width > width, "{what}");
             }
         }
     }

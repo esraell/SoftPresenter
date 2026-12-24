@@ -6593,7 +6593,9 @@ fn right_width(ui: &egui::Ui, screens: usize, tabs: usize) -> f32 {
     let column_tall = ui.available_rect_before_wrap().height() - GAP;
     let form = crate::small_window::right_column(window.y, column_tall, PREVIEW_HEIGHT + NEXT_LINE);
     let picture = crate::small_window::PICTURE - form.picture_less;
-    crate::small_window::right_width(window.x, picture, right_least(ui, screens, tabs), RIGHT_WIDTH)
+    // What the left column and the room between and round the three columns take.
+    let others = LEFT_WIDTH + 4.0 * GAP;
+    crate::small_window::right_width(window.x, picture, right_least(ui, screens, tabs), RIGHT_WIDTH, others)
 }
 
 /// The right column of the Service and Bible views: the preview block (what the screens show,
@@ -6924,8 +6926,10 @@ fn preview_block(
     }
     // With more than two screens, a small arrow key opens a menu to look at one of them; it
     // stays down while one is looked at.
+    let mut head_used = switch.max.x;
     if state.screens.len() > 2 {
         let arrow = Rect::from_min_size(pos2(switch.max.x + 6.0, head - 13.0), vec2(26.0, 24.0));
+        head_used = arrow.max.x;
         let looking = state.preview_screen.is_some();
         let look = kit::Key::small().corner(7.0).latched(looking);
         let (response, face) = kit::key(ui, arrow, ui.scope_id().with("look at one screen"), &look);
@@ -6943,8 +6947,12 @@ fn preview_block(
     };
     let words = words.to_uppercase();
     let (font, spacing) = preview_head_font(ui);
-    let words_at = pos2(inner.max.x - HEAD_WORDS_AFTER, head);
-    paint_spaced(ui, words_at, Align2::RIGHT_CENTER, &words, font, ink, spacing);
+    // The column is as wide as these words need ([`right_least`]); only where a window too
+    // narrow for that holds it narrower are they cut short, never drawn over the switch.
+    let words_room = inner.max.x - HEAD_WORDS_AFTER - head_used - HEAD_BETWEEN;
+    let said = spaced_within(ui, &words, font, ink, spacing, words_room);
+    let said_at = pos2(inner.max.x - HEAD_WORDS_AFTER - said.size().x, head - said.size().y / 2.0);
+    ui.painter().galley(said_at, said, ink);
 
     // The picture: as wide as the block allows, 16 to 9, in the middle of its room, which is as
     // tall as the column gives it (`small_window::preview`).
@@ -14162,11 +14170,12 @@ pub mod tests {
                     // The column: Clear All spans it, less the inset on each side.
                     let column = clear.width() + 2.0 * RIGHT_INSET;
                     let quarter = size.x * crate::small_window::RIGHT_SHARE;
-                    assert!(
-                        column <= RIGHT_WIDTH + 0.01 && column >= least.min(RIGHT_WIDTH) - 0.01,
-                        "{what}: {column}"
-                    );
-                    assert!(column <= quarter.max(least) + 0.01, "{what}: {column} of {least}");
+                    // A window narrower than the app keeps its own (the first here) may have no
+                    // room for the words' least beside a wider middle: the middle wins there.
+                    let held = (size.x - LEFT_WIDTH - 4.0 * GAP) / 2.0 - 1.0 < least;
+                    assert!(!held || size.x < 1000.0, "{what}: {least} is held in a window the app keeps");
+                    assert!(column <= RIGHT_WIDTH + 0.01 && column <= quarter.max(least) + 0.01, "{what}: {column}");
+                    assert!(held || column >= least.min(RIGHT_WIDTH) - 0.01, "{what}: {column} of {least}");
                     assert!((clear.max.x - (size.x - GAP - RIGHT_INSET)).abs() < 0.01, "{what}: {clear:?}");
                     // The middle column has more of the window than the right one.
                     let middle = size.x - LEFT_WIDTH - 4.0 * GAP - column;
@@ -14184,7 +14193,7 @@ pub mod tests {
                     assert_eq!(names.len(), 6, "{what}");
                     for (name, set, wide, room) in &names {
                         assert!(set * zoom >= 10.0 - 0.001, "{what}: {name} at {set}");
-                        assert!(wide <= &(room + 0.01), "{what}: {name} is {wide} wide in {room}");
+                        assert!(held || wide <= &(room + 0.01), "{what}: {name} is {wide} wide in {room}");
                         assert!(!name.contains('\u{2026}'), "{what}: {name}");
                     }
                     // The tab keys: inside the column, those of a row apart, each holding its name.
@@ -14201,13 +14210,15 @@ pub mod tests {
                         preview_head_words().iter().map(|(words, _)| words.to_uppercase()).collect();
                     let stage =
                         drawn.iter().find(|(said, _)| *said == stage).unwrap_or_else(|| panic!("{what}: {stage}")).1;
-                    let said = drawn
+                    let after =
+                        |rect: &Rect| rect.min.x > stage.max.x && (rect.center().y - stage.center().y).abs() < 6.0;
+                    let (said, said_at) = drawn
                         .iter()
-                        .find(|(said, rect)| head.contains(said) && (rect.center().y - stage.center().y).abs() < 6.0)
-                        .unwrap_or_else(|| panic!("{what}: the head's words"))
-                        .1;
-                    assert!(said.min.x >= stage.max.x + HEAD_BETWEEN - 0.01, "{what}: {stage:?} then {said:?}");
-                    assert!(said.max.x <= clear.max.x, "{what}: {said:?}");
+                        .find(|(_, rect)| after(rect))
+                        .unwrap_or_else(|| panic!("{what}: the head's words"));
+                    assert!(held || head.contains(said), "{what}: the head says {said}, whole");
+                    assert!(said_at.min.x >= stage.max.x + HEAD_BETWEEN - 0.01, "{what}: {stage:?} then {said_at:?}");
+                    assert!(said_at.max.x <= clear.max.x, "{what}: {said_at:?}");
                 }
             });
         }
