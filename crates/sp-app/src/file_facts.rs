@@ -93,17 +93,16 @@ impl FileFacts {
     }
 
     /// A video's file is still being copied, as its check says: what was said of the file as it was is over.
-    /// It is over with whatever is found of the video next. (Its tile says so only while it has no picture.)
+    /// It is over with whatever is found of the video next, and what waits for its check waits until then,
+    /// also past a look that came to nothing. (Its tile says so only while it has no picture.)
     pub fn being_copied(&mut self, path: &Path) {
         self.put(path, |facts| &mut facts.plays, false);
-        if self.cant(path).is_some() {
-            self.put(path, |facts| &mut facts.check, Some(Marks::default()));
-        }
+        self.put(path, |facts| &mut facts.check, None);
         self.put(path, |facts| &mut facts.copying, true);
     }
 
-    /// Its check has ended the copying of a video, with nothing found of it: its tile is only one whose
-    /// picture couldn't be read. False when it wasn't said to be copied.
+    /// Its check has ended the copying of a video, with nothing found of it yet: its tile is one whose picture
+    /// couldn't be read, and that is still being checked. False when it wasn't said to be copied.
     pub fn copying_is_over(&mut self, path: &Path) -> bool {
         let said = self.copying(path);
         if self.of.contains_key(path) {
@@ -129,6 +128,11 @@ impl FileFacts {
         self.put(path, |facts| &mut facts.plays, false);
         self.put(path, |facts| &mut facts.check, Some(Marks::default()));
         self.put(path, |facts| &mut facts.copying, false);
+    }
+
+    /// Whether its check has answered, for the file as it was then.
+    pub fn checked_before(&self, path: &Path) -> bool {
+        self.of.get(path).is_some_and(|facts| facts.check.is_some())
     }
 
     /// Whether its check found that this video plays here.
@@ -370,6 +374,26 @@ mod tests {
         facts.check_gave_up(video);
         assert!(!facts.copying(video) && !facts.unchecked(video) && facts.to_look_at(video));
         assert!(said(&facts, video).expect("refused").contains("can't be read"));
+    }
+
+    /// A file that was checked, good or damaged, is copied over. The look after that comes to nothing (the
+    /// file can't be opened for a moment): what waits for the video goes on waiting for its check.
+    #[test]
+    fn a_checked_video_copied_over_is_waited_for_until_its_check_ends() {
+        for cant in [None, Some(Cant::Unreadable)] {
+            let mut facts = FileFacts::default();
+            let video = Path::new("/a.mp4");
+            facts.no_picture(video, Unavailable::Unreadable);
+            facts.checked(video, Marks { cant, not_whole: true, ..Marks::default() });
+            assert!(facts.checked_before(video));
+            facts.being_copied(video);
+            assert!(!facts.checked_before(video), "that was another file");
+            assert!(facts.copying_is_over(video));
+            assert!(facts.unchecked(video), "its check goes on");
+            assert!(said(&facts, video).expect("refused").contains("still being checked"));
+            facts.check_gave_up(video);
+            assert!(!facts.unchecked(video), "nor without an end");
+        }
     }
 
     #[test]

@@ -370,6 +370,8 @@ pub struct BinPictures {
     small: HashMap<Uuid, Picture>,
     /// See [`BinPictures::small_changes`].
     small_changes: u64,
+    /// Items that had a small copy already when their last one came: their file was read anew.
+    had_small: HashSet<Uuid>,
     /// Items whose small copy is the whole picture (or a video's still), which the screens show
     /// as it is.
     whole: HashSet<Uuid>,
@@ -416,6 +418,7 @@ impl BinPictures {
         BinPictures {
             small: HashMap::new(),
             small_changes: 0,
+            had_small: HashSet::new(),
             whole: HashSet::new(),
             stamps: HashMap::new(),
             last_stamp: 0,
@@ -438,6 +441,11 @@ impl BinPictures {
             done_rx,
             wake: Arc::new(wake),
         }
+    }
+
+    /// Whether an item had a small copy before its last one came, so that was its file read anew.
+    pub fn had_small(&self, id: Uuid) -> bool {
+        self.had_small.contains(&id)
     }
 
     /// An item's small copy, once it is there.
@@ -626,6 +634,7 @@ impl BinPictures {
         self.files.remove(&id);
         self.stored.remove(&id);
         self.small_changes += u64::from(self.small.remove(&id).is_some());
+        self.had_small.remove(&id);
         self.whole.remove(&id);
         self.small_coming.remove(&id);
         self.short.remove(&id);
@@ -774,7 +783,9 @@ impl BinPictures {
                 match read.result {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
-                        self.small.insert(id, picture);
+                        if self.small.insert(id, picture).is_some() {
+                            self.had_small.insert(id);
+                        }
                         self.small_changes += 1;
                         if whole {
                             self.whole.insert(id);
@@ -869,6 +880,27 @@ mod tests {
             gone: false,
         });
         assert_eq!(pictures.small_changes(), start + 3);
+    }
+
+    /// The first reading of an item is told from one of its file read anew.
+    #[test]
+    fn an_item_read_anew_is_known_to_have_had_a_small_copy() {
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        let read = |pictures: &mut BinPictures| {
+            pictures.read(id, Path::new("/no/such/picture.png"));
+            let stamp = pictures.stamps[&id].at;
+            let result = Ok((picture(4), true));
+            let (length, file, stored) = (None, None, None);
+            let came =
+                pictures.arrived(Read { id, stamp, want: Want::Small, result, length, file, stored, gone: false });
+            assert_eq!(came, Some(Arrived::Small(id)));
+            pictures.had_small(id)
+        };
+        assert!(!read(&mut pictures), "just added");
+        assert!(read(&mut pictures), "its file was read anew");
+        pictures.forget(id);
+        assert!(!read(&mut pictures), "it left the bin, and is there again");
     }
 
     fn picture(side: u32) -> Picture {

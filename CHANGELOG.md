@@ -5,26 +5,22 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-If the graphics chip drops out during a service, SoftPresenter goes on by itself. When a computer is too slow for a video, its pictures are brought back to the sound. Music and videos move to the sound output you choose.
+If the graphics chip drops out during a service, SoftPresenter goes on by itself.
 
 ### Better
 
 - **Video in a box on a slide.** On Windows and Linux SoftPresenter uses the same graphics memory again for each picture of the video, instead of making new memory for every one.
 - **Notices in the window.** A notice, a finished download and an answered question show in the window the moment they come, not up to a second later.
 - **Pictures on slides.** Computers with 1 or 2 GB of memory keep fewer pictures ready, which leaves more memory free. After about 60 large pictures, the one on the screens is no longer the first to be let go.
-- **No sound output.** When the computer has none, for example because the TV or the mixer is off, a notice says so. Audio waits where it is and goes on once there is one.
 - **Large song libraries.** With thousands of songs, SoftPresenter does less work while nothing happens; a song that another program changed on this computer's own disk may take a few seconds longer to be noticed.
 - **The clock at the top of the window.** It shows hours and minutes, so the window is drawn once a minute instead of once a second when nothing moves.
 
 ### Fixed
 
-- **Videos catch up with their sound.** When a computer is too slow for a video that FFmpeg plays, the pictures are brought back to the sound instead of falling further behind for good. They can still stutter, and be behind for some seconds.
 - **The end of a video.** Skipping or dragging to the very end of a video that isn't set to loop no longer says that it can't be played and takes it off the screens: it goes to its last picture, and what you chose for its end is done.
 - **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what is to happen at its end isn't done a second time.
 - **A video on a busy computer.** When the computer can't start FFmpeg for a moment as you skip in a video, the video tries once more instead of being taken off the screens.
 - **When the graphics chip drops out.** If its driver restarts, for example, SoftPresenter makes the graphics ready again by itself, and its window and the screens go on with what they showed. NDI keeps sending its last picture until then. Before, nothing more was drawn until SoftPresenter was started again.
-- **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
-- **NDI sound after a pause of the sound output.** If the computer's sound output stops for a moment and goes on by itself, an NDI source's sound is in step with its picture again.
 - **Deleted pictures and videos in media playlists.** A picture or video deleted from the media bin now leaves its media playlists too.
 - **Removing a songbook with a command.** A songbook removed with a command leaves the list in Settings at once.
 - **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.

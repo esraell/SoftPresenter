@@ -18,6 +18,7 @@ mod gpu_memory;
 mod held;
 pub(crate) mod next_picture;
 mod slide_changes;
+pub(crate) mod wake;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
@@ -851,7 +852,8 @@ const UNDRAWN_PAUSE: Duration = Duration::from_millis(16);
 
 /// How long a window's X that couldn't be shown (the window wasn't given its next picture in
 /// time, say) waits before it is shown again, and how many times it is tried: an X left behind
-/// would stay on the room's screen until the next slide.
+/// would stay on the room's screen until the next slide. (After those the window's [`Debt`] has it
+/// tried now and then: a window refused its X owes its picture, and is shown both.)
 const CLOSE_AGAIN_AFTER: Duration = Duration::from_millis(100);
 const CLOSE_TRIES: u8 = 5;
 
@@ -2070,12 +2072,15 @@ impl OutputHandle {
     /// Starts the thread. It shows nothing until it is given a window or an NDI name. On OpenGL
     /// this waits until the thread has made its painter, and the thread waits for
     /// [`OutputHandle::window_painters_made`] before it draws (see `one_painter_at_a_time`).
+    /// `waker` is called on a thread of its own, never on the screens'.
     pub fn spawn(
         device: wgpu::Device,
         queue: wgpu::Queue,
         theme: Arc<Theme>,
         waker: Option<Waker>,
     ) -> Result<OutputHandle, String> {
+        // The screens never wait for the operator's window (see `wake`).
+        let waker = waker.map(wake::on_its_own_thread);
         let (tx, rx) = channel();
         let ndi_status: NdiStatuses = Arc::default();
         let decklink_status: decklink::Statuses = Arc::default();
@@ -11267,7 +11272,11 @@ fn show_in_window(
     }
     #[cfg(test)]
     if let Onto::Aid(display) = &mut target.onto {
-        return display.pop_front().unwrap_or(Handed::Shown);
+        let shown = display.pop_front().unwrap_or(Handed::Shown);
+        if shown == Handed::Shown {
+            target.close_shown = target.close;
+        }
+        return shown;
     }
     #[cfg(target_os = "linux")]
     if matches!(target.onto, Onto::Planes(_)) {
@@ -13688,6 +13697,37 @@ mod tests {
         assert_eq!(output.targets[0].debt.told(), Some(Undrawn::NotInTime));
         let again = output.targets[0].debt.again_at().expect("tried now and then");
         assert!(again > Instant::now() + Duration::from_secs(4));
+    }
+
+    /// A window refused each time its X is to be shown: after the X's own tries it isn't left
+    /// behind, but is tried now and then with the picture the window owes.
+    #[test]
+    fn an_x_refused_all_its_tries_is_tried_now_and_then() {
+        let Some((mut output, device)) = with_no_screens("an_x_refused_all_its_tries") else { return };
+        output.targets = vec![screen_that_refuses(&device, "Refuses", [])];
+        output.draw(true);
+        assert!(output.targets[0].up_to_date());
+        output.targets[0].onto = Onto::Aid(vec![Handed::Not(Why::NoPicture); 100_000].into());
+        output.targets[0].close = Some(crate::close_button::Drawn { strength: 1.0, lit: false, scale: 1.0 });
+        let began = Instant::now();
+        output.show_windows_again();
+        while output.targets[0].debt.told().is_none() {
+            // As the thread does (`serve`).
+            if output.close_again_at.is_some_and(|at| at <= Instant::now()) {
+                output.show_windows_again();
+            }
+            output.draw_again_if_due();
+            assert!(began.elapsed() < Duration::from_secs(20), "its quick tries end");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let target = &output.targets[0];
+        assert_eq!((target.close_tries, target.close_shown), (CLOSE_TRIES, None));
+        assert!(target.debt.again_at().is_some_and(|at| at <= Instant::now() + GIVEN_UP_AGAIN_AFTER));
+        // By then the window is given its pictures again.
+        output.targets[0].onto = Onto::Aid(Default::default());
+        output.pay_debts(Instant::now() + GIVEN_UP_AGAIN_AFTER);
+        let target = &output.targets[0];
+        assert!(target.up_to_date() && target.close_shown.is_some() && target.close_shown == target.close);
     }
 
     /// Two windows never given a picture: looked at again and again, as the other's tries and late
