@@ -2481,10 +2481,15 @@ fn item_bar(
         let shown = if song.title.is_empty() { t("left.untitled", "Untitled") } else { song.title.as_str() };
         let wide = painter.layout_no_wrap(shown.to_owned(), font.clone(), TEXT).size().x;
         let look = crate::studio::Lettering::plain(font, TEXT);
-        let field = crate::studio::rename_field_at(ui, typed, &look, pos2(x, middle), (x + wide).min(right));
-        if std::mem::take(&mut state.rename_started) {
-            field.request_focus();
-        }
+        let field = crate::studio::rename_field_at(
+            ui,
+            "song",
+            std::mem::take(&mut state.rename_started),
+            typed,
+            &look,
+            pos2(x, middle),
+            (x + wide).min(right),
+        );
         let (enter, escape) =
             ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
         if escape {

@@ -1187,8 +1187,15 @@ impl Lettering {
 /// takes the keyboard, drawn round them, and the lighter grey of a selection. `start` is where
 /// the words begin, at the middle of their line; the field reaches `right`, and words longer
 /// than that scroll inside it. It takes no room in the layout, so nothing around it moves.
+///
+/// `what` is the kind of thing named, of which one at a time is retyped: the field is known by it,
+/// and not by its place, so it keeps the keyboard and the cursor when its row moves in the list.
+/// `starts` as the typing begins: the field takes the keyboard, with nothing left of the name typed
+/// before it.
 pub fn rename_field_at(
     ui: &mut egui::Ui,
+    what: &'static str,
+    starts: bool,
     text: &mut String,
     look: &Lettering,
     start: egui::Pos2,
@@ -1217,15 +1224,24 @@ pub fn rename_field_at(
     child.visuals_mut().text_cursor.stroke.color = look.ink;
     child.visuals_mut().selection.bg_fill = SELECTED;
     let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| look.lay_out(ui, text.as_str());
-    child.add(
+    let id = egui::Id::unique(("name retyped", what));
+    if starts {
+        egui::TextEdit::store_state(child.ctx(), id, Default::default());
+    }
+    let field = child.add(
         egui::TextEdit::singleline(text)
+            .id(id)
             .font(look.font.clone())
             .frame(frame)
             .layouter(&mut layouter)
             .text_color(look.ink)
             .align(Align2::LEFT_CENTER)
             .desired_width(f32::INFINITY),
-    )
+    );
+    if starts {
+        field.request_focus();
+    }
+    field
 }
 
 /// A small heading in capitals, as each section starts with.
@@ -3979,10 +3995,8 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         if renaming && let Some((_, typed)) = state.renaming_service.as_mut() {
             // Set as the row sets the name.
             let look = Lettering::plain(if on { semibold(14.0) } else { FontId::proportional(14.0) }, TEXT);
-            let field = rename_field_at(ui, typed, &look, start, right);
-            if std::mem::take(&mut state.rename_started) {
-                field.request_focus();
-            }
+            let field =
+                rename_field_at(ui, "playlist", std::mem::take(&mut state.rename_started), typed, &look, start, right);
             let (enter, escape) =
                 ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
             if escape {
@@ -4146,10 +4160,8 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         if renaming && let Some((_, typed)) = state.renaming_library.as_mut() {
             // Set as the row sets the name.
             let look = Lettering::plain(if on { semibold(14.0) } else { FontId::proportional(14.0) }, TEXT);
-            let field = rename_field_at(ui, typed, &look, start, right);
-            if std::mem::take(&mut state.rename_started) {
-                field.request_focus();
-            }
+            let field =
+                rename_field_at(ui, "library", std::mem::take(&mut state.rename_started), typed, &look, start, right);
             let (enter, escape) =
                 ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
             if escape {
@@ -5376,12 +5388,9 @@ fn rename_in_row(
     look: &Lettering,
     at: egui::Pos2,
     right: f32,
-    focus: bool,
+    starts: bool,
 ) -> Option<Option<String>> {
-    let field = rename_field_at(ui, typed, look, at, right);
-    if focus {
-        field.request_focus();
-    }
+    let field = rename_field_at(ui, "playlist item", starts, typed, look, at, right);
     let (enter, escape) = ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
     if escape {
         Some(None)
@@ -6061,9 +6070,9 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                 );
                 match state.renaming_header.as_mut().filter(|(at, _)| *at == index) {
                     Some((_, typed)) => {
-                        let focus = std::mem::take(&mut rename_started);
+                        let starts = std::mem::take(&mut rename_started);
                         let look = Lettering::cap(TEXT_DIM);
-                        if let Some(done) = rename_in_row(ui, typed, &look, at, more.min.x - 8.0, focus) {
+                        if let Some(done) = rename_in_row(ui, typed, &look, at, more.min.x - 8.0, starts) {
                             renamed = Some(done.map(|name| (index, name)));
                         }
                     }
@@ -6177,7 +6186,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
             // taller or shorter than the title's).
             if renaming && let Some((_, typed)) = state.renaming_header.as_mut() {
                 let row = response.rect;
-                let focus = std::mem::take(&mut rename_started);
+                let starts = std::mem::take(&mut rename_started);
                 let at = pos2(row.min.x + 48.0, title_top(row, TITLE_LINE) + TITLE_LINE / 2.0);
                 // Faint, as a placeholder's name is, and short of its mark at the right.
                 let look = Lettering {
@@ -6185,7 +6194,7 @@ fn playlist_items(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, command
                     ..Lettering::plain(FontId::proportional(13.5), TEXT_FAINT.gamma_multiply(0.7))
                 };
                 let right = more.min.x - MORE_EDGE - 14.0 - 8.0;
-                if let Some(done) = rename_in_row(ui, typed, &look, at, right, focus) {
+                if let Some(done) = rename_in_row(ui, typed, &look, at, right, starts) {
                     renamed = Some(done.map(|name| (index, name)));
                 }
             }
@@ -12718,8 +12727,7 @@ pub mod tests {
                 let mut place = Rect::NOTHING;
                 let mut field = |ctx: &egui::Context| {
                     drawn(ctx, vec![], |ui| {
-                        let response = rename_field_at(ui, &mut typed, look, start, 300.0);
-                        response.request_focus();
+                        let response = rename_field_at(ui, "test", true, &mut typed, look, start, 300.0);
                         place = response.rect;
                     })
                 };
@@ -12741,6 +12749,34 @@ pub mod tests {
                 assert!((-0.001..=2.0 * grid + 0.001).contains(&extra), "{what}: {place:?} is {extra} taller");
             }
         }
+    }
+
+    /// A name goes on being typed when its row moves, as a phone or a command changes the list, and the
+    /// next name of that kind is typed at its own end.
+    #[test]
+    fn a_name_being_retyped_keeps_the_keyboard_when_its_row_moves() {
+        let ctx = styled();
+        let look = Lettering::plain(FontId::proportional(13.0), TEXT);
+        let field = |above: usize, starts: bool, typed: &mut String, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                for row in 0..above {
+                    ui.label(format!("Row {row}"));
+                }
+                rename_field_at(ui, "test", starts, typed, &look, pos2(40.0, 30.0 + 20.0 * above as f32), 300.0);
+            });
+            output.drop_without_applying_deltas();
+        };
+        let letters = |words: &str| vec![Event::Text(words.to_owned())];
+        let mut typed = "Sunday".to_owned();
+        field(1, true, &mut typed, vec![]);
+        field(1, false, &mut typed, letters(" at"));
+        field(3, false, &mut typed, letters(" 10"));
+        field(0, false, &mut typed, letters("!"));
+        assert_eq!(typed, "Sunday at 10!");
+        let mut next = "Youth on Friday evening".to_owned();
+        field(2, true, &mut next, vec![]);
+        field(2, false, &mut next, letters("!"));
+        assert_eq!(next, "Youth on Friday evening!");
     }
 
     #[test]

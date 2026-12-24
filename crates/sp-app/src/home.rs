@@ -5940,14 +5940,13 @@ fn edit_view(
                             let look = crate::studio::Lettering::plain(FontId::proportional(13.0), ink);
                             let field = crate::studio::rename_field_at(
                                 ui,
+                                "object",
+                                std::mem::take(&mut rename_started),
                                 name,
                                 &look,
                                 row.left_center() + vec2(32.0, 0.0),
                                 row.max.x - 46.0,
                             );
-                            if std::mem::take(&mut rename_started) {
-                                field.request_focus();
-                            }
                             let (enter, escape) = ui.input(|input| {
                                 (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape))
                             });
@@ -7319,10 +7318,15 @@ fn slide_list(
                 {
                     let ink = if look.live { TALLY } else { TEXT };
                     let look = crate::studio::list_name_look(ink);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut state.rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "group",
+                        std::mem::take(&mut state.rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
@@ -7536,10 +7540,15 @@ fn prop_list(ui: &mut egui::Ui, state: &mut HomeState, thumb: &mut crate::studio
                 }
                 if renaming && let Some((_, typed)) = state.prop_rename.as_mut() {
                     let look = crate::studio::list_name_look(if look.live { crate::studio::TALLY } else { TEXT });
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "prop",
+                        std::mem::take(&mut rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
@@ -10554,10 +10563,15 @@ fn theme_rows(ui: &mut egui::Ui, state: &mut HomeState) {
             }
             if renaming && let Some(typed) = state.renaming_theme.as_mut() {
                 let look = crate::studio::Lettering::plain(crate::studio::semibold(13.5), crate::studio::TEXT);
-                let field = crate::studio::rename_field_at(ui, typed, &look, start, right);
-                if std::mem::take(&mut state.rename_started) {
-                    field.request_focus();
-                }
+                let field = crate::studio::rename_field_at(
+                    ui,
+                    "theme",
+                    std::mem::take(&mut state.rename_started),
+                    typed,
+                    &look,
+                    start,
+                    right,
+                );
                 let (enter, escape) =
                     ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                 if escape {
@@ -10993,10 +11007,15 @@ fn template_pictures(
                 }
                 if renaming && let Some((_, typed)) = state.renaming_template.as_mut() {
                     let look = crate::studio::list_name_look(crate::studio::TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "template",
+                        std::mem::take(&mut rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
