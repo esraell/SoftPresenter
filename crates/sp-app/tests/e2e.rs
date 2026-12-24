@@ -4731,7 +4731,7 @@ fn a_video_copied_while_another_plays_has_its_picture_without_a_click() {
     copy.ok(&["media", "show", "good"]);
     copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
     copy.ok(&["media", "add", &copied.to_string_lossy()]);
-    std::thread::sleep(Duration::from_secs(4));
+    std::thread::sleep(Duration::from_secs(2));
     std::fs::write(&copied, &bytes).expect("all of it");
     wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(30));
     assert_eq!(copy.status()["media"], "Good.mp4", "the background is still on{}", run.context());
