@@ -17811,6 +17811,11 @@ impl App {
                 // screen instead of the first (a video, to see its controls).
                 let media = std::env::var("SOFTPRESENTER_CAPTURE_MEDIA").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
                 commands.push(Command::ShowMedia(media));
+                // Testing aid: SOFTPRESENTER_CAPTURE_VIDEO_CONTROLS=1 opens the box under the
+                // preview's video.
+                if std::env::var_os("SOFTPRESENTER_CAPTURE_VIDEO_CONTROLS").is_some() {
+                    running.home_state.video_controls_open = true;
+                }
             }
             // Testing aid: SOFTPRESENTER_NDI_DEMO=<state> shows the Install NDI window in the home
             // window in a made-up state (see `ndi_download::NdiDownload::demo`).

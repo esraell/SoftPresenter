@@ -48,11 +48,15 @@
 //! lower too; the preview's head with its switch alone, and what it said at its right in the
 //! readout; the readout's lines under one another, each as wide as the column. Its least width
 //! is then about the left column's (`studio::right_least_narrow`), and it takes a fifth of the
-//! layout at most. Trial, 24 Dec: the owner chooses between this and the form above from
-//! pictures.
+//! layout at most. The owner chose it on 24 Dec, from pictures. What stands in the column fits
+//! that width in its own way, by the width alone: a card whose keys leave its name too little
+//! room has the name on a line over them (`live_tabs::name_line`), the video's box has its
+//! captions over its keys (`studio::video_box_stacked`), and the audio player's keys share the
+//! row there is.
 //!
-//! The widths and heights here follow the window's size, and the least width the language;
-//! never what is on screen.
+//! The widths and heights here follow the window's size, the language, and whether more than two
+//! screens are set up (the preview's head then has a key more); never what is on screen, and
+//! never whether VoxLive's tab is there: its key takes a row of its own under the others.
 
 use crate::studio::{VIDEO_ROOM, VIDEO_ROOM_ADDED};
 
@@ -168,6 +172,30 @@ pub const RIGHT_SHARE_NARROW: f32 = 0.2;
 pub fn small(window: egui::Vec2) -> bool {
     let least = crate::interface_size::HOME_LEAST;
     window.x < least.x || window.y < least.y
+}
+
+/// [`small`] for a window that was one, or not, until its size changed (`None` the first time):
+/// it stays what it was while a window a little larger or smaller would be that
+/// ([`crate::interface_size::SLACK`], as the factor keeps), so an edge dragged about 1100 or 700
+/// points doesn't change the form at every point.
+pub fn small_kept(window: egui::Vec2, was: Option<bool>) -> bool {
+    use crate::interface_size::SLACK;
+    match was {
+        Some(was) if small(window * (1.0 - SLACK)) == was || small(window * (1.0 + SLACK)) == was => was,
+        _ => small(window),
+    }
+}
+
+/// Whether the home window is a small one now ([`small_kept`], with what it was kept in `ctx`).
+/// Asked twice in a frame, it says the same.
+pub fn is_small(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique("home window is small");
+    let was = ctx.data(|data| data.get_temp::<bool>(id));
+    let now = small_kept(ctx.content_rect().size() * ctx.zoom_factor(), was);
+    if was != Some(now) {
+        ctx.data_mut(|data| data.insert_temp(id, now));
+    }
+    now
 }
 
 /// The right column's narrow form in a small window, for a column `column_tall` high whose
@@ -439,6 +467,24 @@ mod tests {
         // Small: under the least layout in either direction.
         assert!(small(egui::vec2(1232.0, 600.0)) && small(egui::vec2(951.0, 900.0)));
         assert!(!small(egui::vec2(1100.0, 700.0)) && !small(egui::vec2(1366.0, 768.0)));
+    }
+
+    /// An edge held at 1100 or 700 and moved a point to and fro keeps one form; moved clearly
+    /// past it, the form changes, each way.
+    #[test]
+    fn a_drag_held_at_the_edge_of_a_small_window_keeps_the_form_it_has() {
+        for at in [|by: f32| egui::vec2(1100.0 + by, 900.0), |by: f32| egui::vec2(1400.0, 700.0 + by)] {
+            for start in [40.0, -40.0] {
+                let first = small_kept(at(start), None);
+                assert_eq!(first, start < 0.0);
+                let mut form = first;
+                for by in [1.0, -1.0, 2.0, -3.0, 5.0, -5.0, 0.0] {
+                    form = small_kept(at(by), Some(form));
+                    assert_eq!(form, first, "from {start}, at {by}");
+                }
+                assert_eq!(small_kept(at(-start), Some(form)), !first, "past it, from {start}");
+            }
+        }
     }
 
     #[test]

@@ -6553,6 +6553,15 @@ fn preview_head_words() -> [(&'static str, Color32); 3] {
     ]
 }
 
+/// How wide the widest of those words is: their room keeps one place whichever is said.
+fn preview_head_words_wide(ui: &egui::Ui) -> f32 {
+    let (font, spacing) = preview_head_font(ui);
+    preview_head_words()
+        .iter()
+        .map(|(words, _)| spaced(ui, &words.to_uppercase(), font.clone(), TEXT, spacing).size().x)
+        .fold(0.0, f32::max)
+}
+
 /// The font the preview block's head says them in, and its letter spacing.
 fn preview_head_font(ui: &egui::Ui) -> (FontId, f32) {
     (fixed_semibold(crate::small_window::key_text(ui.ctx(), 11.0)), 0.9)
@@ -6567,23 +6576,24 @@ fn preview_head_font(ui: &egui::Ui) -> (FontId, f32) {
 /// - The preview block's head: the lamp, the switch, the arrow key while there are more than
 ///   two screens to look at, and the widest of the words at its right.
 ///
-/// - The tool tabs' keys, `tabs` of them, in no more rows than the usual width gives them
-///   (`live_tabs::tab_keys_least`).
+/// - The keys of the six tool tabs that are always there, in no more rows than the usual width
+///   gives them (`live_tabs::tab_keys_least`; the Translation tab's comes and goes with VoxLive,
+///   and changes nothing here).
 ///
 /// `screens` is how many screens are set up.
-pub fn right_least(ui: &egui::Ui, screens: usize, tabs: usize) -> f32 {
-    right_least_of(ui, screens, tabs, false)
+pub fn right_least(ui: &egui::Ui, screens: usize) -> f32 {
+    right_least_of(ui, screens, false)
 }
 
 /// The least width of the right column in its narrow form (`small_window::narrow_column`):
 /// the layer keys two in a row, the preview block's head with its switch alone (what it says
 /// at its right stands in the readout), the tool tabs' keys as in [`right_least`]; and never
 /// under the left column's width.
-pub fn right_least_narrow(ui: &egui::Ui, screens: usize, tabs: usize) -> f32 {
-    right_least_of(ui, screens, tabs, true).max(LEFT_WIDTH)
+pub fn right_least_narrow(ui: &egui::Ui, screens: usize) -> f32 {
+    right_least_of(ui, screens, true).max(LEFT_WIDTH)
 }
 
-fn right_least_of(ui: &egui::Ui, screens: usize, tabs: usize, narrow: bool) -> f32 {
+fn right_least_of(ui: &egui::Ui, screens: usize, narrow: bool) -> f32 {
     let (_, least) = layer_name_sizes(ui, false);
     let wide = |words: &str| spaced(ui, &words.to_uppercase(), fixed_bold(least), TEXT, 0.6).size().x;
     let name =
@@ -6594,14 +6604,9 @@ fn right_least_of(ui: &egui::Ui, screens: usize, tabs: usize, narrow: bool) -> f
     let [audience, stage] = preview_switch_words();
     let switch = pill_switch_width(ui, &[&audience, &stage], &preview_switch_look(ui));
     let arrow = if screens > 2 { HEAD_ARROW } else { 0.0 };
-    let (font, spacing) = preview_head_font(ui);
-    let words = preview_head_words()
-        .iter()
-        .map(|(words, _)| spaced(ui, &words.to_uppercase(), font.clone(), TEXT, spacing).size().x)
-        .fold(0.0, f32::max);
-    let said = if narrow { 0.0 } else { HEAD_BETWEEN + words };
+    let said = if narrow { 0.0 } else { HEAD_BETWEEN + preview_head_words_wide(ui) };
     let head = HEAD_SWITCH_AT + switch + arrow + said + HEAD_WORDS_AFTER;
-    let tabs = crate::live_tabs::tab_keys_least(ui, tabs, RIGHT_WIDTH - 2.0 * RIGHT_INSET) + 2.0 * RIGHT_INSET;
+    let tabs = crate::live_tabs::tab_keys_least(ui, RIGHT_WIDTH - 2.0 * RIGHT_INSET) + 2.0 * RIGHT_INSET;
     keys.max(head + crate::small_window::ROUND_PICTURE).max(tabs).ceil()
 }
 
@@ -6617,7 +6622,7 @@ struct RightShape {
 /// left of the window under the top bar): the narrow form in a small window whose column is
 /// high enough for it (`small_window::narrow_column`), and `small_window::right_width` of the
 /// layout's size, with the form's least width and [`RIGHT_WIDTH`].
-fn right_shape(ui: &egui::Ui, screens: usize, tabs: usize) -> RightShape {
+fn right_shape(ui: &egui::Ui, screens: usize) -> RightShape {
     use crate::small_window as small;
     let window = ui.ctx().content_rect().size();
     // The column's own height: its panel's, less the gap its frame keeps under it.
@@ -6629,19 +6634,18 @@ fn right_shape(ui: &egui::Ui, screens: usize, tabs: usize) -> RightShape {
     // What the left column and the room between and round the three columns take.
     let others = LEFT_WIDTH + 4.0 * GAP;
     let (least, share) = match narrow {
-        Some(_) => (right_least_narrow(ui, screens, tabs), small::RIGHT_SHARE_NARROW),
-        None => (right_least(ui, screens, tabs), small::RIGHT_SHARE),
+        Some(_) => (right_least_narrow(ui, screens), small::RIGHT_SHARE_NARROW),
+        None => (right_least(ui, screens), small::RIGHT_SHARE),
     };
     let width = small::right_width(window.x, picture, least, RIGHT_WIDTH, others, share);
     RightShape { width, narrow: narrow.is_some() }
 }
 
-/// The right column's narrow form, where this window is a small one (by the screen's points:
-/// the layout's size times the factor it is drawn at) and a column `column_tall` high has
+/// The right column's narrow form, where this window is a small one (by the screen's points,
+/// with some slack at the edge: `small_window::is_small`) and a column `column_tall` high has
 /// room for it.
 fn right_form_narrow(ui: &egui::Ui, column_tall: f32) -> Option<crate::small_window::RightColumn> {
-    let on_screen = ui.ctx().content_rect().size() * ui.ctx().zoom_factor();
-    crate::small_window::small(on_screen)
+    crate::small_window::is_small(ui.ctx())
         .then(|| crate::small_window::narrow_column(column_tall, PREVIEW_HEIGHT + NEXT_LINE))
         .flatten()
 }
@@ -6659,10 +6663,10 @@ pub fn right_column(
     body: impl FnOnce(&mut egui::Ui, &mut HomeState),
 ) {
     // Only as wide as what stands in it needs (`small_window::right_width`).
-    let shape = right_shape(ui, state.screens.len(), crate::live_tabs::tab_count(show, state));
+    let shape = right_shape(ui, state.screens.len());
     let shown = right_panel(shape.width).show(ui, |ui| {
         let viewport = ui.max_rect();
-        let fold = video_fold_room(state);
+        let fold = video_fold_room(ui, state, viewport.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN);
         // In a short window the keys are less tall and the picture gives up some height, by the
         // window's height alone (`small_window`). It is worked out with the fold closed, so
         // opening the fold moves the keys by its full height.
@@ -6954,7 +6958,7 @@ fn preview_block(
     let PreviewRoom { block, rows_less, picture: picture_tall, narrow } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    let fold = video_fold_room(state);
+    let fold = video_fold_room(ui, state, block.width() - VIDEO_ROWS_IN);
     ui.painter().rect_filled(block.with_max_y(block.max.y + fold), 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
@@ -7014,9 +7018,13 @@ fn preview_block(
     // narrow for that holds it narrower are they cut short, never drawn over the switch.
     // In the narrow form the head has its switch alone, and these words stand in the readout.
     let head_said = (words, font, ink, spacing);
-    if !narrow {
+    let words_room = inner.max.x - HEAD_WORDS_AFTER - head_used - HEAD_BETWEEN;
+    // While a video's rows have the readout's place, they stand in the head all the same where
+    // it has room for any of them whole.
+    let rows_at_foot = rows_less > 0.0 && rows_in_use(show, state);
+    let in_head = !narrow || (rows_at_foot && preview_head_words_wide(ui) <= words_room);
+    if in_head {
         let (words, font, ink, spacing) = head_said.clone();
-        let words_room = inner.max.x - HEAD_WORDS_AFTER - head_used - HEAD_BETWEEN;
         let said = spaced_within(ui, &words, font, ink, spacing, words_room);
         let said_at = pos2(inner.max.x - HEAD_WORDS_AFTER - said.size().x, head - said.size().y / 2.0);
         ui.painter().galley(said_at, said, ink);
@@ -7086,7 +7094,20 @@ fn preview_block(
     // A key refused is said under the readout (see `notices::paint_cue`).
     state.notices.readout = Some(readout);
     // In a low window, with the rows in use: they stand at the foot, where the readout would be.
-    if rows_less > 0.0 && rows_in_use(show, state) {
+    if rows_at_foot {
+        // The narrow form's readout says whether anything is on screen, and it isn't drawn now:
+        // with no room in the head, that is said in the picture's lower right corner.
+        if !in_head {
+            let (words, font, ink, spacing) = head_said;
+            let round = vec2(6.0, 2.0);
+            let said = spaced_within(ui, &words, font, ink, spacing, room.width() - 2.0 * round.x);
+            let size = said.size() + 2.0 * round;
+            // (Over the black beside a picture narrower than the words, rather than cut short.)
+            let right = (picture.max.x - 4.0).max(picture.min.x + size.x).min(room.max.x);
+            let tag = Rect::from_min_size(pos2(right - size.x, picture.max.y - 4.0 - size.y), size);
+            ui.painter().rect_filled(tag, 4.0, Color32::from_black_alpha(200));
+            ui.painter().galley(tag.min + round, said, ink);
+        }
         let top = block.max.y - 10.0 - VIDEO_ROOM;
         let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
         preview_rows(ui, show, state, row, fold);
@@ -7296,7 +7317,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
         let mut asked = video_row(ui, video, row);
-        let toggled = video_handle(ui, video, of.then(video.end_action), handle, open);
+        let toggled = video_handle(ui, video, of.then(video.end_action), video_shown_at(ui, video), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
             asked = video_controls(ui, video, state.video_level, panel).or(asked);
@@ -7491,6 +7512,20 @@ const VIDEO_FOLD_HEIGHT: f32 = 2.0 * VIDEO_FOLD_PADDING
     + 3.0 * VIDEO_KEYS_ROW
     + VIDEO_VOLUME_ROW
     + 5.0 * VIDEO_FOLD_GAP;
+/// The box in a column too narrow for a row's keys beside its caption ([`video_box_stacked`]):
+/// the captions of AT THE END and JUMP on a line of their own over their keys, and START HERE
+/// and END HERE a row each.
+const VIDEO_CAPTION_ROW: f32 = 12.0;
+const VIDEO_CAPTION_OVER: f32 = VIDEO_CAPTION_ROW + 3.0;
+const VIDEO_FOLD_STACKED: f32 = VIDEO_FOLD_HEIGHT + 2.0 * VIDEO_CAPTION_OVER + VIDEO_KEYS_ROW + VIDEO_FOLD_GAP;
+/// The least room a key of the box leaves either side of its words before the box is stacked.
+const VIDEO_KEY_CLEAR: f32 = 3.0;
+/// How much narrower the video's rows and its box are than the preview block: its inset and 2
+/// more on each side.
+const VIDEO_ROWS_IN: f32 = 24.0;
+/// The least length of the place bar in the video's row. Where the time left would leave it
+/// less, that stands on the bar under the row, in place of VIDEO ([`video_left_in_row`]).
+const VIDEO_BAR_LEAST: f32 = 70.0;
 /// The room under the box, inside the preview's black panel.
 const VIDEO_FOLD_BELOW: f32 = 2.0;
 /// The outline of the bar under the video's row and of the box that hangs from it.
@@ -7502,16 +7537,78 @@ const FADER_LIT: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xbe);
 const FADER_LIT_OFF: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x57);
 
 /// How tall the box is for `video`: without AT THE END while a media playlist decides how the
-/// video ends.
-fn video_fold_height(video: &crate::home::VideoLive) -> f32 {
-    if video.in_playlist { VIDEO_FOLD_HEIGHT - VIDEO_KEYS_ROW - VIDEO_FOLD_GAP } else { VIDEO_FOLD_HEIGHT }
+/// video ends, and taller where its captions stand over its keys (`stacked`).
+fn video_fold_height(video: &crate::home::VideoLive, stacked: bool) -> f32 {
+    let (whole, over) = if stacked { (VIDEO_FOLD_STACKED, VIDEO_CAPTION_OVER) } else { (VIDEO_FOLD_HEIGHT, 0.0) };
+    if video.in_playlist { whole - over - VIDEO_KEYS_ROW - VIDEO_FOLD_GAP } else { whole }
 }
 
-/// How far the open box pushes what is under the preview down: the box, and the room under it.
-fn video_fold_room(state: &HomeState) -> f32 {
+/// The box's captions and the words on its keys, row by row: at the end, jump, and the points.
+fn video_end_words() -> (&'static str, [&'static str; 4]) {
+    (
+        t("videocontrols.at_the_end", "AT THE END"),
+        [
+            t("videocontrols.stop", "STOP"),
+            t("videocontrols.clear", "CLEAR"),
+            t("videocontrols.loop", "LOOP"),
+            t("videocontrols.next", "NEXT"),
+        ],
+    )
+}
+
+fn video_jump_words() -> (&'static str, [&'static str; 5]) {
+    (
+        t("videocontrols.jump", "JUMP"),
+        [
+            t("videocontrols.start", "START"),
+            t("videocontrols.back_ten", "−10 S"),
+            t("videocontrols.back_one", "−1 S"),
+            t("videocontrols.ahead_one", "+1 S"),
+            t("videocontrols.ahead_ten", "+10 S"),
+        ],
+    )
+}
+
+fn video_point_words() -> ([&'static str; 2], [&'static str; 2]) {
+    (
+        [t("videocontrols.starts_at", "STARTS AT"), t("videocontrols.ends_at", "ENDS AT")],
+        [t("videocontrols.start_here", "START HERE"), t("videocontrols.end_here", "END HERE")],
+    )
+}
+
+/// Whether the video's box, `wide` across, is too narrow for its rows as the design has them,
+/// each caption beside its keys: any key would have less than [`VIDEO_KEY_CLEAR`] either side of
+/// its words. By the width and the language alone (as if the points' × and AT THE END were
+/// always there), so a video starting, ending or changing never changes the box's form; and
+/// never in the usual column.
+fn video_box_stacked(ui: &egui::Ui, wide: f32) -> bool {
+    if wide >= RIGHT_WIDTH - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN - 0.01 {
+        return false;
+    }
+    let keys = |words: &[&str], gap: f32| {
+        let words: f32 =
+            words.iter().map(|words| video_key_words(ui, words, TEXT).size().x + 2.0 * VIDEO_KEY_CLEAR).sum();
+        words + gap
+    };
+    let (end, end_keys) = video_end_words();
+    let (jump, jump_keys) = video_jump_words();
+    let (points, point_keys) = video_point_words();
+    let beside = |caption: &str| video_caption_words(ui, caption).size().x.max(kit::CAPTION) + 6.0;
+    // A point is as wide as its caption, or as a time of the usual length under it.
+    let time = spaced(ui, "00:00", fixed(13.0), TEXT, 0.0).size().x;
+    let points: f32 = points.iter().map(|caption| video_point_caption(ui, caption).size().x.max(time)).sum();
+    let least = (beside(end) + keys(&end_keys, 3.0 * VIDEO_END_KEYS.0))
+        .max(beside(jump) + keys(&jump_keys, 4.0 * VIDEO_JUMP_KEYS.0))
+        .max(points + 5.0 * VIDEO_POINT_GAP + VIDEO_POINT_RESET + keys(&point_keys, 0.0));
+    wide - 2.0 * VIDEO_FOLD_PADDING < least
+}
+
+/// How far the open box pushes what is under the preview down: the box, `wide` across, and the
+/// room under it.
+fn video_fold_room(ui: &egui::Ui, state: &HomeState, wide: f32) -> f32 {
     match (row_video(state), &state.input_live) {
         (Some((_, video)), _) if state.video_controls_open && !state.identify => {
-            video_fold_height(video) + VIDEO_FOLD_BELOW
+            video_fold_height(video, video_box_stacked(ui, wide)) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
         (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
@@ -7637,8 +7734,18 @@ fn flex_widths(room: f32, gap: f32, shares: &[f32], least: &[f32]) -> Vec<f32> {
 /// A caption of the box, as the design sets them: capitals in the mono face, faint, in at least
 /// a fold's caption room ([`kit::CAPTION`]). Returns where what follows it starts, 6 after it.
 pub(crate) fn video_caption(ui: &egui::Ui, row: Rect, words: &str) -> f32 {
-    let caption = spaced(ui, &words.to_uppercase(), fixed_semibold(9.5), TEXT_FAINT, 0.57);
-    let wide = caption.size().x.max(kit::CAPTION);
+    video_caption_in(ui, row, words, kit::CAPTION)
+}
+
+/// A caption's words, laid out.
+fn video_caption_words(ui: &egui::Ui, words: &str) -> Arc<egui::Galley> {
+    spaced(ui, &words.to_uppercase(), fixed_semibold(9.5), TEXT_FAINT, 0.57)
+}
+
+/// [`video_caption`] in at least `least`.
+fn video_caption_in(ui: &egui::Ui, row: Rect, words: &str, least: f32) -> f32 {
+    let caption = video_caption_words(ui, words);
+    let wide = caption.size().x.max(least);
     ui.painter().galley(pos2(row.min.x, row.center().y - caption.size().y / 2.0), caption, TEXT_FAINT);
     row.min.x + wide + 6.0
 }
@@ -7650,22 +7757,44 @@ pub(crate) fn video_caption_about(ui: &egui::Ui, row: Rect, id: egui::Id, words:
     after
 }
 
+/// Where a row of the box's keys is, its caption drawn: beside it, or, in the box's stacked form
+/// ([`video_box_stacked`]), on a line of its own over it.
+fn video_keys_field(ui: &egui::Ui, row: Rect, id: egui::Id, stacked: bool, words: &str, about: &str) -> Rect {
+    if stacked {
+        video_caption_about(ui, row.with_max_y(row.min.y + VIDEO_CAPTION_ROW), id, words, about);
+        row.with_min_y(row.min.y + VIDEO_CAPTION_OVER)
+    } else {
+        row.with_min_x(video_caption_about(ui, row, id, words, about))
+    }
+}
+
 /// Where the parts of the video's row are, as the design has them: Play or Pause at the left
 /// (40 × 26), SOUND at the right as wide as its words, the time left before it (`left`, at
-/// least 40 wide), and the place in the video between, 10 from each.
+/// least 40 wide), and the place in the video between, 10 from each. In a narrow column the
+/// time left isn't there ([`video_left_in_row`]), and the place has its room.
 struct VideoRowParts {
     play: Rect,
     bar: Rect,
-    left: Rect,
+    left: Option<Rect>,
+}
+
+/// Whether the time left stands in the video's row: not where that would leave the place bar
+/// less than [`VIDEO_BAR_LEAST`], and then it stands on the bar under the row. By the row's width
+/// and the language alone, never by how long the time is.
+fn video_left_in_row(ui: &egui::Ui, row: Rect) -> bool {
+    media_sound_rect(ui, row).min.x - 8.0 - 40.0 - 10.0 - (row.min.x + 40.0 + 10.0) >= VIDEO_BAR_LEAST
 }
 
 fn video_row_parts(ui: &egui::Ui, row: Rect, left: &str) -> VideoRowParts {
     let play = Rect::from_min_size(pos2(row.min.x, row.min.y + 2.0), vec2(40.0, 26.0));
     let sound = media_sound_rect(ui, row);
-    let wide = spaced(ui, left, fixed_medium(12.0), TEXT, 0.0).size().x.max(40.0);
-    let left = Rect::from_min_max(pos2(sound.min.x - 8.0 - wide, row.min.y), pos2(sound.min.x - 8.0, row.max.y));
+    let left = video_left_in_row(ui, row).then(|| {
+        let wide = spaced(ui, left, fixed_medium(12.0), TEXT, 0.0).size().x.max(40.0);
+        Rect::from_min_max(pos2(sound.min.x - 8.0 - wide, row.min.y), pos2(sound.min.x - 8.0, row.max.y))
+    });
     let y = row.center().y;
-    let bar = Rect::from_x_y_ranges(play.max.x + 10.0..=left.min.x - 10.0, y - 10.0..=y + 10.0);
+    let until = left.map_or(sound.min.x, |left| left.min.x) - 10.0;
+    let bar = Rect::from_x_y_ranges(play.max.x + 10.0..=until, y - 10.0..=y + 10.0);
     VideoRowParts { play, bar, left }
 }
 
@@ -7692,6 +7821,29 @@ pub(crate) fn media_sound_key(ui: &mut egui::Ui, row: Rect, muted: bool, hint: &
     (sound, clicked_by_pointer(&response.hint(hint)))
 }
 
+/// The time left before the video ends, from `shown` seconds in, with its left middle at `at`:
+/// amber and then orange, with a glow, near the end. Returns where it is.
+fn paint_video_left(ui: &egui::Ui, video: &crate::home::VideoLive, shown: f64, at: egui::Pos2) -> Rect {
+    let left = video.bounds().1.map(|end| (end - shown).max(0.0));
+    let words = video_left_words(left);
+    let ink = video_left_ink(left, video.looping, video.playing);
+    let font = fixed_medium(12.0);
+    if ink == TALLY {
+        for offset in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
+            ui.painter().text(at + offset, Align2::LEFT_CENTER, &words, font.clone(), ink.gamma_multiply(0.22));
+        }
+    }
+    ui.painter().text(at, Align2::LEFT_CENTER, words, font, ink)
+}
+
+/// The place in the video its row shows, once [`video_bar`] has drawn it in this frame: where
+/// its cap is held, or where the player is.
+fn video_shown_at(ui: &egui::Ui, video: &crate::home::VideoLive) -> f64 {
+    let held: Option<(f64, u64)> = ui.data(|data| data.get_temp(ui.scope_id().with("video bar").with("held at")));
+    let now = ui.ctx().cumulative_frame_nr();
+    held.filter(|(_, drawn)| *drawn == now).map_or_else(|| video.clamp(video.position), |(at, _)| at)
+}
+
 /// The transport stays in the same place as videos come and go.
 fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
@@ -7716,29 +7868,23 @@ fn video_row(ui: &mut egui::Ui, video: &crate::home::VideoLive, row: Rect) -> Op
     }
 
     let (shown, on_bar) = video_bar(ui, video, parts.bar);
-    let left = left_at(shown);
-    let words = video_left_words(left);
-    let ink = video_left_ink(left, video.looping, video.playing);
-    let at = parts.left.left_center();
-    let font = fixed_medium(12.0);
-    if ink == TALLY {
-        for offset in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, -1.0), vec2(0.0, 1.0)] {
-            ui.painter().text(at + offset, Align2::LEFT_CENTER, &words, font.clone(), ink.gamma_multiply(0.22));
-        }
+    if let Some(left) = parts.left {
+        paint_video_left(ui, video, shown, left.left_center());
+        ui.interact(left, id.with("video left"), Sense::hover())
+            .status(t("videocontrols.left.hint", "The time left before the video ends"));
     }
-    ui.painter().text(at, Align2::LEFT_CENTER, words, font, ink);
-    ui.interact(parts.left, id.with("video left"), Sense::hover())
-        .status(t("videocontrols.left.hint", "The time left before the video ends"));
     on_bar.or(asked)
 }
 
-/// The bar under the video's row: its lamp, VIDEO, what happens at its end (`then`), and at the
-/// right what a click does, CONTROLS or HIDE, with its arrow. A flat bar, lighter under the
-/// pointer and while the box hangs open from it.
+/// The bar under the video's row: its lamp, VIDEO (or the time left from `shown` seconds in,
+/// where the row has no room for it, [`video_left_in_row`]), what happens at its end (`then`), and
+/// at the right what a click does, CONTROLS or HIDE, with its arrow. A flat bar, lighter under
+/// the pointer and while the box hangs open from it.
 fn video_handle(
     ui: &egui::Ui,
     video: &crate::home::VideoLive,
     then: sp_model::VideoEnd,
+    shown: f64,
     row: Rect,
     open: bool,
 ) -> bool {
@@ -7755,15 +7901,13 @@ fn video_handle(
     let y = row.center().y;
     kit::lamp(ui, pos2(row.min.x + 12.0, y), 6.0, id, video.playing.then_some(kit::OK), kit::Pace::Lamp);
     let font = fixed_semibold(9.5);
-    let name = paint_spaced(
-        ui,
-        pos2(row.min.x + 23.0, y),
-        Align2::LEFT_CENTER,
-        &t("videocontrols.video", "VIDEO").to_uppercase(),
-        font.clone(),
-        TEXT,
-        0.57,
-    );
+    let name_at = pos2(row.min.x + 23.0, y);
+    let name = if video_left_in_row(ui, row) {
+        let words = t("videocontrols.video", "VIDEO").to_uppercase();
+        paint_spaced(ui, name_at, Align2::LEFT_CENTER, &words, font.clone(), TEXT, 0.57)
+    } else {
+        paint_video_left(ui, video, shown, name_at)
+    };
     let (words, icon) = if open {
         (t("videocontrols.hide", "HIDE"), Icon::ChevronUp)
     } else {
@@ -7797,17 +7941,18 @@ fn video_handle(
 }
 
 /// Where the box's rows are in `panel`, top to bottom, as the design has them; AT THE END only
-/// with `at_the_end`.
+/// with `at_the_end`. The two points share a row, or have one each when `stacked`, where the
+/// rows of keys have their captions over them.
 struct VideoBoxRows {
     file: Rect,
     gone: Rect,
     at_the_end: Option<Rect>,
     jump: Rect,
     volume: Rect,
-    points: Rect,
+    points: [Rect; 2],
 }
 
-fn video_box_rows(panel: Rect, at_the_end: bool) -> VideoBoxRows {
+fn video_box_rows(panel: Rect, at_the_end: bool, stacked: bool) -> VideoBoxRows {
     let inside = panel.shrink(VIDEO_FOLD_PADDING);
     let mut top = inside.min.y;
     let mut next = |tall: f32| {
@@ -7817,10 +7962,12 @@ fn video_box_rows(panel: Rect, at_the_end: bool) -> VideoBoxRows {
     };
     let file = next(VIDEO_FILE_ROW);
     let gone = next(VIDEO_GONE_ROW);
-    let at_the_end = at_the_end.then(|| next(VIDEO_KEYS_ROW));
-    let jump = next(VIDEO_KEYS_ROW);
+    let keys = VIDEO_KEYS_ROW + if stacked { VIDEO_CAPTION_OVER } else { 0.0 };
+    let at_the_end = at_the_end.then(|| next(keys));
+    let jump = next(keys);
     let volume = next(VIDEO_VOLUME_ROW);
-    let points = next(VIDEO_KEYS_ROW);
+    let starts = next(VIDEO_KEYS_ROW);
+    let points = [starts, if stacked { next(VIDEO_KEYS_ROW) } else { starts }];
     VideoBoxRows { file, gone, at_the_end, jump, volume, points }
 }
 
@@ -7865,7 +8012,8 @@ fn video_controls(
     let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
     ui.painter().rect(panel, corner, Color32::from_gray(16), Stroke::new(1.0, VIDEO_EDGE), StrokeKind::Inside);
     let id = ui.scope_id().with("video fold");
-    let rows = video_box_rows(panel, !video.in_playlist);
+    let stacked = video_box_stacked(ui, panel.width());
+    let rows = video_box_rows(panel, !video.in_playlist, stacked);
     let (start, end) = video.bounds();
     let time = |at: Option<f64>| at.map_or_else(|| "–".to_owned(), video_clock);
 
@@ -7878,11 +8026,13 @@ fn video_controls(
     );
     ui.painter().galley(pos2(field.min.x, field.center().y - name.size().y / 2.0), name, TEXT);
 
-    // GONE at the left, LENGTH and its time at the right.
+    // GONE at the left, LENGTH and its time at the right. In the stacked form GONE takes no more
+    // than its words, and a time so long that LENGTH has no room beside it stands alone.
     let y = rows.gone.center().y;
-    let gone_at = video_caption(ui, rows.gone, t("videocontrols.gone", "GONE"));
+    let gone_least = if stacked { 0.0 } else { kit::CAPTION };
+    let gone_at = video_caption_in(ui, rows.gone, t("videocontrols.gone", "GONE"), gone_least);
     let painter = ui.painter();
-    painter.text(
+    let gone = painter.text(
         pos2(gone_at, y),
         Align2::LEFT_CENTER,
         video_clock(video.position - start),
@@ -7896,17 +8046,13 @@ fn video_controls(
         fixed_medium(13.0),
         TEXT_DIM,
     );
-    let caption = t("videocontrols.length", "LENGTH").to_uppercase();
-    let said = paint_spaced(
-        ui,
-        pos2(length.min.x - 6.0, y),
-        Align2::RIGHT_CENTER,
-        &caption,
-        fixed_semibold(9.5),
-        TEXT_FAINT,
-        0.57,
-    );
-    let length_place = rows.gone.with_min_x(said.min.x);
+    let caption = video_caption_words(ui, t("videocontrols.length", "LENGTH"));
+    let caption_at = pos2(length.min.x - 6.0 - caption.size().x, y - caption.size().y / 2.0);
+    let mut length_place = rows.gone.with_min_x(length.min.x);
+    if caption_at.x >= gone.max.x + 6.0 {
+        length_place.min.x = caption_at.x;
+        painter.galley(caption_at, caption, TEXT_FAINT);
+    }
     ui.interact(rows.gone.with_max_x(length_place.min.x - 1.0), id.with("gone"), Sense::hover())
         .status(t("videocontrols.gone.hint", "How long the video has played, from where it starts"));
     ui.interact(length_place, id.with("length"), Sense::hover())
@@ -7914,44 +8060,19 @@ fn video_controls(
 
     // AT THE END: four keys sharing the row, the one in use held down.
     let end_action = rows.at_the_end.and_then(|row| {
-        let caption = video_caption_about(
-            ui,
-            row,
-            id,
-            t("videocontrols.at_the_end", "AT THE END"),
-            t("videocontrols.at_the_end.hint", "What the video does when it ends"),
-        );
-        let field = row.with_min_x(caption);
+        let (caption, [stop, clear, looping, next]) = video_end_words();
+        let about = t("videocontrols.at_the_end.hint", "What the video does when it ends");
+        let field = video_keys_field(ui, row, id, stacked, caption, about);
         video_keys(
             ui,
             field,
             id,
-            (5.0, 9.0),
+            VIDEO_END_KEYS,
             &[
-                (
-                    t("videocontrols.stop", "STOP"),
-                    VideoEnd::Stop,
-                    t("videocontrols.stop.hint", "Stay on the last picture"),
-                    1.0,
-                ),
-                (
-                    t("videocontrols.clear", "CLEAR"),
-                    VideoEnd::Clear,
-                    t("videocontrols.clear.hint", "Take the video off the screen"),
-                    1.0,
-                ),
-                (
-                    t("videocontrols.loop", "LOOP"),
-                    VideoEnd::Loop,
-                    t("videocontrols.loop.hint", "Start again from the beginning"),
-                    1.0,
-                ),
-                (
-                    t("videocontrols.next", "NEXT"),
-                    VideoEnd::Next,
-                    t("videocontrols.next.hint", "Go to the next item"),
-                    1.0,
-                ),
+                (stop, VideoEnd::Stop, t("videocontrols.stop.hint", "Stay on the last picture"), 1.0),
+                (clear, VideoEnd::Clear, t("videocontrols.clear.hint", "Take the video off the screen"), 1.0),
+                (looping, VideoEnd::Loop, t("videocontrols.loop.hint", "Start again from the beginning"), 1.0),
+                (next, VideoEnd::Next, t("videocontrols.next.hint", "Go to the next item"), 1.0),
             ],
             |end| end == video.end_action,
             true,
@@ -7960,47 +8081,22 @@ fn video_controls(
     });
 
     // JUMP: START a little wider than the steps, never past the points.
-    let row = rows.jump;
-    let caption = video_caption_about(
-        ui,
-        row,
-        id,
-        t("videocontrols.jump", "JUMP"),
-        t("videocontrols.jump.hint", "Move back or forward in the video"),
-    );
-    let field = row.with_min_x(caption);
+    let (caption, [restart, back_ten, back_one, ahead_one, ahead_ten]) = video_jump_words();
+    let about = t("videocontrols.jump.hint", "Move back or forward in the video");
+    let field = video_keys_field(ui, rows.jump, id, stacked, caption, about);
     let skip = |by| VideoRequest::Seek(video.clamp(video.position + by));
     let jump = video_keys(
         ui,
         field,
         id,
-        (6.0, 4.0),
+        // (Closer together over the whole of a narrow box, where their words need all of it.)
+        if stacked { (4.0, VIDEO_JUMP_KEYS.1) } else { VIDEO_JUMP_KEYS },
         &[
-            (
-                t("videocontrols.start", "START"),
-                VideoRequest::Restart,
-                t("videocontrols.start.hint", "Back to where the video starts"),
-                1.2,
-            ),
-            (
-                t("videocontrols.back_ten", "−10 S"),
-                skip(-10.0),
-                t("videocontrols.back_ten.hint", "Back 10 seconds"),
-                1.0,
-            ),
-            (t("videocontrols.back_one", "−1 S"), skip(-1.0), t("videocontrols.back_one.hint", "Back 1 second"), 1.0),
-            (
-                t("videocontrols.ahead_one", "+1 S"),
-                skip(1.0),
-                t("videocontrols.ahead_one.hint", "Forward 1 second"),
-                1.0,
-            ),
-            (
-                t("videocontrols.ahead_ten", "+10 S"),
-                skip(10.0),
-                t("videocontrols.ahead_ten.hint", "Forward 10 seconds"),
-                1.0,
-            ),
+            (restart, VideoRequest::Restart, t("videocontrols.start.hint", "Back to where the video starts"), 1.2),
+            (back_ten, skip(-10.0), t("videocontrols.back_ten.hint", "Back 10 seconds"), 1.0),
+            (back_one, skip(-1.0), t("videocontrols.back_one.hint", "Back 1 second"), 1.0),
+            (ahead_one, skip(1.0), t("videocontrols.ahead_one.hint", "Forward 1 second"), 1.0),
+            (ahead_ten, skip(10.0), t("videocontrols.ahead_ten.hint", "Forward 10 seconds"), 1.0),
         ],
         |_| false,
         end.is_some(),
@@ -8018,31 +8114,28 @@ fn video_controls(
     let field = row.with_min_x(caption);
     let volume = video_volume(ui, level, video.muted, field).map(VideoRequest::Volume);
 
-    // STARTS AT and ENDS AT on one row, each with its key, and × once either is set.
+    // STARTS AT and ENDS AT on one row (or one each), each with its key, and × once either is set.
+    let ([starts_at, ends_at], [start_here, end_here]) = video_point_words();
     let points = video_points(
         ui,
         rows.points,
         id,
         [
             (
-                t("videocontrols.starts_at", "STARTS AT"),
+                starts_at,
                 time(Some(start)),
                 t("videocontrols.starts_at.hint", "Where the video starts each time it plays"),
             ),
-            (
-                t("videocontrols.ends_at", "ENDS AT"),
-                time(end),
-                t("videocontrols.ends_at.hint", "Where the video ends each time it plays"),
-            ),
+            (ends_at, time(end), t("videocontrols.ends_at.hint", "Where the video ends each time it plays")),
         ],
         [
             (
-                t("videocontrols.start_here", "START HERE"),
+                start_here,
                 t("videocontrols.start_here.hint", "Start the video from where it is now, every time"),
                 end.is_some_and(|end| video.position < end),
             ),
             (
-                t("videocontrols.end_here", "END HERE"),
+                end_here,
                 t("videocontrols.end_here.hint", "End the video where it is now, every time"),
                 end.is_some() && video.position > start,
             ),
@@ -8144,38 +8237,66 @@ pub(crate) fn video_volume(ui: &egui::Ui, level: u8, muted: bool, field: Rect) -
     (now != volume).then_some(now)
 }
 
+/// The room between the keys of AT THE END and either side of their words, and JUMP's.
+const VIDEO_END_KEYS: (f32, f32) = (5.0, 9.0);
+const VIDEO_JUMP_KEYS: (f32, f32) = (6.0, 4.0);
+/// The room between the parts of the points' row; and × there, a key as tall as the others: its
+/// mark and 7 either side.
+const VIDEO_POINT_GAP: f32 = 6.0;
+const VIDEO_POINT_RESET: f32 = 7.0 + 13.0 + 7.0;
+
+/// A point's caption, laid out: STARTS AT or ENDS AT.
+fn video_point_caption(ui: &egui::Ui, words: &str) -> Arc<egui::Galley> {
+    spaced(ui, &words.to_uppercase(), fixed_semibold(8.5), TEXT_FAINT, 0.6)
+}
+
 /// The box's last row, as the design has it: STARTS AT over its time, START HERE, ENDS AT over
 /// its time, END HERE (`points`: each caption and time; `keys`: each key's words, its hint and
 /// whether it can be used), and × at the end while a point is set (`can_reset`), which plays the
 /// whole video again. The two keys share the room the rest leaves.
+///
+/// `rows` is where each point is: the same row for both, or one each, one under the other (the
+/// stacked form), where each key starts at the same place and reaches the row's end, or ×.
 fn video_points(
     ui: &egui::Ui,
-    row: Rect,
+    rows: [Rect; 2],
     id: egui::Id,
     points: [(&str, String, &str); 2],
     keys: [(&str, &str, bool); 2],
     can_reset: bool,
 ) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
-    const GAP: f32 = 6.0;
-    // × is a key as tall as the others: its mark and 7 either side.
-    const RESET: f32 = 7.0 + 13.0 + 7.0;
+    const GAP: f32 = VIDEO_POINT_GAP;
+    const RESET: f32 = VIDEO_POINT_RESET;
+    let [row, last] = rows;
     let stacks = points.map(|(caption, time, about)| {
-        let caption = spaced(ui, &caption.to_uppercase(), fixed_semibold(8.5), TEXT_FAINT, 0.6);
+        let caption = video_point_caption(ui, caption);
         let time = spaced(ui, &time, fixed(13.0), TEXT_DIM, 0.0);
         let wide = caption.size().x.max(time.size().x);
         (caption, time, wide, about)
     });
     let least = keys.map(|(words, ..)| video_key_words(ui, words, TEXT).size().x + 18.0);
     let reset_room = if can_reset { GAP + RESET } else { 0.0 };
-    // Between: 6 after each time, 12 before the second, and the reset's room.
-    let room = row.width() - stacks[0].2 - stacks[1].2 - 4.0 * GAP - reset_room;
-    let widths = flex_widths(room, 0.0, &[1.0, 1.0], &least);
+    let own_rows = last != row;
+    // How wide each point's caption and time are (`apart`), and its key.
+    let (apart, widths) = if own_rows {
+        let wide = stacks[0].2.max(stacks[1].2);
+        let room = row.width() - wide - GAP;
+        ([wide; 2], vec![room, room - reset_room])
+    } else {
+        // Between: 6 after each time, 12 before the second, and the reset's room.
+        let room = row.width() - stacks[0].2 - stacks[1].2 - 4.0 * GAP - reset_room;
+        ([stacks[0].2, stacks[1].2], flex_widths(room, 0.0, &[1.0, 1.0], &least))
+    };
     let mut x = row.min.x;
     let mut asked = None;
-    for ((((caption, time, wide, about), (words, hint, can_set)), set), key_wide) in
-        stacks.into_iter().zip(keys).zip([VideoRequest::MarkStart, VideoRequest::MarkEnd]).zip(widths)
+    for (at, (((caption, time, _, about), (words, hint, can_set)), set)) in
+        stacks.into_iter().zip(keys).zip([VideoRequest::MarkStart, VideoRequest::MarkEnd]).enumerate()
     {
+        let (row, wide, key_wide) = (rows[at], apart[at], widths[at]);
+        if own_rows {
+            x = row.min.x;
+        }
         let tall = caption.size().y + time.size().y;
         let top = row.center().y - tall / 2.0;
         ui.painter().galley(pos2(x, top), caption.clone(), TEXT_FAINT);
@@ -8191,7 +8312,7 @@ fn video_points(
         x = key.max.x + 2.0 * GAP;
     }
     if can_reset {
-        let clear = Rect::from_min_size(pos2(row.max.x - RESET, row.min.y), vec2(RESET, 26.0));
+        let clear = Rect::from_min_size(pos2(last.max.x - RESET, last.min.y), vec2(RESET, 26.0));
         let (reset, face) = kit::key(ui, clear, id.with("video points reset"), &kit::Key::small());
         icons::paint(ui.painter(), Icon::Close, Rect::from_center_size(face.center(), egui::Vec2::splat(13.0)), TEXT);
         if clicked_by_pointer(&reset.hint(t("videocontrols.reset_points", "The whole video again"))) {
@@ -11407,7 +11528,7 @@ pub mod tests {
     #[test]
     fn the_videos_box_has_the_designs_rows() {
         let mut video = crate::home::VideoLive { duration: Some(100.0), ..announced_video("Walk-in") };
-        assert_eq!(video_fold_height(&video), 189.0);
+        assert_eq!(video_fold_height(&video, false), 189.0);
         let inside = test_video_box().shrink(VIDEO_FOLD_PADDING);
         let rows: Vec<Vec<&str>> = vec![
             vec!["STOP", "CLEAR", "LOOP", "NEXT"],
@@ -11432,7 +11553,7 @@ pub mod tests {
         let (start, step) = (video_place(&video, "START").width(), video_place(&video, "+1 S").width());
         assert!(start > step, "{start} {step}");
         video.in_playlist = true;
-        assert_eq!(video_fold_height(&video), 189.0 - 28.0 - 7.0);
+        assert_eq!(video_fold_height(&video, false), 189.0 - 28.0 - 7.0);
         assert!(video_drawn(&video, "STOP").is_none(), "no AT THE END in a media playlist");
         assert!(video_drawn(&video, "START").is_some());
     }
@@ -14029,7 +14150,8 @@ pub mod tests {
         let mut state = HomeState::default();
         let draw = |state: &mut HomeState, time, events| {
             let raw = RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1000.0))),
+                // (As wide as the column is at its usual width.)
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 1000.0))),
                 events,
                 time: Some(time),
                 ..RawInput::default()
@@ -14059,7 +14181,6 @@ pub mod tests {
         draw(&mut state, 0.4, vec![press(handle, false)]);
         assert!(state.video_controls_open);
         // The box, and the 2 under it in the preview's black.
-        assert_eq!(video_fold_room(&state), 191.0);
         let open = draw(&mut state, 0.5, vec![]);
         assert_eq!(open.0.y - folded.0.y, 191.0);
         assert_eq!(open.1.y - folded.1.y, 191.0);
@@ -14238,11 +14359,7 @@ pub mod tests {
                         let output = ctx.run_ui(raw, |ui| {
                             let mut commands = Vec::new();
                             toolbar(ui, &show, &mut state, &mut commands);
-                            let tabs = crate::live_tabs::tab_count(&show, &state);
-                            least = (
-                                right_least(ui, state.screens.len(), tabs),
-                                right_least_narrow(ui, state.screens.len(), tabs),
-                            );
+                            least = (right_least(ui, state.screens.len()), right_least_narrow(ui, state.screens.len()));
                             let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
                             right_column(ui, &show, &mut state, preview, &mut commands, |ui, state| {
                                 crate::live_tabs::live_tabs(ui, &show, state, &mut |_| None);
@@ -14357,6 +14474,265 @@ pub mod tests {
                         assert!(said_at.min.x >= stage.max.x + HEAD_BETWEEN - 0.01, "{what}: {stage:?}, {said_at:?}");
                         assert!(said_at.max.x <= clear.max.x, "{what}: {said_at:?}");
                     }
+                }
+            });
+        }
+    }
+
+    /// The windows of the right column's narrow form that the pictures were taken in: 1232 × 600,
+    /// 951 × 540 and 1054 × 502, as they are laid out at 90%.
+    const NARROW_FORMS: [egui::Vec2; 3] = [vec2(1369.0, 667.0), vec2(1057.0, 600.0), vec2(1171.0, 558.0)];
+
+    /// The window's own faces, at the factor a small window is drawn at.
+    fn styled_small() -> egui::Context {
+        let ctx = styled();
+        ctx.options_mut(|options| options.zoom_factor = 0.9);
+        ctx
+    }
+
+    /// Every piece of text a frame drew, as it is set (cut short, it ends in "…"), and where.
+    fn texts_of(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(String, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    into.push((text.galley.rows.iter().map(|row| row.text()).collect(), text.visual_bounding_rect()));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+        texts
+    }
+
+    /// Three frames of the right column with its tool tabs in a window laid out at `size`: what
+    /// the last one drew.
+    fn column_texts(ctx: &egui::Context, show: &Show, state: &mut HomeState, size: egui::Vec2) -> Vec<(String, Rect)> {
+        let mut drawn = Vec::new();
+        for _ in 0..3 {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)),
+                time: Some(ctx.input(|input| input.time) + 0.1),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| {
+                let mut commands = Vec::new();
+                toolbar(ui, show, state, &mut commands);
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                right_column(ui, show, state, preview, &mut commands, |ui, state| {
+                    crate::live_tabs::live_tabs(ui, show, state, &mut |_| None);
+                });
+            });
+            drawn = texts_of(&output);
+            output.drop_without_applying_deltas();
+        }
+        drawn
+    }
+
+    /// VoxLive's first answer, or the first screen made there, brings a seventh tab key in the
+    /// middle of a service: the column keeps its width, and nothing over the tab keys moves.
+    #[test]
+    fn voxlives_tab_coming_and_going_moves_nothing_over_the_tab_keys() {
+        use crate::i18n::{Language, with_language};
+        let screens = vec![crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            language: "es".to_owned(),
+            mode: "captions".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        }];
+        let show = Show::new(vec![
+            Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n")),
+            Arc::new(crate::voxlive::item(&screens)),
+        ]);
+        for language in Language::ALL {
+            with_language(language, || {
+                // (And the wider form: 1280 × 800 and 1366 × 768, at 100%.)
+                let wider = [(1.0, vec2(1280.0, 800.0)), (1.0, vec2(1366.0, 768.0))];
+                for (zoom, size) in NARROW_FORMS.map(|size| (0.9, size)).into_iter().chain(wider) {
+                    let what = format!("{language:?} {size:?}");
+                    let ctx = styled();
+                    ctx.options_mut(|options| options.zoom_factor = zoom);
+                    let mut state = HomeState::default();
+                    let places = |state: &mut HomeState, tabs: usize| {
+                        column_texts(&ctx, &show, state, size);
+                        let place =
+                            |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}: {id:?}")).rect;
+                        let over: Vec<Rect> = (0..6usize)
+                            .map(|at| place(egui::Id::unique(("layer key", at))))
+                            .chain([place(egui::Id::unique("clear all"))])
+                            .collect();
+                        let keys: Vec<Rect> =
+                            (0..tabs).map(|at| place(egui::Id::unique(("live tab key", at)))).collect();
+                        (over, keys)
+                    };
+                    let (six_over, _) = places(&mut state, 6);
+                    state.voxlive_slot = Some(1);
+                    state.voxlive.screens.clone_from(&screens);
+                    let (seven_over, keys) = places(&mut state, 7);
+                    assert_eq!(six_over, seven_over, "{what}: with VoxLive's tab");
+                    let clear = seven_over[6];
+                    for (at, key) in keys.iter().enumerate() {
+                        assert!(key.min.x >= clear.min.x - 0.01 && key.max.x <= clear.max.x + 0.01, "{what}: {key:?}");
+                        assert!(key.min.y >= clear.max.y, "{what}: {key:?}");
+                        for other in &keys[at + 1..] {
+                            assert!(!key.shrink(0.01).intersects(other.shrink(0.01)), "{what}: {key:?} {other:?}");
+                        }
+                    }
+                    state.voxlive_slot = None;
+                    assert_eq!(places(&mut state, 6).0, six_over, "{what}: without it again");
+                }
+            });
+        }
+    }
+
+    /// While a video is on in a small window its rows have the readout's place: whether anything
+    /// is on screen is said all the same, and how long the video has left.
+    #[test]
+    fn a_small_window_says_on_screen_and_the_time_left_while_a_video_is_on() {
+        use crate::i18n::{Language, with_language};
+        let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        for language in Language::ALL {
+            with_language(language, || {
+                for size in NARROW_FORMS {
+                    for open in [false, true] {
+                        let what = format!("{language:?} {size:?}, the box open: {open}");
+                        let ctx = styled_small();
+                        let mut state = HomeState {
+                            video_live: Some(announced_video("Walk-in.mp4")),
+                            video_controls_open: open,
+                            ..HomeState::default()
+                        };
+                        let drawn = column_texts(&ctx, &show, &mut state, size);
+                        let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}")).rect;
+                        let keys = place(egui::Id::unique(("layer key", 0usize)));
+                        let handle = place(egui::Id::unique("video controls"));
+                        let head: Vec<String> =
+                            preview_head_words().iter().map(|(words, _)| words.to_uppercase()).collect();
+                        // (The top bar is over the column; its keys' words are not the head's.)
+                        let over_the_rows = |rect: &Rect| {
+                            rect.min.x >= keys.min.x && rect.min.y >= TOP_BAR && rect.max.y < handle.min.y
+                        };
+                        let said: Vec<&(String, Rect)> =
+                            drawn.iter().filter(|(said, rect)| head.contains(said) && over_the_rows(rect)).collect();
+                        assert_eq!(said.len(), 1, "{what}: said once, whole: {drawn:?}");
+                        // 36 seconds, 5 of them gone.
+                        let left = drawn.iter().find(|(said, _)| said == "-0:31");
+                        assert!(left.is_some_and(|(_, at)| at.min.x >= keys.min.x), "{what}: the time left: {drawn:?}");
+                    }
+                }
+            });
+        }
+    }
+
+    /// The open box of a video, in every language, at the widths the column has: each key at
+    /// least [`LEAST_CLICK`] wide and high with its words inside it, none over another, no words
+    /// running into others, all of it inside the box, whose height counts every row; and the
+    /// place bar long enough to aim at.
+    #[test]
+    fn the_open_video_box_can_be_read_and_pressed_in_every_width_of_the_column() {
+        use crate::i18n::{Language, with_language};
+        let looping = announced_video("Walk-in.mp4");
+        // An ordinary one of 25 minutes with a point set (so with ×), one of over an hour, and
+        // one in a media playlist (without AT THE END).
+        let mut ordinary = crate::home::VideoLive {
+            looping: false,
+            end_action: sp_model::VideoEnd::Stop,
+            duration: Some(1500.0),
+            position: 754.0,
+            ..announced_video("The whole of last Sunday's sermon, with its music.mp4")
+        };
+        ordinary.settings.starts_at = Some(12.0);
+        let long = crate::home::VideoLive { duration: Some(4000.0), position: 3700.0, ..ordinary.clone() };
+        let in_playlist = crate::home::VideoLive { in_playlist: true, ..looping.clone() };
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = styled_small();
+                let mut narrow = 0.0;
+                ctx.run_ui(RawInput::default(), |ui| narrow = right_least_narrow(ui, 2)).drop_without_applying_deltas();
+                // The narrow form's column, then the wider form's at 1280 and 1366, and the usual.
+                for column in [narrow, 302.0, 320.0, 341.5, RIGHT_WIDTH] {
+                    let wide = column - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
+                    let mut forms = Vec::new();
+                    for (video, name) in [
+                        (&looping, "looping"),
+                        (&ordinary, "ordinary"),
+                        (&long, "long"),
+                        (&in_playlist, "in a playlist"),
+                    ] {
+                        let what = format!("{language:?}, the column {column} wide, {name}");
+                        let row = Rect::from_min_size(pos2(20.0, 20.0), vec2(wide, VIDEO_ROW));
+                        let (mut panel, mut ids, mut stacked) = (Rect::NOTHING, None, false);
+                        let mut texts = Vec::new();
+                        for _ in 0..2 {
+                            let raw = RawInput {
+                                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 500.0))),
+                                ..RawInput::default()
+                            };
+                            let output = ctx.run_ui(raw, |ui| {
+                                video_row(ui, video, row);
+                                stacked = video_box_stacked(ui, wide);
+                                let tall = video_fold_height(video, stacked);
+                                panel = Rect::from_min_size(pos2(20.0, 60.0), vec2(wide, tall));
+                                video_controls(ui, video, 100, panel);
+                                ids = Some((ui.scope_id(), ui.scope_id().with("video fold")));
+                            });
+                            texts = texts_of(&output);
+                            output.drop_without_applying_deltas();
+                        }
+                        forms.push(stacked);
+                        let (in_row, in_box) = ids.expect("drawn");
+                        let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}")).rect;
+                        let bar = place(in_row.with("video bar"));
+                        assert!(bar.width() >= VIDEO_BAR_LEAST - 0.01, "{what}: the place bar {bar:?}");
+                        // A video over an hour squeezes the usual box's points, as it always did.
+                        if name == "long" && !stacked {
+                            continue;
+                        }
+                        let (end, jump, points) = (video_end_words().1, video_jump_words().1, video_point_words().1);
+                        let mut words: Vec<&str> = jump.into_iter().chain(points).collect();
+                        if !video.in_playlist {
+                            words.extend(end);
+                        }
+                        if video.settings.starts_at.is_some() {
+                            words.push("video points reset");
+                        }
+                        let keys: Vec<Rect> = words.iter().map(|words| place(in_box.with(*words))).collect();
+                        let inside = panel.shrink(VIDEO_FOLD_PADDING - 0.01);
+                        for (at, key) in keys.iter().enumerate() {
+                            assert!(inside.contains_rect(*key), "{what}: {} {key:?} in {inside:?}", words[at]);
+                            assert!(key.width() >= LEAST_CLICK && key.height() >= LEAST_CLICK, "{what}: {key:?}");
+                            for other in &keys[at + 1..] {
+                                assert!(!key.shrink(0.01).intersects(other.shrink(0.01)), "{what}: {key:?} {other:?}");
+                            }
+                        }
+                        let texts: Vec<&(String, Rect)> =
+                            texts.iter().filter(|(_, at)| at.is_positive() && at.min.y >= panel.min.y).collect();
+                        // Every key's words are drawn, whole.
+                        for words in words.iter().filter(|words| **words != "video points reset") {
+                            assert!(texts.iter().any(|(said, _)| *said == words.to_uppercase()), "{what}: {words}");
+                        }
+                        for (at, (said, place)) in texts.iter().enumerate() {
+                            assert!(panel.contains_rect(*place), "{what}: {said} {place:?} in {panel:?}");
+                            for key in &keys {
+                                assert!(
+                                    key.contains_rect(*place) || !key.shrink(0.01).intersects(*place),
+                                    "{what}: {said} {place:?} runs over the edge of {key:?}"
+                                );
+                            }
+                            for (other, over) in &texts[at + 1..] {
+                                assert!(
+                                    !place.shrink(0.5).intersects(over.shrink(0.5)),
+                                    "{what}: {said} {place:?} runs into {other} {over:?}"
+                                );
+                            }
+                        }
+                    }
+                    // One form for every video, and the design's in the usual column.
+                    assert!(forms.iter().all(|form| *form == forms[0]), "{language:?} {column}: {forms:?}");
+                    assert!(column < RIGHT_WIDTH || !forms[0], "{language:?}: the usual column keeps the design's box");
                 }
             });
         }
