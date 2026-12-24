@@ -1636,6 +1636,11 @@ fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool
     #[cfg(test)]
     if path.file_name().is_some_and(|name| name.to_string_lossy().contains(tests::ON_A_SLOW_DISK)) {
         command.arg("-re");
+        // The app's own number above 1080p there: with as many as r1 has processors, the films' sixteen
+        // reference pictures need more surfaces than NVIDIA's decoder has (32), and it refuses them.
+        if cfg!(target_os = "linux") {
+            command.args(["-threads", "4"]);
+        }
     }
     command.arg("-i").arg(path).stdin(Stdio::null());
 }
@@ -7216,14 +7221,22 @@ pub(crate) mod tests {
         (pictures, player)
     }
 
-    /// Says so when a video never went from the chip's decoder to the processor's, by the notes of its
-    /// player: the test of that then only shows that it plays.
+    /// Says so, and why, when a video didn't go from the chip's decoder to the processor's, by the notes
+    /// of its player: the test of that then only shows that it plays.
     fn left_the_chip(what: &str, said: &[String]) {
-        if !said.iter().any(|note| note.contains("it decodes on the processor instead")) {
-            crate::skipped_in_part(&format!(
-                "{what}: this computer's chip wasn't asked for it (it has no AV1, or refused such a video before)"
-            ));
-        }
+        let has = |words: &str| said.iter().any(|note| note.contains(words));
+        let why = if has("FFmpeg couldn't use the graphics chip") {
+            "FFmpeg decoded it on the processor though it was asked for the chip"
+        } else if has("it decodes on the processor instead") {
+            return;
+        } else if has("decoding was asked of the graphics chip") {
+            "it stayed with the chip"
+        } else if cfg!(target_os = "linux") {
+            "the chip wasn't asked for it (in a test on Linux it is only by its name, where FFmpeg can set it up)"
+        } else {
+            "the chip wasn't asked for it (it refused such a video before)"
+        };
+        crate::skipped_in_part(&format!("{what}: {why}"));
     }
 
     /// A looping video the graphics chip's decoder refuses plays on the processor. FFmpeg, asked
@@ -7291,6 +7304,14 @@ pub(crate) mod tests {
     /// graphics chip (`-xerror`, see [`Pictures::command`]): a run that ends part way with errors.
     pub(super) const STOPS_ON_THE_CHIP: &str = "stops on the chip";
 
+    /// The graphics chip's decoder a test asks for. On Linux the graphics that draw choose it, and none
+    /// draw in a test: there it is the first that FFmpeg can set up, by its name.
+    fn chips_decoder() -> Option<&'static str> {
+        static FOUND: OnceLock<Option<&str>> = OnceLock::new();
+        let find = || linux_decoder::DECODERS.into_iter().find(sets_up);
+        if cfg!(target_os = "linux") { *FOUND.get_or_init(find) } else { HARDWARE }
+    }
+
     /// Whether FFmpeg can set `decoder` up on this computer.
     fn sets_up(decoder: &&'static str) -> bool {
         let Some(ffmpeg) = tool("ffmpeg") else { return false };
@@ -7302,9 +7323,6 @@ pub(crate) mod tests {
 
     /// A video that loops from its start, and that FFmpeg gives up on the chip part way through, goes on
     /// on the processor from there: its first part isn't shown over and over.
-    ///
-    /// On Linux the graphics that draw choose the chip's decoder, and none draw in a test: the first
-    /// that FFmpeg can set up here is asked for, by its name.
     #[test]
     fn a_looping_video_the_chip_gives_up_in_the_middle_goes_on_past_it() {
         // Three seconds; the first damaged picture is the 21st.
@@ -7313,7 +7331,7 @@ pub(crate) mod tests {
             crate::skipped("FFmpeg isn't on this computer: a looping video the chip gives up wasn't checked");
             return;
         }
-        let chip = if cfg!(target_os = "linux") { linux_decoder::DECODERS.into_iter().find(sets_up) } else { HARDWARE };
+        let chip = chips_decoder();
         if chip.is_none() {
             crate::skipped_in_part(
                 "a looping video the graphics chip gives up in the middle: FFmpeg can set up no chip's decoder here",
@@ -7465,7 +7483,7 @@ pub(crate) mod tests {
         let path = dir.join(format!("Film {disk}.mkv"));
         std::fs::write(&path, film).unwrap();
         let mut player =
-            Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("it opens");
+            Player::open_with(&path, false, Arc::default(), begin, chips_decoder(), Duration::ZERO).expect("it opens");
         player.set_volume(0.0);
         player.play();
         let (started, mut pictures) = (Instant::now(), Vec::new());
@@ -7576,6 +7594,7 @@ pub(crate) mod tests {
         let begin = Begin { looping: true, ..Begin::default() };
         let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, begin, Duration::from_secs(20));
         let Some(played) = played else { return };
+        left_the_chip("a looping film damaged to its end", &played.said);
         assert_eq!(played.problem, None);
         // FFmpeg takes it round by itself, or is started again from its start.
         assert!(!played.in_order() || played.last() > 11.5, "it showed its good part again: {played}");
