@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used.",
+  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. notices.edited_slide_gone is not yet read by a native speaker.",
   "notices.ask.reload": "Recargar",
   "notices.ask.keep_mine": "Mantener la mía",
   "notices.button.question": "Hay una pregunta esperando: haz clic para responderla",
@@ -21,6 +21,7 @@
   "notices.versions.none_on": "No hay ninguna versión activa: las pantallas muestran el aspecto habitual.",
   "notices.versions.needs_name": "Una versión necesita un nombre.",
   "notices.theme_gone": "Ese tema ya no existe.",
+  "notices.edited_slide_gone": "La diapositiva abierta en el editor ya no está en {song}, así que el editor se ha cerrado.",
   "notices.versions.has_already": "{theme} ya tiene la versión {version}.",
   "notices.versions.choose_template": "Elige una plantilla de la que parta la versión.",
   "notices.versions.templates_missing": "Esas plantillas no están en el tema.",

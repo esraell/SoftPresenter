@@ -367,10 +367,10 @@ impl crate::App {
 
     /// Puts a song changed from the command line in its place, as a change in the window is
     /// put: it can be undone (from the Service view, or the Edit view's undo), it is saved, its
-    /// pictures are drawn again, an editor open on it shows it, and the screens show it at once
-    /// (a change to the objects of its slides, or to its words, goes through `put_song_as_edited`,
-    /// which follows Live Edit). The slide on screen stays on screen wherever it now is, found by
-    /// its id, and comes off when the song hasn't it any more.
+    /// pictures are drawn again, an editor open on it stays on its slide (`editor_follows_song`),
+    /// and the screens show it at once (a change to the objects of its slides, or to its words,
+    /// goes through `put_song_as_edited`, which follows Live Edit). The slide on screen stays on
+    /// screen wherever it now is, found by its id, and comes off when the song hasn't it any more.
     pub(crate) fn change_song(&mut self, at: usize, song: Presentation) {
         let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
         self.remember_for_undo(at);
@@ -384,10 +384,7 @@ impl crate::App {
             for id in ids {
                 running.thumbs.forget(id);
             }
-            let open = running.home_state.editing.as_ref().map(|draft| draft.at).filter(|open| open.presentation == at);
-            if let Some(open) = open {
-                running.home_state.editing = crate::editor::EditDraft::of(&self.show, open);
-            }
+            running.home_state.editor_follows_song(&self.show, at);
             running.home_window.request_redraw();
         }
         self.refresh_output();

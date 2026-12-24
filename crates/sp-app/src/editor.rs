@@ -820,6 +820,34 @@ impl EditDraft {
         self
     }
 
+    /// This draft once its song's slides were changed from outside the editor (`show` has the song
+    /// as it is now): on the same slide, found by its id wherever it now is, with what is typed,
+    /// picked and can be undone kept. `None` when the song no longer has the slide. The next
+    /// letters typed are an undo step of their own, as the song's change comes between.
+    pub fn after_song_changed(&self, show: &Show) -> Option<EditDraft> {
+        let song = show.presentations().get(self.at.presentation)?;
+        let (slide, same) = crate::home::edited_slide_place(song, self.slide.id, self.at.slide)?;
+        if !same {
+            return None;
+        }
+        let was = EditDraft { at: SlideRef { slide, ..self.at }, ..self.clone() };
+        let now = EditDraft::of(show, was.at)?;
+        // Nothing on the slide changed: the editor stays just as it is, a drag under way too.
+        let mut now = if now.slide.objects == was.slide.objects {
+            EditDraft { slide: now.slide, ..was }
+        } else {
+            let there = |id: &Uuid| now.slide.objects.iter().any(|object| object.id == *id);
+            let selected = was.selected.filter(there);
+            let also = was.also.iter().copied().filter(there).collect();
+            // The same serial: it is the same slide's draft, so its undo steps stay in the order.
+            let (undo, serial, grid) = (was.undo.clone(), was.serial, was.grid);
+            EditDraft { selected, also, undo, serial, grid, ..now.going_on(&was) }
+        };
+        now.redo.clear();
+        now.break_run();
+        Some(now)
+    }
+
     pub fn selected_object(&self) -> Option<&Object> {
         let id = self.selected?;
         self.slide.objects.iter().find(|o| o.id == id)

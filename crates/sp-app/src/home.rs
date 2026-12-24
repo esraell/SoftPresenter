@@ -3053,6 +3053,23 @@ impl HomeState {
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
+    /// After the slides of the song at `song` were changed from outside the window (a command, a
+    /// page): the editor open on one of them stays on that slide, wherever it now is, with the
+    /// typing, what is picked and its undo as they were. With the slide gone the editor closes and
+    /// says so, never going on in another slide.
+    pub fn editor_follows_song(&mut self, show: &Show, song: usize) {
+        let Some(open) = self.editing.take_if(|open| open.at.presentation == song) else { return };
+        self.editing = open.after_song_changed(show);
+        if self.editing.is_none() {
+            let title = show.presentations().get(song).map(|song| song.title.clone()).unwrap_or_default();
+            self.notices.refuse(tf(
+                "notices.edited_slide_gone",
+                "The slide open in the editor is no longer in {song}, so the editor closed.",
+                &[("song", &title)],
+            ));
+        }
+    }
+
     /// Which kind of the Edit view is open, if it is: the one answer to "is the editor open".
     pub fn edit_kind(&self) -> Option<EditKind> {
         // The Theme Editor is open while it has its draft: with the draft put away to show
@@ -18071,6 +18088,72 @@ mod tests {
         );
         assert!(state.editing.as_ref().is_some_and(|draft| draft.selected.is_none()), "let go of");
         assert_eq!(key(&state, NamedKey::Escape, false), does(KeyAction::ClearAll), "the next Escape clears");
+    }
+
+    /// A command that changes a song's slides (`slide label`, `slide delete`, from a phone) while
+    /// words of one are typed: the typing goes on in that slide, by its id, so the next letter is
+    /// a word's and not a shape's key, and Escape isn't Clear All.
+    #[test]
+    fn a_song_changed_from_outside_leaves_the_editor_typing_in_its_slide() {
+        use winit::keyboard::{Key as WinitKey, NamedKey};
+        let (mut show, mut state) = song_open(&[("Verse 1", 3), ("Chorus", 2)], 4);
+        let ctx = egui::Context::default();
+        let draft = state.editing.as_mut().expect("the last slide");
+        let (slide, words) = (draft.slide.id, draft.slide.objects[0].id);
+        draft.select_only(Some(words));
+        draft.typing = Some(words);
+        draft.typing_started = true;
+        frame_events(&ctx, &show, &mut state, vec![], 0.1);
+        state.editing.as_mut().expect("open").typing_range = Some((2, 5));
+        frame_events(&ctx, &show, &mut state, vec![], 0.2);
+        let typing = |state: &HomeState| {
+            let draft = state.editing.as_ref().expect("the editor is open");
+            let caret = &draft.typing_caret;
+            (draft.slide.id, draft.typing, draft.selected, draft.typing_range, (caret.anchor, caret.focus))
+        };
+        let before = typing(&state);
+        assert_eq!(before, (slide, Some(words), Some(words), Some((2, 5)), (2, 5)));
+        let change = |show: &mut Show, state: &mut HomeState, change: &dyn Fn(&mut sp_model::Presentation)| {
+            let mut song = (*show.presentations()[0]).clone();
+            change(&mut song);
+            crate::slide_cli::put_following(show, 0, song);
+            state.editor_follows_song(show, 0);
+        };
+        // `slide label SONG 2 x`.
+        change(&mut show, &mut state, &|song| song.groups[0].slides[1].label = Some("x".to_owned()));
+        assert_eq!(typing(&state), before);
+        // `slide delete SONG 1`: the slide is one place higher now.
+        change(&mut show, &mut state, &|song| *song = song.without_slide(0).expect("deleted"));
+        assert_eq!(typing(&state), before);
+        assert_eq!(state.editing.as_ref().map(|draft| draft.at.slide), Some(3));
+        let objects = state.editing.as_ref().map(|draft| draft.slide.objects.len());
+        frame_events(&ctx, &show, &mut state, vec![Event::Text("t".to_owned())], 0.3);
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!(Some(draft.slide.objects.len()), objects, "no text box added");
+        assert_eq!(draft.slide.objects[0].as_text(), Some("Chts line 1"), "typed over what was selected");
+        let escape = WinitKey::Named(NamedKey::Escape).into();
+        assert_eq!(crate::home_key_command(&state, &ctx, &escape, false, &show, false), None, "not Clear All");
+        // The letter goes in the song, as the app puts it there; then the slide itself is given a
+        // label. The draft has it, so the next letter doesn't take it off, and undo is kept.
+        let (at, typed) = state.pending_edit.take().expect("the letter typed");
+        let song = show.presentations()[0].with_slide(at.slide, typed).expect("the slide");
+        show.edit_presentation(0, Arc::new(song), false);
+        let steps = state.editing.as_ref().map(EditDraft::undo_depth);
+        assert_eq!(steps, Some(1));
+        change(&mut show, &mut state, &|song| song.groups[1].slides[1].label = Some("End".to_owned()));
+        frame_events(&ctx, &show, &mut state, vec![], 0.4);
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!((draft.slide.label.as_deref(), draft.typing), (Some("End"), Some(words)));
+        assert_eq!(Some(draft.undo_depth()), steps);
+        assert_eq!(state.edit_steps, [EditStep::Slide], "in the undo order still");
+        assert_eq!(state.notices.refused(), None);
+        // The slide itself deleted: the editor closes and says so, and opens no other slide.
+        change(&mut show, &mut state, &|song| *song = song.without_slide(3).expect("deleted"));
+        assert!(state.editing.is_none());
+        assert_eq!(
+            state.notices.refused(),
+            Some("The slide open in the editor is no longer in Harbour, so the editor closed.")
+        );
     }
 
     #[test]
