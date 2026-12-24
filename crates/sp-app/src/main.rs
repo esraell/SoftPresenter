@@ -26569,6 +26569,18 @@ mod tests {
         keyboard
     }
 
+    /// A phone or `sp` lists a library, whose rows take the place of the playlist's.
+    #[test]
+    fn a_headers_name_typed_so_far_is_kept_when_a_library_is_listed() {
+        let mut keyboard = naming_a_header();
+        keyboard.press(Key::Character("s".into()));
+        keyboard.draw();
+        keyboard.state.playlist_open = false;
+        keyboard.draw();
+        assert_eq!(playlist_items(&keyboard), ["Alpha", "Beta", "Welcomes"]);
+        assert_eq!(keyboard.state.renaming_header, None);
+    }
+
     #[test]
     fn the_next_keys_of_a_name_whose_field_went_away_change_no_slide() {
         let space = Key::Named(NamedKey::Space);

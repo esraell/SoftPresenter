@@ -4406,8 +4406,8 @@ impl HomeState {
     }
 
     /// Keeps a song's or a header's name being typed, as a click elsewhere does, once a command has
-    /// chosen another song or brought another playlist to the front: its field is gone, and what was
-    /// typed must not become the name of the one there now.
+    /// chosen another song, brought another playlist to the front or listed a library: its field is
+    /// gone, and what was typed must not become the name of the one there now, nor be lost at a quit.
     fn keep_names_left(&mut self, show: &Show) {
         // The field of one just begun hasn't been drawn, nor its song chosen yet.
         if self.rename_started {
@@ -4421,8 +4421,9 @@ impl HomeState {
         {
             self.pending_title = Some((at, typed.trim().to_owned()));
         }
-        let front = self.services.front();
-        if let Some((uid, typed)) = self.renaming_header.take_if(|(uid, _)| front.place_of_uid(*uid).is_none()) {
+        let (listed, front) = (self.playlist_open, self.services.front());
+        let gone = |uid| !listed || front.place_of_uid(uid).is_none();
+        if let Some((uid, typed)) = self.renaming_header.take_if(|(uid, _)| gone(*uid)) {
             self.services.rename_header(uid, &typed);
         }
     }
