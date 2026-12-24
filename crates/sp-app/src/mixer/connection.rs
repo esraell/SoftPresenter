@@ -17,7 +17,7 @@ use super::guard::{self, Limiter, Origin, Refused, Rules};
 use super::store::{self, Settings};
 use super::worker::{self, By, BytesWaiting, Heard, Input, Job, Status, Target, Timing, Told, Wires};
 use super::{Action, Bus, Fader, LevelTo, Mixer, PanTo, Param, Strip, Value, follow};
-use crate::gear::here::{self, Elsewhere, Here};
+use crate::gear::here;
 use crate::whole_file::What;
 
 /// Something to say in the window's notices.
@@ -135,23 +135,16 @@ impl Connection {
         Connection::new(store::file())
     }
 
-    /// Why the mixer is left alone at this computer, though it is set up, for the notices. That
-    /// nobody has connected it here is said once, as from then on it is kept as off here; that its
-    /// address was changed elsewhere, at every start until somebody here connects, disconnects or
-    /// switches the automations.
-    pub fn take_elsewhere(&mut self) -> Option<Elsewhere> {
-        let elsewhere = self.settings.elsewhere.clone();
-        if elsewhere != Some(Elsewhere::Never) {
-            return elsewhere;
-        }
-        self.settings.elsewhere = None;
-        if let Some(file) = &self.file {
-            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
-            if let Err(problem) = kept {
+    /// Whether the mixer is set up with this library and nobody has connected it at this computer,
+    /// for the notices: said once, as from then on it is kept as off here.
+    pub fn take_never_here(&mut self) -> bool {
+        let never_here = std::mem::take(&mut self.settings.never_here);
+        if never_here && let Some(file) = &self.file {
+            if let Err(problem) = here::told(file, What::Mixer, self.computer.as_deref()) {
                 crate::applog::problem("mixer", &problem);
             }
         }
-        elsewhere
+        never_here
     }
 
     /// As the app starts: connects when it was left connected at this computer.
@@ -161,18 +154,21 @@ impl Connection {
         }
     }
 
-    /// Connects to an address as typed (`192.168.1.20`, or with `:PORT`), or the one kept. Returns
-    /// where it connects. The error is a sentence.
+    /// Connects to an address as typed (`192.168.1.20`, on the desk's own port, or with `:PORT`), or
+    /// the one kept, with its port. Returns where it connects. The error is a sentence.
     pub fn connect(&mut self, typed: Option<&str>) -> Result<String, String> {
+        let before = self.where_to();
         let typed = typed.map(str::to_owned).unwrap_or_else(|| self.where_to());
         let (host, port) = store::address(&typed)?;
         self.settings.address = host;
-        if let Some(port) = port {
-            self.settings.port = port;
-        }
+        self.settings.port = port.unwrap_or(super::cq::PORT);
         self.settings.connect = true;
-        self.settings.elsewhere = None;
+        self.settings.never_here = false;
         self.save();
+        // Another desk: what was last known of the one before says nothing of its values.
+        if self.where_to() != before {
+            self.state = Beliefs::default();
+        }
         self.open()?;
         Ok(self.where_to())
     }
@@ -221,7 +217,7 @@ impl Connection {
     pub fn disconnect(&mut self) {
         self.close();
         self.settings.connect = false;
-        self.settings.elsewhere = None;
+        self.settings.never_here = false;
         self.save();
     }
 
@@ -257,7 +253,7 @@ impl Connection {
                     }
                 }
                 Heard::Snapshot(state) => {
-                    self.state.read(state);
+                    self.state.read(state, now);
                 }
                 Heard::Done(step) => self.state.done(*step),
                 Heard::Value { param, raw, value, by } => {
@@ -391,7 +387,7 @@ impl Connection {
     /// longer than a moment).
     pub fn arm(&mut self, on: bool) {
         self.armed = on;
-        if self.settings.elsewhere.take().is_some() || self.settings.automations != on {
+        if std::mem::take(&mut self.settings.never_here) || self.settings.automations != on {
             self.settings.automations = on;
             self.save();
         }

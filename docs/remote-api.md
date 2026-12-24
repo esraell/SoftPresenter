@@ -365,7 +365,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
-  (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
+  (a view switched to keeps what the operator has typed in Edit Words; it is refused,
+  `editing_at_computer`, while the Edit view is open or a name or reference is being typed there), showing and hiding a
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
@@ -587,9 +588,9 @@ Room isn't sent (each screen's output, the displays).
   - **the other commands made after room phones were given what they have:** `song words`,
     `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
     options that do in one step what a room phone could in two (`song new … --theme|--template|
-    --playlist|--blank`, `slide add … --blank|--media`), `audio pause on|off` and a transition's
+    --playlist|--blank`, `slide add … --blank|--media`) and a transition's
     direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
-    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause`, and a
+    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause` (with `on` and `off` too), and a
     transition with no direction stay open;
   - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song

@@ -175,11 +175,6 @@ pub(crate) fn prop_settled(
     said
 }
 
-/// Why a prop whose box is being typed in or dragged isn't given a picture.
-fn being_edited(prop: &str) -> String {
-    format!("The prop {prop} is being edited at the computer, so nothing was changed.")
-}
-
 /// What `prop set` answers for the prop with this id, called `was` before: what was done, and
 /// that a prop on screen shows it only when it is next shown.
 pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid, was: &str, said: &[String]) -> Reply {
@@ -188,6 +183,29 @@ pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid,
         text.push_str(" It is on screen: it shows the change when it is next shown.");
     }
     Reply::done(text)
+}
+
+/// `prop set PROP picture=ITEM …` carried out, once the picture is there; `picture` gives it (its file
+/// is kept only then). Refused, with nothing changed, when the picture would take away what is typed
+/// in, picked or renamed of the prop in the editor.
+fn prop_set_to_picture(
+    state: &mut crate::home::HomeState,
+    id: sp_model::Uuid,
+    name: Option<String>,
+    clears: Option<Option<u32>>,
+    picture: impl FnOnce() -> crate::images::Imported,
+) -> Result<Reply, String> {
+    use crate::placing::{Onto, Put, put_media_in};
+    let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
+    let was = state.props[index].name.clone();
+    // The picture becomes all the prop shows: every object it has now goes.
+    state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+    if put_media_in(state, Onto::WholeProp(id), false, None, || vec![picture()]) != Put::Done {
+        return Err("That prop is gone.".to_owned());
+    }
+    let mut said = prop_settled(state, index, name, clears);
+    said.push("shows the picture".to_owned());
+    Ok(prop_set_reply(state, id, &was, &said))
 }
 
 /// The first words of the steps `macro add` and `macro step` take.
@@ -369,9 +387,7 @@ impl crate::App {
             let said = prop_settled(state, index, name, clears);
             return Ok(prop_set_reply(state, id, &was, &said));
         };
-        if crate::placing::prop_being_edited(state, index) {
-            return Err(being_edited(&was));
-        }
+        state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
         // Copied into the library while the window goes on: all of it is changed once it is there,
         // and the reply waits for it.
         let (called, by) = (item.name.clone(), self.history.by.clone());
@@ -400,7 +416,6 @@ impl crate::App {
         clears: Option<Option<u32>>,
         brought: Result<crate::images::Brought, String>,
     ) -> Result<Reply, String> {
-        use crate::placing::{Onto, Put, put_media_in};
         let running = self.running.as_mut().ok_or("The app isn't ready.")?;
         running.home_window.request_redraw();
         let state = &mut running.home_state;
@@ -410,14 +425,7 @@ impl crate::App {
         state.picture_choices.remove(&id);
         state.prop_pictures.coming.remove(&id);
         let brought = brought?;
-        let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
-        let was = state.props[index].name.clone();
-        if put_media_in(state, Onto::WholeProp(id), false, None, || vec![brought.keep()]) == Put::BeingEdited {
-            return Err(being_edited(&was));
-        }
-        let mut said = prop_settled(state, index, name, clears);
-        said.push("shows the picture".to_owned());
-        Ok(prop_set_reply(state, id, &was, &said))
+        prop_set_to_picture(state, id, name, clears, || brought.keep())
     }
 
     fn prop_new(&mut self, words: &[String]) -> Result<Reply, String> {
@@ -719,6 +727,46 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
+    }
+
+    /// A picture given to the prop open in the editor would take away the box typed in there: it
+    /// is refused before anything changes, its name included. With nothing held the picture is what
+    /// the editor shows, and other settings go on beside the typing.
+    #[test]
+    fn a_props_picture_never_takes_the_box_typed_in() {
+        use crate::props::Prop;
+        let mut state = crate::home::HomeState {
+            props: ["Logo", "Banner"].into_iter().map(|name| Prop::new(name.to_owned())).collect(),
+            ..Default::default()
+        };
+        let (id, typed) = (state.props[1].id, state.props[1].slide.objects[0].id);
+        let picture = || crate::images::Imported {
+            file: "picture.png".to_owned(),
+            name: "Picture".to_owned(),
+            file_name: None,
+            width: 16,
+            height: 9,
+        };
+        let sign = || Some("Sign".to_owned());
+        let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
+        (draft.selected, draft.typing) = (Some(typed), Some(typed));
+        state.editing = Some(draft);
+        let before = state.props.clone();
+        let why = prop_set_to_picture(&mut state, id, sign(), None, || panic!("the file is kept")).expect_err("typing");
+        assert!(why.contains("is being edited at the computer"), "{why}");
+        assert_eq!((&state.props, state.removed.len()), (&before, 0), "nothing changed, the name neither");
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        assert_eq!(prop_settled(&mut state, 1, sign(), None), ["now called Sign"]);
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        if let Some(draft) = state.editing.as_mut() {
+            (draft.selected, draft.typing) = (None, None);
+        }
+        assert!(prop_set_to_picture(&mut state, id, sign(), None, picture).is_ok());
+        let shown = state.editing.as_ref().map(|draft| draft.slide.objects.len());
+        assert_eq!((shown, state.removed.len()), (Some(1), 1));
+        assert_ne!(state.props[1].slide.objects[0].id, typed);
     }
 
     #[test]

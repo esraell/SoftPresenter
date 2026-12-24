@@ -1967,6 +1967,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["audio pause"]),
     // `on` and `off` say which, and one already so changes nothing.
     row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).beside().runs(&MEDIA_ROWS)
+        .room()
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Pause the track (on), or play it on (off).")
@@ -2288,7 +2289,7 @@ pub const CATALOG: &[Spec] = &[
         .touches(&[])
         .since(UNRELEASED)
         .says("Let the desk's control connection go, and stay off; its address is kept.")
-        .ex(&["mixer disconnect --yes"]).seen(Seen::Never),
+        .ex(&["mixer disconnect --yes"]),
     row("mixer.mute", Settings, &["mixer", "mute"], Live, Everyone)
         .params(&[STRIPS])
         .touches(&[])
@@ -2320,7 +2321,9 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Where a channel sits between left and right in a mix.")
         .ex(&["mixer pan 1 main left", "mixer pan 2 out1 -40"]),
-    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Admin)
+    // What a soft key does is set at the desk, and a scene brings its own mutes and levels: either
+    // may change Main LR, so both are the computer's.
+    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Computer)
         .params(&[
             Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
             Param::Optional(&Param::Choice { key: "press", values: &["tap", "press", "release"] }),
@@ -2330,7 +2333,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Press one of the desk's soft keys.")
         .ex(&["mixer softkey 1", "mixer softkey 2 press"]),
     // Replaces the desk's gains, mutes, sends, FX and soft keys with the scene's.
-    row("mixer.scene", Settings, &["mixer", "scene"], Live, Admin)
+    row("mixer.scene", Settings, &["mixer", "scene"], Live, Computer)
         .params(&[Param::Number { key: "scene", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
         .undo(Irreversible)
         .touches(&[])
@@ -2435,13 +2438,13 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Connection)
         .since(UNRELEASED)
         .says("Connect to nothing, keeping its address, or connect again.")
-        .ex(&["atem off", "atem on"]).seen(Seen::Never),
+        .ex(&["atem off", "atem on"]),
     row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Disconnect from the switcher and forget its address.")
-        .ex(&["atem disconnect"]).seen(Seen::Never),
+        .ex(&["atem disconnect"]),
     row("atem.check", Settings, &["atem", "check"], Read, Admin)
         .since(UNRELEASED)
         .says("Whether the switcher's video standard and keyer suit SoftPresenter's fill and key.")
@@ -3427,6 +3430,7 @@ pub const CATALOG: &[Spec] = &[
         .song_as_is()
         .room()
         .params(&[SONG])
+        .undo(Irreversible)
         .says("Save SoftPresenter's version over a file changed outside it.")
         .ex(&["song keep \"Amazing Grace\""]).seen(Seen::Never),
     row("song.export", Import, &["song", "export"], Prepare, Computer)
@@ -4260,8 +4264,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Take control of a room let go: it follows this computer's screens again.")
         .ex(&["room take Hall"])
         .seen(Seen::Always),
+    // Attaching again takes the code and key check the box shows, so somebody at the box: no
+    // assistant's (`mcp::policy`). `room release` and `room take` need nobody there.
     row("room.detach", Remote, &["room", "detach"], Configure, Admin)
         .runs(&REMOTE_ROWS)
+        .undo(Irreversible)
         .params(&[Param::Name { key: "room", of: Kind::Room }])
         .since(UNRELEASED)
         .says("Let a room go; the box forgets this computer if it is connected.")

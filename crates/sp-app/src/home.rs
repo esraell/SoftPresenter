@@ -921,8 +921,11 @@ pub struct HomeState {
     pub props_editor_open: bool,
     /// A stage layout being renamed in the list, with its name so far, and whether that has
     /// only just begun (so its field takes the keyboard once).
-    pub stage_rename: Option<(usize, String)>,
+    pub stage_rename: Option<(sp_model::Uuid, String)>,
     pub stage_rename_started: bool,
+    /// The text field with the keyboard as the window was last drawn, if one had it: a command
+    /// deletes nothing whose name or words are being typed ([`Self::leaves_open_item`]).
+    pub typing_field: Option<egui::Id>,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
     /// True when the window's last drawing painted the Program preview (not in the Edit view,
@@ -2506,6 +2509,22 @@ pub fn not_opened(remote: bool, begun: Option<&str>) -> String {
     })
 }
 
+/// The refusal of a view asked for from outside the computer that would take away what is
+/// unfinished there ([`HomeState::view_takes_unfinished`]), with its code noted, in words for a page
+/// (in the app's language) or for an assistant.
+pub fn not_switched(remote: bool) -> String {
+    use crate::i18n::{Language, current, with_language};
+    let refused = with_language(if remote { current() } else { Language::English }, || {
+        t(
+            "remote.refused.view_unfinished",
+            "The view stays: something is unfinished at the computer. Close it there, then try again.",
+        )
+        .to_owned()
+    });
+    crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+    refused
+}
+
 /// An action waiting to be carried out ([`HomeState::actions_to_run`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToRun {
@@ -2616,7 +2635,18 @@ fn place_of_template(
 /// The refusal of a command that would delete what the editor has open, called `name`, with its
 /// code noted.
 fn open_refused(name: &str) -> String {
-    let refused = format!("{name} is open in the editor at the computer, so nothing was changed.");
+    let refused = format!(
+        "{name} is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+    );
+    crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+    refused
+}
+
+/// The refusal of a command that would take away what is being typed in or picked at the computer,
+/// called `name`, with its code noted.
+fn edited_refused(name: &str) -> String {
+    let refused =
+        format!("{name} is being edited at the computer, so nothing was changed. Close it there, then try again.");
     crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
     refused
 }
@@ -2970,6 +3000,7 @@ impl Default for HomeState {
             stage_edit: (0, None),
             props_editor_open: false,
             stage_rename: None,
+            typing_field: None,
             stage_rename_started: false,
             preview_stage: false,
             preview_painted: true,
@@ -3154,6 +3185,15 @@ impl HomeState {
         }
     }
 
+    /// Whether the name or the words of the prop, stage layout, message, timer or macro `id` are
+    /// being typed: in a list of the Edit view, or in its settings on the right.
+    fn being_typed(&self, id: sp_model::Uuid) -> bool {
+        let renamed = |rename: &Option<(sp_model::Uuid, String)>| rename.as_ref().is_some_and(|(of, _)| *of == id);
+        renamed(&self.prop_rename)
+            || renamed(&self.stage_rename)
+            || self.typing_field.is_some_and(|field| crate::live_tabs::fields_of(id).contains(&field))
+    }
+
     /// The prop or stage layout open in the editor.
     fn prop_or_layout_in_editor(&self) -> Option<sp_model::Uuid> {
         let at = self.editing.as_ref()?.at;
@@ -3164,10 +3204,15 @@ impl HomeState {
         }
     }
 
-    /// Whether a command may delete the prop or stage layout `id` (called `name`): refused while
-    /// the editor has it open, as [`Self::leaves_open_slide`] does for a slide.
+    /// Whether a command may delete the prop, stage layout, message, timer or macro `id` (called
+    /// `name`): refused while the editor has it open, as [`Self::leaves_open_slide`] does for a
+    /// slide, and while its name or words are being typed. The next letter would otherwise be a key
+    /// of the show's.
     pub fn leaves_open_item(&self, id: sp_model::Uuid, name: &str) -> Result<(), String> {
-        if self.prop_or_layout_in_editor() == Some(id) { Err(open_refused(name)) } else { Ok(()) }
+        if self.prop_or_layout_in_editor() == Some(id) {
+            return Err(open_refused(name));
+        }
+        if self.being_typed(id) { Err(edited_refused(name)) } else { Ok(()) }
     }
 
     /// Whether a command may make the prop or stage layout `id` (called `name`) into `after`
@@ -3212,13 +3257,7 @@ impl HomeState {
                 now.id == id || (of_role && crate::editor::is_words_box(now))
             };
             if !after.objects.iter().any(same) {
-                let refused = format!(
-                    "{of}: {} is being edited at the computer, so nothing was changed.",
-                    crate::slide_cli::object_name(object)
-                );
-                let code = crate::commands::codes::Code::EditingAtComputer;
-                crate::control::note_refusal(&refused, code, serde_json::json!({}));
-                return Err(refused);
+                return Err(edited_refused(&format!("{of}: {}", crate::slide_cli::object_name(object))));
             }
         }
         Ok(())
@@ -3245,7 +3284,7 @@ impl HomeState {
     /// its code noted.
     fn open_slide_refused(open: &EditDraft, now: &sp_model::Presentation) -> String {
         let refused = format!(
-            "Slide {} of {} is open in the editor at the computer, so nothing was changed.",
+            "Slide {} of {} is open in the editor at the computer, so nothing was changed. Close it there, then try again.",
             open.at.slide + 1,
             now.title
         );
@@ -3638,6 +3677,21 @@ impl HomeState {
     pub fn unfinished(&self) -> bool {
         let typing = self.reflow.is_some() || self.renaming_song.is_some() || self.renaming_service.is_some();
         typing || self.edit_kind().is_some() || (self.bible_open && self.reference_begun())
+    }
+
+    /// Whether the window switched to view `to` (`control::VIEWS`) would take away what the operator
+    /// is in the middle of, as [`Self::unfinished`] has it; the view it shows takes nothing. (Words
+    /// typed in Edit Words stay there.)
+    pub fn view_takes_unfinished(&self, to: usize) -> bool {
+        let shown = match self.edit_kind() {
+            Some(EditKind::Slides) => Some(1),
+            Some(EditKind::Themes) => Some(3),
+            Some(_) => None,
+            None => Some(if self.bible_open { 2 } else { 0 }),
+        };
+        let typing = self.renaming_song.is_some() || self.renaming_service.is_some();
+        let unfinished = typing || self.edit_kind().is_some() || (self.bible_open && self.reference_begun());
+        shown != Some(to) && unfinished
     }
 
     /// Whether `playlist go` leaves this item unopened: opening it would take a reference begun off
@@ -4947,6 +5001,8 @@ pub fn home_ui(
     state.ndi_media_discovery = false;
     let commands = home_view(ui, show, state, theme, thumb, preview, canvas);
     state.drawn_live = Some(show.live());
+    let focused = ui.memory(|memory| memory.focused());
+    state.typing_field = focused.filter(|_| ui.ctx().text_edit_focused());
     // Only a click puts a slide on screen from here.
     if commands.iter().any(|command| matches!(command, Command::GoTo(_) | Command::GoToStep { .. })) {
         state.chosen_here();
@@ -15477,7 +15533,12 @@ mod tests {
         assert!(state.leaves_open_template(&theme).is_ok());
         theme.templates.remove(copy - 1);
         let refused = state.leaves_open_template(&theme).expect_err("the open one would go");
-        assert!(refused.ends_with("is open in the editor at the computer, so nothing was changed."), "{refused}");
+        assert!(
+            refused.ends_with(
+                "is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+            ),
+            "{refused}"
+        );
     }
 
     /// Where the Objects list (at the foot of the left column) draws the names of the objects
@@ -19826,6 +19887,113 @@ mod tests {
         let keys = slide_column_place(&ctx, &show, &mut state, "Duplicate");
         drag_slides(&ctx, &show, &mut state, third - vec2(0.0, 60.0), keys, false).drop_without_applying_deltas();
         assert_eq!(state.slide_request, None, "let go over the keys above the list");
+    }
+
+    /// A view asked for takes away an editor open, a name being typed and a reference begun, unless it
+    /// is the view shown; Edit Words keeps its words.
+    #[test]
+    fn a_view_switched_to_takes_what_is_unfinished_in_another() {
+        let takes = |state: &HomeState| [0, 1, 2, 3].map(|to| state.view_takes_unfinished(to));
+        let (_, editing) = song_open(&[("Verse 1", 1)], 0);
+        assert_eq!(takes(&editing), [true, false, true, true]);
+        assert_eq!(takes(&props_open(&["Logo"], 0)), [true; 4]);
+        assert_eq!(takes(&HomeState::default()), [false; 4]);
+        assert_eq!(takes(&HomeState { bible_open: true, ..HomeState::default() }), [false; 4]);
+        let naming = HomeState { renaming_song: Some("Half a ti".to_owned()), ..HomeState::default() };
+        assert_eq!(takes(&naming), [false, true, true, true]);
+    }
+
+    /// While the name or the words of a message, a timer, a macro or a prop are being typed on the
+    /// right, no command deletes it, nor a Redo of its deletion; the keyboard elsewhere, it may.
+    #[test]
+    fn what_is_being_named_on_the_right_is_not_deleted_by_a_command() {
+        use crate::removed::Removed;
+        let (ctx, show) = (egui::Context::default(), three_songs());
+        let mut state = HomeState::default();
+        state.timers.push(crate::timers::Timer::new("Sermon".to_owned()));
+        state.messages.push(crate::messages::Message::new("Parking".to_owned()));
+        state.props.push(crate::props::Prop::new("Logo".to_owned()));
+        state.macros.push(crate::macros::Macro::new("Opening".to_owned()));
+        let (timer, message) = (state.timers[0].clone(), state.messages[0].clone());
+        let (prop, made) = (state.props[0].clone(), state.macros[0].clone());
+        state.timer_open = Some(timer.id);
+        state.message_selected = Some(message.id);
+        state.prop_open = Some(prop.id);
+        state.macro_open = Some(made.id);
+        let kinds = [
+            (timer.id, vec!["timer name"], Removed::Timer { at: 0, timer }),
+            (message.id, vec!["message name", "message words"], Removed::Message { at: 0, message }),
+            (prop.id, vec!["prop name"], Removed::Prop { at: 0, prop }),
+            (made.id, vec!["macro name"], Removed::Macro { at: 0, made }),
+        ];
+        let mut time = 0.0;
+        for (id, fields, deleted) in kinds {
+            for field in fields {
+                let at = egui::Id::unique((field, id));
+                // The tab its settings are in, whichever it is.
+                let drawn = (0..6).any(|tab| {
+                    state.live_tab = tab;
+                    for _ in 0..12 {
+                        time += 0.1;
+                        frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+                    }
+                    ctx.read_response(at).is_some()
+                });
+                assert!(drawn, "{field} is drawn");
+                assert!(state.leaves_open_item(id, "It").is_ok(), "{field}: nothing typed");
+                ctx.memory_mut(|memory| memory.request_focus(at));
+                for _ in 0..2 {
+                    time += 0.1;
+                    frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+                }
+                let why = state.leaves_open_item(id, "It").expect_err(field);
+                assert!(why.ends_with("Close it there, then try again."), "{why}");
+                assert!(state.leaves_open_item(sp_model::Uuid::nil(), "Another").is_ok());
+                assert!(deleted.leaves_open(&state, &[], false).is_err(), "{field}: a redo");
+                assert!(deleted.leaves_open(&state, &[], true).is_ok(), "{field}: put back");
+                ctx.memory_mut(|memory| memory.surrender_focus(at));
+                time += 0.1;
+                frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+                assert!(state.leaves_open_item(id, "It").is_ok(), "{field}: left");
+            }
+        }
+        let id = state.props[0].id;
+        state.prop_rename = Some((id, "Half a na".to_owned()));
+        assert!(state.leaves_open_item(id, "Logo").is_err(), "named in the Edit view's list");
+    }
+
+    /// In the Service view too, a tile's menu stays on its slide when a command deletes one before
+    /// it: Cut takes the slide it was opened on.
+    #[test]
+    fn a_tiles_open_menu_stays_on_its_slide_when_a_command_deletes_another() {
+        let ctx = crate::studio::tests::styled();
+        let (mut show, _) = song_open(&[("Verse 1", 4)], 0);
+        let mut state = HomeState::default();
+        let mut time = 0.0;
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            time += 0.1;
+            texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+        }
+        let at = drawn_at(&texts, "03").expect("the third tile's number");
+        for events in crate::studio::tests::click_frames(at, egui::PointerButton::Secondary) {
+            time += 0.1;
+            frame_texts(&ctx, &show, &mut state, events, time);
+        }
+        let was = show.presentations()[0].clone();
+        let mut song = (*was).clone();
+        song.groups[0].slides.remove(0);
+        show.put_presentation(0, Arc::new(song));
+        state.slides_follow_song(&was, &show, 0);
+        time += 0.1;
+        let texts = frame_texts(&ctx, &show, &mut state, Vec::new(), time);
+        let cut = drawn_at(&texts, "Cut").expect("the menu is still open");
+        for events in crate::studio::tests::click_frames(cut, egui::PointerButton::Primary) {
+            time += 0.1;
+            frame_texts(&ctx, &show, &mut state, events, time);
+        }
+        let asked = state.slide_request.take().map(|(_, request)| request);
+        assert_eq!(asked, Some(SlideRequest::DeleteMany(vec![1])), "the third, now second");
     }
 
     /// A slide's menu stays on that slide when a command deletes one before it: what is chosen

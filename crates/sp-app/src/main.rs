@@ -17675,7 +17675,7 @@ impl App {
                             name.map(|template| (0, theme_store::shown_name(template).into_owned()));
                     }
                     "stage-layout" => {
-                        state.stage_rename = state.stage_layouts.first().map(|layout| (0, layout.name.clone()));
+                        state.stage_rename = state.stage_layouts.first().map(|layout| (layout.id, layout.name.clone()));
                         state.stage_rename_started = true;
                     }
                     "group" => {
@@ -19553,7 +19553,7 @@ impl App {
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
                 // The studio's gear of a library synced from another computer is off here.
-                for said in self.gear.take_elsewhere() {
+                for said in self.gear.take_never_here() {
                     running.home_state.notices.info(said);
                 }
                 // So are its sources and outputs.
@@ -23820,7 +23820,7 @@ mod tests {
         edit(&mut state, &|draft| draft.renaming = Some((sp_model::Uuid::nil(), "Main".to_owned())));
         assert_eq!(escape(&state), None, "an object's name being retyped");
         edit(&mut state, &|draft| draft.renaming = None);
-        state.stage_rename = Some((0, "Words".to_owned()));
+        state.stage_rename = Some((sp_model::Uuid::nil(), "Words".to_owned()));
         assert_eq!(escape(&state), None, "a stage layout's name being retyped");
         state.stage_rename = None;
         state.version_sheet = Some(home::VersionSheet::adding(&state));
@@ -28450,7 +28450,7 @@ mod tests {
         if let Some(draft) = state.editing.as_mut() {
             draft.renaming = None;
         }
-        state.stage_rename = Some((0, "Words".to_owned()));
+        state.stage_rename = Some((sp_model::Uuid::nil(), "Words".to_owned()));
         assert_eq!((home(&state, &period), screen(&state, &period)), (None, None), "a stage layout's name");
         state.stage_rename = None;
         state.renaming_song = Some("Song".to_owned());

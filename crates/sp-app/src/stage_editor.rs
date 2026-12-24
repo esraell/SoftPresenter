@@ -180,7 +180,6 @@ pub fn change_list(state: &mut HomeState, request: ListRequest) -> Option<usize>
             let layout = state.stage_layouts.remove(from);
             state.stage_layouts.insert(to, layout);
             state.stage_layouts_changed = true;
-            state.stage_rename = None;
             keep_open(state, crate::home::place_after_move(open, from, to));
             None
         }
@@ -215,6 +214,7 @@ pub fn take_out(state: &mut HomeState, index: usize) -> Option<sp_model::ThemeTe
     let open = open_layout(state);
     let layout = state.stage_layouts.remove(index);
     state.stage_layouts_changed = true;
+    state.stage_rename.take_if(|(id, _)| *id == layout.id);
     if let Some(open) = open {
         let to = if open > index { open - 1 } else { open.min(state.stage_layouts.len() - 1) };
         state.stage_edit = (to, None);
@@ -300,7 +300,7 @@ pub fn list(
             let mut renamed = None;
             let (mut rows, mut dragging, mut dropped) = (Vec::with_capacity(state.stage_layouts.len()), None, None);
             for (index, layout) in state.stage_layouts.iter().enumerate() {
-                let renaming = state.stage_rename.as_ref().is_some_and(|(at, _)| *at == index);
+                let renaming = state.stage_rename.as_ref().is_some_and(|(id, _)| *id == layout.id);
                 let look = ListPicture {
                     number: index + 1,
                     name: &layout.name,
@@ -334,13 +334,13 @@ pub fn list(
                     if escape {
                         renamed = Some(None);
                     } else if enter || field.lost_focus() {
-                        renamed = Some(Some((index, typed.clone())));
+                        renamed = Some(Some((layout.id, typed.clone())));
                     }
                 }
                 let mut chose = None;
                 response.context_menu(|ui| chose = layout_menu(ui, only_one).or(chose));
                 if response.double_clicked() || chose == Some(Choice::Rename) {
-                    state.stage_rename = Some((index, layout.name.clone()));
+                    state.stage_rename = Some((layout.id, layout.name.clone()));
                     state.stage_rename_started = true;
                 } else if chose == Some(Choice::Duplicate) {
                     asked = Some(ListRequest::Duplicate(index));
@@ -362,9 +362,9 @@ pub fn list(
                 asked = Some(ListRequest::MoveTo(from, to));
             }
             match renamed {
-                Some(Some((index, name))) => {
+                Some(Some((id, name))) => {
                     let name = name.trim();
-                    if let Some(layout) = state.stage_layouts.get_mut(index)
+                    if let Some(layout) = state.stage_layouts.iter_mut().find(|layout| layout.id == id)
                         && !name.is_empty()
                         && layout.name != name
                     {
@@ -642,6 +642,46 @@ mod tests {
         }
     }
 
+    /// While a layout's name is typed, commands move the list and delete, copy and rename others:
+    /// the name goes to the layout it was typed for, and the typing goes on. Its own deletion by the
+    /// operator, or its own rename, ends it.
+    #[test]
+    fn a_layouts_name_being_typed_stays_that_layouts() {
+        use egui::Event;
+
+        use crate::studio::tests::{drawn, key, styled};
+        let ctx = styled();
+        let mut state = crate::home::HomeState { stage_layouts: crate::stage::builtin_layouts(), ..Default::default() };
+        let list = |state: &mut crate::home::HomeState, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                super::list(ui, state, &super::StagePictures::default(), &mut |_| None);
+            });
+            output.drop_without_applying_deltas();
+        };
+        let (id, name) = (state.stage_layouts[1].id, state.stage_layouts[1].name.clone());
+        state.stage_rename = Some((id, name.clone()));
+        state.stage_rename_started = true;
+        list(&mut state, vec![]);
+        list(&mut state, vec![]);
+        super::change_list(&mut state, super::ListRequest::MoveTo(1, 2));
+        list(&mut state, vec![Event::Text(" Two".to_owned())]);
+        super::change_list(&mut state, super::ListRequest::Duplicate(0));
+        assert!(super::take_out(&mut state, 0).is_some_and(|gone| gone.id != id));
+        list(&mut state, vec![Event::Text("!".to_owned())]);
+        assert!(state.stage_rename.as_ref().is_some_and(|(of, _)| *of == id), "still typing");
+        list(&mut state, vec![key(egui::Key::Enter)]);
+        let called = |state: &crate::home::HomeState, id| {
+            state.stage_layouts.iter().find(|layout| layout.id == id).map(|layout| layout.name.clone())
+        };
+        assert_eq!(called(&state, id), Some(format!("{name} Two!")));
+        assert_eq!(state.stage_layouts.iter().filter(|layout| layout.name.contains("Two!")).count(), 1);
+
+        state.stage_rename = Some((id, "Half a na".to_owned()));
+        let at = state.stage_layouts.iter().position(|layout| layout.id == id).expect("there");
+        assert!(super::take_out(&mut state, at).is_some());
+        assert_eq!(state.stage_rename, None, "gone with its layout");
+    }
+
     #[test]
     fn a_stage_layout_renamed_in_the_list_keeps_its_name_where_and_as_it_was() {
         use egui::Event;
@@ -658,7 +698,7 @@ mod tests {
         // The strip under the picture shows the name in capitals, and so does the field.
         let shown = name.to_uppercase();
         let before = letters(list(&mut state, vec![]), &shown);
-        state.stage_rename = Some((0, name.clone()));
+        state.stage_rename = Some((state.stage_layouts[0].id, name.clone()));
         state.stage_rename_started = true;
         list(&mut state, vec![]).drop_without_applying_deltas();
         same_letters(&before, &letters(list(&mut state, vec![]), &shown), "stage layout");
@@ -771,7 +811,7 @@ mod tests {
         // Rename puts a field where the name is; Delete deletes that layout.
         click(&ctx, &mut state, "WORDS AND NEXT", Secondary).1.drop_without_applying_deltas();
         click(&ctx, &mut state, "Rename", Primary).1.drop_without_applying_deltas();
-        assert_eq!(state.stage_rename, Some((0, "Words and Next".to_owned())));
+        assert_eq!(state.stage_rename, Some((state.stage_layouts[0].id, "Words and Next".to_owned())));
         state.stage_rename = None;
         click(&ctx, &mut state, "WORDS AND NOTES", Secondary).1.drop_without_applying_deltas();
         let (asked, output) = click(&ctx, &mut state, "Delete", Primary);

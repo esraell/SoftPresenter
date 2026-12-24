@@ -193,7 +193,9 @@ pub(crate) fn read(state: &HomeState, args: &[String]) -> Result<Planned, String
         // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
         Some("delete") => {
             let (_, name) = wants_yes(words);
-            Change::Delete { timer: Found::of(&state.timers[found(state, &name.join(" "))?]) }
+            let timer = &state.timers[found(state, &name.join(" "))?];
+            state.leaves_open_item(timer.id, &timer.name)?;
+            Change::Delete { timer: Found::of(timer) }
         }
         _ => return Err("timer start|stop|reset NAME".to_owned()),
     };
@@ -333,6 +335,7 @@ fn change(state: &mut HomeState, change: Change) -> Outcome {
         }
         Change::Delete { timer } => {
             let at = place(state, &timer)?;
+            state.leaves_open_item(state.timers[at].id, &timer.name).map_err(refuse)?;
             let gone = state.delete_timer(at).ok_or_else(|| refuse("That timer is gone.".to_owned()))?;
             Ok(Reply::done(format!("Deleted the timer {}.", gone.name)))
         }
@@ -422,6 +425,22 @@ mod tests {
             assert!(format!("{:?}", state.timers) != before && state.timers_changed, "{words:?}: {}", done.text);
         }
         assert_eq!(tried, area_on_plan("timer."), "each timer row on plan and apply is tried here");
+    }
+
+    /// A timer whose name or time is being typed isn't deleted by a command; another is.
+    #[test]
+    fn a_timer_being_named_is_not_deleted_by_a_command() {
+        let mut state = a_state();
+        let planned = |state: &HomeState, name: &str| read(state, &resolved(&["timer", "delete", name]).words);
+        let early = planned(&state, "Countdown").expect("planned").change;
+        state.typing_field = Some(egui::Id::unique(("timer name", state.timers[0].id)));
+        let why = planned(&state, "Countdown").err().expect("refused");
+        assert!(why.starts_with("Countdown is being edited at the computer"), "{why}");
+        let Err(Refusal(refused)) = change(&mut state, early) else { panic!("done") };
+        assert_eq!((refused.text, refused.code.as_deref()), (why, Some("editing_at_computer")));
+        let other = planned(&state, "Service").expect("planned").change;
+        assert!(change(&mut state, other).is_ok());
+        assert_eq!(state.timers.len(), 1);
     }
 
     /// A plan for a timer renamed or gone since, or for a name taken since, does nothing.

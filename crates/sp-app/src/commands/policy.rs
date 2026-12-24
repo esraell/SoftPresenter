@@ -681,9 +681,10 @@ mod tests {
         assert!(kept == made, "somebody's rights changed ({path}).\nWas:\n{gone:#?}\nNow:\n{new:#?}");
     }
 
-    /// The sound desk and the switcher, whatever `rights.txt` says: what moves them is no page's,
-    /// phone's, deck key's or lesser assistant's, and what they may be sent, and whether they are
-    /// connected, belongs to the computer.
+    /// The sound desk and the switcher, whatever `rights.txt` says: every row that changes one, or
+    /// what is kept of it (a camera's row moves mics later), is no page's, phone's, deck key's or
+    /// lesser assistant's, but for a channel's mute; and what they may be sent, whether they are
+    /// connected, and a soft key or a scene, which may change Main LR, belong to the computer.
     #[test]
     fn the_mixer_and_the_switcher_are_moved_only_from_the_computer_or_with_full_control() {
         use crate::commands::resolve::by_id;
@@ -691,12 +692,15 @@ mod tests {
         use crate::mcp::policy::{Switches, decide_at};
         let computers = ["mixer.connect", "mixer.disconnect", "mixer.allow", "mixer.ceiling-set", "mixer.automation"]
             .into_iter()
+            .chain(["mixer.softkey", "mixer.scene"])
             .chain(["atem.connect", "atem.switch", "atem.disconnect", "atem.allow"]);
         let computers: Vec<&Spec> = computers.map(|id| by_id(id).expect(id)).collect();
-        let moves = ["mixer.scene", "mixer.softkey", "mixer.level", "mixer.toggle", "mixer.pan"];
-        let mut rows: Vec<&Spec> = moves.into_iter().map(|id| by_id(id).expect(id)).collect();
-        rows.extend(CATALOG.iter().filter(|spec| spec.words[0] == "atem" && spec.access != Access::Read));
-        rows.extend(&computers);
+        // By the row itself, not only by the list of what no agent may do.
+        assert!(computers.iter().all(|spec| spec.reach == Reach::Computer));
+        let changes = |spec: &&Spec| matches!(spec.words[0], "mixer" | "atem") && spec.access != Access::Read;
+        let mutes = |spec: &&Spec| matches!(spec.id, "mixer.mute" | "mixer.unmute");
+        let rows: Vec<&Spec> = CATALOG.iter().filter(changes).filter(|spec| !mutes(spec)).collect();
+        assert!(computers.iter().all(|spec| rows.iter().any(|row| row.id == spec.id)) && rows.len() > 20);
         for (spec, example) in rows.iter().flat_map(|spec| spec.examples.iter().map(move |example| (spec, example))) {
             let args = example_args(spec, example);
             for (role, via) in
@@ -872,8 +876,6 @@ mod tests {
             "song new Hymn --blank",
             "slide add Hymn --blank",
             "slide add Hymn --media Walk-in",
-            "audio pause on",
-            "audio pause off",
             "song transition Hymn push from-left 0.6",
             "slide transition Hymn 2 push left 1",
             "screens",
@@ -891,6 +893,83 @@ mod tests {
         // What an assistant read before, it reads still.
         for line in ["playlist list", "playlist Sunday", "playlist 2", "playlists --rev", "output", "output list"] {
             assert!(!refused(Principal::Assistant, line), "{line}: assistants");
+        }
+    }
+
+    /// Forms of one command: the rows of the same words, those that read and those that change apart
+    /// (a change may be narrower than reading), and `X list` with the plural that lists the same.
+    fn forms() -> Vec<(&'static Spec, &'static Spec)> {
+        let first = |spec: &Spec| {
+            let same = |other: &&Spec| {
+                other.words == spec.words && (other.access == Access::Read) == (spec.access == Access::Read)
+            };
+            CATALOG.iter().find(same).expect("itself at least")
+        };
+        let of_same_words = CATALOG.iter().map(|spec| (first(spec), spec)).filter(|(first, spec)| first.id != spec.id);
+        let lists = CATALOG.iter().filter_map(|spec| {
+            let [name, "list"] = spec.words else { return None };
+            let plurals = [format!("{name}s"), format!("{}ies", name.trim_end_matches('y')), (*name).to_owned()];
+            let bare = plurals.iter().find_map(|plural| CATALOG.iter().find(|row| row.words == [plural.as_str()]))?;
+            Some((bare, spec))
+        });
+        of_same_words.chain(lists).collect()
+    }
+
+    /// Two forms of one command may be sent by the same people, unless the reason they aren't is
+    /// written here. So a form added later (`on|off`, `list`, a flag) isn't closed, or opened, to
+    /// somebody by an oversight.
+    #[test]
+    fn the_forms_of_a_command_have_the_same_rights_or_a_reason() {
+        const FILE: &str = "it takes a file, or a page's address, of the computer's";
+        const SETTING: &str = "it answers for this computer, or sets it up";
+        const LATER: &str = "made after room phones were given what they have, and not opened to them yet";
+        const REASONS: &[(&str, &str)] = &[
+            ("status.wait", "a wait holds a place on the app's main thread; a page is sent each change"),
+            ("message.show-text", "its words are kept, as Quick message: no button's to write"),
+            ("value.list", "the owner's decision: a room phone reads the values through `values` alone"),
+            ("source.test-address", "it reads any address or file it is given"),
+            ("prop.new-picture", FILE),
+            ("media-playlist.follow-off", "following a folder is the computer's; stopping it takes no folder"),
+            ("deck.set-picture", FILE),
+            ("bible.add", "it adds to a playlist: no button's"),
+            ("bible.install-file", FILE),
+            ("song.new-file", FILE),
+            ("song.new-blank", LATER),
+            ("song.new-into", LATER),
+            ("song.arrangement.delete", "a room phone deletes nothing kept"),
+            ("song.reload-all", "every song at once: from a page, one song at a time"),
+            ("slide.add-blank", LATER),
+            ("slide.add-media", LATER),
+            ("slide.web-off", "a web page is put on a slide at the computer; taking it off opens none"),
+            ("object.add-web", FILE),
+            ("object.set-url", FILE),
+            ("screen.add-ndi", "NDI outputs are set up at the computer"),
+            ("screen.set-ndi", "NDI outputs are set up at the computer"),
+            ("settings.set-language", "the language of the whole app, the person's own window too"),
+            ("settings.set-start-at-login", SETTING),
+            ("notices.answer-mirror", SETTING),
+            ("notices.answer-keychain", SETTING),
+            ("notices.answer-camera", SETTING),
+            ("notices.answer-reports", SETTING),
+            ("notices.answer-agent", "an assistant's question is the person's to answer"),
+        ];
+        let rights =
+            |spec: &Spec| (spec.reach, spec.opens.room, spec.opens.room_at_a_box, spec.opens.read, spec.opens.password);
+        let forms = forms();
+        assert!(forms.iter().any(|(bare, form)| (bare.id, form.id) == ("values", "value.list")), "lists are looked at");
+        let differ: Vec<&str> =
+            forms.iter().filter(|(bare, form)| rights(bare) != rights(form)).map(|(_, form)| form.id).collect();
+        let unsaid: Vec<&&str> = differ.iter().filter(|id| !REASONS.iter().any(|(said, _)| said == *id)).collect();
+        assert!(unsaid.is_empty(), "give each the rights of its command's first form, or say why not: {unsaid:?}");
+        let stale: Vec<&str> = REASONS.iter().map(|(id, _)| *id).filter(|id| !differ.contains(id)).collect();
+        assert!(stale.is_empty(), "these have the same rights now: {stale:?}");
+        // What a changing form lets a sender do, the form that reads tells them.
+        for reads in CATALOG.iter().filter(|spec| spec.access == Access::Read) {
+            for changes in CATALOG.iter().filter(|spec| spec.words == reads.words && spec.access != Access::Read) {
+                for role in [Role::Control, Role::Buttons, Role::Room] {
+                    assert!(!row_open(role, changes) || row_open(role, reads), "{}: {role:?}", changes.id);
+                }
+            }
         }
     }
 }

@@ -420,7 +420,7 @@ pub fn mixer_view(mixer: &mixer::Connection, cameras: &[(u16, String)]) -> Mixer
         })
         .collect();
     MixerView {
-        address: mixer.settings.address.clone(),
+        address: mixer.settings.address_shown(),
         wanted: mixer.open_or_trying(),
         status: mixer.status,
         channels,
@@ -712,6 +712,29 @@ mod tests {
         assert!(!view.allow.mutes && !view.allow.levels && !view.allow.scenes);
         assert_eq!(view.follow.len(), 2);
         assert!(view.follow.iter().all(|row| row.opens.is_empty() && row.closes.is_empty()));
+    }
+
+    /// A mixer kept with another port than the desk's own, typed at another computer say: its page
+    /// shows the port, and the address typed without one goes to the desk's own again.
+    #[test]
+    fn a_mixers_other_port_is_shown_and_can_be_typed_away() {
+        let mut mixer = mixer::Connection::new(None);
+        for (address, port, shown) in [
+            ("192.168.1.20", 51325, "192.168.1.20"),
+            ("192.168.1.20", 4000, "192.168.1.20:4000"),
+            ("fd00::20", 4000, "[fd00::20]:4000"),
+            ("", 4000, ""),
+        ] {
+            (mixer.settings.address, mixer.settings.port) = (address.to_owned(), port);
+            assert_eq!(mixer_view(&mixer, &[]).address, shown);
+        }
+        // On this computer only: a pretend desk, then the desk's own port, where nothing answers.
+        let desk = mixer::fake::Fake::start(mixer::fake::Mode::Answer);
+        assert_eq!(mixer.connect(Some(&desk.typed())), Ok(desk.typed()));
+        assert_eq!(mixer_view(&mixer, &[]).address, desk.typed());
+        assert_eq!(mixer.connect(None), Ok(desk.typed()), "the one kept");
+        assert_eq!(mixer.connect(Some("127.0.0.1")), Ok("127.0.0.1:51325".to_owned()));
+        assert_eq!(mixer_view(&mixer, &[]).address, "127.0.0.1");
     }
 
     /// The switcher's page with no address: every switch off, nothing known.

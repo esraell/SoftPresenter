@@ -1755,7 +1755,7 @@ mod tests {
     /// changed, in the plan, and when it was opened there after the plan was made.
     #[test]
     fn the_slide_open_in_the_editor_is_not_deleted_by_a_command() {
-        let why = "Slide 2 of River is open in the editor at the computer, so nothing was changed.";
+        let why = "Slide 2 of River is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
         let open = |bench: &mut Bench| {
             let at = sp_engine::SlideRef { presentation: RIVER, slide: 1 };
             bench.state.editing = crate::editor::EditDraft::of(&bench.show, at);

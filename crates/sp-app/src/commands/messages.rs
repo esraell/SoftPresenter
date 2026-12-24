@@ -198,7 +198,9 @@ pub(crate) fn read(state: &HomeState, args: &[String]) -> Result<Planned, String
         // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
         Some("delete") => {
             let (_, name) = wants_yes(words);
-            Change::Delete(Box::new(state.messages[found(state, &name.join(" "))?].clone()))
+            let message = &state.messages[found(state, &name.join(" "))?];
+            state.leaves_open_item(message.id, &message.name)?;
+            Change::Delete(Box::new(message.clone()))
         }
         // `message show --text WORDS`: words shown once, kept as the message "Quick message".
         Some("show") if words.first().is_some_and(|word| word == "--text") => {
@@ -313,6 +315,7 @@ fn change(state: &mut HomeState, change: Change) -> Result<(Option<ShowAction>, 
         Change::Delete(message) => {
             let at = state.messages.iter().position(|have| *have == *message);
             let at = at.ok_or_else(|| Refusal::moved("message", &message.name))?;
+            state.leaves_open_item(message.id, &message.name).map_err(|text| Refusal::of(text, "message"))?;
             let gone =
                 state.delete_message(at).ok_or_else(|| Refusal::of("That message is gone.".to_owned(), "message"))?;
             (None, Reply::done(format!("Deleted the message {}.", gone.name)))
@@ -370,6 +373,22 @@ mod tests {
             tried.insert(*id);
         }
         assert_eq!(tried, area_on_plan("message."), "each message row on plan and apply is tried here");
+    }
+
+    /// A message whose name or words are being typed isn't deleted by a command; another is.
+    #[test]
+    fn a_message_being_typed_is_not_deleted_by_a_command() {
+        let mut state = a_state();
+        let planned = |state: &HomeState, name: &str| read(state, &resolved(&["message", "delete", name]).words);
+        let early = planned(&state, "Parking").expect("planned").0;
+        state.typing_field = Some(egui::Id::unique(("message words", state.messages[1].id)));
+        let why = planned(&state, "Parking").err().expect("refused");
+        assert!(why.starts_with("Parking is being edited at the computer"), "{why}");
+        let Err(Refusal(refused)) = change(&mut state, early) else { panic!("done") };
+        assert_eq!((refused.text, refused.code.as_deref()), (why, Some("editing_at_computer")));
+        let other = planned(&state, "Welcome").expect("planned").0;
+        assert!(change(&mut state, other).is_ok());
+        assert_eq!(state.messages.len(), 1);
     }
 
     /// A plan for a message gone since, or a name taken since, does nothing.

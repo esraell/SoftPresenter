@@ -188,7 +188,7 @@ impl Never {
                 "A new place for SoftPresenter to send data to, or to fetch or take data from, is added at the computer, not by an agent."
             }
             Never::Studio => {
-                "The studio's gear is set up at the computer, not by an agent: connecting or disconnecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
+                "The studio's gear is set up at the computer, not by an agent: connecting or disconnecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, the desk's soft keys and scenes (they may change its main output), and the pictures on a Stream Deck's keys."
             }
             Never::Unattended => {
                 "What SoftPresenter does by itself when it opens is set at the computer, not by an agent: it would act after the agent's full control has ended."
@@ -280,10 +280,11 @@ fn named_never(args: &[String]) -> Option<Never> {
         // The sound desk and the video switcher: whether this computer is connected to one, on or
         // off (a person's choice at it), and what may be sent to it
         // (each kind is off until allowed at the computer, so that nothing sent from elsewhere can
-        // widen it: the desk's ceiling and its rules acting by themselves too). Reading them, and
-        // what those limits let through, are left to the tier; `mixer ceiling` alone reads.
+        // widen it: the desk's ceiling and its rules acting by themselves too). A soft key and a
+        // scene do what is set at the desk, whatever those limits say. Reading them, and what the
+        // limits let through, are left to the tier; `mixer ceiling` alone reads.
         "mixer"
-            if matches!(second.as_str(), "connect" | "disconnect" | "allow" | "automation")
+            if matches!(second.as_str(), "connect" | "disconnect" | "allow" | "automation" | "softkey" | "scene")
                 || (second == "ceiling" && count > 2) =>
         {
             Some(Never::Studio)
@@ -1098,6 +1099,8 @@ mod tests {
             "mixer ceiling 10",
             "mixer automation on",
             "mixer automation off",
+            "mixer softkey 2 press",
+            "mixer scene 3 --yes",
         ] {
             assert_eq!(never(line), Some(Never::Studio), "{line}");
             assert_eq!(never_for_agents(&words(line)).map(|refusal| refusal.code), Some(Code::RefusedHere));
@@ -1111,8 +1114,6 @@ mod tests {
             "mixer toggle 1",
             "mixer level 1 -10",
             "mixer pan 1 main left",
-            "mixer softkey 2 press",
-            "mixer scene 3 --yes",
             "mixer follow",
             "mixer follow 1 unmute 1 2 mute 3",
             "mixer link",

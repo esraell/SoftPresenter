@@ -711,7 +711,8 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
         Change::Rename { at, name } => {
             state.stage_layouts[*at].name.clone_from(name);
             state.stage_layouts_changed = true;
-            state.stage_rename = None;
+            let id = state.stage_layouts[*at].id;
+            state.stage_rename.take_if(|(of, _)| *of == id);
             (format!("Renamed the stage layout {was} to {name}."), Some(*at))
         }
         Change::Move { at, to } if at == to => {
@@ -1080,7 +1081,7 @@ mod tests {
         assert!(draft.slide.objects.iter().any(|object| object.id == typed.id));
         (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
         (state.editing, state.stage_edit) = (Some(draft), (1, None));
-        let why = "Band is open in the editor at the computer, so nothing was changed.";
+        let why = "Band is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
         assert_eq!(plan_on(Some(&state), &words("stage layout delete Band")).expect_err("open"), why);
         let Refusal(refused) = carry_out(&mut state, &early).expect_err("open");
         assert_eq!((refused.text.as_str(), refused.code.as_deref()), (why, Some("editing_at_computer")));

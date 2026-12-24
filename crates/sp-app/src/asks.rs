@@ -1,11 +1,12 @@
 //! Confirmation words for Remote Control commands, using the window's questions and buttons. The
 //! same questions are asked in the window itself for an AI assistant's command that can't be
-//! undone (`mcp::confirm`).
+//! undone, or that the switcher's viewers see at once (`mcp::confirm`).
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::App;
+use crate::atem::{Action, Atem};
 use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, find_media_many};
 use crate::home::cant_undo;
@@ -39,8 +40,9 @@ pub(crate) fn without_yes(args: &[String]) -> Vec<String> {
     words
 }
 
-/// Whether the window has a question for these words: a command that can't be undone, or one
-/// that overwrites a song's version.
+/// Whether the window has a question for these words: a command that can't be undone, one that
+/// overwrites a song's version, or one that starts or stops the switcher's stream, runs a macro of
+/// its own or stops its recording.
 pub(crate) fn asks_in_window(args: &[String]) -> bool {
     question(None, args, Names::Page).is_some()
 }
@@ -173,6 +175,47 @@ pub fn window_asks(app: &App, args: &[String]) -> Option<Ask> {
 /// name in it cleaned and cut short ([`Names::Assistant`]).
 pub(crate) fn assistant_asks(app: &App, args: &[String]) -> Option<Ask> {
     question(Some(app), args, Names::Assistant)
+}
+
+/// The question before the switcher's stream starts or stops, its recording stops or one of its own
+/// macros runs (which may do either), and what it is about: `None` for that while the switcher
+/// isn't connected or would refuse it, so that nobody is asked about it.
+fn switcher_asks(atem: Option<&Atem>, args: &[String], names_as: Names) -> Option<(String, Option<String>)> {
+    // By its row, however it is worded; only a start of the recording goes without.
+    let row = crate::commands::resolve::resolve(args)?.spec.id;
+    let words: Vec<&str> = args.iter().skip(1).map(String::as_str).filter(|word| *word != "--yes").collect();
+    let starts = words.get(1).is_some_and(|word| word.eq_ignore_ascii_case("start"));
+    let action = atem.and_then(|atem| atem.action(&words).ok().filter(|action| atem.may(action).is_ok()));
+    let mut about = action.as_ref().map(Action::said);
+    let question = match row {
+        "atem.stream" if starts => {
+            t("mcp.confirm.atem_start", "Start the ATEM's stream? It goes out at once, to everyone watching.")
+                .to_owned()
+        }
+        "atem.stream" => {
+            t("mcp.confirm.atem_stop", "Stop the ATEM's stream? It ends at once for everyone watching.").to_owned()
+        }
+        "atem.record" if !starts => {
+            t("mcp.confirm.atem_record_stop", "Stop the ATEM's recording? What happens after that isn't recorded.")
+                .to_owned()
+        }
+        "atem.macro-run" => {
+            let typed = names_as.quoted(&words.get(2..).unwrap_or_default().join(" "));
+            let named = atem.zip(action).and_then(|(atem, action)| {
+                let (number, name) = atem.macro_run_by(&action)?;
+                // The yes is for this macro: by another name it is another.
+                about = Some(format!("macro run {number} {name}"));
+                Some(if name.is_empty() { number.to_string() } else { format!("{number}, {}", names_as.quoted(&name)) })
+            });
+            tf(
+                "mcp.confirm.atem_macro",
+                "Run the ATEM's macro {macro}? A macro can change what is on air, the stream and the recording.",
+                &[("macro", &named.unwrap_or(typed))],
+            )
+        }
+        _ => return None,
+    };
+    Some((question, about))
 }
 
 fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> {
@@ -394,6 +437,12 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
                 yes,
             )
         }
+        ("atem", _) => {
+            let (title, about) = switcher_asks(app.map(|app| &app.gear.atem), &words, names_as)?;
+            window_only = true;
+            target = about;
+            (title, String::new(), t("notices.ask.allow", "Allow"))
+        }
         _ => return None,
     };
     let question = if note.is_empty() { title } else { format!("{title} {note}") };
@@ -407,6 +456,67 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An assistant is asked about the switcher's stream, its macros and the end of its recording,
+    /// however the words are written, and about nothing else on it.
+    #[test]
+    fn the_switchers_stream_its_macros_and_the_end_of_its_recording_ask() {
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for line in [
+            "atem stream start",
+            "ATEM Stream STOP",
+            "atem macro run 3",
+            "atem Macro RUN Open the show",
+            "atem record stop",
+            "atem record Stop --yes",
+        ] {
+            assert!(asks_in_window(&words(line)), "{line}");
+        }
+        for line in ["atem record start", "atem macro stop", "atem cut", "atem", "atem dsk on", "atem forbid stream"] {
+            assert!(!asks_in_window(&words(line)), "{line}");
+        }
+    }
+
+    /// What the question says of a switcher that is connected, and what the yes is for: the macro by
+    /// its number and name, the name quoted as an assistant's is. About what the switcher would
+    /// refuse, or while it isn't connected, there is nothing to ask.
+    #[test]
+    fn the_switchers_question_names_the_macro_and_asks_nothing_it_would_refuse() {
+        use crate::atem::{Status, fake};
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let folder = std::env::temp_dir().join(format!("sp-asks-atem-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let switcher = fake::Fake::start(fake::studio(1));
+        let mut atem = Atem::at(Some(folder.join("atem.json")), std::sync::Arc::new(|_: &str| {}), None);
+        let asked = |atem: &Atem, line: &str| switcher_asks(Some(atem), &words(line), Names::Assistant).expect(line);
+        assert_eq!(asked(&atem, "atem stream start").1, None, "not connected");
+        atem.connect(&switcher.address.to_string()).expect("the stand-in");
+        let began = Instant::now();
+        while atem.known().is_none_or(|known| known.status != Status::Connected) {
+            assert!(began.elapsed() < Duration::from_secs(20), "never connected");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(asked(&atem, "atem macro run 5").1, None, "not allowed at the computer");
+        crate::atem::command(&mut atem, &words("atem allow all")).expect("allowed");
+        let (by_name, about) = asked(&atem, "atem macro run open the show");
+        assert!(by_name.contains("macro 5, \u{201c}Open the show\u{201d}?"), "{by_name}");
+        assert_eq!(about.as_deref(), Some("macro run 5 Open the show"));
+        assert_eq!(asked(&atem, "atem macro run 5"), (by_name, about));
+        assert_eq!(asked(&atem, "atem macro run 3").1, None, "no such macro");
+        switcher.push(&[fake::macro_slot(4, "Close\u{201d} it")]);
+        let began = Instant::now();
+        let renamed = loop {
+            let (question, about) = asked(&atem, "atem macro run 5");
+            if about.as_deref() != Some("macro run 5 Open the show") {
+                break question;
+            }
+            assert!(began.elapsed() < Duration::from_secs(20), "never renamed");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(renamed.contains("macro 5, \u{201c}Close' it\u{201d}?"), "{renamed}");
+        drop(atem);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// A room phone is asked what a page with Control is asked, of what it may send: deleting
     /// media, and a song's file read again or written over, which nothing takes back.

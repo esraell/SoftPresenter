@@ -1504,8 +1504,11 @@ mod tests {
             draft.typing = Some(note.id);
             bench.state.editing = Some(draft);
             let before = seen(&bench);
-            let refusal =
-                |refused: &str| refused.ends_with("Note is being edited at the computer, so nothing was changed.");
+            let refusal = |refused: &str| {
+                refused.ends_with(
+                    "Note is being edited at the computer, so nothing was changed. Close it there, then try again.",
+                )
+            };
             let why = plan_on(&bench, &resolved(&words)).expect_err("being typed in");
             assert!(refusal(&why), "{target:?}: {why}");
             let Refusal(refused) = apply_on(&mut bench, early).expect_err("being typed in");

@@ -4483,7 +4483,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   never their words. Two skills (preparing a service; running the screens safely) come with it,
   for assistants that load skills from a server, and a Bible download is a task for those that
   take tasks. With Full control, a deletion or a disconnection that can't be undone and that the
-  window has a question for waits on the person's yes in the notices (“Claude Code” asks: Delete
+  window has a question for, and starting or stopping the ATEM's stream, running one of its macros
+  or stopping its recording, waits on the person's yes in the notices (“Claude Code” asks: Delete
   “Old Hymn”? …, with Allow and Don't Allow), never on the assistant's `--yes`; `sp agents
   live-lock on` makes each change Hold would stop wait the same way. What an assistant reads says
   which of its facts are the library's or people's words (`_untrusted`), to treat as data. Full

@@ -607,7 +607,7 @@ unchecked. `sp` may name any kind; a remote page or an AI assistant only the kin
 | `stage layout delete LAYOUT` | Deletes a stage layout at once, as the editor's Delete (it asks nothing): `sp undo` puts it back. The last one stays; stage screens that showed it show the first layout |
 | `stage layout rename LAYOUT to NAME`, `stage layout move LAYOUT up\|down\|N` | Renames a stage layout; moves it one place up or down the list, or to number N. A screen called one of these words is reached by its number in `stage layout SCREEN LAYOUT` |
 | `test bars\|grid\|white\|off` | A test pattern on the audience screens |
-| `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works); words being typed there for that song stay |
+| `view service\|bible\|edit\|themes`, `view words [SONG]` | Switches the window's view (`show`, the Service view's old name, still works; `themes` is the Edit view on the themes; `edit` is the Edit view on a song's slides); `view words` opens Edit Words, the song's words as text (`view reflow`, its old word, still works); words being typed there for that song stay. From a page, a button, a deck or an assistant a view is refused (`editing_at_computer`) while something another view would take away is unfinished at the computer: the Edit view open, a name being typed, a reference begun on the Bible page |
 
 <a id="not-opened"></a>
 **Something unfinished at the computer.** `playlist go`, `song new` and `song import` open what they
@@ -2238,7 +2238,7 @@ for a test on a real desk.
 | Command | Does |
 |---|---|
 | `mixer`, `mixer status` | Who holds the desk's connection, and each strip's mute and level as last read (each level with the desk's own value for it). JSON: `connected`, `holder`, `status`, `automations`, `channels` (`n`, `name`, `muted`, `level_db`), and `strips` (with `linked`, a stereo-linked pair's second), `allow`, `follow` |
-| `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start on this computer, until another computer with the library changes the address: then nothing connects here, and no mixer automation acts, until somebody here says so. An address on this network only; without one, the address kept |
+| `mixer connect [ADDRESS[:PORT]]` | Holds the desk's connection, now and at each start on this computer. The address is this computer's own: one typed at another computer with the library changes nothing here. An address on this network only, on the mixer's own port (51325) unless another is given; without one, the address and port kept |
 | `mixer disconnect --yes` | Lets the connection go for another program, and stays off. The address is kept |
 | `mixer mute STRIP…`, `mixer unmute STRIP…` | Mutes or unmutes one strip or several, together or not at all. A STRIP is an input's number (`1`) or `ch1`, `st1`, `usb`, `bt`, `fx1`, `main`, `out1`, `mg1`, `dca1`, or a name given with `mixer name`. The reply waits for the desk to say it has it, a little over a second at most: `Muted ch1.` (`data.confirmed` true), else `Sent the mute for ch1; the mixer hasn't confirmed it.` |
 | `mixer toggle STRIP` | The other way round, for a mute that has been read; sent as an explicit mute or unmute, and answered as they are |
@@ -2251,11 +2251,11 @@ for a test on a real desk.
 | `mixer follow` | The follow rule's rows, and whether anything would be sent |
 | `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
-| `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read) |
+| `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read). It can't be a number, a strip's own word (`ch3`, `main`) or another strip's name |
 | `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
 | `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
 | `atem connect ADDRESS` | Connects to it, now and at each start on this computer. It is only read unless a kind of action is allowed |
-| `atem off`, `atem on` | Connects to nothing, with the address kept; connects again. At its start it connects only to the address it was switched on for at this computer: when another computer with the library has changed it, `atem on` connects to the new one |
+| `atem off`, `atem on` | Connects to nothing, with the address kept; connects again, now and at each start on this computer, to the address kept for it: one typed at another computer with the library changes nothing here |
 | `atem disconnect` | Disconnects and forgets the address |
 | `atem check` | Whether its video standard and its keyer suit SoftPresenter's fill and key, and whether the sound sent with the fill goes into the program (only On does: the fill is keyed, never on program, so AFV never opens) |
 | `atem allow SWITCH…\|all`, `atem forbid SWITCH…\|all` | Which kinds of action may be sent to it. None, as it comes |
@@ -2278,10 +2278,12 @@ named. `cut`, `auto`, `program`, `preview` and `usk` may end with `me N` for a m
 than the first; a keyer's `N` is the first unless given. The reply says what was sent
 (`Sent to the ATEM: …`), without waiting for the switcher.
 
-The names, the camera rows, the addresses and what is allowed are kept with the library. Whether
-the mixer and the ATEM are connected, and whether the rules act, is kept for each computer: on
-another computer with the same library (a synced folder) both stay off until somebody connects
-there, and the notices say so once.
+All that is set of the mixer and the ATEM is kept for each computer: the address, whether it is
+connected, whether the rules act, the names, the links, the camera rows, what is allowed, the highest
+level and the keyer. So two rooms with one library each keep their own mixer and ATEM. Another
+computer with the same library (a synced folder) starts from what was saved last at any of them, with
+both off until somebody connects there, and the notices say so once. From the first change made on
+that computer its settings are its own.
 
 The follow rule, for two cameras and three mics:
 
@@ -2308,7 +2310,9 @@ From a page or a paired device only `mixer status`, `mixer mute` and `mixer unmu
 sent, and only for channels (never `main`, an output, a mute group or a DCA); the rest, and all
 of `atem`, are done at the computer. An assistant with Full control may also toggle a channel and
 set its level and pan, with the same limit: never `main`, an output, a mute group or a DCA, and
-never a soft key or a scene, which may change them at the desk.
+never a soft key or a scene, which may change them at the desk. Starting or stopping the ATEM's
+stream, running one of its macros and stopping its recording ask the person in SoftPresenter's
+window each time an assistant sends one.
 
 Settings › Integrations has a card for each (ATEM, Mixer), and their pages send these same
 commands: the address and the connection, what SoftPresenter may do, the level ceiling, and the
@@ -2889,7 +2893,7 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 | `held` | 4 | 403 | no | The person at the computer has held agents back |
 | `signed_out` | 4 | 401 | no | Not signed in: the device was forgotten, its sign-in ran out, or a password or pairing code was wrong |
 | `changed` | 5 | 409 | no | What it acts on changed since it was read (`data.moved`) |
-| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change, or on a slide it would take away (`slide delete`, `song words`, `song text`, `song delete`, `catalog use-newer`, `timelychurch use-newer`) or give other words (`song words`, `song text`, `song reload SONG --now`), or on a box being typed in or an object picked there that it would take away (`object delete`) |
+| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change, or on a slide it would take away (`slide delete`, `song words`, `song text`, `song delete`, `catalog use-newer`, `timelychurch use-newer`) or give other words (`song words`, `song text`, `song reload SONG --now`), or on a box being typed in or an object picked there that it would take away (`object delete`, `prop set PROP picture=ITEM`); or the name or the words of what it would delete are being typed (`message delete`, `timer delete`, `macro delete`, `prop delete`), or a view asked for from a page, a button, a deck or an assistant would leave something unfinished (`view service`). The reply says to close it there, then try again |
 | `nothing_done` | 5 | 409 | no | Taken, but there was nothing for it to act on (`sp menu Bold` with no slide open in the editor) |
 | `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`; for an AI assistant, `data.confirm`, answered in the window) |
 | `not_running` | 6 | 503 | no | SoftPresenter isn't running, or isn't listening for commands |

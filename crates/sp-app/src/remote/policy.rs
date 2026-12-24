@@ -2140,7 +2140,6 @@ mod tests {
         "prop.link",
         "macro.delete",
         "macro.startup",
-        "audio.pause-set",
         "audio.playlist.delete",
         "audio.playlist.use",
         "audio.playlist.rename",
@@ -2289,8 +2288,8 @@ mod tests {
 
     /// The rows open to a device paired to run the show that a room phone lost when room phones
     /// were kept narrow: how each screen goes out (the screens, the displays, the DeckLink
-    /// outputs), and `audio pause on|off`.
-    const BUTTONS_NOT_ROOM: &[&str] = &["screens", "audio.pause-set", "displays", "decklink"];
+    /// outputs).
+    const BUTTONS_NOT_ROOM: &[&str] = &["screens", "displays", "decklink"];
 
     /// Room is never let do more than Control (what Control refuses, Room refuses in Control's
     /// own words), and of every line here, it is wider than Buttons: what a device paired to run
@@ -2317,8 +2316,8 @@ mod tests {
                 assert_eq!(room(line), Some(control), "{line} is refused to Control, so to Room in its words");
                 by_control += 1;
             }
-            // How each screen goes out, and `audio pause on|off`, are a device paired to run the
-            // show's and not a room phone's ([`BUTTONS_NOT_ROOM`]).
+            // How each screen goes out is a device paired to run the show's and not a room
+            // phone's ([`BUTTONS_NOT_ROOM`]).
             let row = crate::commands::resolve::resolve(&words(line)).map(|parsed| parsed.spec.id);
             if buttons(line).is_none() && !row.is_some_and(|id| BUTTONS_NOT_ROOM.contains(&id)) {
                 assert_eq!(room(line), None, "{line} is open to Buttons, so to Room");
@@ -2677,7 +2676,6 @@ mod tests {
             "video play --layer announcements",
             "song transition Hymn push from-left 0.6",
             "slide transition Hymn 2 push left 1",
-            "audio pause on",
             "song new Hymn --theme Classic",
             "slide add Amazing Grace --blank",
         ] {
@@ -2685,7 +2683,13 @@ mod tests {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
         }
         // What a room phone had stays: a transition with no direction, a song with its words.
-        for line in ["song transition Hymn fade 1", "slide transition Hymn 2 none", "audio pause", "song new Hymn"] {
+        for line in [
+            "song transition Hymn fade 1",
+            "slide transition Hymn 2 none",
+            "audio pause",
+            "audio pause on",
+            "song new Hymn",
+        ] {
             assert_eq!(room(line), None, "{line}");
         }
     }
