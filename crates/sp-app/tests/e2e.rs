@@ -4501,13 +4501,29 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
     let filled = copy.ok(&["media", "set", "phone", "scaling=fill"]).text;
     assert!(filled.contains("Phone.mp4: filling the screen"), "{filled}");
     copy.quit().assert_clean(&run);
-    // At the next start each is as it was left, and one a list from before has filling the screen fills it.
+    // Upright ones in a list from before this: one saved filling the screen, one with nothing said.
+    let list = run.data.join("media.json");
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&list).expect("the list")).expect("JSON");
+    for (file, fit) in [("Old set.mp4", Some("fill")), ("Old.mp4", None)] {
+        let old = run.file(file);
+        std::fs::copy(&files[2], &old).expect("a copy");
+        let mut entry = serde_json::json!({ "path": old });
+        if let Some(fit) = fit {
+            entry["fit"] = fit.into();
+        }
+        saved["entries"].as_array_mut().expect("the entries").push(entry);
+    }
+    std::fs::write(&list, saved.to_string()).expect("the list from before");
+    // At the next start each is as it was left, and those from before fill the screen.
     let copy = run.start(&[]);
     bin_read(&run);
     std::thread::sleep(Duration::from_secs(1));
     let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
     assert!(looping("phone").contains("filling the screen"), "{}", run.context());
     assert!(looping("tall.mp4").contains("fitted inside the screen"), "{}", run.context());
+    for old in ["old set", "old.mp4"] {
+        assert!(looping(old).contains("filling the screen"), "{old}{}", run.context());
+    }
     copy.quit().assert_clean(&run);
 }
 
