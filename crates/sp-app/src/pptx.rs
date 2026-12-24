@@ -470,7 +470,7 @@ impl Colours<'_> {
 }
 
 /// A typeface's name, unless it is longer than any.
-fn font_in(latin: Node) -> Option<&str> {
+fn font_in<'a>(latin: Node<'a, '_>) -> Option<&'a str> {
     latin.attribute("typeface").filter(|name| name.len() <= LONGEST_FONT)
 }
 
