@@ -66,6 +66,9 @@ const PART: &str = "ffmpeg.part";
 /// The folder a fetched and checked FFmpeg waits in while an older one is in use.
 const NEXT: &str = "ffmpeg.next";
 
+/// Where an older FFmpeg is moved in the temporary folder as the new one takes its place.
+const ASIDE: &str = "old";
+
 /// How often, and how many times, one waiting is tried again in the same run: for five minutes.
 /// As the app starts, the media bin's videos are read with the older FFmpeg, so the first try may
 /// find it in use at every start.
@@ -439,6 +442,7 @@ pub fn install(plan: &Plan, say: &dyn Fn(&str), may_fetch: &mut dyn FnMut() -> b
     let next = plan.next();
     if holds_own(&plan.folder(), plan) {
         let _ = std::fs::remove_dir_all(&next);
+        clear_moved_aside(plan);
         return Ok(Some(How::Already));
     }
     if let Some(beside) = plan.beside.as_deref()
@@ -720,7 +724,7 @@ fn place_next(plan: &Plan) -> std::io::Result<bool> {
 /// moved is in use: with both its programs it stays, untouched (false), for videos play with it;
 /// deleting it would take what isn't in use and leave the rest. Only a broken one is deleted.
 fn put_in_place(new: &Path, folder: &Path, part: &Path) -> std::io::Result<bool> {
-    let aside = part.join("old");
+    let aside = part.join(ASIDE);
     let mut moved_aside = false;
     if folder.symlink_metadata().is_ok() {
         if retried(|| move_aside(folder, &aside)).is_ok() {
@@ -739,6 +743,17 @@ fn put_in_place(new: &Path, folder: &Path, part: &Path) -> std::io::Result<bool>
         }
     })?;
     Ok(true)
+}
+
+/// Removes the older FFmpeg [`put_in_place`] moved aside, which Windows keeps while a video still
+/// plays with it. Only once the folder is known to hold the app's own: until then the one moved
+/// aside may be the only one that works. Nothing else in the temporary folder is touched, for
+/// another copy of the app may be fetching there. One still in use stays for the next start.
+fn clear_moved_aside(plan: &Plan) {
+    let part = plan.part();
+    let _ = std::fs::remove_dir_all(part.join(ASIDE));
+    // (Only an empty folder goes.)
+    let _ = std::fs::remove_dir(&part);
 }
 
 /// Whether a folder has both programs, of whatever version: this app only ever puts whole ones
@@ -1243,6 +1258,33 @@ mod tests {
     fn is_older(folder: &Path) -> bool {
         std::fs::read(folder.join("ffmpeg.exe")).is_ok_and(|bytes| bytes == b"the older ffmpeg")
             && std::fs::read(folder.join("ffprobe.exe")).is_ok_and(|bytes| bytes == b"the older ffprobe")
+    }
+
+    /// On Windows a program that runs can be moved but not deleted, so the older FFmpeg may be
+    /// left where it was moved aside.
+    #[test]
+    fn an_older_ffmpeg_left_where_it_was_moved_aside_goes_once_the_new_one_is_right() {
+        let base = temp("moved-aside");
+        let (folder, part) = (base.join("ffmpeg"), base.join("ffmpeg.part"));
+        let zip = good_zip();
+        let plan = plan_for("http://127.0.0.1:9/ffmpeg.zip", &zip, &base);
+        // The new one isn't there: the one moved aside may be the only one that works.
+        older(&part.join("old"));
+        assert_eq!(install(&plan, &|_| {}, &mut || false), Ok(None));
+        assert!(is_older(&part.join("old")), "{:?}", names_in(&base));
+        // The new one is there, and another copy of the app is fetching: only the older one goes.
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("ffmpeg.exe"), FFMPEG).unwrap();
+        std::fs::write(folder.join("ffprobe.exe"), FFPROBE).unwrap();
+        std::fs::write(part.join("download.zip"), b"half").unwrap();
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a fetch")), Ok(Some(How::Already)));
+        assert_eq!(names_in(&part), ["download.zip"]);
+        // With nothing else in it, the temporary folder goes too.
+        std::fs::remove_file(part.join("download.zip")).unwrap();
+        older(&part.join("old"));
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a fetch")), Ok(Some(How::Already)));
+        assert_eq!(names_in(&base), ["ffmpeg"]);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
