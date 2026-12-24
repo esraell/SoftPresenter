@@ -26,7 +26,11 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
 - **Upright videos.** A video filmed upright on a phone, or whose pixels aren't square, is no longer stretched when FFmpeg plays it, as on Windows and Linux.
 - **Videos catch up with their sound.** When a computer is too slow for a video that FFmpeg plays, the pictures are brought back to the sound instead of falling further behind for good. They can still stutter, and be behind for some seconds.
+- **The end of a video.** Skipping or dragging to the very end of a video that isn't set to loop no longer says that it can't be played and takes it off the screens: it goes to its last picture, and what you chose for its end is done.
+- **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what is to happen at its end isn't done a second time.
+- **A video on a busy computer.** When the computer can't start FFmpeg for a moment as you skip in a video, the video tries once more instead of being taken off the screens.
 - **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses far fewer pictures while SoftPresenter's window shows its preview. On a 2015 iMac, about half were lost before and about 1 in 100 now, in one minute of each.
+- **When the graphics chip drops out.** If its driver restarts, for example, SoftPresenter makes the graphics ready again by itself, and its window and the screens go on with what they showed. NDI keeps sending its last picture until then. Before, nothing more was drawn until SoftPresenter was started again.
 - **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
 - **NDI sound after a pause of the sound output.** If the computer's sound output stops for a moment and goes on by itself, an NDI source's sound is in step with its picture again.
 - **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
@@ -39,6 +43,10 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **`sp reports off` and `sp reports on`.** They no longer answer "try again" when the choice was saved. Turning reports off no longer claims that nothing was sent, as one could already have gone.
 - **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
 - **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
+- **Updates.** If you chose Update When I Quit and the computer was shut down or SoftPresenter crashed or was forced to quit, it forgot your choice. Nothing is put in at such a moment, but your choice is now kept: the next time it runs, SoftPresenter checks the version again, says that it is ready, and puts it in when you quit.
+- **Renaming in the lists on the left.** If a phone or another program changed the list while you typed the name of a header, a placeholder, a playlist or a library, the field could lose the keyboard. The next keys then went to the show, so Space could change the slide on the screens. The name now keeps the keyboard.
+- **A new name goes to the right song.** If a phone or another program opened another song or playlist while you typed a song's title or a header's name, the name could go to the wrong one. It now stays with the one you were naming.
+- **Typing a name that is taken away.** If a phone or another program deleted a header, an audio track or a picture while you typed its name, or opened another song while you typed a title, the next keys went to the show and could change the slide on the screens. Those keys now do nothing until you stop typing for a second, or for four seconds at most. Page Up, Page Down, Escape and the F keys always work.
 
 ## 1.0.1 — 23 December 2026
 

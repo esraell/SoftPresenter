@@ -81,12 +81,20 @@ fn own_song(song: &Presentation) -> Arc<Presentation> {
     Arc::new(own)
 }
 
+/// A songbook on its way here.
+struct Download {
+    book: &'static Offered,
+    progress: Arc<Progress>,
+    /// The `sp` job that waits for it.
+    job: Option<u64>,
+}
+
 /// The free songbooks' downloads and removals in the app.
 pub struct Installs {
     tx: Sender<Done>,
     rx: Receiver<Done>,
-    /// Downloads under way, with how far each has got.
-    busy: Vec<(&'static str, Arc<Progress>)>,
+    /// Downloads under way.
+    busy: Vec<Download>,
     /// Songbooks downloaded and read, whose songs wait for nothing to be on screen.
     held: Vec<Done>,
     /// Those whose songs are coming in now.
@@ -143,7 +151,7 @@ impl Installs {
 
     /// Downloading, downloaded and waiting for the screens, or coming in.
     fn under_way(&self, id: &str) -> bool {
-        self.busy.iter().any(|(busy, _)| *busy == id)
+        self.busy.iter().any(|busy| busy.book.id == id)
             || self.held.iter().any(|done| done.book.id == id)
             || self.coming.contains(&id)
     }
@@ -208,12 +216,40 @@ impl crate::App {
         marked
     }
 
+    /// Whether a quit (or a crash) cut this songbook short as its songs came in: a part of them is in
+    /// the library, and Install brings the rest.
+    fn songbook_part_in(&self, id: &str) -> bool {
+        self.running.as_ref().is_some_and(|r| r.home_state.songbooks_part_in.iter().any(|have| have == id))
+    }
+
+    /// Notes that a songbook's songs are coming in, or that they are all in (or gone).
+    fn note_songbook_part_in(&mut self, id: &str, part: bool) {
+        self.with_state(|state| {
+            state.songbooks_part_in.retain(|have| have != id);
+            state.songbooks_part_in.extend(part.then(|| id.to_owned()));
+        });
+    }
+
+    /// The app quits: a songbook still being downloaded, or whose songs wait for the screens, doesn't
+    /// come in. Gives what the next start says of it.
+    pub(crate) fn stop_songbooks(&mut self) -> Vec<String> {
+        let installs = &mut self.free_songbooks;
+        let held = std::mem::take(&mut installs.held).into_iter().map(|done| (done.book, done.job));
+        let coming: Vec<_> =
+            std::mem::take(&mut installs.busy).into_iter().map(|busy| (busy.book, busy.job)).chain(held).collect();
+        for (book, job) in &coming {
+            let said = format!("{} wasn\u{2019}t installed: SoftPresenter is quitting.", book.name);
+            self.finish_job(*job, Err(said));
+        }
+        coming.into_iter().map(|(book, _)| book.name.to_owned()).collect()
+    }
+
     /// Starts downloading a songbook on a thread of its own: fetched, checked against the size
     /// and checksum this version expects, and read into songs there. Its songs come into the
     /// library when it is done (see [`App::tick_free_songbooks`]). Refused for one installed
-    /// already, or on its way.
+    /// already, or on its way. One a quit cut short goes on: the songs here aren't added twice.
     pub(crate) fn install_free_songbook(&mut self, book: &'static Offered, job: Option<u64>) -> Result<(), String> {
-        if let Some(songs) = self.songbooks_installed().get(book.id) {
+        if let Some(songs) = self.songbooks_installed().get(book.id).filter(|_| !self.songbook_part_in(book.id)) {
             return Err(already_installed(book, *songs));
         }
         if self.free_songbooks.under_way(book.id) {
@@ -225,8 +261,13 @@ impl crate::App {
         let (tx, waker, watched, base) =
             (self.free_songbooks.tx.clone(), self.waker.clone(), progress.clone(), free_songbooks::base());
         let spawned = std::thread::Builder::new().name("songbook download".to_owned()).spawn(move || {
-            let result = free_songbooks::download(&base, book, Some(&watched))
-                .and_then(|bytes| free_songbooks::read(book, &bytes, &folder, now()));
+            // Testing aid: SOFTPRESENTER_SONGBOOK_FILE=<file> takes every free songbook from that
+            // file, instead of downloading it and checking what came.
+            let bytes = match crate::testing_aids::var_os("SOFTPRESENTER_SONGBOOK_FILE") {
+                Some(file) => std::fs::read(file).map_err(|e| e.to_string()),
+                None => free_songbooks::download(&base, book, Some(&watched)),
+            };
+            let result = bytes.and_then(|bytes| free_songbooks::read(book, &bytes, &folder, now()));
             let _ = tx.send(Done { book, job, result });
             if let Some(waker) = waker {
                 let _ = waker.send_event(crate::AppEvent::SongbookDone);
@@ -235,7 +276,7 @@ impl crate::App {
         if spawned.is_err() {
             return Err(t("freesongbooks.not_started", "Could not start the download.").to_owned());
         }
-        self.free_songbooks.busy.push((book.id, progress));
+        self.free_songbooks.busy.push(Download { book, progress, job });
         crate::applog::event("songbooks", &format!("downloading {} ({})", book.id, book.name));
         Ok(())
     }
@@ -253,7 +294,7 @@ impl crate::App {
                 self.free_songbooks.removing.retain(|id| *id != looked.book.id);
                 crate::applog::event("songbooks", &format!("{} stays: SoftPresenter is quitting", looked.book.id));
                 let said = format!("{} wasn\u{2019}t removed: SoftPresenter is quitting.", looked.book.name);
-                self.finish_songbook_job(looked.job, Err(said));
+                self.finish_job(looked.job, Err(said));
                 continue;
             }
             self.take_out_songbook(looked);
@@ -265,7 +306,11 @@ impl crate::App {
             }
         }
         while let Ok(done) = self.free_songbooks.rx.try_recv() {
-            self.free_songbooks.busy.retain(|(id, _)| *id != done.book.id);
+            // (One that comes after the quit began has been told of: `stop_songbooks`.)
+            if quitting {
+                continue;
+            }
+            self.free_songbooks.busy.retain(|busy| busy.book.id != done.book.id);
             match &done.result {
                 Ok(_) => self.free_songbooks.held.push(done),
                 Err(problem) => {
@@ -275,7 +320,7 @@ impl crate::App {
                         &[("name", done.book.name), ("problem", problem)],
                     );
                     crate::applog::problem("songbooks", &said);
-                    self.finish_songbook_job(done.job, Err(said.clone()));
+                    self.finish_job(done.job, Err(said.clone()));
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.free_songbooks.problem = Some(said.clone());
                         running.home_state.notices.trouble(said);
@@ -284,7 +329,7 @@ impl crate::App {
                 }
             }
         }
-        if self.free_songbooks.held.is_empty() || quitting {
+        if self.free_songbooks.held.is_empty() {
             return None;
         }
         if self.show.anything_live() || self.running.is_none() {
@@ -296,14 +341,6 @@ impl crate::App {
         None
     }
 
-    fn finish_songbook_job(&mut self, job: Option<u64>, result: Result<String, String>) {
-        if let Some(job) = job
-            && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
-        {
-            *kept = Some(result);
-        }
-    }
-
     /// Brings a songbook's songs into the library as File › Import brings a songbook's
     /// (`coming_in`): each into the Songs folder and into a library named after the songbook
     /// (made if there isn't one); one the library has already, word for word under the same
@@ -313,6 +350,17 @@ impl crate::App {
         let Ok(songs) = result else { return };
         let started = Instant::now();
         let path = PathBuf::from(format!("{}.sps", book.id));
+        // Its songs here already (a quit cut it short), by their places in the songbook: one corrected
+        // since is still that song.
+        let marked = self.songbook_songs();
+        // (The first, should two say they are the same one: a copy comes after its original.)
+        let marked = marked.iter().rev().filter_map(|(at, song)| Some((song.catalog.as_ref()?.key.as_str(), *at)));
+        let here: HashMap<&str, usize> = marked.collect();
+        let here: Vec<(Presentation, usize)> = songs
+            .iter()
+            .filter_map(|song| Some((song, *here.get(song.catalog.as_ref()?.key.as_str())?)))
+            .map(|(song, at)| (crate::load::as_imported(song.clone(), &path), at))
+            .collect();
         let read: Vec<crate::SongRead> = songs
             .into_iter()
             .map(|song| crate::SongRead::Song {
@@ -323,11 +371,19 @@ impl crate::App {
             .collect();
         let to = crate::SongsTo { quiet: true, ..crate::SongsTo::default() };
         self.free_songbooks.coming.push(book.id);
-        let mut coming = ComingIn::new(self, Vec::new(), to, move |app, _, imported| {
+        self.note_songbook_part_in(book.id, true);
+        let names = vec![book.name.to_owned()];
+        let mut coming = ComingIn::new(self, names, to, self.as_asked(), move |app, _, mut imported| {
             app.free_songbooks.coming.retain(|id| *id != book.id);
+            if let Some(cut_short) = imported.cut_short.take() {
+                app.finish_job(job, Err(cut_short));
+                return;
+            }
+            app.note_songbook_part_in(book.id, false);
             app.songbook_is_in(book, job, started, &imported);
         });
         coming.songs(read);
+        here.iter().for_each(|(song, at)| coming.is_here(song, *at));
         self.come_in(coming);
     }
 
@@ -360,7 +416,7 @@ impl crate::App {
                 &[("name", book.name), ("songs", &songs)],
             )
         };
-        self.finish_songbook_job(job, Ok(said.clone()));
+        self.finish_job(job, Ok(said.clone()));
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.info(said);
             running.home_window.request_redraw();
@@ -454,6 +510,7 @@ impl crate::App {
     fn take_out_songbook(&mut self, looked: Looked) {
         let Looked { book, job, songs, took } = looked;
         self.free_songbooks.removing.retain(|id| *id != book.id);
+        self.note_songbook_part_in(book.id, false);
         let started = Instant::now();
         let looked: HashMap<usize, LookedSong> = songs.into_iter().map(|song| (song.at, song)).collect();
         // Those whose file was changed outside the app, and those with a question about that, or
@@ -538,7 +595,7 @@ impl crate::App {
             let id = book.id;
             let (tx, waker) = (self.free_songbooks.stayed_tx.clone(), self.waker.clone());
             let files = moving.iter().map(|(path, _)| path.clone()).collect();
-            self.writer.then_checking(files, move |left| {
+            self.stamps.delete(&self.writer, files, move |left| {
                 if let Err(e) = std::fs::create_dir_all(&folder) {
                     crate::applog::problem("songbooks", &format!("could not move removed songs to the Trash: {e}"));
                     return Ok(());
@@ -617,7 +674,7 @@ impl crate::App {
         {
             running.home_state.notices.info(said.clone());
         }
-        self.finish_songbook_job(job, Ok(said));
+        self.finish_job(job, Ok(said));
     }
 
     /// Which of `songs`, a songbook's (each with whether nobody has changed it), Remove takes out
@@ -841,10 +898,14 @@ impl crate::App {
                 }
             }
         }
-        let installed = showing.then(|| self.songbooks_installed());
+        let installed = showing.then(|| {
+            let mut installed = self.songbooks_installed();
+            installed.retain(|id, _| !self.songbook_part_in(id));
+            installed
+        });
         let removing = self.running.as_ref().and_then(|running| running.home_state.free_songbooks.removing);
         let comes_off = removing.and_then(free_songbooks::by_id).and_then(|book| self.songbook_off_the_screens(book));
-        let busy = self.free_songbooks.busy.iter().map(|(id, progress)| (*id, progress.per_cent())).collect();
+        let busy = self.free_songbooks.busy.iter().map(|busy| (busy.book.id, busy.progress.per_cent())).collect();
         let installs = &self.free_songbooks;
         let held = installs.held.iter().map(|done| done.book.id).chain(installs.coming.iter().copied()).collect();
         let Some(running) = self.running.as_mut() else { return };
@@ -867,15 +928,18 @@ impl crate::App {
         let mut text = String::from("Free songbooks shared by churches:");
         let mut rows = Vec::new();
         for book in free_songbooks::OFFERED {
-            let busy = self.free_songbooks.busy.iter().find(|(id, _)| *id == book.id);
+            let busy = self.free_songbooks.busy.iter().find(|busy| busy.book.id == book.id);
             let held = self.free_songbooks.held.iter().any(|done| done.book.id == book.id);
             let coming = self.free_songbooks.coming.contains(&book.id);
-            let state = if let Some((_, progress)) = busy {
-                progress.per_cent().map_or_else(|| "downloading".to_owned(), |per| format!("downloading {per}%"))
+            let part = self.songbook_part_in(book.id);
+            let state = if let Some(busy) = busy {
+                busy.progress.per_cent().map_or_else(|| "downloading".to_owned(), |per| format!("downloading {per}%"))
             } else if held {
                 "downloaded; its songs come in once nothing is on screen".to_owned()
             } else if coming {
                 "downloaded; its songs are coming in".to_owned()
+            } else if let Some(songs) = installed.get(book.id).filter(|_| part) {
+                format!("only {songs} of its songs came in; install it again for the rest")
             } else if let Some(songs) = installed.get(book.id) {
                 format!("installed ({songs} songs in its library)")
             } else {
@@ -891,9 +955,9 @@ impl crate::App {
             ));
             rows.push(serde_json::json!({
                 "id": book.id, "name": book.name, "language": book.language, "songs": book.songs,
-                "bytes": book.bytes, "sha256": book.sha256, "installed": !coming && installed.contains_key(book.id),
+                "bytes": book.bytes, "sha256": book.sha256, "installed": !coming && !part && installed.contains_key(book.id),
                 "library_songs": installed.get(book.id), "downloading": busy.is_some(), "waiting": held || coming,
-                "per_cent": busy.and_then(|(_, progress)| progress.per_cent()),
+                "per_cent": busy.and_then(|busy| busy.progress.per_cent()),
             }));
         }
         text.push_str("\nsp songbook install NAME installs one; sp songbook remove NAME --yes takes it out again.");

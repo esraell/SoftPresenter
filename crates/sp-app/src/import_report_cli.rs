@@ -312,7 +312,7 @@ impl crate::App {
                         None if kept == 0 => Err("No import has a report yet.".to_owned()),
                         None => Err(format!("The report {number} can't be read: {kept} are kept, 1 the newest.")),
                     };
-                    self.finish_find_job(Some(job), said);
+                    self.finish_job(Some(job), said);
                 }
                 Answer::Back { job, looked } => {
                     self.finding.going_back = false;
@@ -350,7 +350,7 @@ impl crate::App {
             running.home_state.notices.outcome(said.clone());
             running.home_window.request_redraw();
         }
-        self.finish_find_job(job, said);
+        self.finish_job(job, said);
     }
 
     /// Takes the songs of an import that are as they came out of the library again, with the

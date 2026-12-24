@@ -472,6 +472,13 @@ mod tests {
         ] {
             assert!(asks_in_window(&words(line)), "{line}");
         }
+        // A start and a stop ask what each does.
+        for (line, begins) in
+            [("atem Stream START", "Start the ATEM's stream?"), ("atem stream stop", "Stop the ATEM's stream?")]
+        {
+            let (question, _) = switcher_asks(None, &words(line), Names::Assistant).expect(line);
+            assert!(question.starts_with(begins), "{line}: {question}");
+        }
         for line in ["atem record start", "atem macro stop", "atem cut", "atem", "atem dsk on", "atem forbid stream"] {
             assert!(!asks_in_window(&words(line)), "{line}");
         }

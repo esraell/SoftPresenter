@@ -121,6 +121,18 @@ use crate::auxil::{
     },
 };
 
+/// SoftPresenter: a testing aid. Set, the next submission has the system remove the device.
+#[cfg(feature = "remove-device")]
+static REMOVE_DEVICE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// SoftPresenter: a testing aid: the next submission has the system remove its device
+/// (`ID3D12Device5::RemoveDevice`), as it does when a driver restarts, with no driver reset and
+/// nothing outside this program touched. Only in a build that asks for it.
+#[cfg(feature = "remove-device")]
+pub fn remove_device_at_next_submit() {
+    REMOVE_DEVICE.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
 #[derive(Debug)]
 struct DynLib {
     inner: libloading::Library,
@@ -1815,6 +1827,17 @@ impl crate::Queue for Queue {
         {
             profiling::scope!("ID3D12CommandQueue::ExecuteCommandLists");
             unsafe { self.raw.ExecuteCommandLists(&temp_lists) }
+        }
+
+        // SoftPresenter: a testing aid (`remove_device_at_next_submit`).
+        #[cfg(feature = "remove-device")]
+        if REMOVE_DEVICE.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            let mut device: Option<Direct3D12::ID3D12Device5> = None;
+            if unsafe { self.raw.GetDevice(&mut device) }.is_ok() {
+                if let Some(device) = device {
+                    unsafe { device.RemoveDevice() };
+                }
+            }
         }
 
         unsafe { self.raw.Signal(&signal_fence.raw, signal_value) }

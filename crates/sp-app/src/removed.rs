@@ -790,9 +790,11 @@ impl Removed {
             Removed::Playlist { at, playlist } if back => {
                 let services = &mut state.services;
                 let mut front = services.front_at();
-                past(&mut front, put_back(&mut services.list, *at, playlist));
+                let at = put_back(&mut services.list, *at, playlist);
+                past(&mut front, at);
                 services.current = front;
                 services.changed = true;
+                state.playlists_moved(|place| Some(place + usize::from(at <= place)));
                 true
             }
             Removed::Library { at, library } if back => {
@@ -838,9 +840,14 @@ impl Removed {
                     services.chosen = None;
                     services.changed = true;
                     state.playlist_open = true;
+                    state.playlists_moved(|place| Some(place + usize::from(at <= place)));
                     true
                 } else {
-                    services.list.get(*at) == Some(playlist) && services.remove_at(*at)
+                    let gone = services.list.get(*at) == Some(playlist) && services.remove_at(*at);
+                    if gone {
+                        state.playlists_moved(|place| crate::service::place_after_taking_out(place, &[*at]));
+                    }
+                    gone
                 }
             }
             Removed::Library { at, library } => {
@@ -1353,7 +1360,8 @@ impl HomeState {
         if !self.services.remove_at(at) {
             return false;
         }
-        self.renaming_service = None;
+        // Another playlist's name being typed goes on: the next keys would run the show.
+        self.playlists_moved(|place| crate::service::place_after_taking_out(place, &[at]));
         self.removed.push(Removed::Playlist { at, playlist });
         true
     }
@@ -1775,7 +1783,11 @@ mod tests {
         let mut state = three_of_each();
         let before = names(&state);
         let library = state.libraries[1].id;
+        // The name being typed stays its playlist's through all of it.
+        let typed = |at: usize| Some((at, "Thr".to_owned()));
+        state.renaming_service = typed(2);
         assert!(state.delete_playlist(1));
+        assert_eq!(state.renaming_service, typed(1));
         assert!(state.delete_library(library));
         assert!(state.delete_audio_playlist(1));
         assert!(state.delete_timer(1).is_some());
@@ -1790,12 +1802,17 @@ mod tests {
         for step in removed.iter().rev() {
             assert!(step.redo(&mut state, true), "{step:?}");
         }
-        assert_eq!(names(&state), before);
+        assert_eq!((names(&state), &state.renaming_service), (before, &typed(2)));
         for step in &removed {
             assert!(step.redo(&mut state, false), "{step:?}");
         }
-        assert_eq!(names(&state), gone);
+        assert_eq!((names(&state), &state.renaming_service), (gone, &typed(1)));
         assert!(state.removed.is_empty(), "Undo and Redo keep nothing more");
+        // One put back by a command, and the one being named deleted.
+        assert!(removed[0].redo_by_command(&mut state, true));
+        assert_eq!(state.renaming_service, typed(2));
+        assert!(state.delete_playlist(2));
+        assert_eq!(state.renaming_service, None);
         assert_eq!(removed[3].said(true), "Put the timer Two back.");
         assert_eq!(removed[0].said(false), "Deleted the playlist Two again.");
     }

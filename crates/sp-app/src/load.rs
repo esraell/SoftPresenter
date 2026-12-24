@@ -215,15 +215,26 @@ const LARGEST_SONG_FILE: u64 = 4 * 1024 * 1024;
 /// True for a file SoftPresenter can import as a song (besides its own song files). An OpenLyrics
 /// file is told by what it holds, not by its `.xml` ending alone (see [`openlyrics::is_openlyrics`]).
 pub fn is_importable(path: &Path) -> bool {
+    is_importable_by_ending(path) || is_songbook_zip(path) || openlyrics::is_openlyrics(path)
+}
+
+fn is_importable_by_ending(path: &Path) -> bool {
     TEXT_ENDINGS
         .iter()
         .chain(&DOCUMENT_ENDINGS)
         .chain(&[RICH_TEXT_ENDING, PRO_ENDING, BUNDLE_ENDING])
         .chain(&SONGBOOK_ENDINGS)
         .any(|ending| has_extension(path, ending))
-        || is_songbook_zip(path)
         || song_pair::is_one(path)
-        || openlyrics::is_openlyrics(path)
+}
+
+/// True for a name with an ending songs come in: only what a `.zip` or an `.xml` holds says
+/// whether it does ([`is_importable`]).
+pub fn has_song_ending(path: &Path) -> bool {
+    is_importable_by_ending(path)
+        || is_song_file(path)
+        || has_extension(path, SONGBOOK_ZIP_ENDING)
+        || has_extension(path, openlyrics::ENDING)
 }
 
 /// True for a file of many songs: a SoftProjector database or songbook, a zip holding some, or
@@ -539,6 +550,7 @@ fn unsaved_changes(path: &Path, name: &str) -> Option<Caution> {
 /// comes across as those libraries). Hidden files and folders are passed over; files are taken
 /// in name order.
 pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
+    crate::bringing::window_reads("a folder looked through for songs");
     let name_of = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
     let hidden = |path: &Path| name_of(path).is_some_and(|n| n.starts_with('.'));
     let listed = |folder: &Path| {

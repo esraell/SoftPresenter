@@ -262,6 +262,11 @@ impl<S: Send + Sync + 'static, P: Send + 'static> NextPicture<S, P> {
         self.asker.thread.is_some()
     }
 
+    /// Says when the surface has gone with everyone who held it.
+    pub(super) fn surface_left(&self) -> std::sync::Weak<S> {
+        Arc::downgrade(&self.surface)
+    }
+
     /// The surface the window is drawn on.
     pub(crate) fn surface(&self) -> &S {
         &self.surface

@@ -2852,7 +2852,6 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&Param::Flag { word: "--names" }),
         ])
         .finishes(Job)
-        .touches(REDRAW)
         .since(UNRELEASED)
         .says("What the last import of songs found brought, what to look at and what stayed behind.")
         .ex(&["songs find --report", "songs find --report 2 --names"]),

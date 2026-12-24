@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use sp_engine::Show;
 use sp_model::{MediaItem, Slide, Uuid};
@@ -131,6 +132,31 @@ pub(crate) struct AwaitsStill {
     onto: Onto,
     picked: Option<Uuid>,
     stand_in: Uuid,
+    /// Since when it is known to play without a still, while that is read once more.
+    plays_since: Option<Instant>,
+    /// Its check was asked for, for this.
+    check_asked: bool,
+    /// The notice that says that it waits for its check.
+    told: Option<String>,
+}
+
+impl AwaitsStill {
+    /// Until when it waits for its still to be read once more: a file that doesn't answer (its drive
+    /// has gone) isn't waited for any longer than a reader waits for one.
+    pub(crate) fn until(&self) -> Option<Instant> {
+        self.plays_since.map(|since| since + crate::video_wait::limit())
+    }
+
+    /// Notes whether it plays while its still is read once more. When it doesn't, as with another file
+    /// located for it, there is no such end, and a later one counts anew.
+    fn reads_once_more(&mut self, so: bool, now: Instant) {
+        self.plays_since = so.then(|| self.plays_since.unwrap_or(now));
+    }
+
+    /// Whether that is over.
+    fn is_over(&self, now: Instant) -> bool {
+        self.until().is_some_and(|until| until <= now)
+    }
 }
 
 /// What came of putting media somewhere ([`App::put_media`]).
@@ -155,6 +181,11 @@ pub struct StandIn {
 }
 
 impl StandIn {
+    /// The graphics device its texture was made with is gone: it is made again as it is drawn.
+    pub(crate) fn forget_texture(&mut self) {
+        self.texture = None;
+    }
+
     /// Draws those on their way to what the editor has open: each still where it will be, and
     /// the first with none by its name. `place` turns a place on the slide into one on the window.
     pub(crate) fn show_all(
@@ -201,6 +232,15 @@ pub(crate) fn coming(name: &str) -> String {
 /// What is said of a file that came when what it was for had gone.
 fn not_added(name: &str) -> String {
     tf("notices.images.place_gone", "{name} wasn\u{2019}t added: what it was for is gone.", &[("name", name)])
+}
+
+/// What is said of a video that can't go in before it has been checked, while another plays.
+fn waits_for_its_check(name: &str) -> String {
+    tf(
+        "notices.video.in_once_checked",
+        "{name} goes in once it has been checked. That can wait until no video plays on the screens.",
+        &[("name", name)],
+    )
 }
 
 fn no_longer_in_the_bin(name: &str) -> String {
@@ -264,7 +304,16 @@ impl App {
         self.show_as_coming(&file, onto);
         self.bin_pictures.hurry(id);
         let (name, stand_in) = (file.name, file.stand_in);
-        self.bringing.stills.push(AwaitsStill { name, item: id, onto, picked, stand_in });
+        self.bringing.stills.push(AwaitsStill {
+            name,
+            item: id,
+            onto,
+            picked,
+            stand_in,
+            plays_since: None,
+            check_asked: false,
+            told: None,
+        });
         self.take_stills();
     }
 
@@ -370,27 +419,50 @@ impl App {
 
     /// A video of the media bin for a box of its own, in the shape of its still, or in the shape most
     /// have when it plays though no still of it could be read. `None` until one or the other is known,
-    /// and when it can't be shown.
-    pub(crate) fn video_as_linked(&self, item: &MediaItem) -> Option<Imported> {
+    /// and when it can't be shown. A still being read once more (its file was still being copied, say)
+    /// isn't given up yet, unless it was `waited` for: a box keeps the shape it goes in with.
+    pub(crate) fn video_as_linked(&self, item: &MediaItem, waited: bool) -> Option<Imported> {
         let still = self.bin_pictures.small(item.id);
         let files = &self.running.as_ref()?.home_state.files;
-        let without = || files.picture_refused(&item.path) && files.refusal(&item.path, &item.name).is_none();
+        let without = || {
+            files.picture_refused(&item.path)
+                && files.refusal(&item.path, &item.name).is_none()
+                && (waited || !self.bin_pictures.reading(item.id))
+        };
         (still.is_some() || without()).then(|| crate::images::linked_video(item, still))
     }
 
     /// Puts the videos in whose shape is known by now. False when there was none.
     pub(crate) fn take_stills(&mut self) -> bool {
         let mut took = false;
+        let now = Instant::now();
         for mut waits in std::mem::take(&mut self.bringing.stills) {
             // (With its item gone from the bin it has been told of: `stand_ins_of_gone_item`.)
             let Some(item) = self.show.media().iter().find(|item| item.id == waits.item).cloned() else { continue };
-            let video = self.video_as_linked(&item);
+            let video = self.video_as_linked(&item, waits.is_over(now));
             let Some(running) = self.running.as_mut() else { continue };
             let state = &mut running.home_state;
             let problem = match video {
                 // (Its check may still say that it plays without a still.)
                 None => match state.media_refusal(&item).filter(|_| !state.files.unchecked(&item.path)) {
                     None => {
+                        let unchecked = state.files.unchecked(&item.path);
+                        let once_more = !unchecked && state.files.picture_refused(&item.path);
+                        waits.reads_once_more(once_more, now);
+                        if unchecked {
+                            // One of the library's own would wait until the screens are free, all through
+                            // a service.
+                            let ask = !std::mem::replace(&mut waits.check_asked, true);
+                            if ask && self.media_check.placed(&item.path) {
+                                let words = waits_for_its_check(&waits.name);
+                                state.notices.warning(words.clone());
+                                waits.told = Some(words);
+                                running.home_window.request_redraw();
+                            }
+                        } else if once_more {
+                            // Before whatever else waits.
+                            self.bin_pictures.hurry(item.id);
+                        }
                         self.bringing.stills.push(waits);
                         continue;
                     }
@@ -407,6 +479,9 @@ impl App {
             took = true;
             if let Some(running) = self.running.as_mut() {
                 running.home_state.standing_in.retain(|one| one.id != waits.stand_in);
+                if let Some(told) = &waits.told {
+                    running.home_state.notices.withdraw_warning(told);
+                }
                 running.home_window.request_redraw();
             }
             if let Some(problem) = problem {
@@ -418,9 +493,14 @@ impl App {
 
     /// An item has left the media bin: what was coming of it doesn't.
     pub(crate) fn stand_ins_of_gone_item(&mut self, item: &MediaItem) {
-        self.bringing.stills.retain(|waits| waits.item != item.id);
+        let stills = std::mem::take(&mut self.bringing.stills);
+        let (gone, stay): (Vec<_>, Vec<_>) = stills.into_iter().partition(|waits| waits.item == item.id);
+        self.bringing.stills = stay;
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
+        for told in gone.iter().filter_map(|waits| waits.told.as_ref()) {
+            state.notices.withdraw_warning(told);
+        }
         let before = state.standing_in.len();
         state.standing_in.retain(|one| one.item != Some(item.id));
         if state.standing_in.len() != before {
@@ -793,7 +873,7 @@ pub(crate) fn say_what_quitting_lost(state: &mut HomeState) {
     if !lost.is_empty() {
         state.notices.warning(tf(
             "notices.images.quit_before",
-            "SoftPresenter closed before this had been copied, so it wasn\u{2019}t added: {names}",
+            "SoftPresenter closed before all of this had come in: {names}",
             &[("names", &lost.join(", "))],
         ));
     }
@@ -893,6 +973,32 @@ mod tests {
         let red = state.props[0].slide.objects[0].id;
         state.editing.as_mut().unwrap().select_only(Some(red));
         assert_eq!(add(&mut state, "Green").as_deref(), Some("Red"));
+    }
+
+    /// A video known to play waits for its still to be read once more, but not for ever: its file may
+    /// never answer.
+    #[test]
+    fn a_still_read_once_more_is_waited_for_only_so_long() {
+        let now = Instant::now();
+        let mut waits = AwaitsStill {
+            name: "Waves.mp4".to_owned(),
+            item: Uuid::new_v4(),
+            onto: Onto::Prop(Uuid::new_v4()),
+            picked: None,
+            stand_in: Uuid::new_v4(),
+            plays_since: None,
+            check_asked: false,
+            told: None,
+        };
+        assert!(waits.until().is_none() && !waits.is_over(now), "not known to play: its first still");
+        waits.reads_once_more(true, now);
+        let until = waits.until().expect("an end");
+        assert!(until > now && !waits.is_over(now));
+        waits.reads_once_more(true, until);
+        assert!(waits.is_over(until), "the end stays where it was");
+        // Another file was located for it: one that is over but can't go in would wake the window for ever.
+        waits.reads_once_more(false, until);
+        assert!(waits.until().is_none() && !waits.is_over(until));
     }
 
     #[test]

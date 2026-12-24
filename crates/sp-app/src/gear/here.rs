@@ -121,7 +121,8 @@ fn own<S: Gear>(text: &str, library: &S) -> Result<Own<S>, String> {
     Ok(Own { here, settings: Some(settings), took })
 }
 
-/// Keeps the settings as `computer`'s own, and as the last saved for a computer that has none yet.
+/// Keeps the settings as `computer`'s own, and as the last saved for a computer that has none yet:
+/// those as they are offered, so that no file another computer reads says what is allowed here.
 /// On a computer that can't be told from others, only the latter. The error is a sentence.
 pub fn save<S: Gear>(
     path: &Path,
@@ -132,7 +133,7 @@ pub fn save<S: Gear>(
 ) -> Result<(), String> {
     let here = Here { connect, automations, settings: Some(settings.clone()) };
     let own = keep(path, what, computer, &here);
-    let json = serde_json::to_string_pretty(settings).unwrap_or_default();
+    let json = serde_json::to_string_pretty(&settings.clone().offered()).unwrap_or_default();
     whole_file::save_now(path, what, json.as_bytes()).and(own)
 }
 
@@ -336,6 +337,8 @@ mod tests {
         store(&room(1), "church");
         assert_eq!(at("office"), offered(1, true));
         store(&room(2), "chapel");
+        let library: Settings = serde_json::from_slice(&std::fs::read(&path).expect("its file")).expect("json");
+        assert_eq!(library, offered(2, false), "no other computer reads what is allowed");
         assert_eq!((at("church"), at("chapel")), (room(1), room(2)));
         assert_eq!(at("office"), offered(2, true), "the last saved anywhere, as long as it has none");
         told(&path, What::Mixer, Some("office")).expect("kept");
