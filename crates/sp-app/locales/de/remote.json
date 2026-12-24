@@ -266,6 +266,7 @@
   "remote.overlays.index.options.about": "Werden an eine Adresse nach einem ? angehängt, mit & dazwischen: {example}",
   "remote.overlays.index.custom": "Eigene",
   "remote.overlays.index.custom.about": "Selbst gemachte Seiten: jede ein Ordner mit einer index.html, im Ordner overlays im Datenordner von SoftPresenter. Sie bekommen dieselben Live-Daten und werden nur auf diesem Computer ausgeliefert. sp remote overlays custom sagt, wo der Ordner liegt.",
+  "remote.refused.nothing_to_go_on_from": "Auf dem Bildschirm steht nichts, von dem es weitergehen könnte, deshalb wurde nichts angezeigt.",
   "remote.refused.passage_changed": "Die Bibelseite am Computer hat sich geändert, deshalb wurde nichts angezeigt. Prüfe die Stelle und zeige sie dann noch einmal.",
   "remote.refused.passage_editing": "Am Computer ist gerade eine Bibelfolie im Editor geöffnet. Versuche es noch einmal, sobald der Editor geschlossen ist.",
   "remote.refused.passage_splitting": "Die Folien von {title} werden noch erstellt. Versuche es gleich noch einmal.",

@@ -266,6 +266,7 @@
   "remote.overlays.index.options.about": "Se añaden a una dirección tras un ?, con & entre ellas: {example}",
   "remote.overlays.index.custom": "Propias",
   "remote.overlays.index.custom.about": "Páginas hechas por ti: cada una es una carpeta con un index.html, en la carpeta overlays de la carpeta de datos de SoftPresenter. Reciben los mismos datos en vivo y solo se sirven en este equipo. sp remote overlays custom dice dónde está la carpeta.",
+  "remote.refused.nothing_to_go_on_from": "No hay nada en pantalla desde lo que continuar, así que no se ha mostrado nada.",
   "remote.refused.passage_changed": "La página de la Biblia ha cambiado en el ordenador, así que no se ha mostrado nada. Comprueba el pasaje y vuelve a mostrarlo.",
   "remote.refused.passage_editing": "En el ordenador hay una diapositiva de la Biblia abierta en la vista Editar. Inténtalo de nuevo cuando se cierre la vista Editar.",
   "remote.refused.passage_splitting": "Las diapositivas de {title} todavía se están preparando. Inténtalo de nuevo en un momento.",

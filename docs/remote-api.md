@@ -2052,6 +2052,12 @@ act "on the open item" are told which item:
   moved to, so `--rev` isn't needed (and is ignored); if the item is no longer in the playlist in
   front the command is refused: "That item is no longer in Sunday; look again and try once more."
 - `["go", "<song id>", "2"]`: a song's slide from the library.
+- `["next", "--going-on"]`, `["previous", "--going-on"]`, with or without an aim: Next or Previous
+  only while a slide is on the audience's layer. With none there the app refuses it (`nothing_done`)
+  and starts nothing, however late the page is told of a clear. The Bible page, on a phone and at a
+  computer's width, always sends it, because the item a bare Next would start isn't seen there. An
+  app that doesn't know the word refuses the command (`refused_here`); the page then says so, and
+  never sends a bare Next in its place.
 
 A press from a page that is a moment behind never throws the show back. When Next or Previous is
 aimed at an item whose slide was on screen in the state the page has received, or has been since,

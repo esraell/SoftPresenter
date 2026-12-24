@@ -3,6 +3,7 @@
   "remote.not_opened.reference": "Not opened: a reference is being typed on the Bible page at the computer ({typed}).",
   "remote.at_computer.backdrop": "Changing the backdrop is done at the computer, not from the remote page.",
   "remote.at_computer.prop_design": "Designing props is done at the computer, not from the remote page.",
+  "remote.refused.nothing_to_go_on_from": "Nothing is on screen to go on from, so nothing was put on screen.",
   "remote.refused.passage_changed": "The Bible page at the computer has changed, so nothing was put on screen. Check the passage, then show it again.",
   "remote.refused.passage_editing": "A Bible slide is open in the Edit view at the computer; try again once the Edit view is closed.",
   "remote.refused.undo_editing": "A song is being edited at the computer; Undo there, or once the Edit view is closed."

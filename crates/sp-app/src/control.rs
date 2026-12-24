@@ -2758,6 +2758,8 @@ Running the show
   next | previous (or back) | first | last
   next|previous --aim ITEM [--rev REV]   as if ITEM of the playlist in front were the open item,
                                nothing picked (a remote page's); the window's own stay as they are
+  next|previous [--aim ITEM [--rev REV]] --going-on
+                               only while a slide is on screen; with none there, nothing starts
   go --aim ITEM [SLIDE] [--rev REV]      a slide of that item on screen (its first without
                                SLIDE), leaving the window's open item alone; REV refuses it if
                                the playlist changed since the page saw it
@@ -3950,7 +3952,10 @@ impl crate::App {
                 let (words, aim) = aim_words(args.get(1..).unwrap_or_default())?;
                 let stepping = matches!(word.as_str(), "next" | "previous" | "prev" | "back");
                 if !words.is_empty() || (aim.is_some() && !stepping) {
-                    return Err(format!("{word}{}", if stepping { " [--aim ITEM [--rev REV]]" } else { "" }));
+                    return Err(format!(
+                        "{word}{}",
+                        if stepping { " [--aim ITEM [--rev REV]] [--going-on]" } else { "" }
+                    ));
                 }
                 let aimed = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
                 let (aim, left) = aimed.map_or((None, false), |item| self.aim_as_seen(item));
