@@ -88,8 +88,6 @@ function brDraw() {
 const brOneClick = () => (REMOTE.parts.app || {}).slide_click === 'one';
 const phBHeld = () => state.mode !== 'bible' ? PH_B_HELD : brOneClick() ? 'Look up a passage, then click a verse to put it on screen.' : 'Look up a passage, then click a verse twice to put it on screen.';
 const brOn = row => { const up = phBUp(); return !!up && row.slides.some(sl => brSame({ group: '', words: up }, { group: '', words: sl.words })); };
-// What is on screen is in sight: its words aren't hidden, and no announcements play over it. Out of sight, showing it again brings it back.
-const brSeen = () => { const over = (REMOTE.parts.media || {}).announcements; return !(state.on && state.on.hidden) && !(over && over.on_slide_screens !== false); };
 // The verse ringed has come on screen, from here or anywhere: its ring is spent, so that Space goes on from it
 function brSpent(m) { const up = phBUp(), rose = !!up && up !== brNow.was; brNow.was = up; if (rose && m.picked) { const row = brRows().find(r => r.on); if (row && brOn(row)) m.picked = false; } }
 function brEnter(e) { if (!(e && e.repeat) && phBRing() && !phBR().sent) A.phBShow(); }
@@ -172,14 +170,13 @@ const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      //
   return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
 // verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
-// been clicked yet, and on the verse on the screens a click adds nothing while it is in sight (brSeen). The second
+// been clicked yet. The verse on the screens is no exception: shown again, it changes nothing, or comes back from under announcements. The second
 // click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
   if (!plain) return A.brPick([n], el, ev);
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
   const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
-  if (!brOneClick() && brOn({ slides: row.slides.slice(0, 1) }) && brSeen()) { m.picked = false; return phBRedraw(); }      // it is on the screens already: as at the computer, nothing more, and the ring goes
   if (brOneClick() || again) { brNow.showed = { at, x: ev.clientX, y: ev.clientY }; return brShow(row, ref, at); }
   phBAsk(ref); brNow.clicked = ref;
 };
