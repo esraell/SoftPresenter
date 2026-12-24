@@ -3365,11 +3365,11 @@ impl Direct {
                     continue;
                 }
                 held = None;
-                if let Some(since) = stands.take() {
-                    if tracing() {
-                        let now = now.unwrap_or(due);
-                        trace(format!("sync the last picture stood for {:.3}s, to clock {now:.3}s", now - since));
-                    }
+                if let Some(since) = stands.take()
+                    && tracing()
+                {
+                    let now = now.unwrap_or(due);
+                    trace(format!("sync the last picture stood for {:.3}s, to clock {now:.3}s", now - since));
                 }
                 put(bytes, due, now);
                 behind.put_out(due);
