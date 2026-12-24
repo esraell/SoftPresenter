@@ -311,6 +311,24 @@ impl crate::App {
         self.read_import_report(move || Answer::See(import_report::by_id(&folder, report)));
     }
 
+    /// See Songs in the notice of songs imported by hand, which leave no report.
+    pub(crate) fn see_songs_of(&mut self, notice: u64) {
+        let here = self.songs_by_id();
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if let Some((said, songs)) = state.notices.songs_of(notice) {
+            state.songs_in = Some(crate::home::pack_sheet::SongsIn::of_these(said, songs, &here));
+            running.home_window.request_redraw();
+        }
+    }
+
+    /// The library's songs by their ids, without those deleted.
+    fn songs_by_id(&self) -> HashMap<Uuid, Arc<Presentation>> {
+        let gone: HashSet<usize> = self.removed_songs().iter().copied().collect();
+        let songs = self.show.presentations().iter().enumerate().filter(|(at, _)| !gone.contains(at));
+        songs.map(|(_, song)| (song.id, song.clone())).collect()
+    }
+
     /// Reads a report on the library writer's thread, after what is still being written, and hands
     /// what `read` makes of it to [`App::take_in_import_answers`].
     fn read_import_report(&mut self, read: impl FnOnce() -> Answer + Send + 'static) {
@@ -411,14 +429,11 @@ impl crate::App {
                     }
                 }
                 Answer::See(report) => {
-                    let songs = self.show.presentations();
+                    let here = self.songs_by_id();
                     let Some(running) = self.running.as_mut() else { continue };
                     let state = &mut running.home_state;
                     match report {
                         Some(report) => {
-                            let gone: HashSet<usize> = state.removed_songs.iter().copied().collect();
-                            let here = songs.iter().enumerate().filter(|(at, _)| !gone.contains(at));
-                            let here = here.map(|(_, song)| (song.id, song.clone())).collect();
                             state.songs_in = Some(crate::home::pack_sheet::SongsIn::of(&report, &here));
                         }
                         None => {

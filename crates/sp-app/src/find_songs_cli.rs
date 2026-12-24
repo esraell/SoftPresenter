@@ -875,7 +875,14 @@ impl crate::App {
             if importing.pace.unsaved {
                 state.libraries_changed = true;
             }
-            state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written, report, Some(&logged));
+            state.notices.imported(
+                crate::notices::Kind::Info,
+                said,
+                &importing.done.as_written,
+                report,
+                Vec::new(),
+                Some(&logged),
+            );
             let trouble = find_songs::problems_words(&importing.problems);
             if let Some(trouble) = &trouble {
                 state.notices.trouble_logged_as(trouble.clone(), &unread);

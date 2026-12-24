@@ -286,6 +286,24 @@ impl SongsIn {
             words: None,
         }
     }
+
+    /// The songs of an import with no report, and what was `said` of it.
+    pub(crate) fn of_these(
+        said: String,
+        songs: &[(Uuid, String)],
+        here: &HashMap<Uuid, Arc<sp_model::Presentation>>,
+    ) -> SongsIn {
+        let to_check =
+            |id: &Uuid| here.get(id).map_or(0, |song| song.slides().filter(|(_, slide)| slide.check.is_some()).count());
+        let came = songs.iter().map(|(id, title)| crate::import_report::Came {
+            id: *id,
+            title: title.clone(),
+            check: to_check(id),
+            ..Default::default()
+        });
+        let report = Report { songs: came.collect(), ..Report::default() };
+        SongsIn { told: vec![said], ..SongsIn::of(&report, here) }
+    }
 }
 
 /// A song pack about to be made.

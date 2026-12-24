@@ -6859,9 +6859,9 @@ impl crate::App {
         let SongImport { options, to, into_words, asked } = import;
         let (to, place) = if options.any() { self.import_into(found, &options, to)? } else { (to, None) };
         let library = self.library_for(&to);
-        let (paths, done) = self.start_decks(found, &to, library);
+        let (paths, mut done) = self.start_decks(found, &to, library);
         if paths.is_empty() {
-            self.say_imported(&done);
+            self.say_imported(&mut done);
             return self.import_reply(&done, place, &into_words).map(Started::Done);
         }
         Ok(Started::Reading(Box::new(SongsToRead { paths, to, done, place, into_words, asked })))

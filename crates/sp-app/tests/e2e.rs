@@ -27614,6 +27614,42 @@ fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
     copy.quit().assert_clean(&run);
 }
 
+/// Songs of File › Import: their notice shows them and takes them out again, as Edit › Undo does, and no
+/// longer once something else was done.
+#[test]
+fn songs_imported_by_hand_are_seen_and_taken_back_from_their_notice() {
+    let Some(run) = Run::new("songs_imported_by_hand_are_seen_and_taken_back_from_their_notice") else { return };
+    let folder = songs_in(&run, "Lamp", 3);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &folder)]);
+    copy.ok(&["library", "open", "all"]);
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert_eq!(notice("import:undo"), notice("import:songs"), "both in one notice");
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "they are out", &|| titles_like(&copy, "Lamp") == 0);
+    wait_for(&run, "the notice is gone", &|| notice("import:songs").is_none());
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "it was the step Undo takes{}", run.context());
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["song", "delete", "Lamp 0000", "--yes"]);
+    wait_for(&run, "Undo is gone from it", &|| notice("import:undo").is_none());
+    copy.ok(&["notices", "answer", &notice("import:songs").expect("See Songs stays"), "import:songs"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 2);
+    copy.quit().assert_clean(&run);
+}
+
 /// `--without` leaves songs out of a pack, and out of its playlist, as it is made and as it comes in. The
 /// notice that a pack is saved can show the file.
 #[test]

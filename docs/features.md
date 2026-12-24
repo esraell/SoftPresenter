@@ -806,8 +806,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   names it with why; nothing on the screens changes, and Redo puts the others back. While songs
   come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
   bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
-  has, whose report is kept with these. Files dropped on the window and File › Import leave no report:
-  they go where they were put, and Undo takes them out of there. `sp songs find
+  has, whose report is kept with these. Files dropped on the window and File › Import leave no
+  report: they come in at once and go where they were put. Their notice has See Songs too when two
+  songs or more came, and that of File › Import has Undo, the same step as Edit › Undo takes, while it
+  is the last one. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,

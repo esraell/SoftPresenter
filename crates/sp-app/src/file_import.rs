@@ -391,9 +391,12 @@ impl App {
         let mut new = HashSet::new();
         let mut landed = Vec::new();
         let mut commands = Vec::new();
+        // The notice that says its songs are in.
+        let mut notice = None;
         for entry in batch.entries {
             match entry {
                 Entry::In(done) => {
+                    notice = done.notice.or(notice);
                     new.extend(done.came);
                     landed.extend(done.landed.into_iter().map(Landed::Song));
                 }
@@ -517,6 +520,9 @@ impl App {
         running.home_window.request_redraw();
         if let Some(added) = added {
             self.history.remember_removed(crate::removed::Removed::Import(Box::new(added)));
+            if let (Some(notice), Some(step)) = (notice, self.history.last_step()) {
+                self.with_state(|state| state.notices.can_undo(notice, step));
+            }
         }
         if !commands.is_empty() {
             self.apply(commands);

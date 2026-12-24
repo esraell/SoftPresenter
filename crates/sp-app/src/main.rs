@@ -1163,6 +1163,11 @@ impl ShowHistory {
         self.next
     }
 
+    /// Which step Undo takes next.
+    fn last_step(&self) -> Option<u64> {
+        self.undo.last().map(|(_, when, _)| *when)
+    }
+
     /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
     /// puts back what went.
     fn took_back(&mut self, went: import_report::Whole) {
@@ -2386,6 +2391,8 @@ struct Imported {
     landed: Vec<usize>,
     /// Those of them that came in now.
     came: Vec<usize>,
+    /// The notice that says so.
+    notice: Option<u64>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -12067,6 +12074,13 @@ impl App {
     /// greyed when it has nothing. After the frame's work (`redraw`), a change asks for the window
     /// to be drawn again, so the buttons follow at once.
     fn note_show_history(&mut self, redraw: bool) {
+        let last = self.last_step();
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.notices.undo_is_at(last)
+            && redraw
+        {
+            running.home_window.request_redraw();
+        }
         let now = (self.show_can_step(false), self.show_can_step(true));
         if let Some(running) = self.running.as_mut()
             && running.home_state.show_history != now
@@ -12076,6 +12090,26 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+    }
+
+    /// Which step of the history Undo takes next; `None` while one just made isn't in it yet.
+    fn last_step(&self) -> Option<u64> {
+        let pending = self.running.as_ref().is_some_and(|running| !running.home_state.removed.is_empty());
+        if pending { None } else { self.history.last_step() }
+    }
+
+    /// Undo in the notice of an import that has no report: the very step Edit › Undo takes, while it is
+    /// the last.
+    fn undo_import_step(&mut self, notice: u64, step: u64) {
+        if self.last_step() != Some(step) {
+            return;
+        }
+        let done = self.step_show(false, false);
+        self.with_state(|state| match done {
+            Some(Ok(())) => state.notices.going_back(notice),
+            Some(Err(not)) => state.notices.refuse(not.words()),
+            None => {}
+        });
     }
 
     fn undo_show(&mut self, redo: bool) {
@@ -13496,8 +13530,15 @@ impl App {
             return;
         }
         if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
-            let report = self.running.as_ref().and_then(|running| running.home_state.notices.import_in(id));
-            let Some(report) = report else { return };
+            let Some(notices) = self.running.as_ref().map(|running| &running.home_state.notices) else { return };
+            let Some(report) = notices.import_in(id) else {
+                match (what, notices.step_of(id)) {
+                    (outside::Waiting::SeeSongs(_), _) => self.see_songs_of(id),
+                    (_, Some(step)) => self.undo_import_step(id, step),
+                    _ => {}
+                }
+                return;
+            };
             if matches!(what, outside::Waiting::SeeSongs(_)) {
                 self.see_songs_in(report);
                 return;
@@ -14274,12 +14315,12 @@ impl App {
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
         let (to, asked, library) = (to.clone(), self.as_asked(), self.library_for(to));
         let go = move |app: &mut App, found: Result<Vec<deck::Found>, String>| {
-            let (songs, done) = match found {
+            let (songs, mut done) = match found {
                 Ok(found) => app.start_decks(&found, &to, library),
                 Err(problem) => (Vec::new(), Imported { problems: vec![problem], ..Imported::default() }),
             };
             if songs.is_empty() {
-                app.say_imported(&done);
+                app.say_imported(&mut done);
                 then(app, done);
             } else {
                 app.read_songs(songs, to, done, asked, move |app, _, done| then(app, done));
@@ -14897,7 +14938,7 @@ impl App {
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
     /// files read are out of sight), and returns the words.
-    fn say_imported(&mut self, done: &Imported) -> String {
+    fn say_imported(&mut self, done: &mut Imported) -> String {
         for problem in &done.problems {
             let logged = applog::file_kind::noted(problem, done.kinds.get(problem).map(String::as_str));
             applog::event("songs", &format!("not imported: {logged}"));
@@ -15024,7 +15065,10 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, None);
+            let songs = self.show.presentations();
+            let came = done.came.iter().filter_map(|at| songs.get(*at).map(|song| (song.id, song.title.clone())));
+            let came = came.collect();
+            done.notice = running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, came, None);
             running.home_window.request_redraw();
         }
         text

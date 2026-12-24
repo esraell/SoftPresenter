@@ -1462,7 +1462,14 @@ pub(crate) mod tests {
         let versions = [WrittenVersion::new(paired, written)];
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let report = Some(sp_model::Uuid::nil());
-            notices.imported(crate::notices::Kind::Info, "Imported Rain.".to_owned(), &versions, report, None);
+            notices.imported(
+                crate::notices::Kind::Info,
+                "Imported Rain.".to_owned(),
+                &versions,
+                report,
+                Vec::new(),
+                None,
+            );
         });
         let notice = notices.entries().next().unwrap();
         assert!(notice.text.contains("Imported in two languages: Rain"));
