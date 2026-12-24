@@ -268,8 +268,7 @@ fn hold<S>(
         let stream = (ready.play)(reader)?;
         // What the room missed is let go before anything is heard again. The card fills its buffer
         // at once as it starts, and has the sound from the very frame it plays when that is due.
-        let missed = kept.keep_up_ahead(lead());
-        kept.offer(id);
+        let missed = kept.offer(id, lead());
         set_gone(gone, false);
         if opened != form {
             say(&format!(

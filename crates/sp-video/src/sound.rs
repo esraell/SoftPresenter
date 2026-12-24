@@ -831,6 +831,7 @@ fn now() -> Instant {
     Instant::now()
 }
 
+#[cfg(any(not(target_os = "linux"), test))]
 fn since(at: Instant) -> Duration {
     now().saturating_duration_since(at)
 }
@@ -1402,8 +1403,7 @@ impl<C: Computer> Keeper<C> {
                     self.kept.fade_out(LEAVES_WITHIN);
                 }
                 // What the room missed is let go before anything is heard again.
-                let missed = self.kept.keep_up();
-                self.kept.offer(id);
+                let missed = self.kept.offer(id, Duration::ZERO);
                 set_gone(&self.gone, false);
                 self.open = Some(Open::new(stream, broken, self.default.clone().filter(|_| default)));
                 if let Some(old) = old {
@@ -1661,14 +1661,18 @@ impl Kept {
         self.turn.stopped.store(0, Ordering::Relaxed);
         self.turn.offered.store(0, Ordering::Relaxed);
         played.level = 0.0;
+        played.begins_by = None;
     }
 
-    /// Has the reader `id` read it from the frame its stream plays when that is due.
-    fn offer(&self, id: u64) {
+    /// Has the reader `id` read it from the frame its stream plays when that is due. What the room
+    /// missed is let go first, up to `lead` from now ([`Kept::keep_up_ahead`]): gives how much.
+    fn offer(&self, id: u64, lead: Duration) -> Duration {
         let mut played = self.lock();
         played.begins_by = Some(now() + STARTS_WITHIN);
+        let missed = self.catch_up(&mut played, now() + lead);
         self.take_ahead(&mut played);
         self.turn.offered.store(id, Ordering::Release);
+        missed
     }
 
     /// Keeps the sound ahead of the stream it is offered to, for it to begin in, however long that
@@ -1677,9 +1681,7 @@ impl Kept {
         let plays_at = self.turn.epoch + Duration::from_nanos(self.turn.plays_at.load(Ordering::Relaxed));
         let next = plays_at.max(now());
         if played.taken_to(self.channels, self.rate) < next {
-            SOON_HEARD.set(played.begins_by.is_some_and(|by| now() < by));
             self.catch_up(played, next + OFFERED_AHEAD);
-            SOON_HEARD.set(false);
         }
         let due = played.taken_to(self.channels, self.rate).saturating_duration_since(self.turn.epoch);
         self.turn.offered_at.store(due.as_nanos() as u64, Ordering::Release);
@@ -1705,9 +1707,7 @@ impl Kept {
     fn stand_in(&self) -> Option<Duration> {
         let stopped = self.turn.stopped.swap(0, Ordering::Acquire);
         if stopped != 0 {
-            let missed = self.keep_up();
-            self.offer(stopped);
-            return Some(missed);
+            return Some(self.offer(stopped, Duration::ZERO));
         }
         if self.turn.offered.load(Ordering::Acquire) != 0 {
             let mut played = self.lock();
@@ -1736,6 +1736,7 @@ impl Kept {
     /// pictures to keep to waits where it is ([`unheard`]). A little at a time it goes into the
     /// mix for the screens as ever; a longer stretch at once doesn't (its time has passed), nor
     /// does a video's sound begin in it ([`catching_up`]). Gives how much there was.
+    #[cfg(any(not(target_os = "linux"), test))]
     fn keep_up(&self) -> Duration {
         self.keep_up_ahead(Duration::ZERO)
     }
@@ -1754,6 +1755,7 @@ impl Kept {
         let rest = u64::from((self.channels - played.channel) % self.channels);
         let samples = missed_samples(missed, self.rate, self.channels) + rest;
         UNHEARD.set(true);
+        SOON_HEARD.set(played.begins_by.is_some_and(|by| now() < by));
         if missed <= BEGINS_WITHIN {
             for _ in 0..samples {
                 played.next(self.channels);
@@ -1769,6 +1771,7 @@ impl Kept {
             // Of more than is let go of at once, the rest is still due: it is next time's.
             played.since += samples;
         }
+        SOON_HEARD.set(false);
         UNHEARD.set(false);
         stopped
     }
@@ -2660,7 +2663,7 @@ pub(crate) mod tests {
     #[test]
     fn a_video_waits_for_an_output_just_opened_and_not_for_one_that_takes_no_sound() {
         let _plays = plays_into_the_mix();
-        for late in [0, 40, 400, 1500] {
+        for (slow, late) in [(900, 0), (10, 0), (900, 40), (10, 40), (900, 400), (900, 1500)] {
             let fake = Fake::default();
             let mut time = InOwnTime::new(&fake);
             time.pass(Duration::from_millis(500), false);
@@ -2670,20 +2673,23 @@ pub(crate) mod tests {
                 let mixer = time.mixer.clone();
                 let mut outputs = fake.outputs();
                 outputs.while_opening = Some(Box::new(move || mixer.add(video)));
-                (outputs.slow, outputs.late) = (Duration::from_millis(900), Duration::from_millis(late));
+                (outputs.slow, outputs.late) = (Duration::from_millis(slow), Duration::from_millis(late));
             }
             fake.change(Some(1), None);
             time.pass(Duration::from_secs(5), false);
             let opened = fake.outputs().open.first().expect("it is open").at;
             let began_after = began.lock().unwrap().expect("it began").saturating_duration_since(opened);
             let behind = Counted::behind(&frame, &began);
-            assert!(behind.abs() < 0.02, "{behind:.3} s behind its clock, on one {late} ms late");
+            assert!(behind.abs() < 0.02, "{behind:.3} s behind its clock, on one {late} ms late, opened in {slow} ms");
             let heard = frames_heard(&fake, 1);
-            assert!(heard.windows(2).all(|two| two[1].1 - two[0].1 == 1), "none missing, on one {late} ms late");
+            assert!(
+                heard.windows(2).all(|two| two[1].1 - two[0].1 == 1),
+                "none missing, on one {late} ms late, opened in {slow} ms"
+            );
             if late < 1000 {
-                assert_eq!(heard[0].1, 0, "heard from its first frame, on one {late} ms late");
+                assert_eq!(heard[0].1, 0, "heard from its first frame, on one {late} ms late, opened in {slow} ms");
                 let most = Duration::from_millis(late + 40);
-                assert!(began_after < most, "it began {began_after:?} after an opening {late} ms late");
+                assert!(began_after < most, "it began {began_after:?} after an opening of {slow} ms, {late} ms late");
             } else {
                 assert!(began_after < Duration::from_millis(1050), "it waited {began_after:?}");
             }
