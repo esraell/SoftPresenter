@@ -155,6 +155,7 @@
   "quickhelp.screens.add_stream": "Enviar las palabras por tu red al programa que retransmite el culto. Las demás pantallas siguen como están.",
   "quickhelp.stream.program": "Mostrar los pasos para OBS, o para cualquier otro programa o mezclador.",
   "quickhelp.stream.install": "Abrir la ventana que instala NDI. La pantalla se añade cuando NDI ya está aquí.",
+  "quickhelp.stream.install_again": "Abrir la ventana que instala NDI. La pantalla ya está, pero sin NDI no llega a la retransmisión.",
   "quickhelp.stream.cancel": "Cerrar esta ventana. No se añade ninguna pantalla.",
   "quickhelp.stream.another": "Añadir otra pantalla para una retransmisión, con su propio nombre.",
   "quickhelp.stream.line.show": "Poner una línea de palabras solo en esta pantalla durante 30 segundos, para ver dónde queda sobre la cámara.",

@@ -3614,7 +3614,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   firewall). On a low window its middle scrolls, and Done stays in sight. Without NDI it opens
   Install NDI's own window first, and adds the screen once NDI
   is here. **Show a Test Line** puts "The words stand here" on that one NDI picture, for 30
-  seconds or until Take It Away or the window is closed. It takes the show's place there, so
+  seconds or until Take It Away, Clear All (from anywhere) or the window is closed. It takes the show's place there, so
   anyone watching the stream sees it, as the window says beside the key while something receives
   the screen, and no other screen or preview does. Opened again, the
   window is for the last such screen, with Add Another. The theme is changed in Edit › Themes

@@ -155,6 +155,7 @@
   "quickhelp.screens.add_stream": "Die Worte über dein Netzwerk an das Programm senden, das euren Gottesdienst streamt. Die anderen Bildschirme bleiben, wie sie sind.",
   "quickhelp.stream.program": "Die Schritte für OBS zeigen, oder für jedes andere Programm oder Mischpult.",
   "quickhelp.stream.install": "Das Fenster öffnen, das NDI installiert. Der Bildschirm kommt dazu, sobald NDI da ist.",
+  "quickhelp.stream.install_again": "Das Fenster öffnen, das NDI installiert. Der Bildschirm ist schon da, erreicht den Stream aber nicht ohne NDI.",
   "quickhelp.stream.cancel": "Dieses Fenster schließen. Es kommt kein Bildschirm dazu.",
   "quickhelp.stream.another": "Noch einen Bildschirm für einen Stream hinzufügen, mit eigenem Namen.",
   "quickhelp.stream.line.show": "30 Sekunden lang eine Zeile nur auf diesem einen Bildschirm zeigen, um zu sehen, wo sie über der Kamera steht.",

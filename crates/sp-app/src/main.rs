@@ -557,12 +557,16 @@ fn copyright_line(
 }
 
 /// What Clear All, Clear Messages and Clear Props take off: the message and the props; and
-/// Clear All alone, the message on the stage screens. Returns whether anything was showing.
+/// Clear All alone, the message on the stage screens and the line a stream is tried with. Returns
+/// whether anything was showing.
 fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
     let mut cleared = false;
     if matches!(command, Command::ClearAll) && std::mem::take(&mut state.stage_message_live) {
         showstate::stage_message(None);
         cleared = true;
+    }
+    if matches!(command, Command::ClearAll) {
+        cleared |= state.test_line.take().is_some();
     }
     if matches!(command, Command::ClearAll | Command::Clear(sp_engine::Layer::Messages))
         && let Some((message, _)) = state.message_live.take()
@@ -577,6 +581,12 @@ fn clear_overlays(state: &mut home::HomeState, command: &Command) -> bool {
         cleared = true;
     }
     cleared
+}
+
+/// Whether the screens' thread is still to be told that the line a stream is tried with is gone:
+/// `line` as it stands, `sent` as that thread was last told, which then says so too.
+fn test_line_gone(line: Option<(Uuid, Instant)>, sent: &mut Option<(Uuid, Instant)>) -> bool {
+    line.is_none() && sent.take().is_some()
 }
 
 /// The screen the screens' thread draws the Program preview for, as that screen draws it, or
@@ -5794,6 +5804,14 @@ impl App {
         }
         if output_changed {
             self.refresh_output();
+        }
+        // The line a stream is tried with, taken off by Clear All, goes from its screen now, not with
+        // the window's next pass; after what was cleared, so nothing of that shows in its place.
+        if let Some(running) = self.running.as_mut()
+            && test_line_gone(running.home_state.test_line, &mut running.test_line_sent)
+            && let Some(output) = &running.output
+        {
+            output.send(OutputMsg::TestLine(None));
         }
         self.count_song_report_use();
         any |= output_changed;
@@ -23473,6 +23491,24 @@ mod tests {
         assert!(clear_overlays(&mut state, &Command::ClearAll));
         assert!(!state.stage_message_live);
         assert_eq!(state.stage_message, "Two minutes", "the words are kept, to show again");
+        assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
+    }
+
+    /// Clear All, from wherever it is pressed, takes the line a stream is tried with off, and the
+    /// screens' thread is told so once; a layer cleared leaves it.
+    #[test]
+    fn clear_all_takes_a_streams_test_line_off_and_the_screens_are_told() {
+        let line = Some((Uuid::new_v4(), Instant::now() + Duration::from_secs(30)));
+        let mut state = home::HomeState { test_line: line, ..Default::default() };
+        let mut sent = line;
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Messages)));
+        assert!(!clear_overlays(&mut state, &Command::Clear(sp_engine::Layer::Slides)));
+        assert_eq!(state.test_line, line);
+        assert!(!test_line_gone(state.test_line, &mut sent) && sent == line, "it is still up");
+        assert!(clear_overlays(&mut state, &Command::ClearAll), "something was showing");
+        assert_eq!(state.test_line, None);
+        assert!(test_line_gone(state.test_line, &mut sent), "the screens are told");
+        assert!(!test_line_gone(state.test_line, &mut sent), "once");
         assert!(!clear_overlays(&mut state, &Command::ClearAll), "nothing left to clear");
     }
 

@@ -287,8 +287,10 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 if key.hint_or_greyed(what, greyed).clicked() && greyed.is_none() {
                     line = Some(!lit);
                 }
-                // Who sees it, beside the key's middle; nobody is said to while nothing receives it.
-                if audience_on && screen_on && matches!(sending, NdiStatus::On(_, receivers) if receivers != Some(0)) {
+                // Who sees it, beside the key's middle; nobody is said to while nothing receives it, or
+                // while a test pattern or the screens' names cover it.
+                let shows = audience_on && screen_on && !covered;
+                if shows && matches!(sending, NdiStatus::On(_, receivers) if receivers != Some(0)) {
                     let seen = if lit {
                         t("screens.stream.watched_now", "Anyone watching the stream sees it now.")
                     } else {
@@ -313,10 +315,7 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
                 let place = Rect::from_min_size(whole.min + vec2(0.0, key), vec2(wide, KEY));
                 install = kit::caps_key(ui, place, id.with("install"), words, look)
-                    .hint(t(
-                        "quickhelp.stream.install",
-                        "Open the window that installs NDI. The screen is added once NDI is here.",
-                    ))
+                    .hint(install_hint(screen.is_some()))
                     .clicked();
             });
         }
@@ -370,6 +369,19 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
 fn close(state: &mut HomeState) {
     state.stream_adding = None;
     state.test_line = None;
+}
+
+/// What the key to Install NDI's own window does for the screen: adds it, or, when it is `there`
+/// already (NDI was taken off this computer since), lets it reach the stream again.
+fn install_hint(there: bool) -> &'static str {
+    if there {
+        t(
+            "quickhelp.stream.install_again",
+            "Open the window that installs NDI. The screen is there already, but can\u{2019}t reach the stream without NDI.",
+        )
+    } else {
+        t("quickhelp.stream.install", "Open the window that installs NDI. The screen is added once NDI is here.")
+    }
 }
 
 /// What is between the title and the foot, `tall` as it is laid out: whole where the operator's
@@ -729,26 +741,29 @@ mod tests {
     }
 
     /// Beside the test line's key: that the people watching will see it, or see it now, at the
-    /// middle of the key; and nothing while nothing receives it.
+    /// middle of the key; and nothing while nothing receives it, or a test pattern covers it.
     #[test]
     fn who_sees_the_test_line_is_said_beside_its_key_only_while_it_is_received() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            for (receivers, lit, says) in [
-                (0, false, None),
-                (0, true, None),
-                (1, false, Some("Anyone watching the stream will see it.")),
-                (1, true, Some("Anyone watching the stream sees it now.")),
+            for (receivers, lit, pattern, says) in [
+                (0, false, false, None),
+                (0, true, false, None),
+                (1, false, true, None),
+                (1, true, true, None),
+                (1, false, false, Some("Anyone watching the stream will see it.")),
+                (1, true, false, Some("Anyone watching the stream sees it now.")),
             ] {
                 let ctx = crate::studio::tests::styled();
                 let (show, mut state, id) = opened_again(receivers);
                 state.test_line = lit.then(|| (id, Instant::now() + TEST_LINE));
+                state.test_pattern = pattern.then_some(crate::props::TestPattern::Grid);
                 let mut all = Vec::new();
                 for _ in 0..3 {
                     all = pieces(&ctx, &show, &mut state, vec2(1100.0, 700.0), Vec::new());
                 }
                 let key = piece(&all, if lit { "Take It Away" } else { "Show a Test Line" }).place;
                 let Some(says) = says else {
-                    assert!(!all.iter().any(|piece| piece.words.contains("watching")), "lit {lit}");
+                    assert!(!all.iter().any(|piece| piece.words.contains("watching")), "lit {lit}, {pattern}");
                     continue;
                 };
                 assert_eq!(all.iter().filter(|piece| piece.words.contains("watching")).count(), 1);
@@ -806,6 +821,15 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// The key to Install NDI's window says that the screen will be added only while there is none.
+    #[test]
+    fn the_install_keys_hint_adds_no_screen_that_is_there() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert!(install_hint(false).contains("is added"));
+            assert!(install_hint(true).contains("is there already") && !install_hint(true).contains("is added"));
+        });
     }
 
     /// Every state of the window laid out in each language, in the faces the app carries (they come
