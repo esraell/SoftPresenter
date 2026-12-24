@@ -144,7 +144,12 @@ impl History {
             }
         }
         rows.extend(numbered.into_values().map(|(_, row)| row));
-        rows.sort_by_key(|row| (row.ccli.is_empty(), row.title, row.ccli, row.authors, row.count));
+        rows.sort_by(|a, b| {
+            let without_number = a.ccli.is_empty().cmp(&b.ccli.is_empty());
+            without_number
+                .then_with(|| crate::catalog::compare_titles(a.title, b.title))
+                .then_with(|| (a.title, a.ccli, a.authors, a.count).cmp(&(b.title, b.ccli, b.authors, b.count)))
+        });
         rows
     }
 }

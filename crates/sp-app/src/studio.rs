@@ -9843,7 +9843,7 @@ pub mod tests {
 
     #[test]
     fn a_library_read_at_start_up_is_listed_in_its_own_order_not_the_order_songs_were_loaded_in() {
-        // A songbook's songs, numbered, as start-up loads them from the Songs folder: by title as
+        // A songbook's songs, numbered, loaded in another order than their library's: by title as
         // text, so 10 comes before 2. Each is known by its id, as a song in the Songs folder is.
         let numbers = [1, 2, 3, 10, 20, 100];
         let mut songs: Vec<sp_model::Presentation> = numbers

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::fold::fold;
+use super::fold::{compare_titles, fold};
 use super::read::{self, KEY_VERSION, Song};
 use crate::i18n::tf;
 
@@ -127,16 +127,19 @@ pub struct IndexFileInfo {
 
 impl LangIndex {
     fn from_file(file: IndexFile) -> LangIndex {
-        let folded = file
+        let mut entries: Vec<(Entry, (String, String))> = file
             .entries
-            .iter()
+            .into_iter()
             .map(|entry| {
                 let title = fold(&entry.title);
                 let words = format!("{title} {}", fold(&entry.line));
-                (title, words)
+                (entry, (title, words))
             })
             .collect();
-        let by_key = file.entries.iter().enumerate().map(|(at, entry)| (entry.key.clone(), at)).collect();
+        // By title, a number in it by what it counts: the file has them by their letters alone.
+        entries.sort_by(|(a, (one, _)), (b, (two, _))| compare_titles(one, two).then_with(|| a.key.cmp(&b.key)));
+        let (entries, folded): (Vec<Entry>, Vec<(String, String)>) = entries.into_iter().unzip();
+        let by_key = entries.iter().enumerate().map(|(at, entry)| (entry.key.clone(), at)).collect();
         LangIndex {
             lang: file.lang,
             file: IndexFileInfo {
@@ -149,7 +152,7 @@ impl LangIndex {
                 empty: file.empty,
                 duplicates: file.duplicates,
             },
-            entries: file.entries,
+            entries,
             gone: file.gone,
             folded,
             by_key,

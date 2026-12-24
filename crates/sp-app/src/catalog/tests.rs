@@ -291,6 +291,26 @@ fn search_finds_words_in_titles_and_first_lines_whatever_the_case_or_yo() {
     assert_eq!((limited.hits.len(), limited.total), (1, 2));
 }
 
+/// A songbook's songs, listed or searched for, go by their numbers: 2 before 10, 12a after 12, and
+/// those with none after them, also where the search is cut to the first few.
+#[test]
+fn songs_go_by_their_numbers() {
+    let catalog = catalog("numbers");
+    let sorted = ["1. Свет", "2. Свет", "10. Свет", "12. Свет", "12a. Свет", "100. Свет", "Тихий свет"];
+    let files: Vec<(String, String)> = sorted
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(n, title)| (format!("{n}.xml"), xml(title, &[("Verse 1", &format!("Строка {n}"))], &[])))
+        .collect();
+    catalog.install("ru", &pack(&files), None, None, 0).expect("install");
+    let titles = |hits: Vec<Hit>| hits.into_iter().map(|hit| hit.title).collect::<Vec<_>>();
+    let found = |limit: usize| titles(catalog.search("свет", limit, &[], &HashSet::new()).hits);
+    assert_eq!(found(10), sorted);
+    assert_eq!(found(3), sorted[..3]);
+    assert_eq!(titles(catalog.list("ru", 0, 10)), sorted);
+}
+
 #[test]
 fn languages_asked_for_come_first_and_each_hit_says_its_language() {
     let catalog = catalog("languages");

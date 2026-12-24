@@ -9,6 +9,8 @@
 //! ([`alphabet_key`]): Ё with Е, Ґ after Г, Є after Е, І and Ї after И, Ñ after N, and a Latin
 //! letter with an accent with the same letter without.
 
+use std::cmp::Ordering;
+
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 
 /// The text in lower case with ё written е, every run of anything but letters and digits made
@@ -143,10 +145,11 @@ pub fn found_in(text: &str, typed: &str) -> Vec<std::ops::Range<usize>> {
 }
 
 /// Where a title goes in A–Z order: a weight for each letter and digit, a space for each run of
-/// anything else, and to break a tie the title in lower case. Latin letters before Cyrillic;
-/// within an alphabet, its own order: Ё as Е (as Russian dictionaries put it), Ґ after Г, Є after
-/// Е, І and then Ї after И (as Ukrainian's alphabet has them), Ñ after N, and a Latin letter with
-/// an accent as the same letter without (á with a, ü with u, ß as ss).
+/// anything else, and to break a tie the title in lower case. A number goes by what it counts: 2
+/// before 10, and 12a after 12. Latin letters before Cyrillic; within an alphabet, its own order:
+/// Ё as Е (as Russian dictionaries put it), Ґ after Г, Є after Е, І and then Ї after И (as
+/// Ukrainian's alphabet has them), Ñ after N, and a Latin letter with an accent as the same letter
+/// without (á with a, ü with u, ß as ss).
 pub fn alphabet_key(text: &str) -> (Vec<u32>, String) {
     let lower = ComposingNormalizerBorrowed::new_nfc().normalize(text).to_lowercase();
     let plain = latin_unmarked(&lower.replace('ñ', "\u{f8ff}"));
@@ -165,7 +168,19 @@ pub fn alphabet_key(text: &str) -> (Vec<u32>, String) {
         (u32::from(base) << 2) + after
     };
     let mut weights = Vec::with_capacity(plain.len());
-    for c in plain.chars() {
+    let mut rest = plain.as_str();
+    while let Some(c) = rest.chars().next() {
+        let number = number_at_start(rest);
+        if !number.is_empty() {
+            // How many figures it has goes before them, so the longer number comes later: from
+            // the weight of 0, and always below a letter's.
+            let bare = number.trim_start_matches('0');
+            weights.push(weight('0') + u32::try_from(bare.len()).unwrap_or(u32::MAX).min(LONGEST_NUMBER));
+            weights.extend(bare.chars().map(weight));
+            rest = &rest[number.len()..];
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
         if ('\u{300}'..='\u{36f}').contains(&c) {
             continue;
         }
@@ -180,6 +195,37 @@ pub fn alphabet_key(text: &str) -> (Vec<u32>, String) {
         weights.pop();
     }
     (weights, lower)
+}
+
+/// The figures of the longest number [`alphabet_key`] tells from a longer one.
+const LONGEST_NUMBER: u32 = 190;
+
+/// The figures `text` starts with.
+fn number_at_start(text: &str) -> &str {
+    &text[..text.bytes().take_while(u8::is_ascii_digit).count()]
+}
+
+/// Two titles by their letters as written, a number by what it counts, as in [`alphabet_key`]: 2
+/// before 10, and 12a after 12. It makes nothing, for a search that compares thousands.
+pub fn compare_titles(mut a: &str, mut b: &str) -> Ordering {
+    loop {
+        let (number, other) = (number_at_start(a), number_at_start(b));
+        if !number.is_empty() && !other.is_empty() {
+            let (n, m) = (number.trim_start_matches('0'), other.trim_start_matches('0'));
+            let by_number = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
+            if by_number.is_ne() {
+                return by_number;
+            }
+            (a, b) = (&a[number.len()..], &b[other.len()..]);
+            continue;
+        }
+        let (mut after_a, mut after_b) = (a.chars(), b.chars());
+        let (one, two) = (after_a.next(), after_b.next());
+        if one != two || one.is_none() {
+            return one.cmp(&two);
+        }
+        (a, b) = (after_a.as_str(), after_b.as_str());
+    }
 }
 
 #[cfg(test)]
@@ -291,6 +337,35 @@ mod tests {
         let mut sorted: Vec<&str> = titles.to_vec();
         sorted.sort_by_cached_key(|title| alphabet_key(title));
         sorted.into_iter().map(str::to_owned).collect()
+    }
+
+    /// A songbook's songs by their numbers, those with none after them by their letters, in both
+    /// orders alike.
+    #[test]
+    fn numbers_go_by_what_they_count() {
+        let sorted = [
+            "1. Zion",
+            "2. Harbour",
+            "007. Seven",
+            "10. Anchor",
+            "12. Wide sea",
+            "12a. Calm",
+            "13. Bell",
+            "100. Dawn",
+            "123456789012345678901234567890. Far",
+            "Amazing Grace",
+            "Psalm 23",
+            "Psalm 100",
+            "Свет",
+        ];
+        let mut titles = sorted;
+        titles.sort_unstable();
+        assert_ne!(titles, sorted, "as text, 10 comes before 2");
+        assert_eq!(in_order(&titles), sorted);
+        titles.sort_by(|a, b| compare_titles(a, b));
+        assert_eq!(titles, sorted);
+        assert_eq!(compare_titles("7. Seven", "007. Seven"), Ordering::Equal);
+        assert_eq!(compare_titles("Psalm", "Psalm 1"), Ordering::Less);
     }
 
     #[test]

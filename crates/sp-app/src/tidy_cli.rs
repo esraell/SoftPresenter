@@ -488,7 +488,7 @@ fn duplicates(looked: &[Looked]) -> Vec<Vec<usize>> {
         }
     }
     let mut lists: Vec<Vec<usize>> = by_words.into_values().filter(|list| list.len() > 1).collect();
-    lists.sort_by_key(|list| one_title(&looked[list[0]]).to_lowercase());
+    lists.sort_by_cached_key(|list| crate::catalog::alphabet_key(one_title(&looked[list[0]])));
     lists
 }
 
