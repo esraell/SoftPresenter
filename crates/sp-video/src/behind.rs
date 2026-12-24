@@ -11,7 +11,9 @@
 //! - a late picture is **shown**: the one it follows would stand in its place, further yet from
 //!   the sound, and skipping it wins the decoder nothing (it is decoded already, and one the
 //!   screens haven't taken gives way to the next);
-//! - once the pictures have been behind for [`WATCH`], those whose time has wholly passed are
+//! - pictures are **behind** once they come [`SEEN_LATE`] late, or one picture's time if that is
+//!   longer: less can't be seen;
+//! - once the pictures have been behind for [`WATCH`], those that come so late are
 //!   **skipped** but for one every [`SHOW_EVERY`], which leaves the computer's time to the
 //!   decoder;
 //! - once the pictures have been behind for [`WATCH`], how fast they come says what is wrong.
@@ -116,6 +118,11 @@ pub(crate) enum Verdict {
         lead: f64,
     },
 }
+
+/// Pictures less late than this are not behind: nobody sees it. Sound ahead of its picture is
+/// noticed from about 45 ms on (ITU-R BT.1359). One picture's time was the limit, 17 ms at 60 a
+/// second: a lag no one saw halved the pictures decoded.
+const SEEN_LATE: f64 = 0.040;
 
 /// While the pictures are behind, one is still shown this often: five a second.
 const SHOW_EVERY: f64 = 0.2;
@@ -250,7 +257,7 @@ impl Behind {
         if std::mem::take(&mut self.first_of_start) && late > 0.0 {
             self.lead = (self.lead + late + 0.25).min(LONGEST_LEAD);
         }
-        if late < self.picture {
+        if late < self.picture.max(SEEN_LATE) {
             self.since = None;
             self.long = false;
             self.shown = now;
@@ -439,6 +446,22 @@ mod tests {
         assert_eq!(behind.picture(1.0 + 1.0 / 30.0, 1.066), Verdict::Show);
     }
 
+    /// At 60 pictures a second one picture's time is 17 ms, and pictures 30 ms late for good
+    /// look right: they are all shown, and nothing is decoded lighter. At 50 ms it is.
+    #[test]
+    fn a_lag_nobody_sees_is_not_taken_for_falling_behind() {
+        for (fps, late) in [(60.0, 0.030), (50.0, 0.035), (24.0, 0.041)] {
+            let mut behind = Behind::new(fps, Light::Whole);
+            let said = play(&mut behind, fps, 10.0, late, 1.0, 5.0);
+            assert!(said.len() > 100, "{fps}: {}", said.len());
+            assert!(said.iter().all(|(_, _, verdict)| *verdict == Verdict::Show), "{fps} a second, {late} s late");
+        }
+        let mut behind = Behind::new(60.0, Light::Whole);
+        let (at, _, last) = *play(&mut behind, 60.0, 10.0, 0.050, 1.0, 5.0).last().unwrap();
+        assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
+        assert!(at < 11.2, "after a second's watching: {at}");
+    }
+
     #[test]
     fn a_decoder_that_cant_keep_up_is_asked_to_decode_lighter_within_about_a_second() {
         // The 2014 mini's 4K HEVC: 0.92 of its speed.
@@ -446,7 +469,7 @@ mod tests {
         let said = play(&mut behind, 30.0, 0.0, 0.0, 0.92, 60.0);
         let (at, late, last) = *said.last().unwrap();
         assert_eq!(last, Verdict::StartAgain { light: Light::NoUnused, lead: LEAD });
-        // Behind by a picture's time after 0.4 s, watched for a second: said by 1.5 s, the
+        // Behind by 40 ms after 0.5 s, watched for a second: said by 1.5 s, the
         // pictures no more than 0.15 s behind by then.
         assert!(at < 1.6 && late < 0.15, "said at {at:.2} s, {late:.3} s behind");
         // Until then every picture was shown, the late ones too.

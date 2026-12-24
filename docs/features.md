@@ -1109,8 +1109,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   comes after is skipped, so the sound is back in step with the pictures.
   The app never holds, slows or stretches the sound for the pictures. A picture that comes
   late is still shown: the one before it would stand in its place, further yet from the
-  sound. Only once pictures have been behind for a second are those whose time has wholly
-  passed left out, but for five a second. Pictures that stay behind for a second are started again where the sound will be
+  sound. Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
+  less is not seen. Only once they have been behind for a second are those left out, but for
+  five a second. Pictures that stay behind for a second are started again where the sound will be
   two seconds on, by a second FFmpeg that runs beside the first and takes over when its
   first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
   second and up to a second behind the sound. If the pictures came no faster than they
