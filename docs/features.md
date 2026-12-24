@@ -233,8 +233,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ones, and the notices say so once, in trouble's amber, with where the copy is ("SoftPresenter
   couldn't read its screen settings, so it started with new ones. The old file is kept as …");
   the log says why. A file that isn't there yet is the usual settings, and nothing is said. One
-  the app can neither read nor keep aside (another program has it open, which the notice says in
-  plain words, or every name for a copy is taken) is told, and **never saved over until the app
+  whose bytes the app can't have (another program has it open, a disk that fails for a moment) stays
+  where it is, as nothing says that it is damaged; it, and a damaged one that can't be kept aside
+  (every name for a copy is taken), is told, and **never saved over until the app
   starts again**, even once the app could write there: what is in it may be the church's real
   settings. So is one the app isn't allowed to open (macOS kept it out of Documents), which only
   the log names at the start, as what keeps the app out is said once; the first change that

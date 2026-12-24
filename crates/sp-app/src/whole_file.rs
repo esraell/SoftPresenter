@@ -12,10 +12,12 @@
 //!   Windows can't open a folder to flush it), so a power cut leaves the old file or the new one,
 //!   never an empty or half-written one. A save that fails takes its half-written file away.
 //!
-//! A file the app isn't allowed to open (macOS kept it out of Documents) that can't be moved
-//! either is left where it is, and only the log says so at the start: what keeps the app out is
+//! A file whose bytes the app never got is left where it is: nothing says that it is damaged, and the
+//! next start may read it. One the app isn't allowed to open (macOS kept it out of Documents) is only
+//! in the log at the start: what keeps the app out is
 //! said once elsewhere (`library_folder.rs`), not once for each settings file. One that can't be
-//! opened for another reason (another program has it open), or can't be read, and can't be moved
+//! opened or read for another reason (another program has it open, a disk that fails for a moment), or
+//! a damaged one that can't be moved,
 //! is told, saying the old file couldn't be kept. Either way **no save goes over it for the rest
 //! of the run** ([`refuses`]), even once the app could write there (the operator lets it into
 //! Documents, the other program lets the file go): what is in it may be the church's real
@@ -233,10 +235,10 @@ pub fn tell(notices: &mut crate::notices::Notices, unread: impl IntoIterator<Ite
     }
 }
 
-/// Reads a settings file whole: `Ok(None)` when there is none. One that is there but can't be
-/// read, isn't text, or that `parse` refuses (with a reason, for the log) is kept aside and comes
-/// back as the [`Unread`] to tell the operator. One the app isn't allowed to open that can't be
-/// moved either is `Ok(None)` too, said only in the log (see the module's notes). One that is
+/// Reads a settings file whole: `Ok(None)` when there is none. One that isn't text, or that `parse`
+/// refuses (with a reason, for the log), is kept aside and comes back as the [`Unread`] to tell the
+/// operator. One whose bytes can't be had stays where it is, and comes back as that too, but for one the
+/// app isn't allowed to open: `Ok(None)`, said only in the log (see the module's notes). One that is
 /// there and neither read nor kept aside is never saved over this run ([`refuses`]).
 pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, Unread> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
@@ -253,7 +255,15 @@ pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, St
         }
         Err(e) => {
             let refused = e.kind() == std::io::ErrorKind::PermissionDenied;
-            return match set_aside(path, None, &format!("{name} could not be read ({e}).")) {
+            let why = format!("{name} could not be read ({e}).");
+            // A folder of that name is no settings file, and would be in every save's way.
+            let kept = if std::fs::metadata(path).is_ok_and(|there| there.is_dir()) {
+                set_aside(path, None, &why)
+            } else {
+                crate::applog::problem("settings", &format!("{why} It stays as it is, and isn't saved over."));
+                Err(crate::notices::write_problem(&e))
+            };
+            return match kept {
                 Err(_) if refused => {
                     leave_unread(path, false);
                     Ok(None)
@@ -987,6 +997,27 @@ pub mod tests {
         assert_eq!(unread.kept.as_ref().ok(), Some(&kept));
         assert!(kept.join("inside").is_dir(), "moved whole");
         assert!(!path.exists());
+    }
+
+    /// A file whose bytes can't be had for a moment is no damaged one: it stays where it is, no save goes
+    /// over it this run, and the next start reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_bytes_cant_be_had_stays_where_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("not-had");
+        let path = dir.0.join("timers.json");
+        std::fs::write(&path, "[]").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The system's administrator reads every file: nothing to check then.
+        let shut = std::fs::read(&path).is_err();
+        let unread = shut.then(|| read(&path, What::Timers, |_| -> Result<u32, String> { Ok(1) }));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Some(unread) = unread else { return };
+        assert!(!matches!(unread, Ok(Some(_))), "{unread:?}");
+        assert!(refuses(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
     }
 
     /// A file the app isn't allowed to open that can't be moved either (its folder can't be

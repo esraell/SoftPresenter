@@ -1244,7 +1244,7 @@ impl Mirror {
             serde_json::from_str::<Saved>(text).map(|_| text.to_owned()).map_err(|error| error.to_string())
         });
         let (text, unread) = match text {
-            // One that is there but can't be opened is one that can't be read.
+            // One that is there but can't be opened: off, and nothing is saved over it.
             Ok(None) if file.try_exists().unwrap_or(true) => (Some(String::new()), None),
             Ok(text) => (text, None),
             Err(unread) => (Some(String::new()), Some(unread)),
@@ -1252,7 +1252,8 @@ impl Mirror {
         let aside = unread.as_ref().is_some_and(|unread| unread.kept.is_ok());
         let saver = Some(Saver::new(file, What::Settings, None, replace_in_folder));
         let mirror = Mirror { saver, unread, ..Mirror::with(Saved::read(text.as_deref()), quiet) };
-        // Kept aside, there is no file: the next start would take that for never set up here.
+        // A damaged one, kept aside: there is no file, and the next start would take that for never set
+        // up here. (One whose bytes couldn't be had is still there for the next start.)
         if aside {
             mirror.save();
         }
@@ -3144,6 +3145,29 @@ mod tests {
         }
         let kept = std::fs::read(dir.0.join("mirror (could not be read).json")).unwrap();
         assert_eq!(kept, b"{\"on\":tr");
+    }
+
+    /// Settings that can't be had for a moment are off for this run only: the file stays as it is, with
+    /// its name and its switch.
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_cant_be_had_for_a_moment_are_not_switched_off_for_good() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::whole_file::tests::TestDir::new("mirror-not-had");
+        let file = dir.0.join("mirror.json");
+        let saved = serde_json::to_vec(&Saved { name: "Hall".to_owned(), ..Saved::default() }).unwrap();
+        std::fs::write(&file, &saved).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The system's administrator reads every file: nothing to check then.
+        let shut = std::fs::read(&file).is_err();
+        let mirror = shut.then(|| Mirror::at(file.clone(), true));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Some(mirror) = mirror else { return };
+        assert_eq!(mirror.saved.switch, Switch::SwitchedOff);
+        mirror.save();
+        mirror.saver().unwrap().wait();
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
     }
 
     /// `sp mirror` calls it AirPlay too.

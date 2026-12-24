@@ -9960,6 +9960,11 @@ impl App {
         send: impl FnOnce(control::Reply) + 'static,
     ) {
         let device = self.acting_device.take();
+        // The songs and settings are being copied for a version that goes in as the app closes.
+        if self.safety.copying_at_quit() && safety_copy::app::closing_refuses(args) {
+            send(control::Reply::refused(commands::codes::Code::NotReady, "SoftPresenter is closing."));
+            return;
+        }
         if self.remote_call && !self.song_editing() {
             let command = args.first().map(|word| word.to_lowercase());
             if let Some(command @ ("undo" | "redo")) = command.as_deref()
@@ -18473,6 +18478,9 @@ impl App {
             self.quit_asked(el);
             return true;
         }
+        if self.safety.copying_at_quit() {
+            return false;
+        }
         if action == A::Import {
             self.choose_files_to_import();
             return true;
@@ -19441,7 +19449,6 @@ impl App {
             self.finish_quit_start();
         }
         self.hand_over_since();
-        self.finish_saves();
         self.wait_for_saves();
         // (Songs whose files stay after all are in their libraries again: see `quit`.)
         if self.take_in_stays() {
@@ -20402,6 +20409,7 @@ impl App {
                 self.remote_event(el, asked);
                 return;
             }
+            AppEvent::StreamDeck(_) if self.safety.copying_at_quit() => return,
             AppEvent::StreamDeck(told) => {
                 let _stall = stall::inside(stall::Doing::Command);
                 self.streamdeck_event(el, told);
@@ -20672,6 +20680,11 @@ impl App {
         // The screens may be in a slow graphics call. Skip drawing on the shared device
         // while they close so the window's thread can keep handling events.
         if self.stopping_output.is_some() && matches!(event, WindowEvent::RedrawRequested) {
+            return;
+        }
+        // Nothing is changed any more while the copy for a version that goes in is made: the notice
+        // says that the app closes once it is.
+        if self.safety.copying_at_quit() && safety_copy::app::by_hand(&event) {
             return;
         }
         repaints::event(|| {

@@ -341,6 +341,29 @@ fn quit_step(answer: Option<Result<Copy, Failed>>, waited: Duration) -> QuitStep
     }
 }
 
+/// Whether a command is refused while that copy is made: any that may change something, but Quit.
+pub(crate) fn closing_refuses(args: &[String]) -> bool {
+    let quit = matches!(args, [menu, item] if menu.eq_ignore_ascii_case("menu") && item.eq_ignore_ascii_case("quit"));
+    !quit && !crate::control::only_reads(args)
+}
+
+/// Whether an event is the operator's hand on a window: keys, the pointer, files dropped.
+pub(crate) fn by_hand(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::WindowEvent as E;
+    matches!(
+        event,
+        E::KeyboardInput { .. }
+            | E::Ime(_)
+            | E::MouseInput { .. }
+            | E::MouseWheel { .. }
+            | E::CursorMoved { .. }
+            | E::Touch(_)
+            | E::PinchGesture { .. }
+            | E::HoveredFile(_)
+            | E::DroppedFile(_)
+    )
+}
+
 /// The copies' work in hand (`App::safety`).
 #[derive(Default)]
 pub struct Safety {
@@ -361,6 +384,12 @@ impl Safety {
     /// Whether a version the person said yes to may go in as the app quits: its copy is made.
     pub fn may_install_at_quit(&self) -> bool {
         self.leaving.is_none() && !matches!(self.at_quit, AtQuit::Not)
+    }
+
+    /// Whether the copy a quit waits for is being made: nothing is changed any more, or it would be older
+    /// than the library.
+    pub fn copying_at_quit(&self) -> bool {
+        matches!(self.at_quit, AtQuit::Making(..))
     }
 
     /// Whether the app is about to close for another version: the copy before it is being made, or
@@ -992,6 +1021,14 @@ mod tests {
         let full = Failed { why: Problem::Full, detail: String::new() };
         assert_eq!(quit_step(Some(Err(full)), Duration::ZERO), QuitStep::Without(Problem::Full));
         assert_eq!(quit_step(None, Duration::from_secs(20)), QuitStep::Wait);
+        // Nothing may be changed from when it is begun until it is made.
+        let (_tell, made) = channel();
+        let mut safety = Safety::default();
+        assert!(!safety.copying_at_quit());
+        safety.at_quit = AtQuit::Making(Instant::now(), Arc::default(), made);
+        assert!(safety.copying_at_quit());
+        assert!(closing_refuses(&["slide".to_owned(), "text".to_owned()]));
+        assert!(!closing_refuses(&["status".to_owned()]) && !closing_refuses(&["menu".to_owned(), "Quit".to_owned()]));
         assert_eq!(quit_step(None, Duration::from_secs(34)), QuitStep::Without(Problem::TooLong));
         let copy = made_up("some").unwrap().info.copies[0].clone();
         assert_eq!(quit_step(Some(Ok(copy)), Duration::from_secs(34)), QuitStep::GoesIn);

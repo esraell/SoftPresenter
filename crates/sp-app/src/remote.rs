@@ -2438,6 +2438,9 @@ impl crate::App {
                     self.sync_screens(el);
                 }
             }
+            ToApp::Uploaded { reply, .. } if self.safety.copying_at_quit() => {
+                let _ = reply.send(Reply::refused(Code::NotReady, "SoftPresenter is closing."));
+            }
             ToApp::Uploaded { caller, file, placed, reply } => {
                 let answer = self.media_sent(&caller, &file, placed);
                 // One whose picture is still being read may yet turn out not to be readable: the
