@@ -3137,7 +3137,9 @@ pub(crate) fn next_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Cur
 
 /// A screen's window's next picture to draw into, as [`next_texture`] gives it.
 fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::CurrentSurfaceTexture> {
-    hold_next_texture_once();
+    if hold_next_texture_once() {
+        return Some(wgpu::CurrentSurfaceTexture::Timeout);
+    }
     next_texture(surface)
 }
 
@@ -3145,29 +3147,45 @@ fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Current
 /// window asks for that many seconds after the start come MS milliseconds late, once, as when
 /// the window system is slow to give a window back a picture it has shown (on a Mac it can
 /// take a second). It works in a quiet run, whose windows are covered and otherwise answer at
-/// once. The operator's window is never held.
-fn hold_next_texture_once() {
-    static ASKED: std::sync::OnceLock<Option<(Duration, Instant)>> = std::sync::OnceLock::new();
-    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// once. The operator's window is never held. With `:none` after it the picture doesn't come at
+/// all, as when the window system gives up on it (true here then), and the log says when a
+/// screen's window is next asked for one.
+fn hold_next_texture_once() -> bool {
+    static ASKED: std::sync::OnceLock<Option<(Duration, Instant, bool)>> = std::sync::OnceLock::new();
+    static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let asked = ASKED.get_or_init(|| {
         let asked = crate::testing_aids::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE")?;
-        held_picture(&asked).map(|(hold, after)| (hold, Instant::now() + after))
+        held_picture(&asked).map(|(hold, after, none)| (hold, Instant::now() + after, none))
     });
-    if let Some((hold, at)) = asked
-        && Instant::now() >= *at
-        && !HELD.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        std::thread::sleep(*hold);
+    let Some((hold, at, none)) = asked else { return false };
+    if Instant::now() < *at {
+        return false;
+    }
+    match HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            std::thread::sleep(*hold);
+            *none
+        }
+        1 if *none => {
+            crate::applog::event(
+                "output",
+                "Testing aid: a window is asked for a picture after the one that never came",
+            );
+            false
+        }
+        _ => false,
     }
 }
 
 /// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for: how long to hold the picture, and from how
-/// long after the start. `None` for anything but milliseconds, and seconds from nought up.
-fn held_picture(asked: &str) -> Option<(Duration, Duration)> {
+/// long after the start, and whether it then doesn't come at all. `None` for anything but
+/// milliseconds, and seconds from nought up.
+fn held_picture(asked: &str) -> Option<(Duration, Duration, bool)> {
+    let (asked, none) = asked.trim().strip_suffix(":none").map_or((asked, false), |asked| (asked, true));
     let (hold, after) = asked.split_once('@').unwrap_or((asked, "0"));
     let hold = Duration::from_millis(hold.trim().parse().ok()?);
     let after = Duration::try_from_secs_f32(after.trim().parse().ok()?).ok()?;
-    Some((hold, after))
+    Some((hold, after, none))
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_PRESENT=MS or MS@SCREEN has every picture a screen's window
@@ -12802,9 +12820,10 @@ mod tests {
             assert_eq!(PretendSlow::parse(bad), None, "{bad:?}");
         }
         let ms = Duration::from_millis;
-        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO)));
-        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90))));
-        for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3"] {
+        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO, false)));
+        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90), false)));
+        assert_eq!(held_picture("1000@6:none"), Some((ms(1000), Duration::from_secs(6), true)));
+        for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3", "1000@6:no"] {
             assert_eq!(held_picture(bad), None, "{bad:?}");
         }
         assert_eq!(slow_present("150", "Screen 1"), Some(ms(150)));
