@@ -15,7 +15,7 @@ change, as everything else may (see the README).
   [running the show](#running-the-show) ·
   [media and video](#media-and-video) ·
   [messages, props, timers, macros](#messages-props-timers-and-macros) · [audio](#audio) ·
-  [the Bible](#the-bible) · [songs](#songs) · [the song catalog](#the-song-catalog) ·
+  [the Bible](#the-bible) · [songs](#songs-and-other-presentations) · [the song catalog](#the-song-catalog) ·
   [changing a slide](#changing-a-slide) ·
   [playlists and libraries](#playlists-and-libraries) · [themes](#themes) ·
   [screens and settings](#screens-and-settings) ·
@@ -2431,7 +2431,7 @@ in [remote-api.md](remote-api.md).
 
 | Command | Does |
 |---|---|
-| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures; listening on this computer only, `https://127.0.0.1:PORT`, the figures it listens on, and no other: `--json` `address_by_ip` is `null`); where it listens, a line of its own (`--json` `listen`: `network` or `this-computer`); the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; each connected page on its own line under Pages connected, as `page N: NAME (ADDRESS), since HH:MM` in local time (`--json`: `id`, `device`, `name`, `ip`, `since`); and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)`, the room phone's by `(room phone)` (`--json`: id, name, first and last seen, address, `role` (`control`, `buttons` or `room`) and `paired`: a page signed in with the password is `control` too, and the room phone isn't paired) |
+| `remote`, `remote status` | On or off; the address to open on another device (by the computer's name, and as figures; listening on this computer only, `https://127.0.0.1:PORT`, the figures it listens on, and no other: `--json` `address_by_ip` is `null`); where it listens, a line of its own (`--json` `listen`: `network` or `this-computer`); the key's SHA-256 fingerprint (the one the certificate keeps when it is made again); a pairing open, with the seconds its code has left and what a program that types it may do (never the code: `--json` `pairing`, `role` and `seconds_left`, or `null`); whether a password is set; each connected page on its own line under Pages connected, as `page N: NAME (ADDRESS), since HH:MM` in local time (`--json`: `id`, `device`, `name`, `ip`, `since`); and the devices remembered, a line each, `Device ID: NAME`, a paired program's name followed by `(runs the show)` or `(may edit)`, the room phone's by `(room phone)`, one that only reads by `(only reads)`, a main computer by `(main computer)` (`--json`: id, name, first and last seen, address, `role` (`control`, `buttons`, `read`, `room` or `main`) and `paired`: a page signed in with the password is `control` too, and the room phone isn't paired) |
 | `remote password` | Sets the password, read from the standard input (unshown when typed at a terminal; never an argument, which would stay in the shell's history); at least 10 long. Every device remembered is forgotten and its pages close: each signs in again |
 | `remote on`, `remote off` | Listens (on every network the computer is on, announced there so a program can list the computer in a copy started with `SOFTPRESENTER_REMOTE_ANNOUNCE=1`, the only one that announces for now ([remote-api.md](remote-api.md#finding-the-computer)), or on this computer only once `remote listen this-computer` has chosen that; a quiet test copy on this computer only whichever is chosen, announcing nothing), or stops: every page's connection closes, the announcement is taken back and the port is let go. Needs a password first. It stays on or off the next time the app opens. When off can't be saved, the reply is an error that says so: it is off all the same, and it is saved again by itself |
 | `remote port N` | The port, 1024 up (4316 unless changed); with Remote Control on, it listens on the new one at once |
@@ -2482,7 +2482,7 @@ listening option.
     $ sp remote pair off
     Pairing is closed.
     $ sp remote room open
-    A phone joins the room by opening https://192.168.1.20:4316/join/kP3x… while nothing is on the screens. The code works once; then a new one is drawn.
+    A phone joins the room by opening https://192.168.1.20:4316/join/K7M2-Q9XW while nothing is on the screens. The code works once; then a new one is drawn.
     $ sp remote room
     A room code is drawn: a phone may join while nothing is on the screens.
     Room phone Qm8rT2vXcN5a: Safari on an iPhone, connected.
@@ -2565,7 +2565,8 @@ their first command that shows or clears something takes the screens.
 An iPhone, iPad or Mac can show its screen in an AirPlay box on a slide (its own Screen
 Mirroring; unofficial: it isn't made or supported by Apple, and an Apple update may stop it
 working). These commands do what Settings › AirPlay does. None of them can be sent from
-a remote page (a remote page can answer the question in the notices).
+a remote page, nor can one answer the question in the notices: a device is let onto the
+screens at the computer.
 
 | Command | Does |
 |---|---|
@@ -2611,7 +2612,7 @@ are (only when typed; never by an assistant or a remote page):
 
 | Command | Does |
 |---|---|
-| `sp mcp status [--json]` | The two switches, and for each tile (Claude, ChatGPT, Gemini, Grok, then Cursor and VS Code) and each of its apps whether it is found here and has SoftPresenter (not added yet, added, added starting another program). With `--json`: `allowed`, `screens`, `program`, and `tiles`, each with `id`, `name`, `state` (`not_found`, `not_added`, `added`, `partly`, `other_command`, `trouble`), `said` and its `apps` (`id`, `name`, `found`, `place`, `state`, `command`, `said`) |
+| `sp mcp status [--json]` | Whether assistants are let in and whether they may change the screens (not whether Full control is chosen: `sp agents` says the level), and for each tile (Claude, ChatGPT, Gemini, Grok, then Cursor and VS Code) and each of its apps whether it is found here and has SoftPresenter (not added yet, added, added starting another program). With `--json`: `allowed`, `screens`, `program`, and `tiles`, each with `id`, `name`, `state` (`not_found`, `not_added`, `added`, `partly`, `other_command`, `trouble`), `said` and its `apps` (`id`, `name`, `found`, `place`, `state`, `command`, `said`) |
 | `sp mcp connect WHICH [--replace]` | Adds SoftPresenter to every app of a tile found here, as its Add does: `claude` (Claude Desktop and Claude Code), `chatgpt` (Codex), `gemini` (Antigravity), `grok` (Grok Build), `cursor`, `vscode`; or one app alone: `desktop`, `code`, `codex`, `antigravity`, `grok-build`. An entry starting another program is left as it is (exit code 1) unless `--replace` |
 | `sp mcp disconnect WHICH` | Takes SoftPresenter's own entries out of those apps again, and nothing else |
 | `sp agents log [--last N] [--json]` | What AI assistants changed, and every request of theirs the app refused, from `agent-actions.jsonl` in the data folder: the last 20 lines unless `--last N` (1 to 10000), oldest first, each with the time, the assistant app and its session, the tool, the command's words, the outcome's code and the reply's first words. With `--json`: a list of the records as kept (`at`, `who`, `tool`, `cmd`, `params`, `code`, `asked`, `checked`, `summary`, `changed`). See [mcp.md](mcp.md#the-assistants-log) |
@@ -2666,7 +2667,7 @@ The format `song new`, `song text` and the app's Edit Words use:
 - A line with only `--` separates a slide's main language from its translation. Leave it out
   for one language.
 - A group that comes back (a chorus after every verse) is written out again each time, or kept
-  once and put in order with an [arrangement](#songs).
+  once and put in order with an [arrangement](#songs-and-other-presentations).
 
 ## Song files edited outside the app
 
@@ -2906,14 +2907,11 @@ These need the window for now; some can be reached with `sp menu`.
 
 - Several objects at once (`object` changes one at a time), aligning them, and copying a look
   from one to another.
-- Making, renaming or deleting stage layouts.
 - A slide's other actions (clearing a layer, a message, a prop, stopping or resetting a
   timer, another song, the audience screens; `slide media` sets only the media, `slide timer`
-  only a timer's Start, `slide macro` the macros it runs), and its "goes on after" time.
-- Whether a song loops back to its first slide (`song info` shows it).
+  only a timer's Start, `slide macro` the macros it runs).
 - Which boxes each Bible row's verse and reference go in (`bible rows` chooses the Bibles; a row
   keeps the boxes it has, and one added takes its place's where they are free).
-- Removing a track from an audio playlist.
 
 ## How it works, and who can use it
 
@@ -2953,7 +2951,7 @@ These need the window for now; some can be reached with `sp menu`.
 - A request is one line of JSON, `{"v": 2, "args": ["go", "River Song", "2"]}`, at most 64 KB
   (`sp` refuses a longer one before sending it); the reply is one line of JSON, the envelope
   [above](#replies-as-json) without the fields that are empty. `v` is the protocol's version:
-  the app takes 1 to 3, and tells a command line speaking another so. A request from
+  the app takes 1 to 4, and tells a command line speaking another so. A request from
   [`sp mcp`](#ai-assistants-mcp) also carries `"mcp": {"tool": …, "asked": …, "check": …}`, and the
   app checks it against Settings › AI assistants and its list of what an assistant
   may do before anything is done (version 2 brought that field, so an app from before refuses
