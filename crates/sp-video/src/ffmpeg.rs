@@ -1280,6 +1280,16 @@ fn stopped_in_the_middle(at: f64, end: Option<f64>) -> bool {
     end.is_some_and(|end| at < end - 1.0)
 }
 
+/// Whether a run whose pictures stopped at `at` stopped part way: before the video's pictures end
+/// (`end`), or, in a run taken round (`round`: the length of a pass), part way through a pass. There
+/// `at` counts on through the passes, and one just past a pass's end is at that end: a file's
+/// lengths aren't exact, and FFmpeg can't take every file round.
+fn stopped_part_way(at: f64, end: Option<f64>, round: Option<f64>) -> bool {
+    let Some(length) = round else { return stopped_in_the_middle(at, end) };
+    let into = at % length;
+    (at < length || into >= 1.0) && stopped_in_the_middle(into, Some(length))
+}
+
 /// How long before their end a video's pictures are sure to have one still to give: its last two
 /// pictures' time. (FFmpeg gives one picture from there, or none from part way into the last.)
 fn last_pictures(fps: f64) -> f64 {
@@ -3425,6 +3435,13 @@ struct Run {
     /// A looping video's pictures ran out: FFmpeg could not start the file again by itself
     /// (it can't for one it can't seek in, such as many FLV files), so the player does.
     ran_out: Arc<AtomicBool>,
+    /// FFmpeg stopped part way through the video (see [`stopped_part_way`]) after giving pictures,
+    /// and nothing says that the graphics chip is why: it is started again from there.
+    cut_off: Arc<AtomicBool>,
+    /// Begun later than the video's very start, it gave no picture and FFmpeg named nothing wrong,
+    /// and the video has given none before, or this is its start point: whether it plays at all is
+    /// for a run from its start to say.
+    none_there: Arc<AtomicBool>,
     /// FFmpeg, asked to decode on the graphics chip, stopped before its first picture (most
     /// likely the chip's decoder couldn't be set up), or gives no more pictures (see
     /// [`Fruitless`]), or stopped with errors in the middle of the video: the player asks again
@@ -3535,6 +3552,12 @@ struct Direct {
     /// The next run goes on in the middle of the video without the chip's decoder, which gave no
     /// more pictures there.
     went_on: bool,
+    /// The start point found to be past the video's last picture: it is as none, as one past the
+    /// file's end is ([`crate::PlaybackRange::bounds`]).
+    start_past: Option<f64>,
+    /// Where the video was asked to go before it had given a picture, and gave none: gone to again
+    /// once a run from its start has given one.
+    then_to: Option<f64>,
     /// What asked for the start of FFmpeg still to be made, in the order asked, for the log
     /// (see [`started_again_words`]).
     why: Vec<String>,
@@ -3595,6 +3618,8 @@ impl Direct {
             note: None,
             fell_back: None,
             went_on: false,
+            start_past: None,
+            then_to: None,
             why: Vec::new(),
             going_round: false,
             joins_start: false,
@@ -3644,7 +3669,8 @@ impl Direct {
         };
         #[cfg(target_os = "linux")]
         let drm_first = (self.hardware == Some(DRM)).then(|| Arc::new(OnceLock::new()));
-        let (start_point, end_point) = self.range.bounds(self.info.duration);
+        let starts_at = self.range.starts_at.filter(|_| self.start_past != self.range.starts_at);
+        let (start_point, end_point) = crate::PlaybackRange { starts_at, ..self.range }.bounds(self.info.duration);
         let from = if self.range.starts_at == Some(from) { start_point } else { from.max(start_point) };
         let from = if self.looping {
             end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)))
@@ -3676,6 +3702,8 @@ impl Direct {
         let stop = Arc::new(AtomicBool::new(false));
         let ended = Arc::new(AtomicBool::new(false));
         let ran_out = Arc::new(AtomicBool::new(false));
+        let cut_off = Arc::new(AtomicBool::new(false));
+        let none_there = Arc::new(AtomicBool::new(false));
         let hardware_failed = Arc::new(AtomicBool::new(false));
         let chip_refused = Arc::new(AtomicBool::new(false));
         let given_up = Arc::new(AtomicBool::new(false));
@@ -3708,6 +3736,8 @@ impl Direct {
             stop: stop.clone(),
             ended: ended.clone(),
             ran_out: ran_out.clone(),
+            cut_off: cut_off.clone(),
+            none_there: none_there.clone(),
             hardware_failed: hardware_failed.clone(),
             chip_refused: chip_refused.clone(),
             on_own_decoder: chip::own(self.hardware).is_some(),
@@ -3873,6 +3903,7 @@ impl Direct {
                 stop: stop_v,
                 ended: ended_v,
                 ran_out,
+                none_there,
                 clock: clock_v,
                 slot,
                 pace,
@@ -3933,6 +3964,8 @@ impl Direct {
             // `Again::at`). A run FFmpeg takes round, by itself or joined by a second from the
             // start, goes round every `length` from where it began.
             let round = course.length.filter(|length| (goes_round || joined) && limit.is_none() && *length > 0.0);
+            // Where its pictures end: at its end point, if they last that long.
+            let pictures_end = end.into_iter().chain(self.info.pictures).reduce(f64::min);
             let again_from = move |at: f64| Again::at(at, fps, from, round, limit, course.length);
             // The pictures' FFmpeg before the newest has given its last picture: it is ended.
             let only_newest = {
@@ -4115,9 +4148,10 @@ impl Direct {
                             behind.give_up();
                             starting = None;
                         }
+                        let part_way = stopped_part_way(from + begins + given as f64 / fps, pictures_end, round);
                         // Pictures started again part way through a looping video's pass have
                         // reached its end: from its start again, going round, at the next pass's time.
-                        if let Some(pass) = next_pass.take().filter(|_| !stop_v.load(Ordering::Relaxed))
+                        if let Some(pass) = next_pass.take().filter(|_| !part_way && !stop_v.load(Ordering::Relaxed))
                             && let Some(next) = ahead.take().or_else(|| again(behind.light(), (0.0, true, None), false))
                         {
                             only_newest();
@@ -4152,11 +4186,18 @@ impl Direct {
                         if on_hardware
                             && shown > 0
                             && !stop_v.load(Ordering::Relaxed)
-                            && stopped_in_the_middle(from + begins + given as f64 / fps, end)
+                            && part_way
                             // (What pictures started again say is not read.)
                             && (started_again || first_error.lock().is_ok_and(|first| !first.is_empty()))
                         {
                             hardware_failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                        // Stopped part way, it goes on from there. (One that went on already and
+                        // gave less than a second more has no more to give, as a file cut short.)
+                        if part_way && shown > 0 && !stop_v.load(Ordering::Relaxed) && (!went_on || shown as f64 >= fps)
+                        {
+                            cut_off.store(true, Ordering::Relaxed);
                             return;
                         }
                         // Begun past its last picture, or in it, it is at its end, as if it had played
@@ -4166,6 +4207,25 @@ impl Direct {
                         let at_its_end = shown == 0
                             && is_at_its_end(later, near_end, gave_before, &said)
                             && scale_start.as_deref().and_then(scale_failure).is_none();
+                        // The same of a run from its start point, or of the first the video was asked
+                        // for: with no picture to stand on, one from its start is to give it, or to
+                        // say what is wrong. (A looping video goes round, which asks the same.)
+                        if shown == 0
+                            && !at_its_end
+                            && !looping
+                            && !went_on
+                            && from > 0.0
+                            && named_nothing_wrong(&said)
+                            && scale_start.as_deref().and_then(scale_failure).is_none()
+                            && !stop_v.load(Ordering::Relaxed)
+                        {
+                            #[cfg(target_os = "linux")]
+                            if drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
+                                return;
+                            }
+                            none_there.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         // Away from a known end, a chip that stopped without a word looks the same: the
                         // processor is asked once, and its silence is the end. (A looping video goes
                         // round now, and keeps the chip.)
@@ -4524,6 +4584,7 @@ impl Direct {
             Ask::Seek(to) => {
                 let to = to.max(0.0);
                 *seeks += 1;
+                self.then_to = None;
                 // Where it already is: FFmpeg goes on, and the seek is made all the same (the
                 // thread tells the holder so). Starting FFmpeg there would only hold the pictures
                 // up while it starts.
@@ -4583,6 +4644,12 @@ impl Direct {
     /// How far in it is, in seconds.
     fn position(&self) -> f64 {
         self.run.as_ref().map_or(0.0, |run| run.course.at(run.from, &run.clock))
+    }
+
+    /// Where a `run` of its that stopped is gone on from: where it is, once its clock has started;
+    /// the run's start before that.
+    fn stopped_at(&self, run: &Run) -> f64 {
+        if run.clock.elapsed().is_some() { self.position() } else { run.from }
     }
 
     /// How long the player's thread waits for something asked before it looks at the video
@@ -4736,10 +4803,9 @@ impl Direct {
         if let Some(run) =
             self.run.as_ref().filter(|run| run.hardware_failed.load(Ordering::Relaxed) || stopped.is_some())
         {
-            // From where it is, once its clock has started; from the run's start before that.
             let gave = run.gave.load(Ordering::Relaxed);
             self.went_on = gave || run.went_on;
-            let from = if run.clock.elapsed().is_some() { self.position() } else { run.from };
+            let from = self.stopped_at(run);
             let refused = run.chip_refused.load(Ordering::Relaxed);
             let decoder = self.hardware.take().unwrap_or_default();
             // An HEVC video the app's own use of the computer's decoder did not take goes on
@@ -4801,6 +4867,36 @@ impl Direct {
             let gave = if gave { "gave no more pictures" } else { "gave no picture" };
             self.why.push(format!("the graphics chip's decoder ({decoder}) {gave}"));
             return Some(from);
+        }
+        // FFmpeg stopped part way: pictures and sound go on together from where the video is.
+        if let Some(run) = self.run.as_ref().filter(|run| run.cut_off.load(Ordering::Relaxed)) {
+            let from = self.stopped_at(run);
+            let said = run.said.lock().map(|said| said.clone()).unwrap_or_default();
+            let said = if said.is_empty() { "nothing".to_owned() } else { format!("first: {said}") };
+            self.went_on = true;
+            self.why.push(format!("its pictures stopped part way (FFmpeg said {said})"));
+            return Some(from);
+        }
+        // No picture from a later place, and none to stand on: from the video's start, which says
+        // whether it plays. (What the chip's decoder did there says nothing of videos of its kind.)
+        if let Some(run) = self.run.as_ref().filter(|run| run.none_there.load(Ordering::Relaxed)) {
+            let from = run.from;
+            self.fell_back = None;
+            if self.range.starts_at == Some(from) {
+                self.start_past = Some(from);
+                self.why.push(format!("its start point, {from:.3} s, is past its last picture"));
+            } else {
+                self.then_to = Some(from);
+                self.why.push(format!("it has no picture at {from:.3} s, and has shown none yet"));
+            }
+            return Some(0.0);
+        }
+        // Its first picture is there: to where it was asked to go before it.
+        if self.run.as_ref().is_some_and(|run| run.gave.load(Ordering::Relaxed))
+            && let Some(to) = self.then_to.take()
+        {
+            self.why.push(format!("its first picture is there, and it was asked to go to {to:.3} s"));
+            return Some(to);
         }
         // A looping video's run that reached its end, or that FFmpeg couldn't start again by
         // itself, is started again from its beginning here (one from the start that gave no
@@ -7095,6 +7191,18 @@ mod tests {
         assert!(stopped_in_the_middle(1.5, Some(3.0)));
         assert!(!stopped_in_the_middle(2.9, Some(3.0)) && !stopped_in_the_middle(3.0, Some(3.0)));
         assert!(!stopped_in_the_middle(1.5, None), "a file that doesn't say its length");
+    }
+
+    /// In a run taken round, only a stop away from both sides of a pass's end is part way.
+    #[test]
+    fn a_run_taken_round_stops_part_way_only_away_from_a_passs_end() {
+        for (at, part_way) in
+            [(0.3, true), (4.0, true), (9.5, false), (10.0, false), (10.4, false), (14.0, true), (29.5, false)]
+        {
+            assert_eq!(stopped_part_way(at, None, Some(10.0)), part_way, "at {at} s of passes of 10 s");
+        }
+        assert!(stopped_part_way(4.0, Some(10.0), None) && !stopped_part_way(9.5, Some(10.0), None));
+        assert!(!stopped_part_way(4.0, None, None), "a file that doesn't say its length");
     }
 
     /// What a stand-in for a decoder of the computer's own does ([`StandIn`]).

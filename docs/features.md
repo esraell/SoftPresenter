@@ -1158,7 +1158,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   on that Mac. The log says each change. A sound decoded from
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
-  round where its pictures do. The last picture's stand while such a pass is started counts as
+  round where its pictures do. Should FFmpeg stop part way through a video, looping or not, it is
+  started again from there, pictures and sound together. The last picture's stand while such a pass is started counts as
   repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does, and
   as the one does while a Mac's own player goes back to a looping video's start (the stand as a
   video with a start point goes round to it doesn't yet).
@@ -1230,7 +1231,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   too (a level a media list from before kept with one video is passed over); and, on one row,
   STARTS AT and ENDS AT, each over its time and followed by START HERE or END HERE, which make
   the place now where the video starts or ends every time it plays, and × to play the whole
-  video again. The box stays open or folded for the next video. The end action and the points
+  video again. A start past the video's last picture counts as none: it plays from its start. The box stays open or folded for the next video. The end action and the points
   are kept with the media item in `media.json`; a file written without them plays the whole
   video, as before. A video on the Announcements layer has the same keys
   there, acting on its own player; NEXT there stops, as STOP does (its bar says Then stops), so
