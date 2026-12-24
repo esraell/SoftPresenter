@@ -663,7 +663,7 @@ impl FileMark {
     /// Whether this is the same file. (A stick formatted as FAT keeps the clock's time, so at the clock change
     /// all its files are whole hours older or newer.)
     pub(crate) fn same(self, other: FileMark) -> bool {
-        self.size == other.size && self.changed.abs_diff(other.changed) % (60 * 60 * 1000) == 0
+        self.size == other.size && self.changed.abs_diff(other.changed).is_multiple_of(60 * 60 * 1000)
     }
 }
 

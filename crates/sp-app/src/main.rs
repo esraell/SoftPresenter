@@ -19168,12 +19168,11 @@ impl App {
             .props_live
             .iter()
             .filter_map(|(prop, since)| prop.auto_clear.map(|after| *since + Duration::from_secs(u64::from(after))));
-        let up = state
-            .timers
-            .iter()
-            .any(timers::Timer::by_clock)
-            .then(|| studio::timers_up(&self.show, state, self.announcing.as_ref().map(|on| &*on.shown.slide)))
-            .unwrap_or_default();
+        let up = if state.timers.iter().any(timers::Timer::by_clock) {
+            studio::timers_up(&self.show, state, self.announcing.as_ref().map(|on| &*on.shown.slide))
+        } else {
+            Default::default()
+        };
         let timer_wake = state
             .timers
             .iter()
@@ -25073,6 +25072,7 @@ mod tests {
     #[test]
     fn a_box_that_left_comes_back_only_for_a_countdown_somebody_had_count_again() {
         type Does = fn(&mut HomeState, Instant, u32);
+        type Row = (&'static str, (i8, i8, i8), Does, bool, bool);
         const FIVE_PAST_TEN: (i8, i8, i8) = (19, 10, 5);
         const AFTER_MIDNIGHT: (i8, i8, i8) = (20, 0, 5);
         fn to(hour: u8, minute: u8) -> timers::Kind {
@@ -25083,7 +25083,7 @@ mod tests {
         }
         // What is done, when (the day, the hour and the minute), and whether the box is back at
         // once: of the one started by hand, and of the one with days.
-        let table: [(&str, (i8, i8, i8), Does, bool, bool); 14] = [
+        let table: [Row; 14] = [
             ("nothing", FIVE_PAST_TEN, |_, _, _| {}, false, false),
             ("stopped", FIVE_PAST_TEN, |state, now, day| state.timers[0].stop(now, day), false, false),
             (
