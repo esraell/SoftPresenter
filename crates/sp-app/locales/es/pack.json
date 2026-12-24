@@ -27,5 +27,9 @@
   "pack.look.damaged": "Dañado o desconocido, así que se dejó fuera: {names}.",
   "pack.look.fonts": ["La fuente {names} no está en este ordenador, así que su texto se muestra con otra.", "Las fuentes {names} no están en este ordenador, así que su texto se muestra con otra."],
   "pack.look.bibles": ["La Biblia {names} no está en este ordenador. Añádela en la vista de la Biblia, en Biblias.", "Las Biblias {names} no están en este ordenador. Añádelas en la vista de la Biblia, en Biblias."],
-  "pack.look.left": ["{n} es distinta aquí y se queda como está: {names}.", "{n} son distintas aquí y se quedan como están: {names}."]
+  "pack.look.left": ["{n} es distinta aquí y se queda como está: {names}.", "{n} son distintas aquí y se quedan como están: {names}."],
+  "pack.eject": "Si está en una memoria USB, expúlsala antes de sacarla.",
+  "pack.over_4_gb": "esta memoria USB no admite archivos de más de 4 GB. Deja fuera los vídeos o usa otra memoria.",
+  "pack.no_room": "necesita {needed} y allí hay {free} libres.",
+  "pack.not_read_back": "lo que se escribió no se puede volver a leer igual. Inténtalo de nuevo o usa otra memoria USB."
 }

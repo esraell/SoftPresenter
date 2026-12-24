@@ -27,5 +27,9 @@
   "pack.look.damaged": "Beschädigt oder unbekannt und deshalb weggelassen: {names}.",
   "pack.look.fonts": ["Die Schriftart {names} ist nicht auf diesem Computer, deshalb wird der Text in einer anderen gezeigt.", "Die Schriftarten {names} sind nicht auf diesem Computer, deshalb wird der Text in einer anderen gezeigt."],
   "pack.look.bibles": ["Die Bibel {names} ist nicht auf diesem Computer. Füge sie in der Bibelansicht unter Bibeln hinzu.", "Die Bibeln {names} sind nicht auf diesem Computer. Füge sie in der Bibelansicht unter Bibeln hinzu."],
-  "pack.look.left": ["{n} ist hier anders und bleibt, wie es ist: {names}.", "{n} sind hier anders und bleiben, wie sie sind: {names}."]
+  "pack.look.left": ["{n} ist hier anders und bleibt, wie es ist: {names}.", "{n} sind hier anders und bleiben, wie sie sind: {names}."],
+  "pack.eject": "Falls sie auf einem Stick ist: Wirf den Stick aus, bevor du ihn abziehst.",
+  "pack.over_4_gb": "Dieser Stick kann keine Datei über 4 GB aufnehmen. Lass die Videos weg oder nimm einen anderen Stick.",
+  "pack.no_room": "Sie braucht {needed}, und dort sind {free} frei.",
+  "pack.not_read_back": "Was geschrieben wurde, lässt sich nicht so zurücklesen. Versuch es noch einmal oder nimm einen anderen Stick."
 }

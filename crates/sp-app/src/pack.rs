@@ -329,21 +329,32 @@ impl Export {
         self.videos_left_out.append(&mut self.videos);
     }
 
-    /// Writes the pack to `to` (beside it first, flushed to the disk, then moved into place), and
-    /// says what is in it: once it says Saved, the stick can be taken out.
+    /// Writes the pack to `to`: beside it first, where there is room for it, flushed to the disk
+    /// and read back whole; then it is moved into place. A pack there before stays until then.
+    /// Says what is in it, and to eject a stick before it is taken out.
     pub fn write(&self, to: &Path) -> Result<String, String> {
         crate::bringing::window_reads("a song pack written");
         let partial = to.with_extension(format!("{ENDING}.part"));
-        let result = self.write_to(&partial);
-        let moved = result.and_then(|()| {
-            crate::whole_file::rename_into_place(&partial, to).map_err(|e| crate::notices::write_problem(&e))
-        });
-        match moved {
+        let folder = to.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let size = self.size();
+        let result = match refused(size, free_space(folder), holds_4_gb_at_most(folder)) {
+            Some(why) => Err(why),
+            None => self.write_to(&partial).map_err(|why| {
+                // A disk whose kind couldn't be asked: the file came to its limit with room to spare.
+                let came = std::fs::metadata(&partial).map_or(0, |meta| meta.len());
+                let room = free_space(folder).is_none_or(|free| free > KEEP_FREE);
+                if size > MOST_ON_FAT && room && came >= MOST_ON_FAT - KEEP_FREE { too_large_for_it() } else { why }
+            }),
+        };
+        match result.and_then(|entries| read_back_into_place(&partial, to, entries)) {
             Ok(()) => {
-                if let Some(folder) = to.parent() {
-                    crate::whole_file::flush_folder(folder);
+                crate::whole_file::flush_folder(folder);
+                let mut said = self.summary(to);
+                if on_another_disk(folder) {
+                    said.push(' ');
+                    said.push_str(t("pack.eject", "If it is on a stick, eject the stick before you take it out."));
                 }
-                Ok(self.summary(to))
+                Ok(said)
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&partial);
@@ -352,9 +363,23 @@ impl Export {
         }
     }
 
-    fn write_to(&self, path: &Path) -> Result<(), String> {
+    /// About how large the pack will be: its pictures and videos are put in as they are, and its
+    /// songs and themes come to little beside them.
+    fn size(&self) -> u64 {
+        let files = self.pictures.iter().chain(&self.videos);
+        let sizes = files.filter_map(|(_, path)| std::fs::metadata(path).ok()).map(|meta| meta.len());
+        sizes.fold(0, u64::saturating_add)
+    }
+
+    /// Writes the pack, and says how many entries it has.
+    fn write_to(&self, path: &Path) -> Result<usize, String> {
         use zip::write::SimpleFileOptions;
-        let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+        let problem = |e: std::io::Error| crate::notices::write_problem(&e);
+        let zip_problem = |e: zip::result::ZipError| match e {
+            zip::result::ZipError::Io(e) => crate::notices::write_problem(&e),
+            e => e.to_string(),
+        };
+        let file = std::fs::File::create(path).map_err(problem)?;
         let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
         let words = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         // Pictures and videos are compressed already.
@@ -380,8 +405,8 @@ impl Export {
             "names": names,
         });
         let mut put = |name: String, text: String| -> Result<(), String> {
-            zip.start_file(name, words).map_err(|e| e.to_string())?;
-            zip.write_all(text.as_bytes()).map_err(|e| e.to_string())
+            zip.start_file(name, words).map_err(zip_problem)?;
+            zip.write_all(text.as_bytes()).map_err(problem)
         };
         put("manifest.json".to_owned(), serde_json::to_string_pretty(&manifest).unwrap_or_default())?;
         for song in &self.songs {
@@ -398,13 +423,15 @@ impl Export {
                 let size = std::fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
                 // A file of 4 GB or more needs the larger form of zip entry.
                 let options = stored.large_file(size >= u64::from(u32::MAX));
-                zip.start_file(format!("{folder}/{name}"), options).map_err(|e| e.to_string())?;
+                zip.start_file(format!("{folder}/{name}"), options).map_err(zip_problem)?;
                 let mut from = std::fs::File::open(source).map_err(|e| format!("{}: {e}", file_name(source)))?;
-                std::io::copy(&mut from, &mut zip).map_err(|e| e.to_string())?;
+                std::io::copy(&mut from, &mut zip).map_err(problem)?;
             }
         }
-        let file = zip.finish().map_err(|e| e.to_string())?.into_inner().map_err(|e| e.to_string())?;
-        crate::whole_file::flush(&file).map_err(|e| crate::notices::write_problem(&e))
+        let file = zip.finish().map_err(zip_problem)?.into_inner().map_err(|e| problem(e.into_error()))?;
+        crate::whole_file::flush(&file).map_err(problem)?;
+        let words = 1 + self.songs.len() + self.themes.len() + usize::from(self.playlist.is_some());
+        Ok(words + self.pictures.len() + self.videos.len())
     }
 
     /// What the pack holds, in words.
@@ -474,6 +501,90 @@ impl Export {
         }
         text
     }
+}
+
+/// The largest file a disk formatted as FAT32 holds, as many USB sticks are: one byte short of 4 GB.
+const MOST_ON_FAT: u64 = u32::MAX as u64;
+
+fn too_large_for_it() -> String {
+    t("pack.over_4_gb", "this stick can't hold a file over 4 GB. Leave the videos out, or use another stick.")
+        .to_owned()
+}
+
+/// Why a pack of about `size` bytes can't go where it is to go, told before it is written: the
+/// room there (`free`, when it is known), and whether a file there may be 4 GB at most.
+fn refused(size: u64, free: Option<u64>, most_4_gb: bool) -> Option<String> {
+    if most_4_gb && size > MOST_ON_FAT {
+        return Some(too_large_for_it());
+    }
+    let free = free.filter(|free| size > *free)?;
+    Some(tf(
+        "pack.no_room",
+        "it needs {needed}, and there is {free} free there.",
+        &[("needed", &size_words(size)), ("free", &size_words(free))],
+    ))
+}
+
+/// Whether the disk holding `folder` is formatted as FAT, as far as the system says without being
+/// asked much. (Windows isn't asked: there a file that is too large is told when it comes to that.)
+fn holds_4_gb_at_most(folder: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        nix::sys::statfs::statfs(folder).is_ok_and(|disk| disk.filesystem_type_name() == "msdos")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use nix::sys::statfs::{MSDOS_SUPER_MAGIC, statfs};
+        statfs(folder).is_ok_and(|disk| disk.filesystem_type() == MSDOS_SUPER_MAGIC)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = folder;
+        false
+    }
+}
+
+/// Whether `folder` is on another disk than SoftPresenter's own data: a stick, likely.
+fn on_another_disk(folder: &Path) -> bool {
+    let Some(own) = crate::bible_store::data_dir() else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let disk = |path: &Path| std::fs::metadata(path).ok().map(|meta| meta.dev());
+        disk(folder).zip(disk(&own)).is_some_and(|(one, other)| one != other)
+    }
+    #[cfg(not(unix))]
+    {
+        let disk = |path: &Path| match std::fs::canonicalize(path).ok()?.components().next()? {
+            std::path::Component::Prefix(disk) => Some(disk.as_os_str().to_ascii_lowercase()),
+            _ => None,
+        };
+        disk(folder).zip(disk(&own)).is_some_and(|(one, other)| one != other)
+    }
+}
+
+/// Reads a written pack back, all of it (each entry has a checksum), and moves it into place once
+/// it is as it was written.
+fn read_back_into_place(partial: &Path, to: &Path, entries: usize) -> Result<(), String> {
+    let whole = || -> Option<bool> {
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(std::fs::File::open(partial).ok()?)).ok()?;
+        for at in 0..zip.len() {
+            let mut entry = zip.by_index(at).ok()?;
+            let size = entry.size();
+            if std::io::copy(&mut entry, &mut std::io::sink()).ok()? != size {
+                return Some(false);
+            }
+        }
+        Some(zip.len() == entries)
+    };
+    if whole() != Some(true) {
+        return Err(t(
+            "pack.not_read_back",
+            "what was written can't be read back as it was. Try again, or use another stick.",
+        )
+        .to_owned());
+    }
+    crate::whole_file::rename_into_place(partial, to).map_err(|e| crate::notices::write_problem(&e))
 }
 
 /// A size in words: "1.2 GB", "340 MB".
@@ -1474,6 +1585,56 @@ mod tests {
                 && dir.join("library").join("Media").join(&files[1][MEDIA_PREFIX.len()..]).is_file()
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pack_that_would_not_fit_is_told_before_it_is_written() {
+        use crate::i18n::{Language, with_language};
+        const GB: u64 = 1024 * 1024 * 1024;
+        let refused = |size, free, fat| with_language(Language::English, || refused(size, free, fat));
+        assert_eq!(refused(GB, Some(2 * GB), true), None);
+        assert_eq!(refused(GB, None, false), None, "nothing is known of the room");
+        assert_eq!(
+            refused(GB / 2 * 5, Some(GB / 2 * 3), false).unwrap(),
+            "it needs 2.5 GB, and there is 1.5 GB free there."
+        );
+        assert_eq!(refused(5 * GB, Some(60 * GB), false), None);
+        assert!(refused(5 * GB, Some(60 * GB), true).unwrap().contains("over 4 GB"));
+    }
+
+    #[test]
+    fn a_pack_that_does_not_read_back_leaves_the_one_there_as_it_was() {
+        use crate::i18n::{Language, with_language};
+        let folder = crate::whole_file::tests::TestDir::new("pack-back");
+        let dir = &folder.0;
+        let picture = dir.join("Bay.png");
+        std::fs::write(&picture, vec![9u8; 20_000]).unwrap();
+        let mut song = sp_model::parse_song_text("River Song", "Light rises\n");
+        song.groups[0].slides[0].objects.push(Object::image(
+            picture.to_string_lossy().into_owned(),
+            "Bay".to_owned(),
+            4,
+            3,
+        ));
+        let export = Export::plan(vec![song], &[], None, |_| None, &|_| None, |_| None);
+        let (partial, to) = (dir.join("Sunday.sppack.part"), dir.join("Sunday.sppack"));
+        std::fs::write(&to, "last week's").unwrap();
+        let entries = export.write_to(&partial).unwrap();
+        assert_eq!(entries, 3);
+        // One byte of the picture, as a worn stick gives it.
+        let mut bytes = std::fs::read(&partial).unwrap();
+        let at = bytes.windows(100).position(|part| part.iter().all(|byte| *byte == 9)).unwrap();
+        bytes[at + 5_000] = 8;
+        std::fs::write(&partial, &bytes).unwrap();
+        let why = with_language(Language::English, || read_back_into_place(&partial, &to, entries)).unwrap_err();
+        assert!(why.contains("can't be read back"), "{why}");
+        assert_eq!(std::fs::read(&to).unwrap(), b"last week's");
+        // Whole, but with an entry fewer than was written.
+        bytes[at + 5_000] = 9;
+        std::fs::write(&partial, &bytes).unwrap();
+        assert!(read_back_into_place(&partial, &to, entries + 1).is_err());
+        read_back_into_place(&partial, &to, entries).unwrap();
+        assert!(!partial.exists() && open(&to, &dir.join("staging")).is_ok());
     }
 
     #[test]
