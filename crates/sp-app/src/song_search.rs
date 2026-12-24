@@ -80,20 +80,21 @@ struct Folded {
     title: Box<str>,
     /// Where the title goes on after the song's number ([`number_and_name`]); 0 with none.
     name: usize,
-    /// All its lines, one space between two, so words run on over a line's end.
+    /// All its boxes' words, one space between two, so words run on over a line's end. Each box is
+    /// folded whole, so whatever one box holds is found here too ([`SongWords::holding`]).
     words: Box<str>,
 }
 
 impl Folded {
     fn new(song: &Arc<Presentation>) -> Folded {
         let mut words = String::new();
-        for (_, line) in lines(song) {
-            let line = fold_for_search(line);
-            if !line.is_empty() {
+        for text in song.slides().flat_map(|(_, slide)| slide.objects.iter().filter_map(sp_model::Object::as_text)) {
+            let text = fold_for_search(text);
+            if !text.is_empty() {
                 if !words.is_empty() {
                     words.push(' ');
                 }
-                words.push_str(&line);
+                words.push_str(&text);
             }
         }
         let title = fold_for_search(&song.title);
@@ -199,6 +200,28 @@ pub fn finds(typed: &str, song: &Arc<Presentation>) -> bool {
 pub type SongMatch = (usize, usize, Option<String>);
 pub type SongMatches = Vec<SongMatch>;
 
+/// A song that holds what is typed together as typed ([`SongWords::holding`]): its place, whether
+/// its title (or its number) does, and the slides with a box that does, by their places.
+pub type SongHolding = (usize, bool, Vec<usize>);
+
+/// Whether a song holds what is typed together as typed, in its title or in one box of words;
+/// what folds to nothing (only punctuation) is looked for as it was typed.
+fn holding(song: &Presentation, wanted: &Wanted) -> Option<(bool, Vec<usize>)> {
+    let holds = |text: &str| {
+        if wanted.folded.is_empty() {
+            text.to_lowercase().contains(&wanted.typed)
+        } else {
+            fold_for_search(text).contains(&wanted.folded)
+        }
+    };
+    let its_number = wanted.number.as_ref().is_some_and(|number| number.place(&song.title, false).is_some());
+    let in_title = its_number || holds(&song.title);
+    let has = |slide: &sp_model::Slide| slide.objects.iter().filter_map(sp_model::Object::as_text).any(holds);
+    let slides: Vec<usize> =
+        song.slides().enumerate().filter(|(_, (_, slide))| has(slide)).map(|(index, _)| index).collect();
+    (in_title || !slides.is_empty()).then_some((in_title, slides))
+}
+
 /// The songs' folded titles and words, by the songs' places, shared by every search of them.
 ///
 /// A song's are made again when the song at its place is another version (edited, brought in
@@ -263,6 +286,34 @@ impl SongWords {
             }
         }
         found
+    }
+
+    /// Every song listed that holds what is typed together as typed, in the order the songs are in,
+    /// with every slide that does: `sp search`'s answer. Only a song whose kept words have it is
+    /// read slide by slide; the others are passed over with nothing folded.
+    pub fn holding(
+        &self,
+        songs: &[Arc<Presentation>],
+        listed: impl Fn(usize) -> bool,
+        typed: &str,
+    ) -> Vec<SongHolding> {
+        let Some(wanted) = Wanted::new(typed) else { return Vec::new() };
+        let may_hold = |song: &Presentation, folded: &Folded| {
+            wanted.folded.is_empty()
+                || folded.title.contains(&wanted.folded)
+                || folded.words.contains(&wanted.folded)
+                || wanted.number.as_ref().is_some_and(|number| number.place(&song.title, false).is_some())
+        };
+        let may: Vec<usize> = {
+            let ready = self.ready(songs, listed);
+            let kept = songs.iter().zip(ready.iter()).enumerate();
+            kept.filter(|(_, (song, folded))| folded.as_ref().is_some_and(|folded| may_hold(song, folded)))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        may.into_iter()
+            .filter_map(|at| holding(&songs[at], &wanted).map(|(in_title, slides)| (at, in_title, slides)))
+            .collect()
     }
 
     /// The songs a search finds, the best first and each once, at most `limit`: songs that match
@@ -450,6 +501,11 @@ impl ListFinder {
             waiting: false,
             failed: false,
         }
+    }
+
+    /// The songs' words, kept folded for every search.
+    pub fn words(&self) -> &SongWords {
+        &self.words
     }
 }
 
@@ -640,6 +696,96 @@ mod tests {
         assert_eq!(find(&songs, Some(1), "second"), [2]);
         assert!(words.folded.lock().unwrap()[1].is_none(), "a deleted song's words are let go");
         assert_eq!(find(&songs, None, "second"), [1, 2]);
+    }
+
+    /// `sp search` reads only the songs whose kept words have what is typed, and answers as if it
+    /// had read them all.
+    #[test]
+    fn songs_passed_over_by_their_kept_words_never_held_what_is_typed() {
+        let songs = songs([
+            ("105. Harbour lights", "Lights along\nthe harbour wall\n\nHarbour lights\n"),
+            ("Jesús, niño", "Straße im Licht\nJes\u{fa}s lives\n"),
+            ("Mark apart", "Cafe\u{301} at dawn\n\u{212b}ngstrom\n"),
+            ("Свет", "Ещё го\u{301}рит\nсвеча в окне\n"),
+            ("Marks only", "- - -\n... wait\n"),
+            ("No words", ""),
+        ]);
+        let kept = SongWords::default();
+        for typed in [
+            "lights",
+            "along the",
+            "wall harbour",
+            "HARBOUR, wall",
+            "105",
+            "10",
+            "5",
+            "jesus",
+            "strasse",
+            "cafe",
+            "angstrom",
+            "ångstrom",
+            "еще",
+            "горит свеча",
+            "o",
+            "...",
+            "- -",
+            "th",
+            "nothing here",
+        ] {
+            for out in [None, Some(0)] {
+                let listed = |at: usize| Some(at) != out;
+                let wanted = Wanted::new(typed).expect("typed");
+                let every: Vec<SongHolding> = (0..songs.len())
+                    .filter(|at| listed(*at))
+                    .filter_map(|at| holding(&songs[at], &wanted).map(|(title, slides)| (at, title, slides)))
+                    .collect();
+                assert_eq!(kept.holding(&songs, listed, typed), every, "{typed}, without {out:?}");
+            }
+        }
+        assert_eq!(kept.holding(&songs, |_| true, "along the"), [(0, false, vec![0])], "over a line's end");
+        assert!(kept.holding(&songs, |_| true, "wall harbour").is_empty(), "not over a slide's");
+    }
+
+    /// How long a search holds the app's main thread, in milliseconds: with every song read anew (as
+    /// `sp search` did), with the words kept, and with the limit the web page sends.
+    ///
+    ///     cargo test --release -p sp-app how_long_a_search_of_six_thousand_songs_takes -- --ignored --nocapture
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn how_long_a_search_of_six_thousand_songs_takes() {
+        use std::time::Instant;
+        let verse =
+            "Morning on the water, slow and wide\nLights along the harbour wall\nAll the boats are lying still\n";
+        let songs: Vec<Arc<Presentation>> = (0..6000)
+            .map(|n| {
+                let words = format!("{}\nA line of song{n}\n", format!("{verse}\n").repeat(6));
+                Arc::new(sp_model::parse_song_text(&format!("Hymn number {n}"), &words))
+            })
+            .collect();
+        let kept = SongWords::default();
+        let timed = |what: &str, work: &mut dyn FnMut() -> usize| {
+            let times: Vec<f64> = (0..5)
+                .map(|_| {
+                    let began = Instant::now();
+                    std::hint::black_box(work());
+                    began.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            let shown: Vec<String> = times.iter().map(|ms| format!("{ms:.1}")).collect();
+            println!("{what}: {} ms, {} found", shown.join(" "), work());
+        };
+        // The first makes the words kept, once in a run.
+        let began = Instant::now();
+        drop(kept.ready(&songs, |_| true));
+        println!("the words of 6000 songs made ready, once: {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+        for typed in ["th", "harbour", "song4321"] {
+            let wanted = Wanted::new(typed).expect("typed");
+            timed(&format!("{typed}, every song read anew"), &mut || {
+                songs.iter().filter_map(|song| holding(song, &wanted)).count()
+            });
+            timed(&format!("{typed}, the words kept, no limit"), &mut || kept.holding(&songs, |_| true, typed).len());
+            timed(&format!("{typed}, --limit 6"), &mut || kept.search(&songs, |_| true, |_| false, typed, 6).len());
+        }
     }
 
     #[test]

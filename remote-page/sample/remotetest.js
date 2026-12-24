@@ -869,21 +869,21 @@
   await run('The search box finds songs of the whole library', async () => {
     const find = q('#find'), orig = window.remoteSend, asked = [], was = { src: { ...state.src }, item: state.openItem, song: state.openSong, tab: document.body.dataset.ph }, onPhone = phApp();
     const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, hit = (n, song, title, slides = []) => ({ id: id(n), number: n, song, title, slides }), none = { ok: false, code: 'refused', text: 'No song has that in its title or words.' };
-    window.remoteSend = (args, ...more) => { if (args[0] !== 'search') return args[0] === 'songs' && many ? Promise.resolve(many) : orig(args, ...more); REMOTE.sent.push(args); return new Promise(done => asked.push({ words: args[1], done })); };
+    window.remoteSend = (args, ...more) => { if (args[0] !== 'search') return args[0] === 'songs' && many ? Promise.resolve(many) : orig(args, ...more); REMOTE.sent.push(args); return new Promise(done => asked.push({ words: args[3], limit: args.slice(1, 3).join(' '), done })); };
     const type = t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); }, last = () => asked[asked.length - 1], libs = () => all('#found [data-a^="findLib:"]'), says = () => q('#found').textContent;
     let many = null; const harbour = DOC.songs.find(s => s.title === 'Harbour Lights' && s.notInLibrary);
     try {
       if (state.mode !== 'show') A.mode(['show']); REMOTE.library = REMOTE.found = null; A.src(['pl', DOC.playlists.find(p => p.front).id]); if (onPhone) click('phTab:remote'); await wait();
       for (const t of ['w', 'wo', 'won', 'wond']) { type(t); await wait(40); }
       ok('until the app has looked it doesn’t say that nothing was found', !/Nothing found/.test(says()) && !!q('#found .none') && !asked.length);
-      ok('the app is asked once, when typing rests', await until(() => asked.length === 1) && last().words === 'wond');
+      ok('the app is asked once, when typing rests, for no more than are shown', await until(() => asked.length === 1) && last().words === 'wond' && last().limit === '--limit 6');
       type('wonder'); await wait(500); ok('one question at a time', asked.length === 1);
       asked[0].done({ ok: true, data: [hit(1, 'Old Answer', true)] }); ok('then what is typed now is asked', await until(() => asked.length === 2) && last().words === 'wonder');
       ok('and a late answer to what was typed before isn’t shown', !/Old Answer/.test(says()));
       last().done({ ok: true, data: [hit(2, 'Second by Its Words', false, [3, 4]), hit(3, 'Wonder of the Morning', true), ...Array.from({ length: 6000 }, (_, n) => hit(10 + n, `Song ${n}`, false, [1])), { id: 'a,b', song: 'Bad', title: true, slides: [] }] }); await wait(60);
-      ok('its songs are listed, those with it in the title first, and only a few of 6,000', libs().length === 6 && /Wonder of the Morning/.test(libs()[0].textContent) && /Second by Its Words/.test(libs()[1].textContent) && !/Bad/.test(says()));
+      ok('its songs are listed as the app puts them, and never more than a few', libs().length === 6 && /Second by Its Words/.test(libs()[0].textContent) && /Wonder of the Morning/.test(libs()[1].textContent) && !/Bad/.test(says()));
       many = { ok: true, data: Array.from({ length: 6000 }, (_, n) => ({ id: id(n + 1), number: n + 1, title: n === 2 ? 'Wonder of the Morning' : `Song number ${n + 1}` })) };
-      const i = REMOTE.sent.length, up = REMOTE.parts.live; if (libs()[0]) click(libs()[0]); await wait(200);
+      const i = REMOTE.sent.length, up = REMOTE.parts.live; if (libs()[1]) click(libs()[1]); await wait(200);
       const open = () => songById(state.openSong) || {};
       ok('one opens in All Songs, with the whole list beside it', state.src.type === 'lib' && state.src.id === 'all' && open().title === 'Wonder of the Morning' && await until(() => librarySongs().length >= 6000) && open().title === 'Wonder of the Morning' && find.value === '' && q('#found').hidden);
       ok('and nothing is put on the screens', REMOTE.parts.live === up && sentSince(i).every(x => /^(slides|songs)\b/.test(x)) && (!onPhone || document.body.dataset.ph === 'slides'));

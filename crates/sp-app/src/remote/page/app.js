@@ -10671,7 +10671,7 @@ function remoteLibrarySongs() {      // every song in a list open here, once eac
   return [...seen.values()];
 }
 // The find box: the app looks through the whole library, titles and words, as this page has only the songs it has opened. It is asked once
-// typing rests, one question at a time, and an answer counts only for what is typed now. Titles come first, FIND_ROOM songs in all.
+// typing rests, one question at a time, and an answer counts only for what is typed now. It gives the best FIND_ROOM, as its own find box does.
 // Returns what is known for these words: { songs, wait } (wait: the app hasn't answered yet).
 const FIND_AFTER = 300, FIND_ROOM = 6;
 function remoteFind(want) {
@@ -10684,12 +10684,12 @@ function remoteFind(want) {
 }
 function remoteFindAsk() {
   const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
-  const asked = REMOTE.finding = remoteSend(['search', f.want], true); asked.then(r => {
+  const asked = REMOTE.finding = remoteSend(['search', '--limit', FIND_ROOM, f.want], true); asked.then(r => {
     REMOTE.finding = null;
     if (REMOTE.find !== f) return remoteFindAsk();      // something else is typed by now: its turn
     if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
     const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
-    f.songs = [...all.filter(x => x.title), ...all.filter(x => !x.title)].slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
+    f.songs = all.slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
     f.wait = false; if ($('find').value.trim() === f.want) renderFind();
   });
 }

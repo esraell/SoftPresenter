@@ -1105,7 +1105,14 @@ pub const SECTIONS: &[Section] = &[
                 &["song.loop"],
                 &["Loop to First Slide: Next on its last slide goes back to the first"],
             ),
-            line("search WORDS", &["search"], &["songs with those words in their title or slides"]),
+            line(
+                "search WORDS [--limit N]",
+                &["search"],
+                &[
+                    "songs with those words in their title or slides; with a limit, the",
+                    "N best, as the find box finds them",
+                ],
+            ),
             line(
                 "song arrangements SONG | song arrangement SONG use NAME|none",
                 &["song.arrangements", "song.arrangement.use"],

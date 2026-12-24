@@ -1899,6 +1899,8 @@ mod tests {
             ("show_cli.rs", "ctl_hotkey", &[]),
             ("show_cli.rs", "hotkey_slide", &[]),
             ("service_cli.rs", "ctl_search", &[]),
+            // How many songs are listed.
+            ("service_cli.rs", "search_limit", &["--limit"]),
             // `song` is the fact left out of each slide's facts, not a word typed.
             ("slide_cli.rs", "ctl_slides", &["--full", "--json", "song"]),
             ("slide_cli.rs", "item_words", &["in", "item"]),

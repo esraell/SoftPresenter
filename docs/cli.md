@@ -381,7 +381,7 @@ mistake impossible:
 | `slides [SONG]` | A song's slides: number, group, words (lines joined with " / ", main language first), which is on screen, and marks for a slide that is off, labelled or has a hot key |
 | `slides item N [in PLAYLIST]` | The slides of a playlist's item N (of the playlist in front if none is named): a song's, or a saved Bible passage's, made as opening it would make them but without opening it, so the Bible page stays as it is. Refused for the moment a long passage takes to be split over its slides; ask again |
 | `slides SONG --full`, `slides item N [in PLAYLIST] --full` | Every slide as `slide SONG N` gives it (its own settings, its objects, their words, places and looks), in one reply |
-| `search WORDS` | Songs with those words in their title or slides, and on which slides. A number (`search 105`) lists the songs whose title starts with it first, then those whose number begins with it in number order, then the other matches; of the same number, the library shown's first |
+| `search WORDS [--limit N]` | Songs with those words in their title or slides, and on which slides. A number (`search 105`) lists the songs whose title starts with it first, then those whose number begins with it in number order, then the other matches; of the same number, the library shown's first. With `--limit N` (1 to 200): the N best, as the find box finds them: every word typed, in any order and over a line's or a slide's end, titles first; each is named with only the slide of the line that matches best |
 | `libraries`, `library NAME` | The libraries with how many songs each has (and how many are missing); one library's songs (with `--json`, each song's number, title, `id` and whether it is `missing`) |
 | `playlists`, `playlist [NAME]` | The playlists; one playlist's items (the one in front if none is named) |
 | `media` | The media bin's pictures and videos, each with what its tile says is wrong with it here in brackets, such as "(Can't play here)", "(May stutter)" or "(Looks cut off)" |
@@ -2944,7 +2944,7 @@ A word that is no command, with `--json`, is answered the same way: `unknown_com
 | `song text SONG` | `{"song": "River Song", "text": "[Verse 1]\n…", "rev": "5c1e…"}` (`rev`: the song's revision) |
 | `songs report` | `ccli_licence` and `songs`, with `title`, `ccli`, `authors` and `count` for each song |
 | `song info SONG` | `id`, `title`, `artist`, `author`, `publisher`, `year`, `ccli`, `slides`, `theme`, `transition`, `loops` |
-| `search WORDS` | `[{"song": "Blessed Assurance", "number": 1, "id": "e698…", "title": false, "slides": [1]}]` |
+| `search WORDS [--limit N]` | `[{"song": "Blessed Assurance", "number": 1, "id": "e698…", "title": false, "slides": [1]}]` |
 | `bible text REFERENCE` | `passage` (as a playlist keeps it), `bibles` (the translations' ids), and `slides`: `[{"slide": 1, "group": "John 3:16", "words": "…"}]`, and `mark` (what the words were read as, for `bible REFERENCE --show --expect MARK`) |
 | `bibles` | `installed` (`name`, `short`, `language`, `shipped`), `your_languages` (their codes, in order: `["ru", "uk"]`) and `offered`, in the order listed: `name`, `short`, `language`, `yours` (true in one of the person's languages), `downloading` |
 | `bible search WORDS` | `[{"verse": "John 3:16", "chapter": …, "words": "…", "bible": "KJV"}]` |

@@ -549,69 +549,71 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), data))
     }
 
-    /// `search WORDS`: songs whose title, or one box of words, has them together as typed, in the
-    /// library's order. Folded as the window's searches fold (case, ё and е, accents and
-    /// punctuation make no difference), but not the find box's search (`song_search`), which
-    /// takes the words in any order and puts the best match first.
+    /// `search WORDS [--limit N]`: songs whose title, or one box of words, has them together as
+    /// typed, in the library's order. Folded as the window's searches fold (case, ё and е, accents
+    /// and punctuation make no difference). With a limit it is the find box's search
+    /// (`song_search`), which takes the words in any order and puts the best match first: the N
+    /// best, each with only the slide of the line that matches best, and nothing worked out for the
+    /// others.
+    ///
+    /// It runs on the thread that also carries out Next and Clear, and a web page asks at each pause
+    /// in typing: only songs whose words, kept folded, have what is typed are read.
     pub(crate) fn ctl_search(&self, typed: &str) -> Result<Reply, String> {
+        let (typed, limit) = search_limit(typed)?;
         let wanted = typed.trim().to_lowercase();
         if wanted.is_empty() {
-            return Err("search WORDS".to_owned());
+            return Err("search WORDS [--limit N]".to_owned());
         }
-        let folded = crate::catalog::fold_for_search(&wanted);
-        let holds = |text: &str| {
-            if folded.is_empty() {
-                text.to_lowercase().contains(&wanted)
-            } else {
-                crate::catalog::fold_for_search(text).contains(&folded)
-            }
-        };
         // A number typed finds the songs of that number first, as the find box does: of the
         // same number, the library in front's first.
         let by_number = crate::home::NumberTyped::new(&wanted);
         let state = self.running.as_ref().map(|running| &running.home_state);
         let front: std::collections::HashSet<&str> = state
+            .filter(|_| by_number.is_some())
             .and_then(|state| state.library_shown.and_then(|id| state.libraries.iter().find(|have| have.id == id)))
             .map(|library| library.songs.iter().map(String::as_str).collect())
             .unwrap_or_default();
         let in_front =
             |at: usize| state.and_then(|state| state.song_keys.get(at)).is_some_and(|key| front.contains(key.as_str()));
-        let mut found = Vec::new();
-        for (number, (at, title)) in self.listed_songs().into_iter().enumerate() {
-            let Some(song) = self.show.presentations().get(at) else { continue };
-            let its_number = by_number.as_ref().is_some_and(|typed| typed.place(&title, false).is_some());
-            let in_title = its_number || holds(&title);
-            let slides: Vec<usize> = song
-                .slides()
-                .enumerate()
-                .filter(|(_, (_, slide))| {
-                    slide.objects.iter().any(|object| match &object.kind {
-                        ObjectKind::Text { text, .. } => holds(text),
-                        _ => false,
-                    })
-                })
-                .map(|(index, _)| index + 1)
-                .collect();
-            if !in_title && slides.is_empty() {
-                continue;
+        let songs = self.show.presentations();
+        // As `listed_songs` lists them: each song keeps its number in `sp songs`, whatever its
+        // place here.
+        let removed: std::collections::HashSet<usize> =
+            state.map(|state| state.removed_songs.iter().copied().collect()).unwrap_or_default();
+        let listed = |at: usize| !self.app_made(at) && !removed.contains(&at);
+        let places: Vec<usize> = (0..songs.len()).filter(|at| listed(*at)).collect();
+        let none_kept = crate::song_search::SongWords::default();
+        let words = state.map_or(&none_kept, |state| state.song_lists.words());
+        let found: Vec<crate::song_search::SongHolding> = match limit {
+            Some(limit) => words
+                .search(songs, listed, in_front, &wanted, limit)
+                .into_iter()
+                .map(|(at, slide, line)| (at, line.is_none(), line.map(|_| slide).into_iter().collect()))
+                .collect(),
+            None => {
+                let mut found = words.holding(songs, listed, &wanted);
+                if let Some(typed) = &by_number {
+                    crate::home::NumberTyped::order(&mut found, |(at, ..)| {
+                        typed.place(&songs[*at].title, in_front(*at))
+                    });
+                }
+                found
             }
-            found.push((at, title, number + 1, song.id, in_title, slides));
-        }
-        if let Some(typed) = &by_number {
-            crate::home::NumberTyped::order(&mut found, |(at, title, ..)| typed.place(title, in_front(*at)));
-        }
+        };
         let mut lines = Vec::new();
         let mut data = Vec::new();
-        // Each song keeps its number in `sp songs`, whatever its place here.
-        for (_, title, number, id, in_title, slides) in found {
+        for (at, in_title, slides) in found {
+            let slides: Vec<usize> = slides.into_iter().map(|slide| slide + 1).collect();
             let where_ = match slides.as_slice() {
                 [] => "the title".to_owned(),
                 [one] => format!("slide {one}"),
                 many => format!("slides {}", many.iter().map(usize::to_string).collect::<Vec<_>>().join(", ")),
             };
-            lines.push(format!("{} ({where_})", title));
+            let song = &songs[at];
+            lines.push(format!("{} ({where_})", song.title));
             data.push(serde_json::json!({
-                "song": title, "number": number, "id": id, "title": in_title, "slides": slides,
+                "song": song.title, "number": places.partition_point(|place| *place < at) + 1, "id": song.id,
+                "title": in_title, "slides": slides,
             }));
         }
         if lines.is_empty() {
@@ -619,6 +621,18 @@ impl crate::App {
         }
         Ok(Reply::with(numbered(&lines), serde_json::json!(data)))
     }
+}
+
+/// What `search` is given: the words, and the most songs wanted if a limit is among them.
+fn search_limit(typed: &str) -> Result<(String, Option<usize>), String> {
+    let mut words: Vec<&str> = typed.split(' ').collect();
+    let Some(at) = words.iter().position(|word| *word == "--limit") else {
+        return Ok((typed.to_owned(), None));
+    };
+    let limit = words.get(at + 1).and_then(|number| number.parse::<usize>().ok());
+    let limit = limit.filter(|number| (1..=200).contains(number)).ok_or("--limit takes a number from 1 to 200.")?;
+    words.drain(at..at + 2);
+    Ok((words.join(" "), Some(limit)))
 }
 
 /// The address typed in `sp slide web`, with its scheme filled in when omitted.
@@ -660,6 +674,19 @@ pub(crate) fn show_web_page(slide: &mut sp_model::Slide, address: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_searchs_limit_is_told_from_its_words() {
+        let found = search_limit;
+        assert_eq!(found("amazing  grace "), Ok(("amazing  grace ".to_owned(), None)), "left as typed");
+        assert_eq!(found("--limit 6 amazing grace"), Ok(("amazing grace".to_owned(), Some(6))));
+        assert_eq!(found("amazing grace --limit 200"), Ok(("amazing grace".to_owned(), Some(200))));
+        // The first one counts: words typed on a page come after its own.
+        assert_eq!(found("--limit 6 grace --limit 90"), Ok(("grace --limit 90".to_owned(), Some(6))));
+        for refused in ["--limit", "grace --limit", "--limit 0 grace", "--limit 201 grace", "--limit x grace"] {
+            assert_eq!(found(refused), Err("--limit takes a number from 1 to 200.".to_owned()), "{refused}");
+        }
+    }
 
     /// A refused address says what is wrong with it, a VoxLive one with a user name in it too
     /// (not "must start with https://"), and gives only the host of one that is paid or holds a

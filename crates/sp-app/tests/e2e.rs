@@ -18209,7 +18209,83 @@ fn sp_search_lists_a_hymns_number_first() {
     assert_eq!(found("105.")[..2], ["105 Holy Holy Holy", "105. The First Noel"]);
     // Words are searched as before.
     assert_eq!(found("noel"), ["105. The First Noel"]);
+    // Together as typed, and every one: with a limit the best only, the words in any order.
+    copy.refused(&["search", "sings psalm"], "No song has");
+    let best = |words: &str| copy.ok(&["search", "--limit", "2", words]).data;
+    let psalm = best("sings psalm");
+    assert_eq!((psalm.as_array().map(Vec::len), &psalm[0]["song"]), (Some(1), &Value::from("Morning Hymn")));
+    assert_eq!((&psalm[0]["title"], &psalm[0]["slides"]), (&Value::from(false), &serde_json::json!([1])));
+    let numbered = best("105");
+    let titles: Vec<&Value> = numbered.as_array().expect("a list").iter().map(|song| &song["song"]).collect();
+    assert_eq!(titles, ["105 Holy Holy Holy", "105. The First Noel"]);
+    for song in numbered.as_array().expect("a list") {
+        let number = song["number"].as_u64().expect("its number") as usize;
+        assert_eq!(songs[number - 1]["title"], song["song"], "the song's number in sp songs");
+    }
+    assert_eq!(copy.ok(&["search", "105", "--limit", "2"]).data, numbered, "the limit after the words");
+    copy.refused(&["search", "105", "--limit", "none"], "--limit takes a number from 1 to 200.");
     copy.quit().assert_clean(&run);
+}
+
+/// How long a search holds the app, and a Next sent during one, with 6,000 songs: prints
+/// milliseconds. The songs are made up. `no limit` is what a program sends, `limit` what the web page
+/// does. On an app from before the limit, both are read as words, so only `no limit` counts there.
+///
+///     cargo test --release -p sp-app --test e2e how_long_a_search_holds_next -- --ignored --nocapture
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn how_long_a_search_holds_next() {
+    let Some(run) = Run::new("how_long_a_search_holds_next") else { return };
+    let copy = run.start(&[]);
+    let folder = run.file("Hymns");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let verse = "Morning on the water, slow and wide\nLights along the harbour wall\nAll the boats are lying still";
+    for n in 0..6000 {
+        let last = format!("{verse}\nA line of song{n}");
+        let words =
+            [("Verse 1", verse), ("Chorus", verse), ("Verse 2", verse), ("Verse 3", verse), ("Verse 4", last.as_str())];
+        std::fs::write(folder.join(format!("Hymn {n:04}.txt")), song_text(&words)).expect("a song's file");
+    }
+    copy.ok(&["song", "import", &folder.to_string_lossy()]);
+    wait_until(&run, "the songs saved", Duration::from_secs(900), || own_song_files(&run.data).len() >= 6000);
+    std::thread::sleep(Duration::from_secs(5));
+    copy.ok(&["go", "Hymn 0000"]);
+    let shown = |times: &[Duration]| {
+        let each: Vec<String> = times.iter().map(|took| format!("{:.1}", took.as_secs_f64() * 1000.0)).collect();
+        each.join(" ")
+    };
+    let mut forward = true;
+    let mut step = || {
+        let took = copy.ok(&[if forward { "next" } else { "previous" }]).took;
+        forward = !forward;
+        took
+    };
+    let alone: Vec<Duration> = (0..10).map(|_| step()).collect();
+    say(&format!("next with no search: {} ms", shown(&alone)));
+    for typed in ["th", "harbour", "song4321"] {
+        for (how, ask) in [("no limit", vec!["search", typed]), ("limit", vec!["search", "--limit", "6", typed])] {
+            let searches: Vec<Duration> = (0..5).map(|_| run.sp(&ask).took).collect();
+            // One search after another goes on while Next is pressed ten times.
+            let done = std::sync::atomic::AtomicBool::new(false);
+            let steps: Vec<Duration> = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        run.sp(&ask);
+                    }
+                });
+                let steps = (0..10)
+                    .map(|_| {
+                        std::thread::sleep(Duration::from_millis(37));
+                        step()
+                    })
+                    .collect();
+                done.store(true, Ordering::Relaxed);
+                steps
+            });
+            say(&format!("{typed}, {how}: search {} ms; next meanwhile {} ms", shown(&searches), shown(&steps)));
+        }
+    }
+    copy.quit_within(Duration::from_secs(600)).assert_clean(&run);
 }
 
 /// A song deleted goes out of every playlist at once, and the playlist listed stays listed, with

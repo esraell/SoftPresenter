@@ -3055,7 +3055,8 @@ Presentations (songs among them), libraries and playlists
   song words SONG TEXT         Edit Words' Done: the song's words replaced by song text in one word
                                (quoted, line breaks and all; 32 KB at most)
   song loop SONG on|off        Loop to First Slide: Next on its last slide goes back to the first
-  search WORDS                 songs with those words in their title or slides
+  search WORDS [--limit N]     songs with those words in their title or slides; with a limit, the
+                               N best, as the find box finds them
   song arrangements SONG | song arrangement SONG use NAME|none
   song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME
   song arrangement SONG chorus-after   sing the chorus after each verse (made or brought up to

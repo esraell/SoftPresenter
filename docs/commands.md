@@ -95,7 +95,7 @@ its number but not its name, say, or, for a phone away from a Room box, a transi
 | `song info` | `song info "Amazing Grace" author=Newton year=1779` | Set a song's details. | Computer, Control, Room | Something kept; undo takes it back |
 | `song words` | `song words "Amazing Grace" "[Verse 1]\nAmazing grace, how sweet the sound"` | Replace a song's words with song text given in the request (32 KB at most). | Computer, Control | Something kept; undo takes it back |
 | `song loop` | `song loop Announcements on` | Loop to First Slide: Next on the song's last slide goes back to the first. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
-| `search` | `search grace` | Songs with those words in their title or slides. | Computer, Control, Buttons, Room, Assistants | Nothing |
+| `search` | `search grace` | Songs with those words in their title or slides. With a limit: the best that many, as the find box finds them. | Computer, Control, Buttons, Room, Assistants | Nothing |
 | `song arrangements` | `song arrangements "Amazing Grace"` | A song's arrangements. | Computer, Control, Buttons, Room | Nothing |
 | `song arrangement` | `song arrangement "Amazing Grace" use Short` | The arrangement a song is sung in, or none. | Computer, Control, Room | Something kept; undo takes it back |
 | `song arrangement` | `song arrangement "Amazing Grace" set Short V1 C V2 C` | Make or change an arrangement: its groups, in order. | Computer, Control, Room | Something kept; undo takes it back |

@@ -1708,7 +1708,8 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 
 **`library`** — `{"songs": 214, "rev": "…", "libraries": […]}`. The songs come on demand:
 `["songs"]` (all; fetch again when `rev` changes; each `{"number": 2, "title": "Harbour Lights", "id": "829a…", "changed_outside": false}`, where `id` is the song's stable id), `["library", "NAME"]`,
-`["search", "WORDS"]`. A song's slides: `["slides", "<song id>"]` (`go` and `slide` take the id too); a playlist item's:
+`["search", "WORDS"]` (what a page asks while somebody types: `["search", "--limit", "6", "WORDS"]`, the best six, found as the
+find box finds them). A song's slides: `["slides", "<song id>"]` (`go` and `slide` take the id too); a playlist item's:
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
