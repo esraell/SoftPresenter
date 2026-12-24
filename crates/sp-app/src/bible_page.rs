@@ -1046,16 +1046,16 @@ fn lay_out(ui: &egui::Ui, page: &mut BiblePage, width: f32) {
         let number = ui.fonts_mut(|fonts| fonts.layout_no_wrap("0".to_owned(), fixed_semibold(12.0), TEXT)).size().y;
         for (verse, words) in numbered_by.verses(whole) {
             let words = words.to_owned();
-            let at_lead = sp_bible::convert(verse, numbered_by.info.numbering, lead.info.numbering);
+            let at_lead = sp_bible::convert(verse, &*numbered_by, &*lead);
             // The second Bible's words, with its own reference when it numbers the verse
             // otherwise.
             let (under, under_note) = second
                 .as_ref()
                 .and_then(|second| {
-                    let there = sp_bible::convert(verse, numbered_by.info.numbering, second.info.numbering);
+                    let there = sp_bible::convert(verse, &*numbered_by, &**second);
                     // Where two verses meet one (the Synodal's two title verses and the King
                     // James's first), it goes under the one that is its own counterpart, once.
-                    if sp_bible::convert(there, second.info.numbering, numbered_by.info.numbering) != verse {
+                    if sp_bible::convert(there, &**second, &*numbered_by) != verse {
                         return None;
                     }
                     let words = second.verse(there)?.to_owned();
@@ -1593,11 +1593,11 @@ mod tests {
         page.list_chapter = 16;
         choose(&mut page, Choice::Verse { verse: 25, shift: false, double: false }, None);
         assert_eq!((page.list_chapter, page.list_from), (16, Some(25)), "shown {}", page.shown);
-        // 2 Corinthians 13:14 and Acts 19:41 have no Synodal verse here (a gap in the numberings'
-        // table): one click's message, and nothing to put on screen.
-        for (code, chapter, verse) in [("2CO", 13, 14), ("ACT", 19, 41)] {
-            let (chosen, _, message, _) = made(code, chapter, verse, true);
-            assert!(chosen.is_none() && message.is_some(), "{code} {chapter}:{verse}: {message:?}");
+        // 2 Corinthians 13:14 is the Synodal's 13:13, and Acts 19:41 the end of its 19:40.
+        for (code, chapter, verse, there) in [("2CO", 13, 14, " 13:13"), ("ACT", 19, 41, " 19:40")] {
+            let (chosen, shown, message, _) = made(code, chapter, verse, true);
+            assert!(chosen.is_some() && message.is_none(), "{code} {chapter}:{verse}: {message:?}");
+            assert!(shown.ends_with(there), "{shown}");
         }
     }
 
