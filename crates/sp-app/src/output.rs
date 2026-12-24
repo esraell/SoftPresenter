@@ -3070,14 +3070,62 @@ impl OverMade {
 /// How often `OverMade` says its count.
 const OVER_MADE_SAID: Duration = Duration::from_secs(5);
 
-/// A box's newest picture, shared by all painters. Planes go straight to the GPU, and rows
-/// from a video or web page are copied as they came. Fetching and copying are timed apart.
+/// The picture last made for each video or page playing in a box (and for the Announcements
+/// layer's video), by the name it is shown under: a video's next picture is written into the
+/// texture of its last one (`Painter::picture_from_planes_again`) instead of into a new one
+/// each time. One for each name, so two boxes with different videos never share a texture, and
+/// only while its box plays: the picture of one that has left is let go here when its box is
+/// forgotten (and at the next look at the videos, whichever way it left), and its texture goes
+/// with the last scene drawn with it. All are let go as a fade begins (`draw_now`): the side
+/// being left keeps the pictures it was built with.
+struct BoxPictures<P> {
+    kept: Vec<(String, P)>,
+}
+
+impl<P> BoxPictures<P> {
+    fn new() -> BoxPictures<P> {
+        BoxPictures { kept: Vec::new() }
+    }
+
+    /// The picture last made for the box shown under this name, if it still plays.
+    fn last(&self, name: &str) -> Option<&P> {
+        self.kept.iter().find(|(kept, _)| kept == name).map(|(_, picture)| picture)
+    }
+
+    /// Keeps the picture just made for that box, in place of the one before.
+    fn keep(&mut self, name: &str, picture: P) {
+        match self.kept.iter_mut().find(|(kept, _)| kept == name) {
+            Some((_, last)) => *last = picture,
+            None => self.kept.push((name.to_owned(), picture)),
+        }
+    }
+
+    /// Lets go of the picture of a box that has stopped playing.
+    fn forget(&mut self, name: &str) {
+        self.kept.retain(|(kept, _)| kept.as_str() != name);
+    }
+
+    /// Lets go of every picture, which none is written into again: a fade starts from them.
+    fn start_anew(&mut self) {
+        self.kept.clear();
+    }
+
+    /// Lets go of the pictures of every box that plays no more.
+    fn only(&mut self, plays: impl Fn(&str) -> bool) {
+        self.kept.retain(|(name, _)| plays(name.as_str()));
+    }
+}
+
+/// A box's newest picture, shared by all painters. Planes go straight to the GPU, into the
+/// texture of `last` (the picture made of the box's picture before) when they still fit it, and
+/// rows from a video or web page are copied as they came. Fetching and copying are timed apart.
 fn box_picture(
     frames: &sp_video::Frames,
     painter: &mut Painter,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     held: &mut Held,
+    last: Option<&Picture>,
 ) -> Option<Picture> {
     let fetching = Instant::now();
     let mut copying = Duration::ZERO;
@@ -3110,7 +3158,9 @@ fn box_picture(
                 };
                 pixels.and_then(|pixels| Picture::from_rgba(planes.width, planes.height, pixels))
             }
-            sp_video::Lending::Planes(planes) => painter.picture_from_planes(device, queue, &render_planes(planes)),
+            sp_video::Lending::Planes(planes) => {
+                painter.picture_from_planes_again(device, queue, &render_planes(planes), last)
+            }
         });
         copying = began.elapsed();
         picture.flatten()
@@ -3530,6 +3580,8 @@ struct Output {
     /// into: one for each video, so the picture a fade starts from keeps the old video's.
     video_picture: Option<Picture>,
     video_texture: Option<MovingPicture>,
+    /// The picture last made for each video playing in a box (see `BoxPictures`).
+    box_pictures: BoxPictures<Picture>,
     capture_pictures: HashMap<String, CaptureDrawn>,
     /// Makes GPU textures of the memory the system's player decodes into, so those pictures
     /// aren't copied: made when the first video plays; `Some(None)` where that can't be done.
@@ -4433,6 +4485,7 @@ impl Output {
             if !frame.slide_video.iter().any(|(still, _)| still == file) {
                 let forgetting = Instant::now();
                 sp_render::forget_picture(file);
+                self.box_pictures.forget(file);
                 self.held.since(Part::Locks, For::Nothing, forgetting);
             }
         }
@@ -4468,6 +4521,7 @@ impl Output {
         {
             let forgetting = Instant::now();
             sp_render::forget_picture(&was);
+            self.box_pictures.forget(&was);
             self.held.since(Part::Locks, For::Nothing, forgetting);
         }
         let same = match (&self.announcement, &announcement) {
@@ -4606,6 +4660,7 @@ impl Output {
             values_paints: [0; 3],
             video_picture: None,
             video_texture: None,
+            box_pictures: BoxPictures::new(),
             capture_pictures: HashMap::new(),
             #[cfg(target_os = "macos")]
             video_import: None,
@@ -7794,6 +7849,14 @@ impl Output {
         // The pictures shown until now make room for the new one's in the renderer's texture.
         if new_picture {
             self.painter.something_new();
+            // A fade starts from what is shown, whose pictures must stand still: the next
+            // picture of each box's video gets a texture of its own, and the ones after that,
+            // in the fade and past it, are written into that one. Every fade (a window's, the
+            // preview's, NDI's, DeckLink's) is set up in a drawing of a new picture, one that
+            // cuts another short too, and no picture is taken between here and there.
+            if self.look.duration() > 0.0 {
+                self.box_pictures.start_anew();
+            }
         }
         self.round.begin();
         // Cheap copies: the picture and the slide are shared, not duplicated.
@@ -8441,10 +8504,15 @@ impl Output {
         // no screen draws the slide then.)
         let slide_video = if self.behind.is_some() { &[][..] } else { &self.frame.slide_video[..] };
         let boxes = slide_video.len();
+        // A box that plays no more keeps no picture here: its texture goes with its last scene.
+        self.box_pictures.only(|name| slide_video.iter().chain(announcement).any(|(file, _)| file == name));
         for (at, (file, frames)) in slide_video.iter().chain(announcement).enumerate() {
-            if let Some(picture) = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held) {
+            let last = self.box_pictures.last(file);
+            let made = box_picture(frames, &mut self.painter, &self.device, &self.queue, &mut self.held, last);
+            if let Some(picture) = made {
                 self.over_moved |= at >= boxes;
                 let showing = Instant::now();
+                self.box_pictures.keep(file, picture.clone());
                 sp_render::show_picture(file, picture);
                 self.held.since(Part::VideoCopy, For::Nothing, showing);
                 self.video_pictures += 1;
@@ -10563,6 +10631,204 @@ mod tests {
         screens.clock_drawn(paints + 3, paints + 4);
         assert_eq!(due(&mut screens, 120, paints + 4), Some(kept));
         assert!(PICTURES_KEPT > Duration::from_secs(8), "longer than an announcement picture is shown");
+    }
+
+    /// The pictures kept for the boxes that play, with a stand-in for the painter that makes a
+    /// texture (a number) of a size, and writes into the last picture's when its size is the same,
+    /// as `Painter::picture_from_planes_again` does: a hundred pictures of a video make one
+    /// texture, two boxes one each, another size mid-play one more, and a box that has left is
+    /// let go.
+    #[test]
+    fn a_box_that_plays_is_handed_its_last_picture_and_one_that_left_is_let_go() {
+        type Made = (u32, (u32, u32));
+        let mut textures = 0;
+        let mut make = |last: Option<&Made>, size: (u32, u32)| -> Made {
+            match last {
+                Some(last) if last.1 == size => *last,
+                _ => {
+                    textures += 1;
+                    (textures, size)
+                }
+            }
+        };
+        let mut boxes = BoxPictures::<Made>::new();
+        let hd = (1920, 1080);
+        for _ in 0..100 {
+            for (name, size) in [("one.mkv", hd), ("two.mkv", (1280, 720))] {
+                let made = make(boxes.last(name), size);
+                boxes.keep(name, made);
+            }
+        }
+        assert_eq!(boxes.last("one.mkv"), Some(&(1, hd)));
+        assert_eq!(boxes.last("two.mkv"), Some(&(2, (1280, 720))), "each box has its own");
+        assert_eq!(boxes.kept.len(), 2, "one picture kept for each box, however many came");
+        // The first video's size changes as it plays: one more texture, kept in the old one's place.
+        for _ in 0..100 {
+            let made = make(boxes.last("one.mkv"), (1280, 720));
+            boxes.keep("one.mkv", made);
+        }
+        assert_eq!(boxes.last("one.mkv"), Some(&(3, (1280, 720))));
+        assert_eq!(boxes.kept.len(), 2);
+        // The second box leaves the screens: its picture is let go, the first's stays.
+        boxes.forget("two.mkv");
+        assert_eq!(boxes.last("two.mkv"), None);
+        assert_eq!(boxes.kept.len(), 1);
+        boxes.only(|name| name == "one.mkv");
+        assert_eq!(boxes.last("one.mkv"), Some(&(3, (1280, 720))));
+        // It comes back: nothing of before is handed to it.
+        let made = make(boxes.last("two.mkv"), (1280, 720));
+        boxes.keep("two.mkv", made);
+        assert_eq!(boxes.last("two.mkv"), Some(&(4, (1280, 720))));
+        // A fade begins: the next picture is a new one, and the one after goes into it.
+        boxes.start_anew();
+        assert!(boxes.kept.is_empty());
+        for _ in 0..10 {
+            let made = make(boxes.last("one.mkv"), hd);
+            boxes.keep("one.mkv", made);
+        }
+        assert_eq!(boxes.last("one.mkv"), Some(&(5, hd)));
+    }
+
+    /// A slide filled by one box that plays this video, as the screens are told it.
+    fn frame_with_box(file: &str, video: &sp_video::LiveFrames, transition: sp_model::Transition) -> Frame {
+        let mut object = sp_model::Object::image(file.to_owned(), "Video".to_owned(), 16, 9);
+        object.frame = Some(sp_model::SlideRect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 });
+        object.kind = sp_model::ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::Stretch);
+        let mut frame = frame_of(&sp_engine::Show::new(Vec::new()), transition);
+        frame.slide = Some(Arc::new(Slide::new(vec![object])));
+        frame.slide_video = vec![(file.to_owned(), sp_video::Frames::Live(video.clone()))];
+        frame
+    }
+
+    /// The video's next picture, all of one grey.
+    fn put_grey(video: &sp_video::LiveFrames, grey: u8) {
+        let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
+        video.put_planes(16, 8, colours, None, |luma, chroma| {
+            luma.fill(grey);
+            chroma.fill(128);
+        });
+    }
+
+    /// Whether this scene, painted now, shows that grey of the video in its middle.
+    fn shows_grey(output: &mut Output, device: &wgpu::Device, scene: &vello::Scene, grey: u8) -> bool {
+        let into = target_texture(device, 64, 36);
+        let view = into.create_view(&wgpu::TextureViewDescriptor::default());
+        let queue = output.queue.clone();
+        output.painter.paint(device, &queue, scene, &view, 64, 36).expect("painted");
+        let pixels = sp_render::read_pixels(device, &queue, &into).expect("read back");
+        let colours = sp_render::YuvColours { matrix: sp_render::YuvMatrix::Bt709, full_range: false };
+        let middle = (18 * 64 + 32) * 4;
+        let seen = &pixels[middle..middle + 3];
+        let same = seen.iter().zip(colours.rgb(grey, 128, 128)).all(|(seen, want)| seen.abs_diff(want) <= 3);
+        if !same {
+            println!("{seen:?} is not grey {grey}");
+        }
+        same
+    }
+
+    /// The two sides of the fade the first screen is in.
+    fn sides_of_the_fade(output: &Output) -> (vello::Scene, vello::Scene) {
+        let fade = output.targets[0].fade.as_ref().expect("a fade is under way");
+        (fade.from.clone(), fade.to.clone())
+    }
+
+    /// A dissolve between two slides whose boxes play one video: the slide being left keeps the
+    /// picture it had while the other goes on moving, also when the dissolve is cut short by
+    /// another, which starts from the slide it was going to.
+    #[test]
+    fn the_slide_a_dissolve_leaves_keeps_its_box_videos_picture() {
+        let test = "the_slide_a_dissolve_leaves_keeps_its_box_videos_picture";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        if output.painter.paints_on_processor() {
+            println!("SKIPPED: {test}: slides are painted on the processor here");
+            return;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Screen", [])];
+        let (file, video) = ("dissolve-keeps-its-picture.mkv", sp_video::LiveFrames::new());
+        let look = sp_model::Transition { seconds: 10.0, ..sp_model::Transition::default() };
+        put_grey(&video, 40);
+        assert!(output.told_show(frame_with_box(file, &video, look)));
+        assert!(output.take_video_picture());
+        output.draw(true);
+        assert!(output.fading.is_none(), "the first slide goes on at once");
+
+        assert!(output.told_show(frame_with_box(file, &video, look)));
+        output.draw(true);
+        for grey in [90, 140, 190] {
+            put_grey(&video, grey);
+            // (As the fade begins, however slow the computer: it never ends by itself here.)
+            output.set_fading(Some((Instant::now(), look)));
+            output.step_fade();
+        }
+        let (from, to) = sides_of_the_fade(&output);
+        assert!(shows_grey(&mut output, &device, &from, 40), "the slide being left moved");
+        assert!(shows_grey(&mut output, &device, &to, 190), "the slide coming stood still");
+
+        // Cut short: the next starts from the slide that was coming, as it was then.
+        assert!(output.told_show(frame_with_box(file, &video, look)));
+        output.draw(true);
+        for grey in [60, 110, 220] {
+            put_grey(&video, grey);
+            output.set_fading(Some((Instant::now(), look)));
+            output.step_fade();
+        }
+        let (from, to) = sides_of_the_fade(&output);
+        assert!(shows_grey(&mut output, &device, &from, 190), "the slide being left moved");
+        assert!(shows_grey(&mut output, &device, &to, 220), "the slide coming stood still");
+        sp_render::forget_picture(file);
+    }
+
+    /// A dissolve leaves no pile of textures behind: the box's video has the one the slide being
+    /// left shows, and one more for all its pictures from then on. With one for each picture of
+    /// the dissolve, the renderer's texture of pictures held some of them for as long as the video
+    /// played, no new picture pushing them out.
+    #[test]
+    fn a_dissolve_makes_one_texture_for_a_box_videos_pictures() {
+        let test = "a_dissolve_makes_one_texture_for_a_box_videos_pictures";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        if output.painter.paints_on_processor() {
+            println!("SKIPPED: {test}: slides are painted on the processor here");
+            return;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Screen", [])];
+        let (file, video) = ("dissolve-makes-one-texture.mkv", sp_video::LiveFrames::new());
+        let look = sp_model::Transition { seconds: 10.0, ..sp_model::Transition::default() };
+        // Every picture made for the box, each with a texture of its own.
+        let mut made: Vec<Picture> = Vec::new();
+        let mut note = |output: &Output| {
+            let last = output.box_pictures.last(file).expect("the box plays");
+            if !made.iter().any(|had| had.same_as(last)) {
+                made.push(last.clone());
+            }
+        };
+        put_grey(&video, 40);
+        output.told_show(frame_with_box(file, &video, look));
+        assert!(output.take_video_picture());
+        note(&output);
+        output.draw(true);
+
+        output.told_show(frame_with_box(file, &video, look));
+        output.draw(true);
+        assert!(output.fading.is_some());
+        for picture in 0..10 {
+            put_grey(&video, 50 + picture);
+            output.set_fading(Some((Instant::now(), look)));
+            output.step_fade();
+            note(&output);
+        }
+        // Its time is up.
+        output.set_fading(Some((Instant::now(), sp_model::Transition { seconds: 0.01, ..look })));
+        fade_to_its_end(&mut output);
+        for picture in 0..30 {
+            put_grey(&video, 100 + picture);
+            assert!(output.take_video_picture());
+            output.draw_video();
+            note(&output);
+        }
+        assert_eq!(made.len(), 2, "the slide being left has one, and all the pictures since another");
+        let shown = output.targets[0].shown.clone().expect("the slide is shown");
+        assert!(shows_grey(&mut output, &device, &shown, 129), "the newest picture is shown");
+        sp_render::forget_picture(file);
     }
 
     #[test]
