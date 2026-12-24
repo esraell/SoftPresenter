@@ -3129,7 +3129,7 @@ impl HomeState {
     }
 
     /// The prop or stage layout open in the editor.
-    fn open_item(&self) -> Option<sp_model::Uuid> {
+    fn prop_or_layout_in_editor(&self) -> Option<sp_model::Uuid> {
         let at = self.editing.as_ref()?.at;
         match at.presentation {
             crate::props::PROP_SLOT => self.props.get(at.slide).map(|prop| prop.id),
@@ -3141,13 +3141,13 @@ impl HomeState {
     /// Whether a command may delete the prop or stage layout `id` (called `name`): refused while
     /// the editor has it open, as [`Self::leaves_open_slide`] does for a slide.
     pub fn leaves_open_item(&self, id: sp_model::Uuid, name: &str) -> Result<(), String> {
-        if self.open_item() == Some(id) { Err(open_refused(name)) } else { Ok(()) }
+        if self.prop_or_layout_in_editor() == Some(id) { Err(open_refused(name)) } else { Ok(()) }
     }
 
     /// Whether a command may make the prop or stage layout `id` (called `name`) into `after`
     /// ([`Self::keeps_open_box`]).
     pub fn keeps_box_of_item(&self, id: sp_model::Uuid, name: &str, after: &Slide) -> Result<(), String> {
-        if self.open_item() == Some(id) { self.keeps_open_box(after, name) } else { Ok(()) }
+        if self.prop_or_layout_in_editor() == Some(id) { self.keeps_open_box(after, name) } else { Ok(()) }
     }
 
     /// Whether a command may delete the theme `theme`: refused while the Theme Editor has it open.
