@@ -659,7 +659,7 @@ impl crate::App {
 
     /// Whether a command changes the look of a theme an audience screen draws its slides with as
     /// its own (`screen set … theme=`): one of the rows marked so (`Spec::restyles`). That is the
-    /// screen's setup, which stays with the admin at a Room box (`policy::refusal_at_a_room_box`),
+    /// screen's setup, which stays with the admin at a Room box (`commands::policy::refused_by_room_box`),
     /// since it moves or hides the words on the room's screen, the main's among them.
     pub(crate) fn edits_a_screens_own_theme(&self, args: &[String]) -> bool {
         let Some(parsed) = resolve(args).filter(|parsed| parsed.spec.restyles) else { return false };

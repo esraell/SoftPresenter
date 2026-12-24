@@ -272,6 +272,21 @@ pub fn admins_at_a_room_box(spec: &Spec) -> bool {
     !row_open(Role::Room, spec) && matches!(spec.access, Configure | Machine | Remove | Secret | Setup)
 }
 
+/// Why one let by its role and its way in ([`decide`]) may still not send this, for what the
+/// computer is: a Room box (`room_box`) keeps to its admin what [`admins_at_a_room_box`] says, and
+/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`). What the state of
+/// the app adds is `App::refused_at_a_room_box`'s. `None` when it may.
+pub fn refused_by_room_box(role: Role, via: Via, room_box: bool, args: &[String]) -> Option<Refusal> {
+    let parsed = resolve(args)?;
+    let spec = parsed.spec;
+    let why = match role {
+        Role::Room => (spec.opens.room_at_a_box && !room_box).then(|| Why::RoomAtABox(spec.words.join(" "))),
+        _ => (room_box && via != Via::Password && admins_at_a_room_box(spec))
+            .then(|| Why::RoomAdmin(parsed.words[..2.min(parsed.words.len())].join(" "))),
+    };
+    why.map(|why| Refusal::new(Code::RefusedRole, why))
+}
+
 /// Why a page or device may not have done again, by a Redo, what the row `id` does (deleting
 /// something put back by Undo): it may not send that command itself. `None` when it may.
 pub fn redo_refused(role: Role, via: Via, at_a_room_box: bool, id: &str) -> Option<Refusal> {
@@ -555,11 +570,22 @@ mod tests {
 # computer  the computer's own user      room      a phone joined to the room by its code
 # page      signed in with the password  read      a program paired to read
 # paired    with editing allowed         main      a main desk attached to a Room box
-# at-box    the same, at a Room box      prepare   an assistant at Prepare
-# deck      a Stream Deck key, editing   screens   at Prepare and run the screens
-# buttons   paired to run the show       full      with Full control
+# deck      a Stream Deck key, editing   prepare   an assistant at Prepare
+# buttons   paired to run the show       screens   at Prepare and run the screens
+#                                        full      with Full control
+# paired-box, deck-box, buttons-box, room-box and read-box: the same, sent to a Room box. The
+# others may send there what they may elsewhere.
+#
+# Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
+# a box its main computer drives, where phones and paired programs only watch; the picture's mute
+# with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
+# draws with as its own; what an operator has open in an editor. Other shapes than the examples'
+# may be refused.
 #
 ";
+
+    /// Shapes no example shows, whose rights are their own.
+    const MORE_SHAPES: [(&str, &str); 1] = [("output.set", "output set files-1 rate=5")];
 
     /// Every example of every row, for every sender: what each decision answers today is kept in
     /// `rights.txt`, so that no change to a row or to a check opens or shuts anything unseen.
@@ -567,15 +593,23 @@ mod tests {
     fn who_may_send_every_row_is_as_written() {
         use crate::control::McpCall;
         use crate::mcp::policy::{Switches, decide_at};
-        use crate::remote::policy::{refusal_at_a_room_box, refusal_by_coded};
+        use crate::remote::asks::{asked_of, asks_in_window};
+        use crate::remote::policy::refusal_by_coded;
         let refused = |code: Code| match code {
             Code::RefusedHere => "here",
             Code::RefusedRole => "role",
             Code::RefusedAssistant => "no",
             other => other.word(),
         };
-        let page = |role: Role, via: Via, args: &[String]| {
-            refusal_by_coded(role, via, args).map_or("yes", |(code, _)| refused(code))
+        let page = |role: Role, via: Via, room_box: bool, args: &[String]| {
+            let no = refusal_by_coded(role, via, args)
+                .map(|(code, _)| code)
+                .or_else(|| refused_by_room_box(role, via, room_box, args).map(|no| no.code));
+            match no {
+                Some(code) => refused(code),
+                None if asked_of(role) && asks_in_window(args) => "ask",
+                None => "yes",
+            }
         };
         let assistant = |screens: bool, full: bool, args: &[String]| {
             let switches = Switches { allowed: true, screens };
@@ -584,37 +618,51 @@ mod tests {
                 (Err((code, ..)), _) => refused(code),
                 (Ok(_), Err(_)) => "ask",
                 // What can't be undone waits on the window's own question under Full control.
-                (Ok(_), Ok(_)) if full && crate::remote::asks::asks_in_window(args) => "ask",
+                (Ok(_), Ok(_)) if full && asks_in_window(args) => "ask",
                 (Ok(_), Ok(_)) => "yes",
             }
         };
         let names = [
-            "computer", "page", "paired", "at-box", "deck", "buttons", "room", "read", "main", "prepare", "screens",
+            "computer",
+            "page",
+            "paired",
+            "deck",
+            "buttons",
+            "room",
+            "read",
+            "main",
+            "paired-box",
+            "deck-box",
+            "buttons-box",
+            "room-box",
+            "read-box",
+            "prepare",
+            "screens",
             "full",
         ];
-        let line = |cells: [&str; 12], what: &str| {
-            let cells: String = cells.iter().map(|cell| format!("{cell:<10}")).collect();
+        let line = |cells: [&str; 16], what: &str| {
+            let cells: String = cells.iter().map(|cell| format!("{cell:<12}")).collect();
             format!("{cells}{what}\n")
         };
         let mut made = format!("{RIGHTS_HEAD}{}", line(names, "row: example"));
         for spec in CATALOG {
-            for example in spec.examples {
-                let args = example_args(spec, example);
-                let paired = page(Role::Control, Via::Paired, &args);
-                let at_box = match refusal_at_a_room_box(&args) {
-                    Some((code, _)) if paired == "yes" => refused(code),
-                    _ => paired,
-                };
+            let more = MORE_SHAPES.iter().filter(|(id, _)| *id == spec.id).map(|(_, shape)| (*shape, args(shape)));
+            let examples = spec.examples.iter().map(|example| (*example, example_args(spec, example)));
+            for (example, args) in examples.chain(more) {
                 let cells = [
                     if decide(Principal::Computer, &args).is_ok() { "yes" } else { "no" },
-                    page(Role::Control, Via::Password, &args),
-                    paired,
-                    at_box,
-                    page(Role::Control, Via::Deck, &args),
-                    page(Role::Buttons, Via::Paired, &args),
-                    page(Role::Room, Via::Paired, &args),
-                    page(Role::Read, Via::Paired, &args),
-                    page(Role::Main, Via::Paired, &args),
+                    page(Role::Control, Via::Password, false, &args),
+                    page(Role::Control, Via::Paired, false, &args),
+                    page(Role::Control, Via::Deck, false, &args),
+                    page(Role::Buttons, Via::Paired, false, &args),
+                    page(Role::Room, Via::Paired, false, &args),
+                    page(Role::Read, Via::Paired, false, &args),
+                    page(Role::Main, Via::Paired, false, &args),
+                    page(Role::Control, Via::Paired, true, &args),
+                    page(Role::Control, Via::Deck, true, &args),
+                    page(Role::Buttons, Via::Paired, true, &args),
+                    page(Role::Room, Via::Paired, true, &args),
+                    page(Role::Read, Via::Paired, true, &args),
                     assistant(false, false, &args),
                     assistant(true, false, &args),
                     assistant(true, true, &args),

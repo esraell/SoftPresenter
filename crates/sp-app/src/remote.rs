@@ -2439,7 +2439,7 @@ impl crate::App {
 
     /// Refused at a Room box to a room phone, a paired program or a Stream Deck key, though
     /// elsewhere its role may send it: what the box's admin keeps
-    /// (`policy::refusal_at_a_room_box`), and changing a theme one of the audience screens draws
+    /// (`commands::policy::refused_by_room_box`), and changing a theme one of the audience screens draws
     /// with as its own, which is that screen's setup ([`App::edits_a_screens_own_theme`]; a room
     /// phone's anywhere). With its reply's code; `None` when it may.
     pub(crate) fn refused_at_a_room_box(
@@ -2449,16 +2449,12 @@ impl crate::App {
         args: &[String],
     ) -> Option<(Code, String)> {
         let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+        if let Some(refused) = crate::commands::policy::refused_by_room_box(role, via, room_box, args) {
+            return Some((refused.code, refused.words()));
+        }
         if role == Role::Room
             && let Some(parsed) = crate::commands::resolve::resolve(args)
         {
-            if parsed.spec.opens.room_at_a_box && !room_box {
-                let refused = crate::commands::policy::Refusal {
-                    code: Code::RefusedRole,
-                    why: crate::commands::policy::Why::RoomAtABox(parsed.spec.words.join(" ")),
-                };
-                return Some((refused.code, refused.words()));
-            }
             // What is on the screens isn't deleted from under them by a phone.
             if parsed.spec.id == "media.delete"
                 && let Some(name) = self.media_on_the_screens(parsed.rest())
@@ -2473,13 +2469,8 @@ impl crate::App {
                 ));
             }
         }
-        if role != Role::Room {
-            if !room_box || via == policy::Via::Password {
-                return None;
-            }
-            if let Some(refused) = policy::refusal_at_a_room_box(args) {
-                return Some(refused);
-            }
+        if role != Role::Room && (!room_box || via == policy::Via::Password) {
+            return None;
         }
         self.edits_a_screens_own_theme(args).then(|| policy::refused_as_a_screens_setup(role, args))
     }
