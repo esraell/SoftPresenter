@@ -61,7 +61,7 @@ What the LGPL asks, and how the app meets it:
 FFmpeg's own AV1 decoder works only through video hardware. So `scripts/build-ffmpeg.sh` builds
 dav1d, VideoLAN's AV1 decoder, first, and links it into both programs, for
 the Mac, Windows and Linux (`--enable-libdav1d`), so AV1 plays on the processor where the hardware doesn't take it.
-The Windows package has it from the build published as `ffmpeg-windows-9.0.2-2` on (below).
+The Windows package has it too, in the build published as `ffmpeg-windows-9.0.2-3` (below).
 
 - **The source:** dav1d 1.5.4 as VideoLAN publishes it, unchanged,
   <https://downloads.videolan.org/pub/videolan/dav1d/1.5.4/dav1d-1.5.4.tar.xz>, checked against

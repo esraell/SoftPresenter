@@ -37,10 +37,6 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 - **Microphones and AI assistants.** Even with Full control, an AI assistant can't set which camera opens a microphone. A person sets that at the computer.
 - **Show in Finder.** A song, a picture, a video or an audio track now has Show in Finder in its menu (Show in Folder on Windows and Linux). It opens the folder with the file selected. On some Linux computers only the folder opens. Changes to a song are saved first.
 - **Start when this computer starts.** With this switch on, in Settings › About, SoftPresenter opens when somebody signs in to the computer.
-- **SoftPresenter Room, a box behind the TVs.** A small computer can run only the screens, with nobody at it. Its TV shows a code to join by from the first start, with no password to set first. Until you set one, phones can run the room but not change its settings.
-- **A Room box fills its TVs by itself.** A TV swapped for another is filled at once, a second TV shows the same picture, and the box stays awake while its TVs are off.
-- **A Room box's TVs keep their own pictures.** When a TV loses its signal, or all of them do, each has its own picture again once it is back. A TV whose screen you switched off stays dark while the room has another. (Two TVs of the same model on a Mac can still change places when one of them goes.)
-- **More at a Room box.** There, the Remote Control page can set the volume of videos. On a tablet or computer it can also set a song's theme, transition and loop, and make a new song or audio playlist.
 
 ### Better
 
@@ -76,6 +72,11 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 - **A new name goes to the right song.** If a phone or another program opened another song or playlist while you typed a song's title or a header's name, the name could go to the wrong one. It now stays with the one you were naming.
 - **Typing a name that is taken away.** If a phone or another program deleted the header, audio track or picture you were naming, or opened another song while you typed a title, your next keys went to the show and could change the slide on the screens. Those keys now do nothing until you stop typing for a second, or for four seconds at most. Page Up, Page Down, Escape and the F keys always work.
 - **Alt with another key leaves the screens alone.** On Windows and Linux, a key pressed with Alt held, such as Alt+Space or Alt with an arrow, no longer changes what is on the screens. Neither does an Alt+F4 that closes another program in front of SoftPresenter.
+- **Edit Words keeps each slide's things with its words.** After a verse is put in, moved or taken out, the other slides keep their own pictures, notes, macros, hot keys and timing, and the slide on screen stays up.
+- **Edit Words no longer drops slides without words.** Pictures and imported pages stay in the song, between the same slides.
+- **Two verses put together in Edit Words.** The slide is on if either of them was, and a notice names what the second had that is left out, such as its picture or timing. Undo brings it back.
+- **Next after a deleted slide.** When the slide on screen is deleted, Next goes on to the slide after it and no longer starts the song again.
+- **Folders on a share.** When a share drops while SoftPresenter is reading a folder that a media playlist follows, the pictures it couldn't read stay in the playlist and the media bin.
 - **Filling a placeholder from a phone or a command.** The item you have open at the computer now stays open, so Next goes on from there. Before, the filled placeholder opened instead.
 - **Lining up several boxes at once.** With several boxes picked, a click on the setting the first one had already, such as Centre, left the others as they were. It now sets every box picked, and so do Top, Middle and Bottom, the lists and the colours. A colour the first box had already on its outline, shadow or gradient goes only to the boxes that have one too. Words given a font, size or colour of their own in the other boxes keep it.
 - **Spacing and gradient with several boxes picked.** The space after paragraphs, the baseline and the text colour's gradient changed only the first box. They now change every box picked.
