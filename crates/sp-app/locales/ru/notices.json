@@ -237,6 +237,8 @@
   "notices.screens.no_window": "Не удалось открыть окно для «{name}»: {error}",
   "notices.screens.not_placed": "Не удалось вывести «{name}» на его монитор: {problem}",
   "notices.screens.not_drawn": "Не удалось вывести изображение на экран «{name}»: {error}",
+  "notices.graphics.away": "Графика этого компьютера перестала работать. SoftPresenter продолжает попытки вернуть экраны.",
+  "notices.graphics.software": "Видеокарта этого компьютера не вернулась. Теперь SoftPresenter рисует без неё, это медленнее. Когда на экранах ничего не будет, запустите SoftPresenter заново.",
   "notices.screens.no_format": "Этот монитор не предлагает формата цвета, в котором SoftPresenter может рисовать.",
   "notices.keep_awake.failed": "SoftPresenter не удалось удержать монитор включённым, пока экраны включены: он может потускнеть, погаснуть или заблокироваться, если к компьютеру долго не прикасаться. Проверьте настройки сна и заставки на компьютере.",
   "notices.decklink.again": "{screen} (DeckLink) снова передаёт изображение.",

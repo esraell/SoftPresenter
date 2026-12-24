@@ -237,6 +237,8 @@
   "notices.screens.no_window": "Не вдалося відкрити вікно для «{name}»: {error}",
   "notices.screens.not_placed": "Не вдалося поставити «{name}» на його монітор: {problem}",
   "notices.screens.not_drawn": "Не вдається малювати на «{name}»: {error}",
+  "notices.graphics.away": "Графіка цього комп’ютера перестала працювати. SoftPresenter і далі намагається повернути екрани.",
+  "notices.graphics.software": "Відеокарта цього комп’ютера не повернулася. Тепер SoftPresenter малює без неї, це повільніше. Коли на екранах нічого не буде, запустіть SoftPresenter знову.",
   "notices.screens.no_format": "Цей монітор не пропонує формату кольору, у якому може малювати SoftPresenter.",
   "notices.keep_awake.failed": "SoftPresenter не вдалося втримати монітор увімкненим, поки екрани ввімкнено: він може потьмяніти, згаснути або заблокуватися, якщо до компʼютера довго не торкатися. Перевірте налаштування сну й заставки на компʼютері.",
   "notices.decklink.again": "{screen} (DeckLink) знову передає зображення.",

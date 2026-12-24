@@ -237,6 +237,8 @@
   "notices.screens.no_window": "No se pudo abrir una ventana para “{name}”: {error}",
   "notices.screens.not_placed": "No se pudo poner “{name}” en su monitor: {problem}",
   "notices.screens.not_drawn": "No se puede dibujar en “{name}”: {error}",
+  "notices.graphics.away": "Los gráficos de este ordenador dejaron de funcionar. SoftPresenter sigue intentando recuperar las pantallas.",
+  "notices.graphics.software": "La tarjeta gráfica de este ordenador no volvió. SoftPresenter dibuja ahora sin ella, más despacio. Cuando no haya nada en pantalla, vuelve a iniciar SoftPresenter.",
   "notices.screens.no_format": "Este monitor no ofrece un formato de color en el que SoftPresenter pueda dibujar.",
   "notices.keep_awake.failed": "SoftPresenter no pudo mantener encendido el monitor mientras las pantallas están encendidas: puede atenuarse, apagarse o bloquearse si nadie toca el ordenador durante un rato. Revisa los ajustes de reposo y de salvapantallas del ordenador.",
   "notices.decklink.again": "{screen} (DeckLink) vuelve a emitir.",

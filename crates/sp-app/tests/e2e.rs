@@ -12017,6 +12017,235 @@ fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize 
     }
 }
 
+/// The graphics device is really lost in a running copy (`SOFTPRESENTER_LOSE_GPU`), found out by
+/// the work of `place`: `screens`, as the drawing of the fourth slide put on begins, or `window`,
+/// as the operator's window is next drawn after it. Nothing is asked of the copy: the same
+/// slide must be sent to NDI and DeckLink again, by the same sources, with a video behind it
+/// (`video`) going on; the slides shown after it reach them as before, and the window says
+/// nothing of it.
+///
+/// `wrong` is what goes wrong on the way back (the same switch), once; with it the slide must
+/// come back all the same, after `losses` losses in all.
+fn the_same_things_come_back_after_a_lost_device(
+    name: &'static str,
+    place: &str,
+    (wrong, losses): (&str, usize),
+    video: bool,
+) {
+    let Some(run) = Run::new(name) else { return };
+    let behind = if video {
+        let Some(file) = brightening_video(&run, name) else { return };
+        Some(file)
+    } else {
+        None
+    };
+    let lose = format!("{place}@4{wrong}");
+    let copy = copy_whose_screens_panic(&run, "", &[("SOFTPRESENTER_LOSE_GPU", &lose), ("SOFTPRESENTER_STRESS", "1")]);
+    const LOST: &str = "The graphics device was lost";
+    let mut slides = None;
+    if let Some(file) = &behind {
+        copy.ok(&["media", "add", &file.to_string_lossy()]);
+        copy.ok(&["media", "show", "Brightening.mkv"]);
+        copy.ok(&["go", "Brighter"]);
+        for step in ["next", "previous"] {
+            copy.ok(&[step]);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(goes_on_moving(&run, 0, Duration::from_secs(30)), "the video never played{}", run.context());
+    } else {
+        let (_, first) = first_slide_goes_on(&run, &copy);
+        let from = run.log().len();
+        copy.ok(&["next"]);
+        let second = sent_leaves(&run, from, &first, "the second slide");
+        let from = run.log().len();
+        copy.ok(&["previous"]);
+        sent_comes_to(&run, from, &first, "back on the first slide");
+        slides = Some((first, second));
+    }
+    assert!(!run.log().contains(LOST), "the device was lost before its time{}", run.context());
+    // The fourth slide: the device is lost, and nothing is asked of the copy meanwhile.
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let lost = wait_for_log(&run, from, LOST, Duration::from_secs(20));
+    let since = Instant::now();
+    if let Some((_, second)) = &slides {
+        while !sent_pictures(run.log().get(lost..).unwrap_or_default())
+            .iter()
+            .any(|(id, mean)| second.get(id).is_some_and(|it| (it - mean).abs() < 0.3))
+        {
+            assert!(since.elapsed() < Duration::from_secs(30), "the slide never came back{}", run.context());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        say(&format!("{name}: the slide was sent again {:?} after the loss", since.elapsed()));
+        sent_comes_to(&run, lost, second, "the slide on screen, after the device was lost");
+        // Nothing else was sent since: no black picture, no slide before.
+        let sent = sent_pictures(run.log().get(lost..).unwrap_or_default());
+        assert!(
+            sent.iter()
+                .skip_while(|(id, mean)| (mean - second[id]).abs() >= 0.3)
+                .all(|(id, mean)| (mean - second[id]).abs() < 0.3),
+            "something else was sent too: {sent:?}{}",
+            run.context()
+        );
+    } else {
+        assert!(goes_on_moving(&run, lost, Duration::from_secs(30)), "the video never went on{}", run.context());
+        say(&format!("{name}: the video went on {:?} after the loss, at the most", since.elapsed()));
+    }
+    // The slides shown after it go out as before.
+    if let Some((first, second)) = &slides {
+        for (step, slide) in [("previous", first), ("next", second)] {
+            let from = run.log().len();
+            copy.ok(&[step]);
+            sent_comes_to(&run, from, slide, step);
+        }
+    }
+    assert!(copy.ok(&["screens"]).text.contains("Stream: Playing"), "the DeckLink output went{}", run.context());
+    let notices = copy.ok(&["notices"]).text;
+    for told in ["graphics", "output has stopped", "could not draw", "has no surface"] {
+        assert!(!notices.contains(told), "the window says {told:?}: {notices}");
+    }
+    let log = run.log();
+    assert_eq!(log.matches(LOST).count(), losses, "how often the device was lost{}", run.context());
+    let went_wrong = log.matches("Testing aid: the way back goes wrong here").count();
+    assert_eq!(went_wrong, usize::from(!wrong.is_empty()), "what was to go wrong did{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Whether both NDI and DeckLink were sent a moving video from a place in the log on, within
+/// that long: at least thirty pictures each, at least ten of them unlike each other.
+fn goes_on_moving(run: &Run, from: usize, within: Duration) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < within {
+        let mut sent = std::collections::BTreeMap::<String, Vec<i64>>::new();
+        for (id, mean) in sent_pictures(run.log().get(from..).unwrap_or_default()) {
+            sent.entry(id).or_default().push(mean.round() as i64);
+        }
+        let moves =
+            |means: &Vec<i64>| means.len() >= 30 && means.iter().collect::<std::collections::BTreeSet<_>>().len() >= 10;
+        if sent.len() == 2 && sent.values().all(moves) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// A minute of a plain video that grows brighter through each second, so each picture of it can
+/// be told from the one before. `None`, said, when it can't be made here.
+fn brightening_video(run: &Run, what: &str) -> Option<PathBuf> {
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(what, "FFmpeg isn't on this computer");
+        return None;
+    };
+    let path = run.file("Brightening.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .arg("nullsrc=s=64x36:r=30:d=60,geq=lum='20+mod(N,30)*7':cb=128:cr=128")
+        .args(["-c:v", "ffv1"])
+        .arg(&path)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(what, "this computer's FFmpeg can't make a test video");
+        return None;
+    }
+    Some(path)
+}
+
+#[test]
+fn a_slide_comes_back_after_the_screens_lose_the_device() {
+    the_same_things_come_back_after_a_lost_device(
+        "a_slide_comes_back_after_the_screens_lose_the_device",
+        "screens",
+        ("", 1),
+        false,
+    );
+}
+
+#[test]
+fn a_slide_comes_back_after_the_window_loses_the_device() {
+    the_same_things_come_back_after_a_lost_device(
+        "a_slide_comes_back_after_the_window_loses_the_device",
+        "window",
+        ("", 1),
+        false,
+    );
+}
+
+#[test]
+fn a_video_goes_on_after_the_screens_lose_the_device() {
+    the_same_things_come_back_after_a_lost_device(
+        "a_video_goes_on_after_the_screens_lose_the_device",
+        "screens",
+        ("", 1),
+        true,
+    );
+}
+
+#[test]
+fn a_video_goes_on_after_the_window_loses_the_device() {
+    the_same_things_come_back_after_a_lost_device(
+        "a_video_goes_on_after_the_window_loses_the_device",
+        "window",
+        ("", 1),
+        true,
+    );
+}
+
+/// The device made in a lost one's place is lost too, as the operator's window takes it up.
+#[test]
+fn a_slide_comes_back_when_the_new_device_is_lost_too() {
+    let name = "a_slide_comes_back_when_the_new_device_is_lost_too";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";again", 2), false);
+}
+
+/// The screens' thread can't make its painter with the first device it is given.
+#[test]
+fn a_slide_comes_back_when_the_screens_cant_draw_with_the_new_device() {
+    let name = "a_slide_comes_back_when_the_screens_cant_draw_with_the_new_device";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";no-painter", 1), false);
+}
+
+/// The room's window is refused a surface of the new device: it gets one a little later. (What
+/// the window then shows is not read back here, only that it was given one.)
+#[test]
+fn a_window_refused_a_surface_after_a_lost_device_gets_one_later() {
+    let name = "a_window_refused_a_surface_after_a_lost_device_gets_one_later";
+    the_same_things_come_back_after_a_lost_device(name, "screens", (";no-surface", 1), false);
+}
+
+/// Seven seconds without graphics: `sp` is answered at once, what is cleared leaves NDI and
+/// DeckLink then and not when the graphics are back, and the operator is told, until they are.
+#[test]
+fn everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_once() {
+    let name = "everything_cleared_while_the_graphics_are_away_leaves_ndi_and_decklink_at_once";
+    let Some(run) = Run::new(name) else { return };
+    let lose = [("SOFTPRESENTER_LOSE_GPU", "screens@2;away:7000")];
+    let copy = copy_whose_screens_panic(&run, "", &lose);
+    first_slide_goes_on(&run, &copy);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let lost = wait_for_log(&run, from, "The graphics device was lost", Duration::from_secs(20));
+    let asked = Instant::now();
+    copy.ok(&["clear", "all"]);
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(2), "sp waited {took:?} for its answer{}", run.context());
+    const BACK: &str = "The graphics are back after";
+    wait_for_log(&run, lost, "black went to 1 NDI and 1 DeckLink outputs", Duration::from_secs(4));
+    assert!(!run.log().contains(BACK), "the graphics were back before their time{}", run.context());
+    wait_for_log(&run, lost, "the operator is told", Duration::from_secs(10));
+    const TOLD: &str = "The graphics of this computer stopped working";
+    assert!(copy.ok(&["notices"]).text.contains(TOLD), "the window doesn't say so{}", run.context());
+    let back = wait_for_log(&run, lost, BACK, Duration::from_secs(30));
+    // What is drawn then has no slide on it, though the slide was put on before Clear.
+    let empty = sent_rests_on(&run, back, "the empty screens");
+    let from = run.log().len();
+    copy.ok(&["go", "Brighter"]);
+    sent_leaves(&run, from, &empty, "a slide after it");
+    assert!(!copy.ok(&["notices"]).text.contains(TOLD), "the window still says so{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A panic on the thread that draws the screens (at `place`: see `SOFTPRESENTER_OUTPUT_PANIC`)
 /// used to end every screen, NDI source and DeckLink output until the app was started again.
 /// Now the thread starts again: with the room's screen in a window, a livestream on DeckLink and
