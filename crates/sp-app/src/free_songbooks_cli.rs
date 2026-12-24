@@ -741,7 +741,7 @@ impl crate::App {
             match self.song_file(at) {
                 Some(file) => {
                     let in_songs_folder = songs_folder.as_deref().is_some_and(|folder| file.parent() == Some(folder));
-                    self.write_song(at, file, in_songs_folder, None);
+                    self.write_song(at, file, in_songs_folder, None, false);
                     written.insert(at);
                 }
                 // It is given a file as it is saved.

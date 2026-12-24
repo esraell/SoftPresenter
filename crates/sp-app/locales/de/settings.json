@@ -392,6 +392,7 @@
   "settings.import_report.none": "Es gibt keinen Import zum Zurücknehmen.",
   "settings.import_report.went_wrong": "Etwas ist schiefgegangen, daher wurde der Import nicht zurückgenommen.",
   "settings.import_report.not_kept": "Der Bericht über den Import konnte nicht gespeichert werden: {error}",
+  "settings.import_report.its_name": "Der Bericht über den Import",
   "settings.import_report.busy": "Der Import wird schon zurückgenommen.",
   "settings.import_report.show": "Bericht zeigen",
   "settings.import_report.hide": "Bericht ausblenden",

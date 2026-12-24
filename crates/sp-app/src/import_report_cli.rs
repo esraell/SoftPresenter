@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use sp_model::{Presentation, Uuid};
 
 use crate::find_songs::{Brought, Source};
-use crate::i18n::{Language, t, tf, with_language};
+use crate::i18n::{Language, t, with_language};
 use crate::import_report::{self, Came, Report, Stayed, Went, Whole, WholeSong};
 use crate::playlists_in::{self, CameList, Found};
 use crate::removed::Gone;
@@ -209,7 +209,7 @@ impl crate::App {
         }
         let used: HashSet<Uuid> = came.iter().filter_map(|song| song.library).collect();
         let libraries = self.running.iter().flat_map(|running| &running.home_state.libraries);
-        let mut report = Report {
+        let report = Report {
             id,
             when: crate::when::unix_now(),
             from: brought.from.clone(),
@@ -248,18 +248,23 @@ impl crate::App {
             running.home_state.find_songs.last.set(Some(report.clone()));
         }
         let Some(folder) = import_report::folder() else { return };
-        self.writer.then(Vec::new(), move || {
+        let save = import_report::to_save(&folder, report, move |report| {
             let mut prints: HashMap<Uuid, String> = prints.try_iter().collect();
             for song in &mut report.songs {
                 song.print = prints.remove(&song.id).unwrap_or_default();
             }
-            import_report::keep(&folder, &report).map_err(|error| {
-                tf(
-                    "settings.import_report.not_kept",
-                    "The report of the import could not be saved: {error}",
-                    &[("error", &error.to_string())],
-                )
-            })
+        });
+        self.write_import_report(save);
+    }
+
+    /// Hands an import's report to the library's writer; one that can't be written is tried again
+    /// (`App::save_again`).
+    pub(crate) fn write_import_report(&self, save: crate::writer::Save) {
+        let file = save.path.clone();
+        self.writer.write(save);
+        self.writer.then(Vec::new(), move || {
+            import_report::after_save(&file);
+            Ok(())
         });
     }
 
