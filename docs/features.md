@@ -2650,7 +2650,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   English, Russian or Ukrainian); books beyond the sixty-six are left out and named. The verses
   keep their numbers, and how they are numbered (as English Bibles, the Russian Synodal or the
   Hebrew and Greek) is judged from the chapters' lengths, the Psalms telling the Synodal apart,
-  so a Synodal-numbered Bible lines up with English ones as the built-in Synodal does. The
+  so a Synodal-numbered Bible lines up with English ones as the built-in Synodal does. Where
+  the standard numbering tables put a verse beside the wrong words (Proverbs 13:14-25, 2
+  Corinthians 13:13-14, Psalm 90:1, Isaiah 64:1 and a few single ones), the app has its own
+  short list, used only for a Bible whose chapter is as long as the list says. The
   name, short name, language and terms come from the file (or from eBible's `copr.htm`, a
   Door43 `manifest.yaml` or a Bible bundle's `metadata.xml` beside the books); where the file
   doesn't say, a small sheet asks for them, filled in from the file's name and the alphabet of
@@ -3408,7 +3411,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   broken, some virtual machines), SoftPresenter still starts and draws, with the processor
   working out each picture and the software graphics only filling in its pixels: slowly (a
   full-screen slide can take a few seconds to appear, and a video behind the words moves
-  only as often as that), and the log's `[gpu]` line says so. A slide heavier
+  only as often as that), and the log's `[gpu]` line says so. A slide change and a clear are
+  cuts there, on every output, whatever transition is set (Linux's software graphics too): the
+  steps of a fade were handed over faster than they were drawn, and the old picture stayed up
+  meanwhile. The setting is kept, and the log says so once. A slide heavier
   than the renderer's fixed working memory allows there (a 4K screen full of small outlined
   text) is refused as too much to draw, as a slide too heavy for a graphics card is.
 - **An Intel Mac.** Its graphics (an AMD Radeon, or Intel's own) are left only the filling in
