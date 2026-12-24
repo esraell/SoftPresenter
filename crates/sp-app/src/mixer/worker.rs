@@ -34,6 +34,8 @@
 //!   remembered for a while ([`Timing::late`]), and what the desk says of its value until then is
 //!   taken to be as old as that get, so it settles no level a scene may have changed since, and is
 //!   no change made by hand unless it says something new ([`By::LateOrDesk`]).
+//! - **A mute the desk didn't answer for on connecting** may be one it never does. What it says of
+//!   it while a get is open is taken the same way: no answer will follow to tell a hand by.
 //! - **A connection opened counts as a scene.** One may have been recalled just before: at the desk
 //!   while nobody was connected, or here before the line dropped, the desk was let go or the app
 //!   was started again. So what is read on connecting is shown, and asked for again the same way
@@ -172,7 +174,8 @@ pub enum By {
     Us,
     /// A change made on the desk, or in an app connected to it.
     Desk,
-    /// Either of those: said unasked, while an answer given up on may still come.
+    /// Either of those: said unasked, while an answer given up on may still come; or said of a
+    /// mute the desk didn't answer for on connecting, and may never.
     LateOrDesk,
 }
 
@@ -523,6 +526,7 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
                     trace,
                     opened,
                     known: HashSet::new(),
+                    silent: HashSet::new(),
                     given_up: HashMap::new(),
                     recalled: opened,
                 };
@@ -607,6 +611,9 @@ struct Session<'a> {
     opened: Instant,
     /// The values the desk has said on this connection.
     known: HashSet<Param>,
+    /// The mutes it didn't answer for as this connection was read. It may never do so (the second of
+    /// a stereo-linked pair), so what it says of one may be a hand on it even while a get is open.
+    silent: HashSet<Param>,
     /// When the gets were sent that weren't answered in time, and whose answers may still come,
     /// oldest first ([`Timing::late`]).
     given_up: HashMap<Param, VecDeque<Instant>>,
@@ -761,6 +768,9 @@ impl Session<'_> {
         self.say(Heard::Status { status: Status::Reading, epoch: self.epoch });
         let asked = self.mixer.everything();
         let mut answered = 0;
+        // What it has answered for, and the mutes changed on it by hand since.
+        let mut read = HashSet::new();
+        let mut by_hand = Vec::new();
         for param in asked.iter().copied() {
             let Some(get) = self.mixer.get(param) else { continue };
             if self.write(&get).is_err() {
@@ -776,12 +786,15 @@ impl Session<'_> {
                     Some(Input::Job(_)) => self.say(Heard::Dropped(1)),
                     Some(Input::Bytes { epoch, bytes }) if epoch == self.epoch => {
                         for reading in self.take_in(&bytes) {
-                            match reading {
-                                Reading::Value { param: said, .. } if said == param => got = true,
-                                Reading::Value { param: said, .. } => {
-                                    self.given_up_on(said);
-                                }
-                                Reading::Scene(_) => {}
+                            let Reading::Value { param: said, raw, value } = reading else { continue };
+                            if said == param && !got {
+                                got = true;
+                                read.insert(said);
+                            } else if self.given_up_on(said).is_none()
+                                && read.contains(&said)
+                                && matches!(said, Param::Mute(_))
+                            {
+                                by_hand.push(Heard::Value { param: said, raw, value, by: By::Desk });
                             }
                         }
                     }
@@ -798,6 +811,9 @@ impl Session<'_> {
                 return Ended::As(Status::Silent);
             } else {
                 self.given_up.entry(param).or_default().push_back(sent);
+                if matches!(param, Param::Mute(_)) {
+                    self.silent.insert(param);
+                }
             }
             if !self.timing.pace.is_zero() {
                 std::thread::sleep(self.timing.pace);
@@ -805,6 +821,9 @@ impl Session<'_> {
         }
         crate::applog::event("mixer", &format!("connected; read {answered} of {} values", asked.len()));
         self.say(Heard::Snapshot(self.mixer.state().clone()));
+        for heard in by_hand {
+            self.say(heard);
+        }
         // A scene may still have been being taken meanwhile: read again, as after one here.
         self.say(Heard::SceneSent);
         self.say(Heard::Status { status: Status::Connected, epoch: self.epoch });
@@ -1030,28 +1049,34 @@ impl Session<'_> {
                                 // An answer to a get sent before a step on it: maybe from before.
                                 Some(Ask { stale: true, .. }) => continue,
                                 Some(_) => {
+                                    // Not known to answer for it: an answer, or a hand on it.
+                                    let silent = self.silent.contains(&param);
                                     if let Some(step) = pending.get_mut(&param) {
                                         if close(param, raw, step.wanted) {
                                             pending.remove(&param);
                                         } else if step.answer_by.is_some() {
                                             // The read-back differs: the desk may not have taken
                                             // the step yet. Asked again, later; what was sent is
-                                            // still what is shown, until the last read-back.
+                                            // still what is shown, until the last read-back. (Not
+                                            // where it may be a hand: that is passed on.)
                                             step.answer_by = None;
                                             if step.round + 1 < confirm.len() {
                                                 step.round += 1;
                                                 step.ask_at = Some(now + confirm[step.round]);
-                                                continue;
+                                                if !silent {
+                                                    continue;
+                                                }
+                                            } else {
+                                                pending.remove(&param);
+                                                not_taken = true;
                                             }
-                                            pending.remove(&param);
-                                            not_taken = true;
-                                        } else {
+                                        } else if !silent {
                                             // A read-back's answer that differs and came after its
                                             // round ended: the next round is asked already.
                                             continue;
                                         }
                                     }
-                                    By::Answer
+                                    if silent { By::LateOrDesk } else { By::Answer }
                                 }
                                 None if sent
                                     .iter()
