@@ -14612,16 +14612,17 @@ pub mod tests {
             for n in 0..30 {
                 last = toolbar_when(&ctx, &show, state, f64::from(n) * 0.1, 1280.0, sunday.time());
             }
-            // (The bar writes a timer's name in capitals.)
-            (last.1.iter().any(|words| words.contains("DOORS")), last.0)
+            // (The bar cuts a timer's name short before its time.)
+            (last.1.iter().any(|words| words.contains("30:00")), last.0, last.1)
         };
-        let (there, again) = drawn(&mut state);
-        assert!(!there);
+        let (there, again, words) = drawn(&mut state);
+        assert!(!there, "{words:?}");
         assert!(again.is_none_or(|wait| wait > Duration::from_secs(2)), "{again:?}");
         assert!(timers_up(&show, &state, None).is_empty());
         state.message_live = Some((message, Instant::now()));
         assert_eq!(timers_up(&show, &state, None), HashSet::from([state.timers[0].id]));
-        assert!(drawn(&mut state).0, "on a screen, it is in the bar");
+        let (there, _, words) = drawn(&mut state);
+        assert!(there, "on a screen, it is in the bar: {words:?}");
         // Its box on a slide counts as up until it has left the slide after its zero.
         let id = state.timers[0].id;
         state.message_live = None;

@@ -2285,6 +2285,7 @@ mod tests {
         "keys.reset",
         "keys.layout",
         "keys.click",
+        "notices.answer-copies",
         "room.main",
         "room.main-disconnect",
         "room.main-connect",

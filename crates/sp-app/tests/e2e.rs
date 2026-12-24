@@ -17831,7 +17831,7 @@ fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &'static str, hangs_on
     let Some(run) = Run::new(name) else { return };
     write_large_png(&run.file("Slow.png"), [200, 40, 30]);
     // Stripes two pixels wide, which no smaller copy has.
-    let stripes = |x: u32, _: u32| if x / 2 % 2 == 0 { image::Rgb([255; 3]) } else { image::Rgb([0; 3]) };
+    let stripes = |x: u32, _: u32| if (x / 2).is_multiple_of(2) { image::Rgb([255; 3]) } else { image::Rgb([0; 3]) };
     image::RgbImage::from_fn(1920, 1080, stripes).save(run.file("Stripes.png")).expect("the picture");
     let copy = run.start(&[]);
     copy.ok(&["song", "new", "Words", "--words", "One"]);
