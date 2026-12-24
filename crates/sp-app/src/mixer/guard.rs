@@ -375,7 +375,7 @@ mod tests {
     /// The desk as just read (kept for the rest of the test's run: the rules borrow it).
     fn rules(allow: Allow, armed: bool, state: &State) -> Rules<'static> {
         let mut desk = Beliefs::default();
-        desk.read(state);
+        desk.read(state, Instant::now());
         let state = Box::leak(Box::new(desk)).sure();
         Rules { allow, ceiling_db: 0.0, desk_wins: Duration::from_secs(10), armed, state }
     }

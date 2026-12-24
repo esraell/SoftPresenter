@@ -139,10 +139,11 @@ impl Connection {
     /// for the notices: said once, as from then on it is kept as off here.
     pub fn take_never_here(&mut self) -> bool {
         let never_here = std::mem::take(&mut self.settings.never_here);
-        if never_here && let Some(file) = &self.file {
-            if let Err(problem) = here::told(file, What::Mixer, self.computer.as_deref()) {
-                crate::applog::problem("mixer", &problem);
-            }
+        if never_here
+            && let Some(file) = &self.file
+            && let Err(problem) = here::told(file, What::Mixer, self.computer.as_deref())
+        {
+            crate::applog::problem("mixer", &problem);
         }
         never_here
     }
