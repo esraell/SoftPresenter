@@ -1573,7 +1573,7 @@ pub(crate) mod tests {
         pub(crate) static STAND_IN: std::cell::RefCell<Option<Fake>> = const { std::cell::RefCell::new(None) };
     }
 
-    struct FakeStream(Fake, usize);
+    pub(super) struct FakeStream(Fake, usize);
 
     impl Drop for FakeStream {
         fn drop(&mut self) {
