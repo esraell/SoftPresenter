@@ -4005,6 +4005,8 @@ struct Running {
     decklink_notice_states: HashMap<Uuid, decklink_notices::Status>,
     /// The names the screens were last told to show while being identified.
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
+    /// The line a screen for the stream is being tried with, as the screens' thread was told it.
+    test_line_sent: Option<(Uuid, Instant)>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
     /// The stage screens the output was last told of, and whether they were on.
@@ -5407,6 +5409,7 @@ impl App {
             decklink_sent: Vec::new(),
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
+            test_line_sent: None,
             looks_sent: Vec::new(),
             stage_sent: None,
             themes_sent: Vec::new(),
@@ -16117,6 +16120,7 @@ impl App {
             ndi_silent_sent,
             dark_sent,
             identify_sent,
+            test_line_sent,
             home_state,
             looks_sent,
             themes_sent,
@@ -16276,6 +16280,20 @@ impl App {
         if names != *identify_sent {
             output.send(OutputMsg::Identify(names.clone().unwrap_or_default()));
             *identify_sent = names;
+        }
+        // The line a screen for the stream is tried with: on that screen alone, until its time is
+        // up (the screens' thread keeps the time too, should this one be held up).
+        let line = screens::test_line_still(home_state.test_line, &list, home_state.identify, Instant::now());
+        home_state.test_line = line;
+        if line != *test_line_sent {
+            let words = i18n::t("screens.stream.test_line", "The words stand here");
+            output.send(OutputMsg::TestLine(line.map(|(screen, until)| output::TestLine::new(screen, words, until))));
+            *test_line_sent = line;
+            // (Its key in the window says which way it is.)
+            running.home_window.request_redraw();
+        }
+        if let Some((_, until)) = line {
+            repaints::wake_at(&mut running.next_repaint, until, repaints::Timer::Readout);
         }
 
         // What each screen is doing, for Settings › Screens.

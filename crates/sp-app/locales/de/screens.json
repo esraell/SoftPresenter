@@ -151,6 +151,7 @@
   "screens.name.stage_numbered": "Bühnenbildschirm {n}",
   "screens.name.stream": "Stream",
   "screens.name.stream_numbered": "Stream {n}",
+  "screens.stream.test_line": "Hier stehen die Worte",
   "screens.not_saved": "Die Bildschirme konnten nicht gespeichert werden: {error}",
   "screens.ndi.rate": "Bildrate",
   "screens.ndi.rate.hover": "Wie viele Bilder pro Sekunde dieser Bildschirm sendet. Wähle die Bildrate, mit der das Gerät läuft, das ihn zeigt: 29,97 oder 59,94 für die meisten Videogeräte in Ländern mit 60-Hz-Stromnetz, 25 oder 50 bei 50 Hz. Bei einer anderen Bildrate stockt das Bild alle paar Sekunden kurz.",

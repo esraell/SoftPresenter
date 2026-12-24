@@ -1,6 +1,8 @@
 //! The audience screens: what each one is called and where its picture goes. The list is kept
 //! in `screens.json` in the app's folder.
 
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 use sp_model::{Rgba, Uuid};
 
@@ -614,6 +616,17 @@ impl Screen {
         }
     }
 
+    /// Whether this is a screen for the stream, as [`Screen::stream`] makes one: an audience screen
+    /// sent over NDI, see-through and drawn with the stream's theme, whatever it is called and
+    /// whatever else was changed on it.
+    pub fn is_stream(&self) -> bool {
+        self.kind == Kind::Audience
+            && matches!(self.output, Output::Ndi(_))
+            && self.look.see_through.is_some()
+            && self.look.key_of.is_none()
+            && self.theme == Some(sp_model::STREAM_THEME.0)
+    }
+
     /// The format its display is driven at on a box with no window system (see `format`).
     #[cfg(target_os = "linux")]
     pub fn display_format(&self) -> sp_kms::plan::Format {
@@ -777,6 +790,19 @@ pub fn free_ndi_name(screens: &[Screen], name: &str) -> String {
 
 fn same_name(one: &str, other: &str) -> bool {
     one.trim().to_lowercase() == other.trim().to_lowercase()
+}
+
+/// The line a screen for the stream is being tried with, as it still stands: that screen's id and
+/// when the line goes. None once its time is up, its screen is gone, switched off or no longer one
+/// for the stream, or every screen shows its name (which covers it, and it isn't put back).
+pub fn test_line_still(
+    line: Option<(Uuid, Instant)>,
+    screens: &[Screen],
+    identify: bool,
+    now: Instant,
+) -> Option<(Uuid, Instant)> {
+    let on = |id: Uuid| screens.iter().any(|screen| screen.id == id && screen.is_stream() && !screen.is_off());
+    line.filter(|(id, until)| !identify && *until > now && on(*id))
 }
 
 /// Settles the screens' displays against the ones connected now, and says whether any changed
@@ -1408,6 +1434,28 @@ mod tests {
         // An NDI name somebody typed already, in other capitals, is passed over.
         let typed = [Screen::new("Web".to_owned(), Output::Ndi("softpresenter foyer".to_owned()))];
         assert_eq!(free_ndi_name(&typed, "Foyer"), "SoftPresenter Foyer 2");
+    }
+
+    /// The line a stream is tried with stands only while its time lasts and its screen is one for
+    /// the stream, going out; Identify ends it.
+    #[test]
+    fn a_test_line_ends_with_its_time_its_screen_or_identify() {
+        let now = Instant::now();
+        let until = now + std::time::Duration::from_secs(30);
+        let main = Screen::new("Main".to_owned(), Output::Window);
+        let stream = Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
+        assert!(stream.is_stream() && !main.is_stream());
+        let line = Some((stream.id, until));
+        let screens = [main.clone(), stream.clone()];
+        assert_eq!(test_line_still(line, &screens, false, now), line);
+        assert_eq!(test_line_still(line, &screens, false, until), None, "its time is up");
+        assert_eq!(test_line_still(line, &screens, true, now), None, "every screen shows its name");
+        assert_eq!(test_line_still(line, &screens[..1], false, now), None, "its screen was deleted");
+        let off = Screen { on: false, ..stream.clone() };
+        assert_eq!(test_line_still(line, &[main.clone(), off], false, now), None, "switched off");
+        let elsewhere = Screen { output: Output::Window, ..stream };
+        assert_eq!(test_line_still(line, &[main.clone(), elsewhere], false, now), None, "sent to a display");
+        assert_eq!(test_line_still(Some((main.id, until)), &screens, false, now), None, "never on the room's screen");
     }
 
     #[test]

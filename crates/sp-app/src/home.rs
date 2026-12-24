@@ -702,6 +702,9 @@ pub struct HomeState {
     pub backdrop_request: Option<crate::backdrop::Request>,
     /// The Choose a Backdrop window, while it is open (`home/backdrop_sheet.rs`).
     pub backdrop_choosing: Option<backdrop_sheet::Choosing>,
+    /// The line a screen for the stream is being tried with: that screen, and when the line goes
+    /// (`screens::test_line_still`).
+    pub test_line: Option<(sp_model::Uuid, std::time::Instant)>,
     /// On a Mac, the offer to move the app into the Applications folder, while it waits for an
     /// answer or the move goes on (`move_app.rs`).
     pub move_offer: Option<crate::move_app::Offer>,
@@ -2873,6 +2876,7 @@ impl Default for HomeState {
             backdrop_missing: false,
             backdrop_request: None,
             backdrop_choosing: None,
+            test_line: None,
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
@@ -3152,6 +3156,7 @@ impl HomeState {
         }
         self.keys_card.stop();
         self.backdrop_choosing = None;
+        self.test_line = None;
         self.whats_new.close();
         crate::end_look::settings_closed(self);
         if self.report_request.shown_in(crate::report_request::Place::Settings) {
