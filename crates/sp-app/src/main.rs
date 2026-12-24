@@ -1244,6 +1244,8 @@ enum AppEvent {
     /// The operator's window's next picture, which a drawing stopped waiting for, has come on
     /// the window's own thread (`surface_setup`): the window is drawn.
     WindowPicture,
+    /// The graphics device was lost (see `graphics_lost`): the loop looks for itself.
+    GraphicsLost,
     /// The background check of the interfaces NDI could use has finished.
     NdiNetwork,
     /// The person has answered the system's question about the cameras (`camera_access`).
@@ -1337,6 +1339,7 @@ impl AppEvent {
             AppEvent::Menu(_) => "Menu",
             AppEvent::LivePreview => "LivePreview",
             AppEvent::WindowPicture => "WindowPicture",
+            AppEvent::GraphicsLost => "GraphicsLost",
             AppEvent::NdiNetwork => "NdiNetwork",
             AppEvent::CameraAnswered => "CameraAnswered",
             AppEvent::Control(_) => "Control",
@@ -3494,13 +3497,84 @@ fn primary_of(el: &dyn Host) -> Option<winit::monitor::MonitorHandle> {
     el.windows().and_then(ActiveEventLoop::primary_monitor)
 }
 
+/// Tells the reports and the videos which graphics draw.
+fn tell_of_gpu(chosen: &wgpu::AdapterInfo) {
+    reports::gpu_chosen(chosen);
+    // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
+    // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
+    let drawing = sp_video::DrawingGpu {
+        name: chosen.name.clone(),
+        vendor: chosen.vendor,
+        device: chosen.device,
+        pci_bus_id: chosen.device_pci_bus_id.clone(),
+        software: surface_setup::software_graphics(&chosen.name, chosen.device_type),
+    };
+    if let Some(words) = sp_video::set_drawing_gpu(&drawing) {
+        applog::event("video", &words);
+    }
+}
+
+/// How the operator's window's surface is set up at this size.
+fn home_config(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+    format: wgpu::TextureFormat,
+    (width, height): (u32, u32),
+) -> wgpu::SurfaceConfiguration {
+    let offered = surface.get_capabilities(adapter).present_modes;
+    let present_mode = surface_setup::operator_present_mode(&offered);
+    // The anonymous reports say the mode the window is really given.
+    reports::drawing::present_mode(reports::drawing::Whose::Operator, present_mode, &offered);
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format,
+        width: width.max(1),
+        height: height.max(1),
+        present_mode,
+        color_space: wgpu::SurfaceColorSpace::Auto,
+        desired_maximum_frame_latency: 2,
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: vec![],
+    }
+}
+
+/// Has the operator's window drawn when a picture a drawing stopped waiting for has come, for a
+/// window whose pictures are asked for on a thread of its own (`surface_setup::window_pictures`).
+fn window_picture_came(waker: Option<LoopWaker>) -> Option<Box<dyn Fn() + Send>> {
+    waker.map(|waker| {
+        let came: Box<dyn Fn() + Send> = Box::new(move || {
+            let _ = waker.send_event(AppEvent::WindowPicture);
+        });
+        came
+    })
+}
+
+/// The live preview's textures, `scale` times their usual size, and the names the window draws
+/// them by (see `output::LivePreview`).
+fn live_preview_targets(
+    gpu: &Gpu,
+    renderer: &mut egui_wgpu::Renderer,
+    scale: f32,
+) -> (Vec<wgpu::Texture>, Vec<egui::TextureId>) {
+    let (w, h) = interface_size::scaled(output::LIVE_PREVIEW_SIZE, scale);
+    let textures: Vec<wgpu::Texture> = (0..4).map(|_| sp_render::target_texture(&gpu.device, w, h)).collect();
+    let ids = textures
+        .iter()
+        .map(|texture| {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear)
+        })
+        .collect();
+    (textures, ids)
+}
+
 /// Makes the surface a window is drawn on and gives it to the output thread. False (with the
 /// reason in the notices) when it can't be made.
 fn add_surface(
     output: &OutputHandle,
     context: &RenderContext,
     device_id: usize,
-    screen: &screens::Screen,
+    (id, name): (Uuid, &str),
     (window, on): (&Arc<Window>, &output::OnDisplay),
     notices: &mut notices::Notices,
 ) -> bool {
@@ -3510,7 +3584,7 @@ fn add_surface(
             notices.lasting_trouble(i18n::tf(
                 "notices.screens.not_drawn",
                 "Could not draw to \"{name}\": {error}",
-                &[("name", &screen.name), ("error", &e.to_string())],
+                &[("name", name), ("error", &e.to_string())],
             ));
             return false;
         }
@@ -3519,7 +3593,7 @@ fn add_surface(
     on.note(window);
     let adapter = context.devices[device_id].adapter();
     // Named as the screens' other lines in the log name a window.
-    let whose = format!("the window of \"{}\"", screen.name);
+    let whose = format!("the window of \"{}\"", name);
     let format = match surface_format(&surface, adapter, ("output", &whose), (size.width, size.height)) {
         Ok(format) => format,
         Err(e) => {
@@ -3529,8 +3603,8 @@ fn add_surface(
     };
     output.send(OutputMsg::AddSurface {
         adapter: adapter.clone(),
-        id: screen.id,
-        name: screen.name.clone(),
+        id,
+        name: name.to_owned(),
         surface,
         window: Arc::downgrade(window),
         on: on.clone(),
@@ -3784,27 +3858,46 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { next: pictures, set_up, renderer, ctx, label, offscreen, captured } = target;
     // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost::aid`).
     graphics_lost::aid(&gpu.device, graphics_lost::Place::Window);
     let mut times = repaints::PaintTimes::default();
+    let tessellating = Instant::now();
+    let jobs = target.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+    times.tessellate = tessellating.elapsed();
+    let screen = egui_wgpu::ScreenDescriptor {
+        size_in_pixels: target.offscreen.unwrap_or([target.set_up.size().0, target.set_up.size().1]),
+        pixels_per_point: full.pixels_per_point,
+    };
+    // With the graphics device lost nothing is handed over or drawn, and one lost meanwhile ends
+    // the drawing where it is (see `graphics_lost`).
+    sp_render::unless_lost(|| draw_ui(gpu, target, &jobs, &screen, &full.textures_delta, &mut times));
+    // The toolkit insists on being told its texture changes were applied.
+    full.textures_delta.clear();
+    (jobs, screen, times)
+}
+
+/// Hands a frame of the interface to the GPU, and draws it in the window if that gives a
+/// picture to draw into.
+fn draw_ui(
+    gpu: &Gpu,
+    target: UiTarget<'_>,
+    jobs: &[egui::ClippedPrimitive],
+    screen: &egui_wgpu::ScreenDescriptor,
+    textures: &egui::TexturesDelta,
+    times: &mut repaints::PaintTimes,
+) {
+    let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, captured } = target;
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
         let now = Instant::now();
         *into = now.duration_since(step);
         step = now;
     };
-    let jobs = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-    lap(&mut times.tessellate);
-    for (id, deltas) in &full.textures_delta.set {
+    for (id, deltas) in &textures.set {
         for delta in deltas {
             renderer.update_texture(&gpu.device, &gpu.queue, *id, delta);
         }
     }
-    let screen = egui_wgpu::ScreenDescriptor {
-        size_in_pixels: offscreen.unwrap_or([set_up.size().0, set_up.size().1]),
-        pixels_per_point: full.pixels_per_point,
-    };
     // A surface whose last set-up was lost still has the size before (or none): nothing is
     // drawn into it. Whoever draws the window sets the surface up again before a later drawing
     // and sets the time of that drawing (`SetUp::follow`, `SetUp::next_try`); nothing here asks
@@ -3863,7 +3956,7 @@ fn paint_ui(
     let hand_over = (ask && !still_to_come) || captured;
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     let extra = if hand_over {
-        renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen)
+        renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, jobs, screen)
     } else {
         Vec::new()
     };
@@ -3914,7 +4007,7 @@ fn paint_ui(
                     ..Default::default()
                 })
                 .forget_lifetime();
-            renderer.render(&mut pass, &jobs, &screen);
+            renderer.render(&mut pass, jobs, screen);
         }
         gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
         lap(&mut times.submit);
@@ -3924,23 +4017,20 @@ fn paint_ui(
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
         surface_setup::resize_aid_drew(screen.size_in_pixels);
-    } else if hand_over || !full.textures_delta.set.is_empty() {
+    } else if hand_over || !textures.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
         // this frame, or its textures' changes, have already been handed to the GPU queue, and
         // they stay in memory until something is submitted, so submit them anyway. Skipping
         // this leaked memory on every frame drawn while the window could not be seen.
         gpu.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
     }
-    for id in &full.textures_delta.free {
+    for id in &textures.free {
         renderer.free_texture(id);
     }
     // What finished drawings used is let go only when the device is asked to look (see the
     // screens' thread, which shares this device and asks too); thumbnails and previews are
     // painted here even while the screens are still.
     let _ = gpu.device.poll(wgpu::PollType::Poll);
-    // The toolkit insists on being told its texture changes were applied.
-    full.textures_delta.clear();
-    (jobs, screen, times)
 }
 
 /// Everything that exists once the windows are open.
@@ -4086,6 +4176,7 @@ struct Running {
     /// and which of its devices is in use.
     context: RenderContext,
     device_id: usize,
+    graphics: graphics_lost::Graphics,
 }
 
 impl Running {
@@ -5166,25 +5257,13 @@ impl App {
                 applog::last_run::DrawnWith::Usual
             });
         }
-        reports::gpu_chosen(&chosen);
+        tell_of_gpu(&chosen);
         reports::drawing::adapters_listed(&context.listed);
         self.media_check.graphics.clone_from(&chosen.name);
-        // On Linux, FFmpeg decodes videos with the decoder of the graphics that draw, where it pays
-        // (`sp_video::set_drawing_gpu`): the log says which, and for which videos.
-        let drawing = sp_video::DrawingGpu {
-            name: chosen.name.clone(),
-            vendor: chosen.vendor,
-            device: chosen.device,
-            pci_bus_id: chosen.device_pci_bus_id.clone(),
-            software: surface_setup::software_graphics(&chosen.name, chosen.device_type),
-        };
-        if let Some(words) = sp_video::set_drawing_gpu(&drawing) {
-            applog::event("video", &words);
-        }
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
         // By default a graphics error ends the program; in a service it is better to say so and carry on.
         gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
-        graphics_lost::watch(&gpu.device);
+        graphics_lost::watch(&gpu.device, self.waker.clone());
         let home_format = match (&home_surface, &home_window) {
             (Some(home_surface), Some(home_window)) => {
                 let size = home_window.inner_size();
@@ -5230,39 +5309,14 @@ impl App {
                 // Testing aid: SOFTPRESENTER_SURFACE_RACE (see `surface_setup::race_aid_asked`).
                 let (width, height) = surface_setup::race_aid_start((size.width, size.height));
                 let size = winit::dpi::PhysicalSize::new(width, height);
-                let home_config = wgpu::SurfaceConfiguration {
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    format: home_format,
-                    width: size.width.max(1),
-                    height: size.height.max(1),
-                    present_mode: surface_setup::operator_present_mode(
-                        &surface.get_capabilities(handle.adapter()).present_modes,
-                    ),
-                    color_space: wgpu::SurfaceColorSpace::Auto,
-                    desired_maximum_frame_latency: 2,
-                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
-                    view_formats: vec![],
-                };
-                // The anonymous reports say the mode the window is really given.
-                reports::drawing::present_mode(
-                    reports::drawing::Whose::Operator,
-                    home_config.present_mode,
-                    &surface.get_capabilities(handle.adapter()).present_modes,
-                );
+                let home_config = home_config(&surface, handle.adapter(), home_format, (size.width, size.height));
                 let longest_side = gpu.device.limits().max_texture_dimension_2d;
                 let set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
                     surface_setup::set_up(&gpu.device, &surface, config)
                 });
                 // The window's pictures are asked for through this from here on (see
-                // `surface_setup`): on a Mac on a thread of the window's own, which has the
-                // window drawn when a picture a drawing stopped waiting for has come.
-                let came = self.waker.clone().map(|waker| {
-                    let came: Box<dyn Fn() + Send> = Box::new(move || {
-                        let _ = waker.send_event(AppEvent::WindowPicture);
-                    });
-                    came
-                });
-                let next = surface_setup::window_pictures(surface, came);
+                // `surface_setup`): on a Mac on a thread of the window's own.
+                let next = surface_setup::window_pictures(surface, window_picture_came(self.waker.clone()));
                 start_steps::mark("window's surface configured");
                 let egui_state = egui_winit::State::new(
                     egui_ctx.clone(),
@@ -5306,16 +5360,7 @@ impl App {
         // The live preview: two small textures the output thread draws the audience picture
         // into, turn about, for the Program preview to show what the screens show, and two more
         // for the picture of a stage screen it looks at (see `output::LivePreview`).
-        let (live_w, live_h) = output::LIVE_PREVIEW_SIZE;
-        let live_textures: Vec<wgpu::Texture> =
-            (0..4).map(|_| sp_render::target_texture(&gpu.device, live_w, live_h)).collect();
-        let live_preview_ids: Vec<egui::TextureId> = live_textures
-            .iter()
-            .map(|texture| {
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                egui_renderer.register_native_texture(&gpu.device, &view, wgpu::FilterMode::Linear)
-            })
-            .collect();
+        let (live_textures, live_preview_ids) = live_preview_targets(&gpu, &mut egui_renderer, 1.0);
         output.send(OutputMsg::PreviewTargets(live_textures.clone()));
 
         let (services, unread) = service::load();
@@ -5446,6 +5491,7 @@ impl App {
             frames: 0,
             context,
             device_id,
+            graphics: Default::default(),
         }))
     }
 
@@ -15387,7 +15433,9 @@ impl App {
     /// and says what each screen is doing. Cheap when nothing has changed, so it runs every
     /// frame and notices a display being plugged in or out.
     fn sync_screens(&mut self, el: &dyn Host) {
-        if self.stopping_output.is_some() {
+        // With the graphics lost there is nothing to open a window for a screen with: all of
+        // this waits until they are back.
+        if self.stopping_output.is_some() || self.graphics_away() {
             return;
         }
         self.sync_backdrop();
@@ -15789,7 +15837,7 @@ impl App {
                                     output,
                                     context,
                                     *device_id,
-                                    screen,
+                                    (screen.id, &screen.name),
                                     (&kept.window, &kept.on),
                                     &mut home_state.notices,
                                 );
@@ -15877,7 +15925,14 @@ impl App {
             log_placement(&screen.name, place, &window, &displays);
             window.set_cursor_visible(pointer_shown(place));
             let on = output::OnDisplay::default();
-            if !add_surface(output, context, *device_id, screen, (&window, &on), &mut home_state.notices) {
+            if !add_surface(
+                output,
+                context,
+                *device_id,
+                (screen.id, &screen.name),
+                (&window, &on),
+                &mut home_state.notices,
+            ) {
                 window.set_visible(false);
                 continue;
             }
@@ -16476,15 +16531,7 @@ impl App {
         if running.live_textures.first().is_some_and(|texture| (texture.width(), texture.height()) == (w, h)) {
             return;
         }
-        let textures: Vec<wgpu::Texture> =
-            (0..4).map(|_| sp_render::target_texture(&running.gpu.device, w, h)).collect();
-        let ids: Vec<egui::TextureId> = textures
-            .iter()
-            .map(|texture| {
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                running.egui_renderer.register_native_texture(&running.gpu.device, &view, wgpu::FilterMode::Linear)
-            })
-            .collect();
+        let (textures, ids) = live_preview_targets(&running.gpu, &mut running.egui_renderer, scale);
         let drawn = running.output.as_ref().map_or(0, |output| output.live_preview().1);
         let before = std::mem::replace(&mut running.live_preview_ids, ids);
         if let Some((older, _)) = running.live_preview_before.replace((before, drawn)) {
@@ -19853,6 +19900,8 @@ impl App {
                 self.look_at_camera(false, false);
                 return;
             }
+            // (`about_to_wait` follows, and goes on from there.)
+            AppEvent::GraphicsLost => return,
             AppEvent::DeckDone => {
                 self.handle_decks();
                 return;
@@ -20548,6 +20597,8 @@ impl App {
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100)));
             return;
         }
+        // A graphics device that was lost: another is made.
+        let graphics_at = self.tend_graphics();
         // Whether anything is on the screens, for the updater; Update and Restart; the daily check.
         self.updates_tick(el);
         // Whether the cameras may be used: its one notice, and what its keys asked.
@@ -20749,6 +20800,7 @@ impl App {
             (running.next_repaint, "the window's next drawing"),
             (pass_at, "the work of the window's drawing, with no window"),
             (picture_at, "the window's late picture"),
+            (graphics_at, "another graphics device"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
             (values_at, "live values"),

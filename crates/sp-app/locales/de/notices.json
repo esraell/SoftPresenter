@@ -237,6 +237,8 @@
   "notices.screens.no_window": "Für den Bildschirm „{name}“ konnte kein Fenster geöffnet werden: {error}",
   "notices.screens.not_placed": "Der Bildschirm „{name}“ konnte nicht auf seinen Monitor gebracht werden: {problem}",
   "notices.screens.not_drawn": "Auf den Bildschirm „{name}“ konnte nicht gezeichnet werden: {error}",
+  "notices.graphics.away": "Die Grafik dieses Computers funktioniert nicht mehr. SoftPresenter versucht weiter, die Bildschirme zurückzuholen.",
+  "notices.graphics.software": "Die Grafikkarte dieses Computers ist nicht zurückgekommen. SoftPresenter zeichnet jetzt ohne sie, das ist langsamer. Wenn nichts auf den Bildschirmen ist, SoftPresenter neu starten.",
   "notices.screens.no_format": "Dieser Monitor bietet kein Farbformat, in dem SoftPresenter zeichnen kann.",
   "notices.keep_awake.failed": "SoftPresenter konnte den Monitor nicht wach halten, solange die Bildschirme eingeschaltet sind: Er wird vielleicht dunkler, schaltet sich aus oder sperrt sich, wenn eine Weile niemand den Computer bedient. Prüfe die Einstellungen des Computers für Ruhezustand und Bildschirmschoner.",
   "notices.decklink.again": "{screen} (DeckLink) gibt wieder ein Bild aus.",

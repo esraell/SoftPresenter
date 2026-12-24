@@ -667,7 +667,21 @@ pub enum OutputMsg {
     /// Raspberry Pi): a picture asked for ahead is finished (`Painter::prepare`). A drawing
     /// that was put off for it is made now (`Output::draw_owed`).
     Painted,
+    /// The graphics device is lost (see `crate::graphics_lost`): everything made with it is let
+    /// go, the word is given, and nothing is drawn until [`OutputMsg::NewDevice`] comes.
+    DeviceLost(Sender<()>),
+    NewDevice(NewDevice),
     Shutdown,
+}
+
+/// A graphics device to go on with after one was lost. The window sends each screen's window
+/// again after it, with a surface made for it.
+pub struct NewDevice {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// What was on the screens is taken off: they lose the device again and again with it.
+    take_off: bool,
+    hand_off: HandOff,
 }
 
 /// What an NDI output is doing, for the operator.
@@ -2082,6 +2096,29 @@ impl OutputHandle {
         }
     }
 
+    /// Has the thread let go of everything made with a device that is lost, and says when it has
+    /// (nothing is sent by a thread that has ended or draws no more).
+    pub fn device_lost(&self) -> Receiver<()> {
+        let (gone, let_go) = channel();
+        self.send(OutputMsg::DeviceLost(gone));
+        let_go
+    }
+
+    /// Gives the thread the device that took a lost one's place. What the screens show is drawn
+    /// again, or with `take_off` taken off. On OpenGL the painters are made in turn, as
+    /// [`OutputHandle::spawn`] says.
+    pub fn new_device(&mut self, device: wgpu::Device, queue: wgpu::Queue, take_off: bool) {
+        let one_at_a_time = one_painter_at_a_time(&device);
+        let (painter_made, screens_made) = channel::<()>();
+        let (window_made, window_painters) = channel::<()>();
+        let hand_off = HandOff { one_at_a_time, painter_made, window_made: window_painters };
+        self.window_made = Some(window_made);
+        self.send(OutputMsg::NewDevice(NewDevice { device, queue, take_off, hand_off }));
+        if one_at_a_time {
+            wait_for_painters(&screens_made, Painters::Screens, PAINTERS_WAIT, PAINTERS_SAID_EVERY);
+        }
+    }
+
     /// Which live preview texture holds the newest picture, and how many have been drawn.
     pub fn live_preview(&self) -> (usize, u64) {
         self.live_preview.newest()
@@ -3344,6 +3381,10 @@ pub(crate) fn configure(
     config: &wgpu::SurfaceConfiguration,
 ) -> bool {
     const TRIES: u32 = 4;
+    // With the graphics device lost there is nothing to set it up with, and nothing to say.
+    if sp_render::device_lost() {
+        return false;
+    }
     for attempt in 1..=TRIES {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         surface.configure(device, config);
@@ -3952,6 +3993,7 @@ fn run(
             return;
         }
     };
+    let rx = Inbox::new(rx);
     let mut output = Output::new(device, queue, painter, theme, from_ndi, statuses, live_preview, waker);
     let _ = hand_off.painter_made.send(());
     if hand_off.one_at_a_time {
@@ -3967,9 +4009,21 @@ fn run(
     // and what is kept, and `Restarts` for what is done after which panic.
     let mut restarts = Restarts::default();
     loop {
-        let Err(_panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| serve(&mut output, &rx))) else {
-            return;
-        };
+        let served =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sp_render::drawing(|| serve(&mut output, &rx))));
+        match served {
+            Ok(Served::Closing) => return,
+            // The graphics device is lost, and whatever a drawing met as it went is no fault of
+            // the screens': they wait for another device, and go on with it.
+            served if matches!(served, Ok(Served::DeviceLost)) || sp_render::device_lost() => {
+                match wait_for_device(output, &rx) {
+                    Some(again) => output = again,
+                    None => return,
+                }
+                continue;
+            }
+            _ => {}
+        }
         // The panic itself is in the log already, with its words and its place, and in the
         // crash report (the hook in `applog::start`); here only what was done about it.
         //
@@ -4022,16 +4076,218 @@ fn run(
         // The operator is told, once, that what was on screen has been taken off, and the window
         // which of what it sent that was: it clears those layers on its side.
         if after == After::TakenOff {
-            *output.live_preview.taken_off_what.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                output.taken_off.clone();
-            output.live_preview.taken_off.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            if let Some(wake) = &output.waker {
-                wake();
-            }
+            output.say_taken_off();
         }
         // What is on screen now is drawn everywhere, with whatever the window asked for
         // meanwhile, as one drawing: the thread asks itself, behind what has queued up.
         let _ = output.from_ndi.send(OutputMsg::Redraw);
+    }
+}
+
+/// What the window sent, in order, with what was kept while there was nothing to draw with.
+struct Inbox {
+    kept: std::cell::RefCell<std::collections::VecDeque<OutputMsg>>,
+    rx: Receiver<OutputMsg>,
+}
+
+impl Inbox {
+    fn new(rx: Receiver<OutputMsg>) -> Inbox {
+        Inbox { kept: Default::default(), rx }
+    }
+
+    fn kept(&self) -> Option<OutputMsg> {
+        self.kept.borrow_mut().pop_front()
+    }
+
+    fn try_recv(&self) -> Result<OutputMsg, TryRecvError> {
+        self.kept().map_or_else(|| self.rx.try_recv(), Ok)
+    }
+
+    fn recv_timeout(&self, most: Duration) -> Result<OutputMsg, RecvTimeoutError> {
+        self.kept().map_or_else(|| self.rx.recv_timeout(most), Ok)
+    }
+
+    fn recv(&self) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
+        self.kept().map_or_else(|| self.rx.recv(), Ok)
+    }
+}
+
+/// How long the screens' thread waits for the surfaces of a lost device to go before the window
+/// makes others for the same windows: a window's own thread may still be asking one for a
+/// picture, for a second at most.
+const SURFACES_GO_WITHIN: Duration = Duration::from_secs(3);
+
+/// The graphics device is lost. Everything made with it is let go, so that another can be made:
+/// DirectX 12 gives the removed device again for as long as anything holds it, and a window has
+/// one surface's pictures at a time. The NDI sources and DeckLink outputs stay, each sending the last picture it was
+/// given, and what the window sends meanwhile is kept in order. Gives the screens as they are
+/// to go on with the new device, everything they showed drawn again; `None` when the app
+/// closes first.
+fn wait_for_device(mut output: Output, rx: &Inbox) -> Option<Output> {
+    output.fine_timer.lower();
+    let windows = output.targets.iter_mut().filter_map(|target| target.onto.window());
+    let surfaces: Vec<_> = windows.map(|window| window.next.surface_left()).collect();
+    let mut parked = output.park();
+    sp_render::forget_frame_textures();
+    let mut owed = std::collections::VecDeque::new();
+    loop {
+        match rx.recv() {
+            Err(_) => return None,
+            Ok(OutputMsg::Shutdown) => {
+                stop_ndi(&mut parked.kept.ndi, &mut parked.kept.ndi_sound);
+                return None;
+            }
+            Ok(OutputMsg::DeviceLost(gone)) => {
+                let began = Instant::now();
+                while surfaces.iter().any(|surface| surface.strong_count() > 0) {
+                    if began.elapsed() >= SURFACES_GO_WITHIN {
+                        crate::applog::problem("output", "A window's surface of the lost graphics device has not gone");
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let _ = gone.send(());
+            }
+            Ok(OutputMsg::NewDevice(new)) => {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    sp_render::drawing(|| screens_painter(&new.device, &new.queue))
+                }));
+                let Ok(Some(painter)) = made else {
+                    // Lost again already, which the window finds out by itself and sends
+                    // another; or it can't draw, which the log has been told.
+                    continue;
+                };
+                let take_off = new.take_off;
+                let output = parked.unpark(new.device, new.queue, painter, take_off);
+                let _ = new.hand_off.painter_made.send(());
+                if new.hand_off.one_at_a_time {
+                    wait_for_painters(&new.hand_off.window_made, Painters::Window, PAINTERS_WAIT, PAINTERS_SAID_EVERY);
+                }
+                if take_off {
+                    output.say_taken_off();
+                }
+                *rx.kept.borrow_mut() = owed;
+                let _ = output.from_ndi.send(OutputMsg::Redraw);
+                return Some(output);
+            }
+            // Of the device that was lost, or about pictures that went with it.
+            Ok(
+                OutputMsg::AddSurface { .. }
+                | OutputMsg::PreviewTargets(_)
+                | OutputMsg::NextPictureCame
+                | OutputMsg::Painted
+                | OutputMsg::Redraw
+                | OutputMsg::Uncovered
+                | OutputMsg::PictureRead
+                | OutputMsg::InputPicture,
+            ) => {}
+            Ok(other) => owed.push_back(other),
+        }
+    }
+}
+
+/// The screens with nothing to draw with (see [`wait_for_device`]).
+struct Parked {
+    kept: Kept,
+    /// The displays the screens are shown on through their planes, with their screens' ids and
+    /// names. They are no part of the device, and go on showing the last picture they were given.
+    #[cfg(target_os = "linux")]
+    planes: Vec<(Uuid, String, sp_kms::Screen)>,
+    from_ndi: Sender<OutputMsg>,
+    statuses: (NdiStatuses, decklink::Statuses),
+    live_preview: Arc<LivePreview>,
+    waker: Option<Waker>,
+    cuts_only: bool,
+}
+
+impl Parked {
+    fn unpark(mut self, device: wgpu::Device, queue: wgpu::Queue, painter: Painter, take_off: bool) -> Output {
+        let theme = self.kept.frame.theme.clone();
+        if take_off {
+            self.kept.take_off(&self.live_preview);
+        }
+        let mut output =
+            Output::new(device, queue, painter, theme, self.from_ndi, self.statuses, self.live_preview, self.waker);
+        output.cuts_only = self.cuts_only;
+        #[cfg(target_os = "linux")]
+        for (id, name, screen) in self.planes {
+            output.add_planes(id, name, screen);
+        }
+        output.put_back(self.kept);
+        output
+    }
+}
+
+/// What the screens go on with when everything they draw with is made anew: plain values the
+/// window sent, and the sources and outputs, which run on threads of their own.
+struct Kept {
+    taken_off: TakenOff,
+    frame: Frame,
+    overlay: Overlay,
+    next_live_values: Option<crate::live_values::Shown>,
+    announcement: Option<Announcement>,
+    backdrop: Option<Backdrop>,
+    waiting: Option<Arc<sp_render::Waiting>>,
+    /// Nothing was on screen (`Output::shows_nothing`).
+    bare: bool,
+    looks: Vec<(Uuid, crate::screens::Look)>,
+    themes: Vec<(Uuid, Arc<Theme>)>,
+    stage: Vec<(Uuid, Arc<Theme>)>,
+    stage_on: bool,
+    dark: Vec<Uuid>,
+    identify: Vec<(Uuid, Arc<Slide>, sp_model::Rgba)>,
+    identify_since: Instant,
+    slide_on: Instant,
+    step_at: Instant,
+    end_mark_left_out: Option<Uuid>,
+    preview_screen: Option<Uuid>,
+    ndi: Vec<(Uuid, NdiOutput)>,
+    ndi_silent: Vec<Uuid>,
+    ndi_sound: Vec<(Uuid, sp_video::sound::Listening)>,
+    decklink: Vec<(Uuid, sp_decklink::DeckLinkOutput)>,
+    pretend_lost: Option<PretendLost>,
+    pretend_never_back: Option<PretendNeverBack>,
+    pretend_slow: Option<PretendSlow>,
+    pretend_busy: Option<(Duration, Duration)>,
+    pretend_panic: Vec<PretendPanic>,
+    started: Instant,
+}
+
+impl Kept {
+    /// What is on screen goes. (The window is told, and clears the same layers on its side:
+    /// `HomeState::output_took_off`.)
+    fn take_off(&mut self, live_preview: &LivePreview) {
+        self.taken_off = TakenOff::of(&self.frame, self.announcement.as_ref(), &self.overlay);
+        self.frame = self.frame.emptied();
+        self.overlay = std::mem::take(&mut self.overlay).emptied();
+        self.announcement = None;
+        // The Backdrop stays under what stays; taken off with everything else, the screens are
+        // black, in case its picture was what they stopped on (it is back at the next start,
+        // or when it is chosen again).
+        if self.backdrop.take().is_some() {
+            crate::applog::event("output", "The backdrop was taken off the screens with everything else");
+        }
+        // The waiting screen stays too, unless it was all the screens showed when they stopped.
+        if self.bare && self.waiting.take().is_some() {
+            crate::applog::event("output", "The waiting screen was taken off the screens: it was all they showed");
+            live_preview.waiting_dropped.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
+    }
+}
+
+/// The app is closing: see [`Output::stop_ndi`].
+fn stop_ndi(ndi: &mut Vec<(Uuid, NdiOutput)>, sound: &mut Vec<(Uuid, sp_video::sound::Listening)>) {
+    sound.clear();
+    let stopping = Instant::now();
+    let (names, sources): (Vec<String>, Vec<NdiOutput>) =
+        ndi.drain(..).map(|(_, ndi)| (ndi.name().to_owned(), ndi)).unzip();
+    if !sources.is_empty() {
+        // Together, two seconds at most in all, however many there are.
+        NdiOutput::stop_all(sources);
+        let took = stopping.elapsed().as_secs_f64() * 1000.0;
+        for name in names {
+            crate::applog::event("ndi", &format!("NDI \"{name}\" was stopped before closing, in {took:.0} ms"));
+        }
     }
 }
 
@@ -4043,14 +4299,14 @@ fn run(
 /// until the app is closed and started again, which the window asks for. Meanwhile it only lets
 /// go of what the window takes away (a screen hidden or switched off, a source or an output
 /// stopped), and stops the sources when the app closes; nothing is drawn.
-fn hold(output: &mut Output, rx: &Receiver<OutputMsg>) {
+fn hold(output: &mut Output, rx: &Inbox) {
     // Nothing is drawn or waited for briefly any more: Windows' timer is let go.
     output.fine_timer.lower();
     output.live_preview.stopped.store(true, std::sync::atomic::Ordering::Release);
     if let Some(wake) = &output.waker {
         wake();
     }
-    for msg in rx {
+    while let Ok(msg) = rx.recv() {
         let closing = matches!(msg, OutputMsg::Shutdown);
         // Each is caught by itself: whatever goes wrong letting one thing go, the rest is kept.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
@@ -4807,8 +5063,15 @@ impl Output {
     }
 }
 
-/// The screens' thread's work, until the app closes (or the window's side has gone).
-fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
+/// Why the screens' thread's work ended.
+enum Served {
+    Closing,
+    DeviceLost,
+}
+
+/// The screens' thread's work, until the app closes (or the window's side has gone), or the
+/// graphics device is lost.
+fn serve(output: &mut Output, rx: &Inbox) -> Served {
     // Started, or started over after a panic that may have had the message in hand: the next
     // capture picture says so again.
     INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
@@ -4819,6 +5082,9 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         output.take_video_picture();
     }
     loop {
+        if sp_render::device_lost() {
+            return Served::DeviceLost;
+        }
         // Each time round is a pass of its own, as is the work after each wait below: one held
         // up is written to the log with where its time went.
         output.end_pass();
@@ -4842,7 +5108,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let waiting = match rx.try_recv() {
             Ok(msg) => Some(msg),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => return,
+            Err(TryRecvError::Disconnected) => return Served::Closing,
         };
         // A picture the GPU was too slow with a moment ago is drawn again when its time comes,
         // whatever else the thread is waiting for.
@@ -4857,7 +5123,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             match rx.try_recv() {
                 Ok(msg) => Some(msg),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => return,
+                Err(TryRecvError::Disconnected) => return Served::Closing,
             }
         } else if output.ndi_waiting() {
             // NDI pictures on their way back from the GPU are looked for every couple of
@@ -4877,7 +5143,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return Served::Closing,
             }
         } else if capture_wanted() {
             // Testing aid: while a picture of the output is still to be taken, keep drawing, so
@@ -4891,7 +5157,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.draw(false);
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return Served::Closing,
             }
         } else if output.ticks() {
             // Stage screens show the time: wake at the start of each second to redraw them.
@@ -4948,7 +5214,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return Served::Closing,
             }
         } else if output.plays_video() {
             let wait = output.video_wait();
@@ -4960,7 +5226,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     }
                     continue;
                 }
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return Served::Closing,
             }
         } else {
             // Nothing moves until the next message: memory a heavy picture took is given back.
@@ -4973,13 +5239,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             match output.look_again_in(rested).into_iter().chain(pictures_due).min() {
                 None => match output.rest(rx) {
                     Ok(msg) => Some(msg),
-                    Err(_) => return,
+                    Err(_) => return Served::Closing,
                 },
                 // The top of the loop looks at the GPU, and draws a picture again if it is due.
                 Some(wait) => match output.idle_for(wait, rx) {
                     Ok(msg) => Some(msg),
                     Err(RecvTimeoutError::Timeout) => continue,
-                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Disconnected) => return Served::Closing,
                 },
             }
         };
@@ -5221,10 +5487,16 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 }
                 OutputMsg::NextPictureCame => window_came = true,
                 OutputMsg::Painted => painted_came = true,
+                // What came with it is taken in, and drawn with the next device.
+                OutputMsg::DeviceLost(_) => {
+                    rx.kept.borrow_mut().push_front(msg);
+                    return Served::DeviceLost;
+                }
+                OutputMsg::NewDevice(_) => {}
                 OutputMsg::Shutdown => {
                     output.panic_aid(PanicPlace::Shutdown);
                     output.stop_ndi();
-                    return;
+                    return Served::Closing;
                 }
             }
             next = rx.try_recv().ok();
@@ -5681,7 +5953,7 @@ impl Output {
     /// Waits for a message for at most `most`, as the end of one pass and the start of the
     /// next; a wait that went on well past `most` is noted for the minute, and so is how late
     /// each wait ended that no message ended.
-    fn idle_for(&mut self, most: Duration, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, RecvTimeoutError> {
+    fn idle_for(&mut self, most: Duration, rx: &Inbox) -> Result<OutputMsg, RecvTimeoutError> {
         let most = self.live_values_in().map_or(most, |due| most.min(due));
         self.end_pass();
         self.fine_timer_for(Some(most));
@@ -5699,7 +5971,7 @@ impl Output {
 
     /// Waits for the next message, however long it takes, as the end of one pass and the start
     /// of the next.
-    fn rest(&mut self, rx: &Receiver<OutputMsg>) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
+    fn rest(&mut self, rx: &Inbox) -> Result<OutputMsg, std::sync::mpsc::RecvError> {
         self.end_pass();
         self.fine_timer_for(None);
         let got = rx.recv();
@@ -5939,62 +6211,14 @@ impl Output {
         // Should the panic have come between noting that the window is to be woken for a new
         // preview and waking it, it would never be woken again: the next picture wakes it.
         self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
-        // What is on screen, or nothing. (Taken off, the window is told, and clears the same
-        // layers on its side: `HomeState::output_took_off`.)
-        let bare = self.shows_nothing();
-        if take_off {
-            fresh.taken_off = TakenOff::of(&self.frame, self.announcement.as_ref(), &self.overlay);
-            fresh.frame = self.frame.emptied();
-            fresh.overlay = std::mem::take(&mut self.overlay).emptied();
-        } else {
-            fresh.taken_off = std::mem::take(&mut self.taken_off);
-            fresh.frame = self.frame.clone();
-            fresh.overlay = std::mem::take(&mut self.overlay);
-            fresh.announcement = self.announcement.take();
-        }
-        fresh.next_live_values = self.next_live_values.take();
-        fresh.looks = std::mem::take(&mut self.looks);
-        // The Backdrop stays under what stays; taken off with everything else, the screens are
-        // black, in case its picture was what they stopped on (it is back at the next start,
-        // or when it is chosen again).
-        let backdrop = self.backdrop.take();
-        if take_off && backdrop.is_some() {
-            crate::applog::event("output", "The backdrop was taken off the screens with everything else");
-        }
-        fresh.backdrop = backdrop.filter(|_| !take_off);
-        // The waiting screen stays too, unless it was all the screens showed when they stopped.
-        let waiting = self.waiting.take();
-        if take_off && bare && waiting.is_some() {
-            crate::applog::event("output", "The waiting screen was taken off the screens: it was all they showed");
-            self.live_preview.waiting_dropped.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        }
-        fresh.waiting = waiting.filter(|_| !(take_off && bare));
-        fresh.themes = std::mem::take(&mut self.themes);
-        fresh.stage = std::mem::take(&mut self.stage);
-        fresh.stage_on = self.stage_on;
-        fresh.dark = std::mem::take(&mut self.dark);
-        fresh.identify = std::mem::take(&mut self.identify);
-        fresh.identify_since = self.identify_since;
-        // The builds already played stay played.
-        fresh.slide_on = self.slide_on;
-        fresh.step_at = self.step_at;
-        fresh.end_mark_left_out = self.end_mark_left_out;
-        // The operator's preview: its textures are the window's.
+        // The operator's preview's textures, and the adapter, are the window's.
         fresh.preview_targets = std::mem::take(&mut self.preview_targets);
-        fresh.preview_screen = self.preview_screen;
-        // The sources and outputs, with the sound they are handed.
-        fresh.ndi = std::mem::take(&mut self.ndi);
-        fresh.ndi_silent = std::mem::take(&mut self.ndi_silent);
-        fresh.ndi_sound = std::mem::take(&mut self.ndi_sound);
-        fresh.decklink = std::mem::take(&mut self.decklink);
-        // Testing aids keep their counts and their clock: one that was to act once has acted.
-        fresh.pretend_lost = self.pretend_lost.take();
-        fresh.pretend_never_back = self.pretend_never_back.take();
-        fresh.pretend_slow = self.pretend_slow.take();
-        fresh.pretend_busy = self.pretend_busy.take();
-        fresh.pretend_panic = std::mem::take(&mut self.pretend_panic);
-        fresh.started = self.started;
         fresh.adapter = self.adapter.take();
+        let mut kept = self.keep();
+        if take_off {
+            kept.take_off(&self.live_preview);
+        }
+        fresh.put_back(kept);
         // The windows: each surface as it is, with the thread that asks for its pictures.
         for (window, (tools, texture)) in std::mem::take(&mut self.targets).into_iter().zip(made) {
             let Target { id, name, onto, config, passed_over, passed_over_said, close, minimised, .. } = window;
@@ -6032,16 +6256,146 @@ impl Output {
                 minimised,
             });
         }
-        // A video behind the slide lends the picture it shows now once more: its texture was
-        // this thread's, and a video that is paused or on its last picture gives no new one.
-        if let Some(video) = &fresh.frame.video {
-            video.lend_again();
-        }
-        fresh.started_again = true;
         // What the panic may have left half done goes, with whatever letting it go may do.
         let old = std::mem::replace(self, fresh);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(old)));
         true
+    }
+
+    /// What the screens go on with, taken out of them (see [`Kept`]).
+    fn keep(&mut self) -> Kept {
+        Kept {
+            bare: self.shows_nothing(),
+            taken_off: std::mem::take(&mut self.taken_off),
+            frame: self.frame.clone(),
+            overlay: std::mem::take(&mut self.overlay),
+            announcement: self.announcement.take(),
+            next_live_values: self.next_live_values.take(),
+            backdrop: self.backdrop.take(),
+            waiting: self.waiting.take(),
+            looks: std::mem::take(&mut self.looks),
+            themes: std::mem::take(&mut self.themes),
+            stage: std::mem::take(&mut self.stage),
+            stage_on: self.stage_on,
+            dark: std::mem::take(&mut self.dark),
+            identify: std::mem::take(&mut self.identify),
+            identify_since: self.identify_since,
+            // The builds already played stay played.
+            slide_on: self.slide_on,
+            step_at: self.step_at,
+            end_mark_left_out: self.end_mark_left_out,
+            preview_screen: self.preview_screen,
+            // The sources and outputs, with the sound they are handed.
+            ndi: std::mem::take(&mut self.ndi),
+            ndi_silent: std::mem::take(&mut self.ndi_silent),
+            ndi_sound: std::mem::take(&mut self.ndi_sound),
+            decklink: std::mem::take(&mut self.decklink),
+            // Testing aids keep their counts and their clock: one that was to act once has acted.
+            pretend_lost: self.pretend_lost.take(),
+            pretend_never_back: self.pretend_never_back.take(),
+            pretend_slow: self.pretend_slow.take(),
+            pretend_busy: self.pretend_busy.take(),
+            pretend_panic: std::mem::take(&mut self.pretend_panic),
+            started: self.started,
+        }
+    }
+
+    /// Puts what was kept into screens made anew.
+    fn put_back(&mut self, kept: Kept) {
+        let Kept {
+            taken_off,
+            frame,
+            overlay,
+            next_live_values,
+            announcement,
+            backdrop,
+            waiting,
+            bare: _,
+            looks,
+            themes,
+            stage,
+            stage_on,
+            dark,
+            identify,
+            identify_since,
+            slide_on,
+            step_at,
+            end_mark_left_out,
+            preview_screen,
+            ndi,
+            ndi_silent,
+            ndi_sound,
+            decklink,
+            pretend_lost,
+            pretend_never_back,
+            pretend_slow,
+            pretend_busy,
+            pretend_panic,
+            started,
+        } = kept;
+        (self.taken_off, self.frame, self.overlay) = (taken_off, frame, overlay);
+        (self.announcement, self.backdrop, self.waiting) = (announcement, backdrop, waiting);
+        (self.next_live_values, self.pretend_busy) = (next_live_values, pretend_busy);
+        (self.looks, self.themes, self.stage, self.stage_on) = (looks, themes, stage, stage_on);
+        (self.dark, self.identify, self.identify_since) = (dark, identify, identify_since);
+        (self.slide_on, self.step_at, self.end_mark_left_out) = (slide_on, step_at, end_mark_left_out);
+        self.preview_screen = preview_screen;
+        (self.ndi, self.ndi_silent, self.ndi_sound, self.decklink) = (ndi, ndi_silent, ndi_sound, decklink);
+        (self.pretend_lost, self.pretend_never_back) = (pretend_lost, pretend_never_back);
+        (self.pretend_slow, self.pretend_panic, self.started) = (pretend_slow, pretend_panic, started);
+        // A video behind the slide lends the picture it shows now once more: its texture was
+        // this thread's, and a video that is paused or on its last picture gives no new one.
+        if let Some(video) = &self.frame.video {
+            video.lend_again();
+        }
+        let announcement = self.announcement.as_ref().and_then(|shown| shown.video.as_ref());
+        for (_, frames) in self.frame.slide_video.iter().chain(announcement) {
+            frames.lend_again();
+        }
+        self.started_again = true;
+    }
+
+    /// Lets go of everything made with a graphics device that is lost, and keeps the rest.
+    fn park(mut self) -> Parked {
+        // (See `start_again`: locks and a wake left half done by a drawing that met the loss.)
+        self.ndi_status.clear_poison();
+        self.decklink_status.clear_poison();
+        self.live_preview.wake_pending.store(false, std::sync::atomic::Ordering::Release);
+        #[cfg(target_os = "linux")]
+        let planes = {
+            let (planes, windows): (Vec<Target>, Vec<Target>) = std::mem::take(&mut self.targets)
+                .into_iter()
+                .partition(|target| matches!(target.onto, Onto::Planes(_)));
+            self.targets = windows;
+            let screen_of = |target: Target| match target.onto {
+                Onto::Planes(planes) => Some((target.id, target.name, planes.into_screen())),
+                _ => None,
+            };
+            planes.into_iter().filter_map(screen_of).collect()
+        };
+        let parked = Parked {
+            #[cfg(target_os = "linux")]
+            planes,
+            kept: self.keep(),
+            from_ndi: self.from_ndi.clone(),
+            statuses: (self.ndi_status.clone(), self.decklink_status.clone()),
+            live_preview: self.live_preview.clone(),
+            waker: self.waker.clone(),
+            cuts_only: self.cuts_only,
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sp_render::drawing(move || drop(self))));
+        parked
+    }
+
+    /// Tells the window what was on screen has been taken off, and which of what it sent that
+    /// was: it clears those layers on its side.
+    fn say_taken_off(&self) {
+        *self.live_preview.taken_off_what.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.taken_off.clone();
+        self.live_preview.taken_off.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(wake) = &self.waker {
+            wake();
+        }
     }
 
     fn resize(&mut self, id: Uuid, w: u32, h: u32) {
@@ -7322,18 +7676,7 @@ impl Output {
     /// before the program goes (see `NdiOutput::stop`). The sound stops being handed to them
     /// first.
     fn stop_ndi(&mut self) {
-        self.ndi_sound.clear();
-        let stopping = Instant::now();
-        let (names, sources): (Vec<String>, Vec<NdiOutput>) =
-            self.ndi.drain(..).map(|(_, ndi)| (ndi.name().to_owned(), ndi)).unzip();
-        if !sources.is_empty() {
-            // Together, two seconds at most in all, however many there are.
-            NdiOutput::stop_all(sources);
-            let took = stopping.elapsed().as_secs_f64() * 1000.0;
-            for name in names {
-                crate::applog::event("ndi", &format!("NDI \"{name}\" was stopped before closing, in {took:.0} ms"));
-            }
-        }
+        stop_ndi(&mut self.ndi, &mut self.ndi_sound);
     }
 
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`). Without the switch there

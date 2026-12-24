@@ -34,6 +34,9 @@ sp-render.workspace = true
 winit.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
+# The graphics library itself, for its device that does no work (`graphics_lost::stand_in`). The version
+# is the one Vello and egui-wgpu use.
+wgpu = { version = "30", default-features = false, features = ["noop"] }
 egui-winit.workspace = true
 pollster.workspace = true
 png.workspace = true

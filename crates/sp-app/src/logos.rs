@@ -99,6 +99,11 @@ pub fn tile(ui: &egui::Ui, rect: Rect, mark: Mark, fill: Color32) {
     }
 }
 
+/// Has every logo's texture made again, for a graphics device that took another's place.
+pub fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_by_type::<egui::TextureHandle>());
+}
+
 /// The logo's picture as a texture of this window's, made the first time it is drawn there.
 fn texture(ctx: &egui::Context, logo: Logo) -> Option<egui::TextureId> {
     let (name, bytes) = logo.picture()?;
