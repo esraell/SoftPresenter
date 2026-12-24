@@ -102,6 +102,13 @@ impl Readers {
         }
     }
 
+    /// Takes a waiting job out of the line, to be read elsewhere.
+    fn take_waiting(&self, wanted: impl Fn(&Job) -> bool) -> Option<Job> {
+        let mut queue = self.queue.lock().ok()?;
+        let at = queue.0.iter().position(wanted)?;
+        queue.0.remove(at)
+    }
+
     /// Takes the waiting jobs `unwanted` picks out of the line, and says whose they were.
     fn drop_waiting(&self, unwanted: impl Fn(&Job) -> bool) -> Vec<Uuid> {
         let Ok(mut queue) = self.queue.lock() else { return Vec::new() };
@@ -114,6 +121,18 @@ impl Readers {
             !drop
         });
         dropped
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name> makes the media bin's readers take
+/// that much longer over each file with that in its name.
+fn slow_for_a_test(path: &Path) {
+    let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SLOW_PICTURES") else { return };
+    if let Some((ms, part)) = said.split_once(':')
+        && let Ok(ms) = ms.trim().parse()
+        && path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
     }
 }
 
@@ -130,6 +149,9 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, done: &Sender<Read>, wake: &W
                 }
             }
         };
+        if job.want == Want::Small {
+            slow_for_a_test(&job.path);
+        }
         // A decoder that panics on a strange file is a file that can't be read, not a reader lost.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.want {
             Want::Small => crate::media::load_small(&job.path),
@@ -322,6 +344,14 @@ impl BinPictures {
         self.small_readers.push(job, first, &self.done_tx, &self.wake);
     }
 
+    /// Has an item's small copy, if it still waits to be read, read at once, by the reader kept for
+    /// the screens: it was asked for there, and the others may be busy with a batch.
+    pub fn hurry(&mut self, id: Uuid) {
+        if let Some(job) = self.small_readers.take_waiting(|job| job.id == id && job.want == Want::Small) {
+            self.full_reader.push(job, true, &self.done_tx, &self.wake);
+        }
+    }
+
     /// Has a video's length read, for an item whose small copy was read already (one just
     /// added); it comes as [`Arrived::Length`]. Nothing for a picture.
     pub fn read_length(&mut self, id: Uuid, path: &Path) {
@@ -375,7 +405,9 @@ impl BinPictures {
             return self.small.get(&id).cloned();
         }
         if !self.full_refused.contains(&id) {
-            let dropped = self.full_reader.drop_waiting(|job| job.want == Want::FullNow || job.id == id);
+            let dropped = self
+                .full_reader
+                .drop_waiting(|job| job.want != Want::Small && (job.want == Want::FullNow || job.id == id));
             for gone in dropped {
                 self.full_coming.remove(&gone);
             }

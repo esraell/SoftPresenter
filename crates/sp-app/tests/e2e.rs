@@ -14084,6 +14084,165 @@ fn pictures_still_being_read_keep_their_order_and_are_there_after_a_quit() {
     again.quit().assert_clean(&run);
 }
 
+/// Adds pictures on a thread of its own (the reply waits until they have been read), and waits until
+/// the last is in the bin.
+fn adding<'s>(scope: &'s std::thread::Scope<'s, '_>, run: &'s Run, names: &[&str]) {
+    let mut words = vec!["media".to_owned(), "add".to_owned()];
+    words.extend(names.iter().map(|name| run.file(name).to_string_lossy().into_owned()));
+    let last = format!("{} (its picture is read on a reader)", names[names.len() - 1]);
+    scope.spawn(move || run.sp(&words.iter().map(String::as_str).collect::<Vec<_>>()));
+    wait_until(run, "the pictures to be added", Duration::from_secs(20), || run.log().contains(&last));
+}
+
+/// What is on the Media layer stays there until a picture just added, and asked for at once, has been
+/// read: from `sp`, from a page (whose reply doesn't wait) and as a playlist's item. The reply to `sp`
+/// waits for it.
+#[test]
+fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there() {
+    let name = "a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there";
+    let Some(run) = Run::new(name) else { return };
+    for name in ["Blue.png", "Slow 1.png", "Slow 2.png", "Slow 3.png"] {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow")]);
+    copy.ok(&["media", "add", &run.file("Blue.png").to_string_lossy()]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    for (slow, way) in [("Slow 1.png", "sp"), ("Slow 2.png", "a page"), ("Slow 3.png", "the playlist")] {
+        copy.ok(&["media", "show", "Blue.png"]);
+        std::thread::scope(|scope| {
+            adding(scope, &run, &[slow]);
+            let asked = match way {
+                "a page" => {
+                    let reply = page.command(&mut socket, 1, &["media", "show", slow]);
+                    assert_eq!(
+                        (&reply["ok"], &reply["data"]["media"]),
+                        (&true.into(), &"being_read".into()),
+                        "{reply}"
+                    );
+                    None
+                }
+                "sp" => Some(scope.spawn(|| run.sp(&["media", "show", slow]))),
+                _ => {
+                    copy.ok(&["playlist", "media", slow]);
+                    Some(scope.spawn(|| run.sp(&["playlist", "go", "1", "1"])))
+                }
+            };
+            let waits = format!("{slow} is shown once it has been read");
+            wait_until(&run, "it to be asked for", Duration::from_secs(10), || run.log().contains(&waits));
+            assert_eq!(copy.status()["media"], "Blue.png", "{way}: what was there stays{}", run.context());
+            let mut seen = Vec::new();
+            wait_until(&run, "it to be shown", Duration::from_secs(20), || {
+                seen.push(copy.status()["media"].clone());
+                seen.last().is_some_and(|media| media == slow)
+            });
+            assert!(seen[..seen.len() - 1].iter().all(|media| media == "Blue.png"), "{way}: nothing between: {seen:?}");
+            if let Some(asked) = asked {
+                let reply = asked.join().expect("the reply");
+                assert!(reply.ok && reply.text.contains("Showing"), "{way}: {}", reply.text);
+            }
+        });
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture asked for that turns out not to be readable changes nothing on the screens, and is said.
+#[test]
+fn a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were() {
+    let Some(run) = Run::new("a_picture_asked_for_that_cant_be_read_leaves_the_screens_as_they_were") else { return };
+    write_png(&run.file("Blue.png"), [30, 90, 200]);
+    std::fs::write(run.file("Slow.png"), [&b"\x89PNG\r\n\x1a\n"[..], &[7u8; 4096]].concat()).expect("a broken one");
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "2000:Slow")]);
+    copy.ok(&["media", "add", &run.file("Blue.png").to_string_lossy()]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow.png"]);
+        copy.refused(&["media", "show", "Slow.png"], "Slow.png: could not be opened");
+    });
+    assert_eq!(copy.status()["media"], "Blue.png", "what was there stays{}", run.context());
+    assert!(notices_said(&copy).iter().any(|text| text.contains("Slow.png")), "it is said{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// Whatever is asked of the Media layer after a picture that is still being read wins: the picture
+/// doesn't come up later.
+#[test]
+fn a_later_show_or_clear_wins_over_a_picture_still_being_read() {
+    let Some(run) = Run::new("a_later_show_or_clear_wins_over_a_picture_still_being_read") else { return };
+    let ways: [(&str, &[&str], Value); 3] = [
+        ("Slow 1.png", &["media", "show", "Green.png"], "Green.png".into()),
+        ("Slow 2.png", &["clear", "media"], Value::Null),
+        ("Slow 3.png", &["clear"], Value::Null),
+    ];
+    for name in ["Blue.png", "Green.png", "Slow 1.png", "Slow 2.png", "Slow 3.png"] {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "2500:Slow")]);
+    let files = ["Blue.png", "Green.png"].map(|name| run.file(name).to_string_lossy().into_owned());
+    copy.ok(&["media", "add", &files[0], &files[1]]);
+    for (slow, then, left) in ways {
+        copy.ok(&["media", "show", "Blue.png"]);
+        std::thread::scope(|scope| {
+            adding(scope, &run, &[slow]);
+            let asked = scope.spawn(|| run.sp(&["media", "show", slow]));
+            let waits = format!("{slow} is shown once it has been read");
+            wait_until(&run, "it to be asked for", Duration::from_secs(10), || run.log().contains(&waits));
+            copy.ok(then);
+            asked.join().expect("the reply, once it has been read");
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(copy.status()["media"], left, "{then:?} after {slow}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
+/// Of a batch of pictures added, the one asked for is read before those still waiting, though the
+/// bin's readers are busy with others.
+#[test]
+fn a_picture_asked_for_is_read_before_the_others_of_its_batch() {
+    let Some(run) = Run::new("a_picture_asked_for_is_read_before_the_others_of_its_batch") else { return };
+    let names: Vec<String> = (1..=9).map(|n| format!("Slow {n}.png")).collect();
+    for name in &names {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow")]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        // Three are being read, and this one waits behind five others: eight seconds, then its own four.
+        let asked = Instant::now();
+        assert!(copy.ok(&["media", "show", "Slow 4.png"]).text.contains("Showing"));
+        let took = asked.elapsed();
+        assert_eq!(copy.status()["media"], "Slow 4.png");
+        assert!(took < Duration::from_secs(8), "read first: {took:?}{}", run.context());
+    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist played while its first picture is still being read (right after a start) waits
+/// for it, shows it for its time and goes on.
+#[test]
+fn a_media_playlist_waits_for_a_picture_still_being_read() {
+    let Some(run) = Run::new("a_media_playlist_waits_for_a_picture_still_being_read") else { return };
+    let files = ["Slow.png", "Blue.png"].map(|name| {
+        write_png(&run.file(name), [30, 90, 200]);
+        run.file(name).to_string_lossy().into_owned()
+    });
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &files[0], &files[1]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow.png", "Blue.png", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "3"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "6000:Slow")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let shown = Instant::now();
+    assert!(run.log().contains("Slow.png is shown once it has been read"), "it was still being read{}", run.context());
+    assert_eq!(copy.status()["media"], "Slow.png", "it starts with its first{}", run.context());
+    copy.wait_for("the playlist to go on", Duration::from_secs(15), |status| status["media"] == "Blue.png");
+    assert!(shown.elapsed() > Duration::from_millis(2500), "the first had its time{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     const PASSWORD: &str = "a password for this test";

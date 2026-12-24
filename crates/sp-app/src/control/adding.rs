@@ -1,6 +1,6 @@
 //! Replies about pictures being added to the media bin. A picture is read by the bin's readers
 //! while the window goes on, so whether it could be is known only a moment after it was added:
-//! the reply to `media add` waits for that.
+//! the reply to `media add` waits for that. So does the reply to a command that shows one.
 
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,8 @@ const COMMAND_WAITS: Duration = Duration::from_secs(12);
 /// Pictures that couldn't be added, with why.
 type Refusals = Vec<(Uuid, String)>;
 
-/// Sends a reply, given what became of its pictures.
-type Send = Box<dyn FnOnce(Refusals)>;
+/// Sends a reply, given what became of its pictures, and whether all have been read.
+type Send = Box<dyn FnOnce(Refusals, bool)>;
 
 /// A reply waiting for pictures to be read.
 pub(crate) struct Held {
@@ -85,13 +85,35 @@ pub(crate) fn named(name: &str, problem: &str) -> String {
     if problem.starts_with(&format!("{name}: ")) { problem.to_owned() } else { format!("{name}: {problem}") }
 }
 
+/// The reply to a command that shows a picture still being read, when it isn't waited for.
+pub(crate) fn being_read() -> Reply {
+    Reply::with(
+        "The picture is still being read. It goes on the screens as soon as it has been.",
+        serde_json::json!({"media": "being_read"}),
+    )
+}
+
 impl crate::App {
     /// Holds the reply to `media add` until its pictures have been read.
     pub(crate) fn hold_media_add(&mut self, added: Added, send: impl FnOnce(Reply) + 'static) {
         let waiting = added.files.iter().filter_map(|(_, reading)| *reading).collect();
-        let send = move |refused: Refusals| send(added.reply(&refused).unwrap_or_else(Reply::failed));
+        let send = move |refused: Refusals, _| send(added.reply(&refused).unwrap_or_else(Reply::failed));
         let until = Instant::now() + COMMAND_WAITS;
         self.held_adding.push(Held { waiting, refused: Vec::new(), until, send: Box::new(send) });
+    }
+
+    /// Holds the reply to a command that shows a picture still being read, until it is known
+    /// whether it could be: `reply` if it was.
+    pub(crate) fn hold_picture_reply(&mut self, id: Uuid, reply: Reply, send: impl FnOnce(Reply) + 'static) {
+        let send = move |refused: Refusals, read| {
+            send(match refused.into_iter().next() {
+                Some((_, problem)) => Reply::failed(problem),
+                None if read => reply,
+                None => being_read(),
+            });
+        };
+        let until = Instant::now() + COMMAND_WAITS;
+        self.held_adding.push(Held { waiting: vec![id], refused: Vec::new(), until, send: Box::new(send) });
     }
 
     /// Sends the replies whose pictures have all been read, or whose time is up (all of them as
@@ -102,7 +124,7 @@ impl crate::App {
         for held in std::mem::take(&mut self.held_adding) {
             let read = !held.waiting.iter().any(|id| self.bin_pictures.reading(*id));
             if read || quitting || now >= held.until {
-                (held.send)(held.refused);
+                (held.send)(held.refused, read);
             } else {
                 self.held_adding.push(held);
             }

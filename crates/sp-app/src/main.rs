@@ -4092,6 +4092,11 @@ struct App {
     /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
     /// the Media layer, or it is cleared, meanwhile.
     ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
+    /// A picture of the media bin asked for while it was still being read
+    /// (`without_unavailable_media`): shown once it has been (`show_kept_picture`).
+    picture_show_kept: Option<KeptPicture>,
+    /// That picture, for the reply to the command that asked for it.
+    picture_reply_due: Option<Uuid>,
     ndi_network: ndi_network::Check,
     ndi_media_thumbnails: std::collections::HashMap<Uuid, sp_render::Picture>,
     /// The live pictures of the cards in the window that chooses a video input, by source:
@@ -5170,7 +5175,8 @@ impl App {
     ///
     /// An NDI source asked for while the app makes NDI ready by itself is kept instead, and shown
     /// once NDI is ready (`ndi_show_kept`); a later Show on the Media layer, or a clear of it, lets
-    /// it go.
+    /// it go. So is a picture still being read (`picture_show_kept`), which is read next: the
+    /// screens keep what they show until it is there, and if it can't be read.
     fn without_unavailable_media(&mut self, commands: Vec<Command>) -> Vec<Command> {
         let Some(running) = self.running.as_mut() else { return commands };
         let state = &running.home_state;
@@ -5178,11 +5184,16 @@ impl App {
         let mut look_at = None;
         let mut ndi_kept = self.ndi_show_kept.take();
         let mut keeping = None;
+        let live = self.show.live_media();
+        let mut picture_kept = self.picture_show_kept.take();
+        let mut waits_for = None;
         let kept = commands
             .into_iter()
             .filter(|command| {
-                if lets_kept_ndi_go(command) {
+                let clear_after = picture_kept.as_ref().is_some_and(|kept| kept.clear_after);
+                if lets_kept_go(command) {
                     ndi_kept = None;
+                    picture_kept = None;
                 }
                 let Command::ShowMedia(at) = command else { return true };
                 let Some(item) = self.show.media().get(*at) else { return true };
@@ -5191,14 +5202,21 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
-                match media_refusal(state, item) {
-                    Some(why) => {
-                        refused = Some(why);
-                        look_at = state.video_to_look_at(item).then(|| item.path.clone());
-                        false
-                    }
-                    None => true,
+                if let Some(why) = media_refusal(state, item) {
+                    refused = Some(why);
+                    look_at = state.video_to_look_at(item).then(|| item.path.clone());
+                    return false;
                 }
+                let unread = item.ndi.is_none()
+                    && !media::is_video(&item.path)
+                    && self.bin_pictures.small(item.id).is_none()
+                    && self.bin_pictures.reading(item.id);
+                if unread && live != Some(*at) {
+                    picture_kept = Some(KeptPicture { id: item.id, clear_after });
+                    waits_for = Some((item.id, item.name.clone()));
+                    return false;
+                }
+                true
             })
             .collect();
         if look_at.is_some() {
@@ -5215,11 +5233,45 @@ impl App {
             running.home_window.request_redraw();
         }
         self.ndi_show_kept = ndi_kept;
+        if let Some((id, name)) = waits_for.filter(|(id, _)| picture_kept.as_ref().is_some_and(|kept| kept.id == *id)) {
+            applog::event("media", &format!("{name} is shown once it has been read"));
+            self.bin_pictures.hurry(id);
+            self.picture_reply_due = Some(id);
+        }
+        self.picture_show_kept = picture_kept;
         // Other media asked for: a media playlist going round stops, as it does once that is up.
         if keeping.is_some() {
             self.stop_media_playlist();
         }
         kept
+    }
+
+    /// Shows the picture asked for while it was still being read, now that it has been. One that
+    /// couldn't be, or that has left the bin, leaves the screens as they are.
+    fn show_kept_picture(&mut self) {
+        let Some(id) = self.picture_show_kept.as_ref().map(|kept| kept.id) else { return };
+        let read = self.bin_pictures.small(id).is_some();
+        if !read && self.bin_pictures.reading(id) {
+            return;
+        }
+        let clear_after = self.picture_show_kept.take().is_some_and(|kept| kept.clear_after);
+        if let Some(at) = self.show.media().iter().position(|item| item.id == id) {
+            // (One that can't be read is refused there, saying why.)
+            self.apply(vec![Command::ShowMedia(at)]);
+            if read {
+                // In a media playlist its time counts from now.
+                if let Some(cycle) = self.media_cycle.as_mut().filter(|cycle| cycle.shown == at) {
+                    cycle.since = Instant::now();
+                }
+                self.read_ahead_in_cycle();
+                return;
+            }
+        }
+        applog::event("media", "the picture asked for couldn't be read: the screens stay as they are");
+        // The video that ended meanwhile was to be taken off.
+        if clear_after {
+            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+        }
     }
 
     /// Says in the notices how many of the media bin's items can't be shown now (one entry,
@@ -5465,6 +5517,11 @@ impl App {
     fn tick_media_cycle(&mut self) -> Option<Instant> {
         let cycle = self.media_cycle.as_ref()?;
         let (id, at, since, shown) = (cycle.playlist, cycle.at, cycle.since, cycle.shown);
+        // A picture asked for (its own next, or another) is still being read: it goes on, or
+        // stops, once that is there.
+        if self.picture_show_kept.is_some() {
+            return Some(Instant::now() + Duration::from_millis(500));
+        }
         if self.show.live_media() != Some(shown) {
             self.stop_media_playlist();
             return None;
@@ -5770,6 +5827,12 @@ impl App {
     fn video_finished(&mut self, layer: sp_engine::Layer, end: sp_model::VideoEnd, id: Uuid) {
         use sp_model::VideoEnd;
         match (end, layer) {
+            // A picture asked for is still being read: it takes the video's place.
+            (VideoEnd::Clear, sp_engine::Layer::Media) if self.picture_show_kept.is_some() => {
+                if let Some(kept) = self.picture_show_kept.as_mut() {
+                    kept.clear_after = true;
+                }
+            }
             (VideoEnd::Clear, _) => self.apply(vec![Command::Clear(layer)]),
             (VideoEnd::Next, sp_engine::Layer::Media) => {
                 if !self.end_only_takes_off() {
@@ -5778,7 +5841,7 @@ impl App {
                 let still_on =
                     self.show.live_media().and_then(|at| self.show.media().get(at)).is_some_and(|m| m.id == id);
                 if still_on {
-                    self.apply(vec![Command::Clear(layer)]);
+                    self.video_finished(layer, VideoEnd::Clear, id);
                 }
             }
             _ => {}
@@ -8145,14 +8208,26 @@ impl App {
         }
         self.keep_removed();
         self.history.by = by;
-        let reply = self.command_from_outside(el, args);
+        self.picture_reply_due = None;
+        let mut reply = self.command_from_outside(el, args);
         // What it deleted goes in the history now, before any later change.
         self.keep_removed();
         self.history.by = By::Computer;
         let changed = reply.ok && !control::only_reads(args);
         let audio = self.audio_reply_due.take();
         let capture = self.capture_reply_due.take();
-        if let Some(adding) = self.adding_reply_due.take() {
+        let mut picture = self.picture_reply_due.take().filter(|_| reply.ok);
+        // A page isn't kept waiting: its next command (Next) comes after this reply.
+        if from.is_some() && picture.take().is_some() {
+            reply = control::adding::being_read();
+        }
+        if let Some(picture) = picture {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_picture_reply(picture, reply, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(adding) = self.adding_reply_due.take() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_media_add(adding, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
@@ -9447,6 +9522,7 @@ impl App {
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
         }
+        self.show_kept_picture();
         if added {
             self.save_media_list();
         }
@@ -19806,6 +19882,8 @@ fn main() -> ExitCode {
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
         ndi_show_kept: None,
+        picture_show_kept: None,
+        picture_reply_due: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),
         ndi_card_pictures: std::collections::HashMap::new(),
@@ -19961,9 +20039,18 @@ fn chooses_ndi_source(kind: &sp_model::ObjectKind) -> bool {
     matches!(kind, sp_model::ObjectKind::Ndi { source, .. } if source.is_empty() || !ndi_in::is_capture(source))
 }
 
-/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`): another
-/// Show on the Media layer (whatever it shows, or whether it can), or a clear of that layer.
-fn lets_kept_ndi_go(command: &Command) -> bool {
+/// A picture asked for while it was still being read (`App::picture_show_kept`).
+struct KeptPicture {
+    id: Uuid,
+    /// The video on the screens has come to its end since, and was to be taken off then: it is,
+    /// if this picture can't be read.
+    clear_after: bool,
+}
+
+/// Whether a command lets go of a Show kept until NDI is ready (`App::ndi_show_kept`) or until its
+/// picture has been read (`App::picture_show_kept`): another Show on the Media layer (whatever it
+/// shows, or whether it can), or a clear of that layer.
+fn lets_kept_go(command: &Command) -> bool {
     matches!(command, Command::ShowMedia(_) | Command::ClearAll | Command::Clear(sp_engine::Layer::Media))
 }
 
@@ -20084,7 +20171,7 @@ mod tests {
 
     #[test]
     fn a_show_kept_until_ndi_is_ready_goes_when_its_item_changes_or_the_media_layer_does() {
-        use super::{Command, kept_ndi_at, lets_kept_ndi_go};
+        use super::{Command, kept_ndi_at, lets_kept_go};
         use sp_engine::Layer;
         use sp_model::{MediaItem, NdiMedia, Uuid};
 
@@ -20104,11 +20191,11 @@ mod tests {
         }
         // Another Show on the Media layer, or a clear of it, lets it go; the rest don't.
         for command in [Command::ShowMedia(0), Command::ClearAll, Command::Clear(Layer::Media)] {
-            assert!(lets_kept_ndi_go(&command), "{command:?}");
+            assert!(lets_kept_go(&command), "{command:?}");
         }
         for command in [Command::Next, Command::Clear(Layer::Slides), Command::Clear(Layer::Audio), Command::HideWords]
         {
-            assert!(!lets_kept_ndi_go(&command), "{command:?}");
+            assert!(!lets_kept_go(&command), "{command:?}");
         }
     }
 

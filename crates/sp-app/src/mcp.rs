@@ -123,6 +123,7 @@ impl crate::App {
                 self.keep_removed();
                 self.history.by = crate::By::Assistant;
                 self.mcp_call = true;
+                self.picture_reply_due = None;
                 let answer = if kind == policy::Kind::SetsUp {
                     self.mcp_screen_setup(&request.args, &call).unwrap_or_else(Reply::failed)
                 } else {
@@ -135,13 +136,14 @@ impl crate::App {
                 let changed = answer.ok && kind != policy::Kind::Reads;
                 let audio = self.audio_reply_due.take();
                 let capture = self.capture_reply_due.take();
-                if audio.is_some() || capture.is_some() {
-                    // Its reply waits for the track or camera while the window goes on.
+                let picture = self.picture_reply_due.take().filter(|_| answer.ok);
+                if audio.is_some() || capture.is_some() || picture.is_some() {
+                    // Its reply waits for the track, camera or picture while the window goes on.
                     let logged = kind != policy::Kind::Reads;
                     // Carried out now, for the timing a tester may ask for (`cli_timing`).
                     let mut reply = reply;
                     let wait = reply.waits_for_audio();
-                    if wait || capture.is_some() {
+                    if wait || capture.is_some() || picture.is_some() {
                         reply.held_from(std::time::Instant::now());
                     }
                     let send = move |answer: Reply| {
@@ -151,7 +153,9 @@ impl crate::App {
                         }
                         let _ = reply.send(answer);
                     };
-                    if let Some(track) = audio {
+                    if let Some(picture) = picture {
+                        self.hold_picture_reply(picture, answer, send);
+                    } else if let Some(track) = audio {
                         self.send_audio_reply(track, answer, wait, send);
                     } else if let Some(capture) = capture {
                         self.hold_capture_reply(capture, answer, send);
