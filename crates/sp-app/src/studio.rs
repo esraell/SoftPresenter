@@ -15166,6 +15166,8 @@ pub mod tests {
             time: f64,
             commands: Vec<Command>,
             tools: usize,
+            /// Clear All and MEDIA, where the last frame drew them.
+            keys: [(egui::Id, egui::Pos2); 2],
         }
         impl Column {
             fn new(zoom: f32, size: egui::Vec2, video: bool) -> Self {
@@ -15177,7 +15179,9 @@ pub mod tests {
                     ..HomeState::default()
                 };
                 let show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
-                let mut column = Self { ctx, show, state, size, time: 0.0, commands: vec![], tools: 0 };
+                let keys = [egui::Id::unique("clear all"), egui::Id::unique(("layer key", 0usize))];
+                let keys = keys.map(|id| (id, egui::Pos2::ZERO));
+                let mut column = Self { ctx, show, state, size, time: 0.0, commands: vec![], tools: 0, keys };
                 column.wait(3);
                 column
             }
@@ -15198,6 +15202,10 @@ pub mod tests {
                     right_column(ui, &self.show, &mut self.state, preview, &mut asked, |ui, _| {
                         tool = ui.interact(ui.max_rect(), egui::Id::unique("tools"), Sense::click()).clicked();
                     });
+                    // (Asked here: between two frames egui gives where a key was in the one before the last.)
+                    for (id, at) in &mut self.keys {
+                        *at = ui.ctx().read_response(*id).expect("drawn").rect.center();
+                    }
                 });
                 output.drop_without_applying_deltas();
                 if tool {
@@ -15215,7 +15223,7 @@ pub mod tests {
             }
 
             fn key(&self, id: egui::Id) -> egui::Pos2 {
-                self.ctx.read_response(id).expect("drawn").rect.center()
+                self.keys.iter().find(|(key, _)| *key == id).expect("one of the two").1
             }
 
             fn click(&mut self, at: egui::Pos2) {
@@ -15225,11 +15233,7 @@ pub mod tests {
             }
         }
         let (clear_all, media) = (egui::Id::unique("clear all"), egui::Id::unique(("layer key", 0usize)));
-        let mut moved_far = 0;
         for (zoom, size) in [(0.9, vec2(1057.0, 600.0)), (1.0, vec2(1280.0, 800.0)), (1.0, vec2(1440.0, 900.0))] {
-            // Where the picture makes nearly all the room for the box, the keys hardly move
-            // (`small_window::with_box`), and no tool comes to stand where a key was.
-            let mut far = true;
             // A double-click on Clear All, and on MEDIA: the same key twice.
             for (id, command) in [(clear_all, Command::ClearAll), (media, Command::Clear(Layer::Media))] {
                 let mut column = Column::new(zoom, size, true);
@@ -15238,8 +15242,10 @@ pub mod tests {
                 assert!(column.state.video_live.is_none(), "{size:?}");
                 column.wait(1);
                 let up = at.y - column.key(id).y;
-                assert!(up > -0.04, "{size:?}: the keys moved up by {up}");
-                far &= up > 20.0;
+                // The picture gives the box only part of its room in the small windows, and none in the
+                // large one (`small_window::with_box`): a tool comes to stand where Clear All was. (Half of
+                // Clear All, and the room over the tools, take 43 at most.)
+                assert!(up > 44.0, "{size:?}: the keys moved up by {up}: no tool stands where Clear All was");
                 column.click(at);
                 assert_eq!((column.commands, column.tools), (vec![command; 2], 0), "{size:?}: {command:?} twice");
             }
@@ -15267,11 +15273,6 @@ pub mod tests {
             column.draw(vec![press(let_go, false)]);
             let asked = (column.commands, column.tools);
             assert_eq!(asked, (vec![Command::Clear(Layer::Media)], 0), "{size:?}: slipped");
-
-            if !far {
-                continue;
-            }
-            moved_far += 1;
 
             // A tap where Clear All was, the pointer last seen elsewhere: a tool is there now, and
             // it takes nothing yet.
@@ -15311,7 +15312,6 @@ pub mod tests {
             column.click(there);
             assert_eq!((column.commands, column.tools), (vec![], 1), "{size:?}: a video started");
         }
-        assert!(moved_far > 0, "a tool came to stand where a key was in none of the sizes: it isn't tried any more");
     }
 
     #[test]
