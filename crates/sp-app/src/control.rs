@@ -4498,7 +4498,11 @@ impl crate::App {
     fn change_token(&self, status: &serde_json::Value) -> String {
         let said = without_clocks(status);
         let state = self.running.as_ref().map(|r| &r.home_state);
-        let playlists = state.map(|s| serde_json::to_string(&s.services.list).unwrap_or_default()).unwrap_or_default();
+        // With how its passages are split now: their slides are counted by it.
+        let playlists = state.map_or_else(String::new, |s| {
+            let list = serde_json::to_string(&s.services.list).unwrap_or_default();
+            format!("{list} {:?}", s.bible.splits.state())
+        });
         // The songs change only by being added or replaced, which the show counts.
         let media: Vec<String> = self
             .show

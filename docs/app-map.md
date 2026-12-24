@@ -326,7 +326,10 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
 - The passage (`BiblePage::shown`) is what was asked for: the title, Add and the lit verses
   and keys follow it. Its slides (`BiblePage::held`, one for each of the two places, with the
   passage's place among them) are, with a slide a verse and the passage in one chapter, the whole
-  chapter's (`bible::page_deck`), so Space goes on through the chapter; otherwise its own. A
+  chapter's (`bible::page_deck`), so Space goes on through the chapter; otherwise its own. One too
+  long for its slides is split (`passage_split.rs`: a thread measures with
+  `sp_render::words_overflow`; a verse's parts are the slides of its group), and
+  `split_passages_again` splits it again when that comes late or the Bible template changes. A
   playlist's passage runs as its own slides (`SlidesOf::Passage`); Open on the Bible Page opens
   it as the page opens any (`SlidesOf::Page`). The history notes the passage asked for
   (`passage_held`).

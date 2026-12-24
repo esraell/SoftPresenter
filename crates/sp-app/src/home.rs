@@ -17,6 +17,7 @@ use crate::displays::DisplayInfo;
 use crate::editor::EditDraft;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::key_table::KeyAction;
+use crate::passage_split::{Asking, Splits};
 use crate::screens::{Kind, Output, Screen};
 
 use crate::icons::{self, Icon};
@@ -1161,7 +1162,91 @@ pub struct Held {
     /// first translation names it; and that numbering.
     pub kept: String,
     pub numbering: Option<sp_bible::Numbering>,
+    /// Each verse of the slides made, as the first translation numbers it, and the place of its
+    /// first slide: a verse too long for one slide has several.
+    pub verses: Vec<(sp_bible::VerseRef, usize)>,
+    /// How the first translation numbers them.
+    pub numbers: Option<sp_bible::Numbering>,
+    /// How many slides were made.
+    pub count: usize,
 }
+
+impl Held {
+    /// How far each slide brings the reading: its last verse, and how many of that verse's parts
+    /// (of how many) have been shown by then.
+    fn reaches(&self) -> Vec<(sp_bible::VerseRef, usize, usize)> {
+        let mut reaches = Vec::with_capacity(self.count);
+        let mut rest = self.verses.as_slice();
+        while let Some((_, first)) = rest.first() {
+            let here = rest.iter().take_while(|(_, slide)| slide == first).count();
+            let (group, after) = rest.split_at(here);
+            let parts = after.first().map_or(self.count, |(_, slide)| *slide).saturating_sub(*first);
+            if let Some((last, _)) = group.last() {
+                reaches.extend((1..=parts).map(|part| (*last, part, parts)));
+            }
+            rest = after;
+        }
+        reaches
+    }
+
+    /// The slide of `now`, the same verses made another way (other options, another translation, a
+    /// split since known), after which Next shows what comes after `slide` here: none of it
+    /// skipped, however the two are split. `None` for other verses, or when the verse of `slide`
+    /// isn't among those asked for now.
+    fn goes_on(&self, slide: usize, now: &Held, asked: &std::ops::Range<usize>) -> Option<usize> {
+        let (from, to) = (self.numbers?, now.numbers?);
+        let there = |verse| sp_bible::convert(verse, from, to);
+        // The numbering tables join a psalm's title to its first verse one way only.
+        let alike = |was: Option<&(sp_bible::VerseRef, usize)>, is: Option<&(sp_bible::VerseRef, usize)>| {
+            was.zip(is)
+                .is_some_and(|((was, _), (is, _))| there(*was) == *is || sp_bible::convert(*is, to, from) == *was)
+        };
+        if !alike(self.verses.first(), now.verses.first()) || !alike(self.verses.last(), now.verses.last()) {
+            return None;
+        }
+        let (verse, _) = self.verses.iter().rev().find(|(_, first)| *first <= slide)?;
+        let (_, first) = now.verses.iter().rev().find(|(is, _)| *is <= there(*verse))?;
+        if !asked.contains(first) {
+            return None;
+        }
+        let (verse, part, parts) = *self.reaches().get(slide)?;
+        let verse = there(verse);
+        now.reaches().iter().rposition(|(last, now_part, now_parts)| {
+            *last < verse || (*last == verse && now_part * parts <= part * now_parts)
+        })
+    }
+}
+
+/// A passage typed for a command, before its slides are made.
+struct Typed {
+    /// Its verses, and their name, as the first translation numbers them.
+    range: sp_bible::Range,
+    title: String,
+    saved: crate::service::SavedPassage,
+    /// Its name as the page would say it to the operator.
+    name: String,
+    rows: Vec<crate::bible::RowChoice>,
+}
+
+/// What one of the places for passages holds, to be split again when its split comes late or the
+/// Bible template changes ([`BiblePage::split_again`]).
+#[derive(Clone, Debug)]
+pub struct MadeOf {
+    making: crate::bible::DeckMaking,
+    /// The splits it was made by, or was last tried with, and the slides that then had to stay.
+    by: Option<(u64, u64)>,
+    stayed: Vec<sp_model::Uuid>,
+}
+
+impl MadeOf {
+    fn new(making: crate::bible::DeckMaking, missed: bool, state: (u64, u64)) -> MadeOf {
+        MadeOf { making, by: (!missed).then_some(state), stayed: Vec::new() }
+    }
+}
+
+/// The slide of a verse found, if it makes one, and, when its split wasn't known as it was made,
+/// the splits known then: with others it is made again.
+pub type FoundSlide = (Option<Slide>, Option<(u64, u64)>);
 
 /// How the passage asked for is kept (by Add, and in the history): see `Held::kept`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1250,6 +1335,13 @@ pub struct BiblePage {
     pub command_saved: [Option<crate::service::SavedPassage>; 2],
     /// Whether each of those was put up as an item of the playlist (`go --aim`), not on its own.
     pub command_from_item: [bool; 2],
+    /// Where passages too long for a slide are split, and what each of the four places
+    /// ([`BiblePage::places`]) was made of.
+    pub splits: Splits,
+    pub made_of: [Option<MadeOf>; 4],
+    /// What the show has in each place ([`Self::places`]): behind `held` while a passage just
+    /// made is still to go in.
+    pub placed: [Held; 4],
     /// How the passage shown is kept, for when it is made again or a verse longer.
     pub keep: Keep,
     /// The passage now shown as the operator reads it: named in the operator's language (the
@@ -1269,7 +1361,7 @@ pub struct BiblePage {
     pub found: Vec<crate::bible::FoundVerse>,
     /// The slide each verse found makes, by what is looked up for it, for the search's verses
     /// under Slides ([`BiblePage::found_slide`]), and the choices they were made with.
-    pub found_slides: (String, std::collections::HashMap<String, Option<Slide>>),
+    pub found_slides: (String, std::collections::HashMap<String, FoundSlide>),
     /// The words typed in the reference field whose verses are listed now, if any.
     pub live_words: Option<String>,
     /// When Scripture Lookup was last typed in: its passage is made a moment after typing
@@ -1369,6 +1461,9 @@ impl Default for BiblePage {
             command_held: Default::default(),
             command_saved: Default::default(),
             command_from_item: [false; 2],
+            splits: Splits::default(),
+            made_of: Default::default(),
+            placed: Default::default(),
             keep: Keep::Lead,
             reading: String::new(),
             language: None,
@@ -1664,8 +1759,32 @@ impl BiblePage {
 
     /// A saved passage's slides, made as opening it would make them, but leaving the page as
     /// it is: its translations, options, what is typed and the passage shown all stay, so the
-    /// command line can read a playlist's passage while the operator uses the page.
+    /// command line can read a playlist's passage while the operator uses the page. Refused while
+    /// a long one's split isn't known: whoever reads the slides asks for one by its number next,
+    /// and that number is of the slides as they are split.
     pub fn passage_of(&mut self, saved: &crate::service::SavedPassage) -> Result<sp_model::Presentation, String> {
+        match self.saved_deck(saved, Splits::opening)? {
+            (_, true) => Err(slides_still_made(&saved.lookup)),
+            (deck, false) => Ok(deck.slides),
+        }
+    }
+
+    /// The same for a picture as the window is drawn: a split not known yet isn't waited for, and
+    /// what was made without it is made again once [`Self::passages_made_with`] has changed.
+    /// Whether it was missed is said with it.
+    pub fn passage_in_passing(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+    ) -> Result<(sp_model::Presentation, bool), String> {
+        self.saved_deck(saved, Splits::for_pictures).map(|(deck, missed)| (deck.slides, missed))
+    }
+
+    /// A saved passage's own slides, and whether their split was missed.
+    fn saved_deck(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        asking: for<'a> fn(&'a mut Splits) -> Asking<'a>,
+    ) -> Result<(crate::bible::Deck, bool), String> {
         let (rows, options, _) = self.saved_choices(saved);
         // None of its translations installed: the page's own, as opening it would leave them.
         let rows = if rows.is_empty() { self.rows.clone() } else { rows };
@@ -1675,7 +1794,11 @@ impl BiblePage {
         let numbering =
             saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name).unwrap_or(in_use[0].info.numbering);
         let lookup = crate::bible::renumbered(&saved.lookup, numbering, &in_use);
-        crate::bible::build_passage(&lookup, &choices, &options, self.template)
+        let range = crate::bible::range_typed(&lookup, &choices)?;
+        let mut asking = asking(&mut self.splits);
+        let deck = crate::bible::page_deck(range, &choices, &options, self.template, false, &mut asking)?;
+        let missed = asking.missed;
+        Ok((deck, missed))
     }
 
     /// The same, only when every Bible it takes has been read already: reading one for the first
@@ -1687,17 +1810,32 @@ impl BiblePage {
         if !rows.iter().filter_map(|row| row.bible).all(read) {
             return None;
         }
-        self.passage_of(saved).ok()
+        self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
     }
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// which of them have been read, and whether one was put in another's place.
+    /// which of them have been read, whether one was put in another's place, and the splits known.
     pub fn passages_made_with(&self) -> String {
         let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
             .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
             .collect();
-        format!("{} {:?} {:?} {} {bibles:?}", self.choices(), self.boxes, self.template, self.shelf.puts)
+        format!(
+            "{} {:?} {:?} {} {bibles:?} {:?}",
+            self.choices(),
+            self.boxes,
+            self.template,
+            self.shelf.puts,
+            self.splits.state_for_pictures()
+        )
+    }
+
+    /// A number that goes up when a playlist's passages may be other slides than before, or other
+    /// words: the Bible template has changed, a long one's split is known only now, or a Bible was
+    /// put in or taken out. Nothing else moves it.
+    pub fn slides_changed(&self) -> u64 {
+        let (look, late) = self.splits.state();
+        look + late + self.shelf.puts
     }
 
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
@@ -1709,6 +1847,14 @@ impl BiblePage {
         &mut self,
         typed: &str,
     ) -> Result<(sp_model::Presentation, crate::service::SavedPassage, String), String> {
+        let typed = self.typed(typed)?;
+        let mut asking = self.splits.opening();
+        let passage = crate::bible::build_range(typed.range, &typed.rows, &self.options, self.template, &mut asking)?;
+        Ok((passage, typed.saved, typed.name))
+    }
+
+    /// The same without its slides.
+    fn typed(&mut self, typed: &str) -> Result<Typed, String> {
         let rows = self.row_choices()?;
         let in_use: Vec<&sp_bible::Bible> = rows.iter().map(|row| row.bible.as_ref()).collect();
         let first_numbering = in_use[0].info.numbering;
@@ -1722,21 +1868,22 @@ impl BiblePage {
             Some(language) => crate::bible::renumbered(typed, crate::bible::numbering_of(language, &in_use), &in_use),
             None => typed.to_owned(),
         };
-        let passage = crate::bible::build_passage(&lookup, &rows, &self.options, self.template)?;
+        let range = crate::bible::range_typed(&lookup, &rows)?;
+        let title = crate::bible::title_of(range, &rows)?;
         let (kept, numbering) = match &typed_in {
             Some(language) => (
-                crate::bible::named_in(&passage.title, first_numbering, language, &in_use, false),
+                crate::bible::named_in(&title, first_numbering, language, &in_use, false),
                 crate::bible::numbering_of(language, &in_use),
             ),
-            None => (passage.title.clone(), first_numbering),
+            None => (title.clone(), first_numbering),
         };
         let saved = crate::service::SavedPassage {
             lookup: kept,
             numbering: Some(numbering.name().to_owned()),
             ..self.settings()
         };
-        let name = crate::bible::name_for_operator(&passage.title, &in_use, &languages[reader.min(rows.len() - 1)]);
-        Ok((passage, saved, name))
+        let name = crate::bible::name_for_operator(&title, &in_use, &languages[reader.min(rows.len() - 1)]);
+        Ok(Typed { range, title, saved, name, rows })
     }
 
     /// The passage a command puts on screen, made as the page makes one looked up (with a slide a
@@ -1749,42 +1896,63 @@ impl BiblePage {
         in_use: &[usize],
     ) -> Result<Option<(SlideRef, sp_model::Presentation)>, String> {
         let slots = self.command_slots.ok_or("The app isn't ready.")?;
-        let (asked, saved, _) = self.passage_typed(typed)?;
-        let passage = asked.title.clone();
-        let rows = self.row_choices()?;
-        let (deck, slides) = crate::bible::page_deck(asked, &rows, &self.options, self.template);
+        let Typed { range, title: passage, saved, rows, .. } = self.typed(typed)?;
         let Some(place) = slots.iter().position(|slot| !in_use.contains(slot)) else { return Ok(None) };
-        let first = SlideRef { presentation: slots[place], slide: slides.start };
+        let mut asking = self.splits.opening();
+        let made = crate::bible::page_deck(range, &rows, &self.options, self.template, true, &mut asking)?;
+        let missed = asking.missed;
+        let deck = made.slides;
+        let first = SlideRef { presentation: slots[place], slide: made.asked.start };
         self.command_held[place] = Held {
             deck: deck.title.clone(),
             passage,
-            slides,
+            slides: made.asked,
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            verses: made.verses,
+            numbers: made.making.numbering(),
+            count: deck.slide_count(),
         };
+        self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
         self.command_saved[place] = Some(saved);
         self.command_from_item[place] = false;
         Ok(Some((first, deck)))
     }
 
     /// A passage of the playlist a command puts on screen, its slides made as opening it makes
-    /// them (`passage_of`), leaving the page as it is: the commands' place it goes in, never one
-    /// in use, and the slides. `None` when it can't be made, or both places are in use.
+    /// them (`passage_of`), and whether their split was missed. `counted` when the command names
+    /// one of them by its number. `None` when it can't be made.
+    pub fn item_made(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        counted: bool,
+    ) -> Option<(crate::bible::Deck, bool)> {
+        let asking = if counted { Splits::counted } else { Splits::opening };
+        self.saved_deck(saved, asking).ok().filter(|(made, _)| made.slides.slide_count() > 0)
+    }
+
+    /// Takes one of the commands' places for it, never one in use, leaving the page as it is: the
+    /// place, and the slides for it. `None` when both are in use.
     pub fn item_for_a_command(
         &mut self,
         saved: &crate::service::SavedPassage,
+        (made, missed): (crate::bible::Deck, bool),
         in_use: &[usize],
     ) -> Option<(usize, sp_model::Presentation)> {
         let slots = self.command_slots?;
         let place = slots.iter().position(|slot| !in_use.contains(slot))?;
-        let passage = self.passage_of(saved).ok().filter(|passage| passage.slide_count() > 0)?;
+        let passage = made.slides;
         self.command_held[place] = Held {
             deck: passage.title.clone(),
             passage: passage.title.clone(),
             slides: 0..passage.slide_count(),
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            verses: made.verses,
+            numbers: made.making.numbering(),
+            count: passage.slide_count(),
         };
+        self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
         self.command_saved[place] = Some(saved.clone());
         self.command_from_item[place] = true;
         Some((slots[place], passage))
@@ -1808,9 +1976,61 @@ impl BiblePage {
         let held = self.held_at(presentation).filter(|held| held.deck == title);
         let Some(shown) = held.map(|held| held.passage.clone()) else { return };
         let typed = self.lookup.clone();
-        if self.passage_typed(&typed).is_ok_and(|(passage, ..)| passage.title == shown) {
+        if self.typed(&typed).is_ok_and(|typed| typed.title == shown) {
             self.begun_at = None;
         }
+    }
+
+    /// The first slide of a verse, as the first translation numbers it, among the slides made for
+    /// the passage shown.
+    pub fn first_slide_of(&self, verse: sp_bible::VerseRef) -> Option<usize> {
+        self.held[self.showing].verses.iter().find(|(is, _)| *is == verse).map(|(_, slide)| *slide)
+    }
+
+    /// Splits the passages in the show's places again, where a split came after they were made or
+    /// the Bible template has changed since. `stay` are the slides (their ids) that must stay as
+    /// they are: on a screen, last on one, picked, or open in an editor. Each new version goes in
+    /// the place of the old one with the same slide found by its id
+    /// (`Show::replace_presentation_following`), so nothing on a screen changes, and Next goes on
+    /// from it. A place whose split isn't known yet is left as it is until it is. Returns the
+    /// places and what goes in them.
+    pub fn split_again(&mut self, show: &Show, stay: &[sp_model::Uuid]) -> Vec<(usize, sp_model::Presentation)> {
+        self.splits.take_in();
+        let state = self.splits.state();
+        // A passage just made goes into its place first.
+        if self.pending.is_some() {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for (at, slot) in self.places().into_iter().enumerate() {
+            let Some(made) = self.made_of[at].as_ref() else { continue };
+            if made.by == Some(state) && made.stayed.is_empty() {
+                continue;
+            }
+            let held = if at < 2 { &self.held[at] } else { &self.command_held[at - 2] };
+            let Some(old) = show.presentations().get(slot).filter(|old| old.title == held.deck) else { continue };
+            let stayed: Vec<sp_model::Uuid> =
+                stay.iter().copied().filter(|id| old.slides().any(|(_, slide)| slide.id == *id)).collect();
+            if made.by == Some(state) && made.stayed == stayed {
+                continue;
+            }
+            let making = made.making.clone();
+            let mut asking = self.splits.in_passing();
+            let new = making.deck(&mut asking);
+            let missed = asking.missed;
+            if !missed && let Some(slides) = crate::bible::carry_on(old, new.slides, &stayed) {
+                let same = slides.slides().map(|(_, slide)| slide.id).eq(old.slides().map(|(_, slide)| slide.id));
+                if !same {
+                    let new = making.with(slides);
+                    let held = if at < 2 { &mut self.held[at] } else { &mut self.command_held[at - 2] };
+                    (held.slides, held.verses, held.count) = (new.asked, new.verses, new.slides.slide_count());
+                    self.placed[at] = held.clone();
+                    changed.push((slot, new.slides));
+                }
+            }
+            self.made_of[at] = Some(MadeOf { making, by: Some(state), stayed });
+        }
+        changed
     }
 
     /// Whether the presentation at this place is a passage a command put on screen.
@@ -1830,6 +2050,27 @@ impl BiblePage {
     fn held_at(&self, presentation: usize) -> Option<&Held> {
         let place = self.places().iter().position(|place| *place == presentation)?;
         self.held.iter().chain(&self.command_held).nth(place)
+    }
+
+    /// Notes that the passage last made for a place is going into it (`place_passage` in
+    /// `main.rs`), in place of what `show` has there. The slide Next goes on from in it, when it is
+    /// the passage of `cursor`, the slide last on screen, made another way, and `asked`, the slides
+    /// asked for in it, have that slide's verse.
+    pub fn placing(
+        &mut self,
+        show: &Show,
+        presentation: usize,
+        cursor: Option<SlideRef>,
+        asked: Option<&std::ops::Range<usize>>,
+    ) -> Option<usize> {
+        let place = self.places().iter().position(|place| *place == presentation)?;
+        let now = self.held_at(presentation)?.clone();
+        let was = std::mem::replace(&mut self.placed[place], now);
+        let there = show.presentations().get(presentation)?;
+        let cursor = cursor.filter(|cursor| cursor.presentation == presentation)?;
+        (was.deck == there.title && was.count == there.slide_count())
+            .then(|| was.goes_on(cursor.slide, &self.placed[place], asked?))
+            .flatten()
     }
 
     /// The choices a passage is made with, as text, so a change to any of them can be noticed.
@@ -2206,10 +2447,17 @@ impl BiblePage {
     /// no passage is showing. Made again only when a choice changes, so its pictures are drawn
     /// once each time.
     pub fn sample(&mut self) -> Option<&sp_model::Presentation> {
-        let made_with = format!("{} {:?}", self.choices(), self.template);
+        let made_with = format!("{} {:?} {:?}", self.choices(), self.template, self.splits.state_for_pictures());
         if self.sample.as_ref().is_none_or(|(had, _)| *had != made_with) {
             let rows = self.row_choices().ok()?;
-            let passage = crate::bible::build_passage(SAMPLE_PASSAGE, &rows, &self.options, self.template).ok()?;
+            let passage = crate::bible::build_passage(
+                SAMPLE_PASSAGE,
+                &rows,
+                &self.options,
+                self.template,
+                &mut self.splits.for_pictures(),
+            )
+            .ok()?;
             self.sample = Some((made_with, passage));
         }
         self.sample.as_ref().map(|(_, passage)| passage)
@@ -2294,8 +2542,7 @@ impl BiblePage {
         let asked = if let Some(range) = held {
             // Build the converted range directly so a missing verse in the lead Bible
             // cannot fall back to the numbers typed.
-            let range = crate::bible::renumber(range, from, first_numbering, &in_use);
-            crate::bible::build_range(range, &rows, &self.options, self.template)
+            Ok(crate::bible::renumber(range, from, first_numbering, &in_use))
         } else {
             let lookup = match (&typed_in, &keep) {
                 (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
@@ -2304,18 +2551,18 @@ impl BiblePage {
                 }
                 _ => self.lookup.clone(),
             };
-            crate::bible::build_passage(&lookup, &rows, &self.options, self.template)
+            crate::bible::range_typed(&lookup, &rows)
         };
+        let mut asking = self.splits.opening();
+        let asked = asked.and_then(|range| {
+            crate::bible::page_deck(range, &rows, &self.options, self.template, around, &mut asking)
+                .map(|made| (crate::bible::title_of(range, &rows).unwrap_or_default(), made))
+        });
+        let missed = asking.missed;
         let keep = typed_in.clone().map_or(keep, Keep::In);
         match asked {
-            Ok(asked) => {
-                let passage_name = asked.title.clone();
-                let (passage, slides) = if around {
-                    crate::bible::page_deck(asked, &rows, &self.options, self.template)
-                } else {
-                    let count = asked.slide_count();
-                    (asked, 0..count)
-                };
+            Ok((passage_name, made)) => {
+                let passage = made.slides;
                 // Leave a passage that is on screen alone: use the other slot.
                 if live == Some(slots[self.showing]) {
                     self.showing = 1 - self.showing;
@@ -2331,10 +2578,14 @@ impl BiblePage {
                 self.held[self.showing] = Held {
                     deck: passage.title.clone(),
                     passage: passage_name.clone(),
-                    slides,
+                    slides: made.asked,
                     kept,
                     numbering: Some(numbering),
+                    verses: made.verses,
+                    numbers: made.making.numbering(),
+                    count: passage.slide_count(),
                 };
+                self.made_of[self.showing] = Some(MadeOf::new(made.making, missed, self.splits.state()));
                 self.keep = keep;
                 self.pending = Some((slots[self.showing], passage));
                 self.search_centre = None;
@@ -2430,18 +2681,29 @@ impl BiblePage {
     pub fn found_slide(&mut self, kept: &str) -> Option<&Slide> {
         /// How many are kept before they are all made afresh.
         const KEPT: usize = 4 * crate::find::PAGE_VERSES;
-        let made_with = format!("{} {:?}", self.choices(), self.template);
+        let made_with = format!("{} {:?} {:?}", self.choices(), self.template, self.splits.look());
         if self.found_slides.0 != made_with || self.found_slides.1.len() >= KEPT {
             self.found_slides = (made_with, Default::default());
         }
-        if !self.found_slides.1.contains_key(kept) {
+        let state = self.splits.state_for_pictures();
+        let there = self.found_slides.1.get(kept);
+        if there.is_none_or(|(_, missed)| missed.is_some_and(|then| then != state)) {
+            let mut missed = false;
             let slide = self.row_choices().ok().and_then(|rows| {
-                let passage = crate::bible::build_passage(kept, &rows, &self.options, self.template).ok()?;
+                let mut asking = self.splits.for_pictures();
+                let passage =
+                    crate::bible::build_passage(kept, &rows, &self.options, self.template, &mut asking).ok()?;
+                missed = asking.missed;
                 passage.slide(0).map(|(_, slide)| slide.clone())
             });
-            self.found_slides.1.insert(kept.to_owned(), slide);
+            // Alike all the same: the slide it had, and its picture, stay.
+            let slide = match (slide, self.found_slides.1.remove(kept)) {
+                (Some(new), Some((Some(had), _))) if new.texts() == had.texts() => Some(had),
+                (new, _) => new,
+            };
+            self.found_slides.1.insert(kept.to_owned(), (slide, missed.then_some(state)));
         }
-        self.found_slides.1.get(kept).and_then(Option::as_ref)
+        self.found_slides.1.get(kept).and_then(|(slide, _)| slide.as_ref())
     }
 
     /// Lists verses Search found (in place of the slides), or says why there are none.
@@ -2492,6 +2754,15 @@ impl BiblePage {
 }
 
 type ThemePicture = (Option<String>, Option<String>);
+
+/// Why a command can't have a passage's slides yet: its split isn't known.
+pub fn slides_still_made(title: &str) -> String {
+    tf(
+        "remote.refused.passage_splitting",
+        "The slides of {title} are still being made; try again in a moment.",
+        &[("title", title)],
+    )
+}
 
 /// Why a command's passage waits for the editor, in words for a page (in the app's language) or
 /// for the command line.
@@ -3664,9 +3935,11 @@ impl HomeState {
         self.bible_open = true;
         self.bible.open_saved(&saved, leave, SlidesOf::Page);
         self.bible.go_live = None;
-        // The same verse, wherever it is among the slides the page makes.
-        let first = self.bible.command_held[place].slides.start;
-        let slide = (self.bible.passage_slides().start + live.slide).saturating_sub(first);
+        // The same verse, and the same part of it, wherever it is among the slides the page makes.
+        let verse = self.bible.command_held[place].verses.iter().rev().find(|(_, first)| *first <= live.slide);
+        let slide = verse
+            .and_then(|(verse, first)| Some(self.bible.first_slide_of(*verse)? + (live.slide - first)))
+            .unwrap_or(self.bible.passage_slides().start);
         self.bible.centre_search(slide, None);
         true
     }
@@ -7367,7 +7640,7 @@ fn slide_list(
                                 .corner_radius(LIST_PICTURE_CORNER)
                                 .paint_at(ui, places.picture);
                             if overflow {
-                                mark_does_not_fit(ui, places.picture);
+                                mark_does_not_fit(ui, places.picture, false);
                             }
                         }
                         None => ui.ctx().request_repaint(),
@@ -17785,7 +18058,7 @@ mod tests {
                     state.bible.open_saved(&saved, None, SlidesOf::Passage);
                     let (slot, made) = state.bible.pending.take().expect("the passage was looked up");
                     let asked = state.bible.asked_slides(slot);
-                    crate::place_passage(&mut show, slot, made, asked);
+                    crate::place_passage(&mut show, &mut state.bible, slot, made, asked);
                     show.apply(Command::Select(slot));
                     if passage == "on screen" {
                         show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 0 }));
@@ -20640,7 +20913,7 @@ mod tests {
         }
         if let Some((slot, passage)) = state.bible.pending.take() {
             let asked = state.bible.asked_slides(slot);
-            crate::place_passage(show, slot, passage, asked);
+            crate::place_passage(show, &mut state.bible, slot, passage, asked);
             if let Some(slide) = state.bible.go_live.take() {
                 show.apply(Command::GoTo(SlideRef { presentation: slot, slide }));
             }
@@ -25711,6 +25984,44 @@ mod tests {
             assert!(rows.iter().any(|(_, _, fill)| *fill == CARD), "{view:?}: the well");
             assert!(rows.iter().any(|(width, ink, _)| *width == 1.5 && *ink == TEXT_DIM), "{view:?}: the dim ring");
             assert!(!rows.iter().any(|(_, ink, fill)| *ink == blue || *fill == blue.gamma_multiply(0.2)));
+        }
+    }
+
+    #[test]
+    fn a_slide_whose_words_dont_fit_is_marked_in_every_view_of_the_slides() {
+        use crate::studio::CARE;
+        fn marks(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Circle(circle) => usize::from(circle.fill == CARE),
+                egui::Shape::Vec(shapes) => shapes.iter().map(marks).sum(),
+                _ => 0,
+            }
+        }
+        let show = show(3);
+        let long = show.presentations()[0].slide(1).unwrap().1.id;
+        for view in [SlideView::Grid, SlideView::Easy, SlideView::Table] {
+            for spills in [false, true] {
+                let mut state = HomeState { slide_view: view, ..HomeState::default() };
+                let ctx = egui::Context::default();
+                let mut marked = 0;
+                for frame in 0..3 {
+                    let raw = RawInput { time: Some(f64::from(frame) * 0.1), ..input(None) };
+                    let output = ctx.run_ui(raw, |ui| {
+                        // The second slide's picture was drawn with words past its box.
+                        let mut thumb = |of: ThumbOf| {
+                            let second = match of {
+                                ThumbOf::Slide(slide) | ThumbOf::SongSlide(_, slide) => slide.id == long,
+                                _ => false,
+                            };
+                            Some((TextureId::default(), spills && second))
+                        };
+                        home_ui(ui, &show, &mut state, &Theme::builtin(), &mut thumb, Preview::default(), None);
+                    });
+                    marked = output.shapes.iter().map(|clipped| marks(&clipped.shape)).sum();
+                    output.drop_without_applying_deltas();
+                }
+                assert_eq!(marked, usize::from(spills), "{view:?}");
+            }
         }
     }
 

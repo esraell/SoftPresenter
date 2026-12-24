@@ -591,6 +591,25 @@ impl Show {
         }
     }
 
+    /// Puts another version of a presentation, one that isn't on screen, in place, with the slide
+    /// Next goes on from said by whoever knows where it now is (`slide`): neither the place nor
+    /// the ids of the old slides say it.
+    pub fn replace_presentation_going_on(
+        &mut self,
+        index: usize,
+        presentation: Arc<Presentation>,
+        slide: usize,
+    ) -> Changes {
+        let here = self.cursor.is_some_and(|cursor| cursor.presentation == index);
+        let there = slide < presentation.slide_count();
+        let changes = self.replace_presentation(index, presentation);
+        if here {
+            self.cursor = there.then_some(SlideRef { presentation: index, slide });
+            self.step = self.cursor.and_then(|cursor| self.nth_place(cursor, None));
+        }
+        changes
+    }
+
     /// Puts a whole new version of a presentation in place, keeping what is live and the cursor
     /// on the same slides (found by their ids) wherever they now are. A live slide the new
     /// version doesn't have is taken off the screen. Reports a slide change when the

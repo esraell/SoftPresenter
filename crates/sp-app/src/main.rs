@@ -111,6 +111,7 @@ mod outside_changes;
 mod pack;
 mod pack_in;
 mod pack_keep;
+mod passage_split;
 mod picture_reading;
 mod pictures;
 mod placing;
@@ -2783,30 +2784,57 @@ fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
 /// view's two or of the commands', never the one on screen), `asked` the slides of the passage
 /// asked for among those made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
 /// after a clear (the show's cursor), may be a verse of what the place held before:
-/// - the same passage made again, or made longer (the same chapter's slides, the same title and
-///   as many, with the verse cleared among the verses now asked for: a verse longer at either
-///   end, other options or translations, the same passage opened again) keeps it where it was, by
-///   its place, so Next goes on from the verse cleared and its grey outline stays;
+/// - the same passage made again, or made longer (the same chapter's slides, with the verse
+///   cleared among the verses now asked for: a verse longer at either end, other options or
+///   translations, the same passage opened again) keeps it on the same verse and part of it,
+///   however many slides the verses now take, so Next goes on from the verse cleared and its grey
+///   outline stays (`BiblePage::placing`);
 /// - another passage, another verse of the same chapter included, lets go of it: its slides are
 ///   all made anew, so `replace_presentation_following`, which keeps the cursor only on the same
 ///   slide, drops it. Otherwise it would stay at the same place in the new passage, and Space or a
 ///   clicker would go on from there rather than show the verse looked up.
 ///
 /// Either way a cursor in another presentation (a song on its second chorus) keeps its place.
-fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, asked: Option<std::ops::Range<usize>>) {
-    let same_chapter = show
-        .presentations()
-        .get(slot)
-        .is_some_and(|was| was.title == passage.title && was.slide_count() == passage.slide_count());
-    let cleared_asked = show
-        .cursor()
-        .filter(|cursor| cursor.presentation == slot)
-        .is_some_and(|cursor| asked.as_ref().is_some_and(|asked| asked.contains(&cursor.slide)));
-    if same_chapter && cleared_asked {
-        show.replace_presentation(slot, Arc::new(passage));
-    } else {
+fn place_passage(
+    show: &mut Show,
+    bible: &mut home::BiblePage,
+    slot: usize,
+    passage: sp_model::Presentation,
+    asked: Option<std::ops::Range<usize>>,
+) {
+    match bible.placing(show, slot, show.cursor(), asked.as_ref()) {
+        Some(slide) => show.replace_presentation_going_on(slot, Arc::new(passage), slide),
+        None => show.replace_presentation_following(slot, Arc::new(passage)),
+    };
+}
+
+/// Puts passages split another way than when they were made (a split that came late, or another
+/// Bible template) in the places of the old ones. What is on a screen, last on one, picked or
+/// open in the editor stays the same slide with the same words, found by its id wherever it now
+/// is, so nothing on a screen changes and Next goes on from it. Returns the places changed.
+fn split_passages_again(show: &mut Show, state: &mut HomeState) -> Vec<usize> {
+    let places = state.bible.places();
+    let picked = state.picked.as_ref().map(|picked| picked.at);
+    let edited = state.editing.as_ref().map(|open| open.at);
+    let stay: Vec<sp_model::Uuid> = [show.live(), show.cursor(), picked, state.selected_slide, edited]
+        .into_iter()
+        .flatten()
+        .filter(|at| places.contains(&at.presentation))
+        .filter_map(|at| show.presentations().get(at.presentation)?.slide(at.slide).map(|(_, slide)| slide.id))
+        .collect();
+    let changed = state.bible.split_again(show, &stay);
+    let slots = changed.iter().map(|(slot, _)| *slot).collect();
+    for (slot, passage) in changed {
+        let Some(was) = show.presentations().get(slot).cloned() else { continue };
+        if state.bible.slots.is_some_and(|slots| slots[state.bible.showing] == slot)
+            && let Some(centre) = state.bible.search_centre.as_mut()
+        {
+            centre.slide = bible::same_place(&was, centre.slide, &passage);
+        }
         show.replace_presentation_following(slot, Arc::new(passage));
+        state.slides_follow_song(&was, show, slot);
     }
+    slots
 }
 
 /// The presentations no passage may take the place of: on screen, or open in the editor.
@@ -2816,25 +2844,36 @@ fn in_use_by(show: &Show, state: &HomeState) -> Vec<usize> {
 }
 
 /// Puts a passage of the playlist in one of the commands' places, for a command that puts the item
-/// on screen without opening it (`BiblePage::item_for_a_command`). Returns the place and how many
-/// slides it has.
+/// on screen without opening it. Returns the place and how many slides it has.
 fn item_place_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
     saved: &service::SavedPassage,
 ) -> Option<(usize, usize)> {
-    let (slot, passage) = state.bible.item_for_a_command(saved, &in_use_by(show, state))?;
+    let made = state.bible.item_made(saved, false)?;
+    place_item_for_a_command(show, state, saved, made)
+}
+
+/// The same with its slides made (`BiblePage::item_made`).
+fn place_item_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+    made: (bible::Deck, bool),
+) -> Option<(usize, usize)> {
+    let (slot, passage) = state.bible.item_for_a_command(saved, made, &in_use_by(show, state))?;
     let count = passage.slide_count();
     state.place_taken(slot);
     // It is the item's now, not what a command showed there by its name before.
     state.shown_by_command = state.shown_by_command.filter(|by| by.presentation != slot);
-    place_passage(show, slot, passage, Some(0..count));
+    place_passage(show, &mut state.bible, slot, passage, Some(0..count));
     Some((slot, count))
 }
 
 /// The slide a command asks for (`number`, from 1) of a passage of the playlist (`title`), in one
 /// of the commands' places. Whether the passage has it is asked before it takes the place: a
-/// command refused changes nothing, not even what Show Again brings back.
+/// command refused changes nothing, not even what Show Again brings back. The slides counted are
+/// the ones shown, and it is refused while a long passage's split isn't known.
 fn item_slide_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
@@ -2843,11 +2882,15 @@ fn item_slide_for_a_command(
     number: usize,
 ) -> Result<sp_engine::SlideRef, String> {
     let could_not = || format!("Could not open {title}.");
-    let count = state.bible.passage_of(saved).map_err(|_| could_not())?.slide_count();
+    let made = state.bible.item_made(saved, true).ok_or_else(could_not)?;
+    if made.1 {
+        return Err(home::slides_still_made(title));
+    }
+    let count = made.0.slides.slide_count();
     if !(1..=count).contains(&number) {
         return Err(control::no_such_slide(title, count, &number.to_string()));
     }
-    let (presentation, _) = item_place_for_a_command(show, state, saved).ok_or_else(could_not)?;
+    let (presentation, _) = place_item_for_a_command(show, state, saved, made).ok_or_else(could_not)?;
     Ok(sp_engine::SlideRef { presentation, slide: number - 1 })
 }
 
@@ -2865,7 +2908,7 @@ fn place_for_a_command(
     let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
     state.place_taken(first.presentation);
     state.show_by_command(first.presentation);
-    place_passage(show, first.presentation, passage, None);
+    place_passage(show, &mut state.bible, first.presentation, passage, None);
     Ok(first)
 }
 
@@ -2887,7 +2930,7 @@ fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference:
     };
     state.place_taken(slot);
     let asked = state.bible.asked_slides(slot);
-    place_passage(show, slot, passage, asked);
+    place_passage(show, &mut state.bible, slot, passage, asked);
     Ok(())
 }
 
@@ -5534,6 +5577,7 @@ impl App {
         applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
         clock.form(false);
+        let splits = passage_split::Splits::starting(&self.theme_for_bible, &egui_ctx);
         Ok(Some(Running {
             file_drops: home_window.as_ref().map_or_else(file_drop::Listening::default, |window| {
                 file_drop::Listening::start(window, self.waker.clone())
@@ -5640,6 +5684,7 @@ impl App {
                     boxes: home::layout_boxes(&self.theme_for_bible, self.bible_layout),
                     box_labels: home::layout_labels(&self.theme_for_bible, self.bible_layout),
                     template: self.bible_template(),
+                    splits,
                     ..home::BiblePage::default()
                 },
                 // The themes' names, ids and end marks, as every later change to them lists them.
@@ -9518,6 +9563,26 @@ impl App {
         (next, made_with)
     }
 
+    /// Splits the Bible passages in their places again where that has come to be due
+    /// ([`split_passages_again`]), and tells the screens (the slide after the one on screen may be
+    /// another) and the pages.
+    fn split_long_passages(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if let Some(at) = state.bible.splits.rested(Instant::now()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Template);
+        }
+        let changed = self.show.beside_songs(|show| split_passages_again(show, state));
+        if changed.is_empty() {
+            return;
+        }
+        running.home_window.request_redraw();
+        self.remote.stir();
+        if self.show.live().is_some_and(|live| changed.contains(&live.presentation)) {
+            self.refresh_output();
+        }
+    }
+
     /// The themes slides are drawn with: the songs', the Bible's, and every one there is.
     fn themes_there(&self) -> impl Iterator<Item = &Arc<Theme>> {
         [&self.theme, &self.theme_for_bible].into_iter().chain(&self.theme_arcs)
@@ -10163,7 +10228,7 @@ impl App {
             return None;
         }
         let asked = state.bible.asked_slides(slot);
-        self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        self.show.beside_songs(|show| place_passage(show, &mut state.bible, slot, passage, asked));
         Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } })
     }
 
@@ -15096,6 +15161,7 @@ impl App {
             state.bible.boxes = home::layout_boxes(&self.theme_for_bible, self.bible_layout);
             state.bible.box_labels = home::layout_labels(&self.theme_for_bible, self.bible_layout);
             state.bible.template = pinned;
+            state.bible.splits.theme_changed(&self.theme_for_bible, Instant::now());
             running.home_window.request_redraw();
         }
     }
@@ -19356,9 +19422,10 @@ impl App {
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
         // screen, so the output is untouched.
-        if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
-            let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-            self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        let bible = self.running.as_mut().map(|running| &mut running.home_state.bible);
+        if let Some((bible, (slot, passage))) = bible.and_then(|bible| bible.pending.take().map(|made| (bible, made))) {
+            let asked = bible.asked_slides(slot);
+            self.show.beside_songs(|show| place_passage(show, bible, slot, passage, asked));
             // A slide of a playlist's passage clicked goes on screen once the passage is in
             // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
             let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -19369,6 +19436,7 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+        self.split_long_passages();
         self.edit_undo_bookkeeping();
         self.handle_themes();
         self.handle_versions();
@@ -24650,7 +24718,7 @@ mod tests {
             // A passage just looked up goes into its place.
             if let Some((slot, passage)) = self.state.bible.pending.take() {
                 let asked = self.state.bible.asked_slides(slot);
-                place_passage(&mut self.show, slot, passage, asked);
+                place_passage(&mut self.show, &mut self.state.bible, slot, passage, asked);
             }
             // Show Selected typed in the find box or Scripture Lookup: Enter, once what it opened
             // is in the show, as `window_event` does after the frame.
@@ -28042,7 +28110,7 @@ mod tests {
         let saved = keyboard.state.bible.saved().expect("a passage to keep");
         keyboard.state.bible.open_saved(&saved, Some(0), home::SlidesOf::Passage);
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
-        super::place_passage(&mut keyboard.show, slot, passage, None);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, None);
         keyboard.show.apply(Command::Select(slot));
         keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 1 }, false);
         let slide = keyboard.show.presentations()[slot].slide(1).expect("a second verse").1.id;
@@ -28082,7 +28150,7 @@ mod tests {
         assert!(keyboard.state.pick_passage(&keyboard.show), "its first verse is picked");
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
     }
 
     /// `bible REFERENCE` alone puts the passage on the Bible page in the place that has no slide
@@ -28160,7 +28228,7 @@ mod tests {
         assert!(keyboard.state.go_to_commands_passage(&keyboard.show));
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made for the page");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
         assert!(keyboard.state.bible_open);
         assert!(!keyboard.state.bible.for_commands(slot));
         assert_eq!(keyboard.state.bible.search_centre.map(|centre| centre.slide), Some(up.slide), "the verse up");
