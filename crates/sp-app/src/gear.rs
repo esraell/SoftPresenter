@@ -212,15 +212,18 @@ impl Gear {
         if !late && !self.mixer.holds() {
             return;
         }
-        (self.followed, self.cut) = (Some(program), None);
         if late {
+            (self.followed, self.cut) = (Some(program), None);
             crate::applog::event(
                 "mixer",
-                &format!("input {program} came on program while the mixer was away: the mics are left as they are"),
+                &format!("input {program} came on program too long ago to follow now: the mics are left as they are"),
             );
             return;
         }
-        let steps = self.mixer.follow(program);
+        // No room for the whole row yet, just after another: at the next look, for the camera
+        // on program then.
+        let Some(steps) = self.mixer.follow(program) else { return };
+        (self.followed, self.cut) = (Some(program), None);
         if steps.is_empty() {
             return;
         }
@@ -633,6 +636,31 @@ mod tests {
         assert_eq!(numbers, [1, 2, 3, 4, 5, 6, 7, 9, 11, 12, 13, 14, 15, 16]);
         a_while(&mut gear);
         assert_eq!(desk.changes().len(), 3, "made up for once");
+    }
+
+    /// Cuts one after the other, each with a long row: the rate limit never lets a part of a row
+    /// through (the new mics open, the old ones left open too), and the mics end as the last
+    /// camera's row has them.
+    #[test]
+    fn quick_cuts_with_long_rows_end_as_the_last_row_says() {
+        let desk = idle_desk();
+        let atem = switcher::Fake::start(switcher::studio(1));
+        let mut gear = gear(Duration::from_millis(300));
+        gear.mixer_command_here(&words("mixer follow 2 unmute 1 2 3 4 5 6 mute 7 8 9 10 11 12")).expect("a row");
+        gear.mixer_command_here(&words("mixer follow 3 unmute 7 8 9 10 11 12 mute 1 2 3 4 5 6")).expect("a row");
+        gear.mixer_command_here(&words("mixer allow mutes on")).expect("allow");
+        gear.mixer_command_here(&words("mixer automation on")).expect("on");
+        gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
+        gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
+        assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(1)));
+        atem.push(&[switcher::program(0, 2)]);
+        assert!(until(&mut gear, |_| desk.changes().len() == 12), "{:?}", desk.changes());
+        atem.push(&[switcher::program(0, 3)]);
+        assert!(until(&mut gear, |gear| gear.program() == Some(3)));
+        assert!(until(&mut gear, |_| desk.changes().len() > 12), "once there is room");
+        a_while(&mut gear);
+        let row: Vec<_> = (7..=12).map(|n| mute(n, false)).chain((1..=6).map(|n| mute(n, true))).collect();
+        assert_eq!(desk.changes()[12..], row);
     }
 
     /// A desk away for longer than a moment: the engineer set the mics by hand meanwhile, so what

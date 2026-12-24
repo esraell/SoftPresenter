@@ -334,6 +334,17 @@ impl Limiter {
             false
         }
     }
+
+    /// As [`Limiter::take_all`], for steps that belong together however many there are: more than
+    /// a burst may go once there is a whole burst's room, and what follows waits longer for it.
+    pub fn take_row(&mut self, now: Instant, steps: usize) -> bool {
+        let over = steps.saturating_sub(self.most as usize);
+        let taken = self.take_all(now, steps - over);
+        if taken {
+            self.room -= over as f32;
+        }
+        taken
+    }
 }
 
 impl Default for Limiter {
@@ -523,6 +534,19 @@ mod tests {
         // A send never read.
         let unread = Action::Level { fader: Fader::Send { from: CH1, to: Bus::Out(3) }, to: LevelTo::Down };
         assert_eq!(check(unread, Origin::Person, &read, never), Ok(unread));
+    }
+
+    #[test]
+    fn a_row_longer_than_a_burst_goes_whole_once_there_is_a_bursts_room() {
+        let mut limiter = Limiter::with(10.0, 3.0);
+        let start = Instant::now();
+        assert!(limiter.take(start));
+        assert!(!limiter.take_row(start, 5));
+        let full = start + Duration::from_millis(200);
+        assert!(limiter.take_row(full, 5));
+        // Two over: they are made up for before anything else goes.
+        assert!(!limiter.take(full + Duration::from_millis(250)));
+        assert!(limiter.take(full + Duration::from_millis(350)));
     }
 
     #[test]

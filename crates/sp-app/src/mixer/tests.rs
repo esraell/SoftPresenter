@@ -297,7 +297,7 @@ fn the_follow_rule_shows_what_it_sent_after_each_cut() {
     mixer.settings.follow = vec![Row::program(1, &[mic(16)], &[mic(15)]), Row::program(2, &[mic(15)], &[mic(16)])];
     mixer.arm(true);
     for (cut, program) in [1u16, 2, 1, 2].into_iter().enumerate() {
-        assert!(mixer.follow(program).iter().all(|(_, result)| result.is_ok()), "cut {cut}");
+        assert!(mixer.follow(program).expect("room").iter().all(|(_, result)| result.is_ok()), "cut {cut}");
         let (on, off) = if program == 1 { (16, 15) } else { (15, 16) };
         let after = |mixer: &Connection| {
             shown_muted(mixer, on) == serde_json::json!(false) && shown_muted(mixer, off) == serde_json::json!(true)
@@ -741,13 +741,13 @@ fn the_follow_rule_against_the_desk() {
         Row::program(3, &[mic(3)], &[mic(1), mic(2)]),
     ];
     // Off until mixer automations are on.
-    assert!(mixer.follow(2).iter().all(|(_, result)| *result == Err(Refused::NotArmed)));
+    assert!(mixer.follow(2).expect("room").iter().all(|(_, result)| *result == Err(Refused::NotArmed)));
     mixer.arm(true);
-    assert!(mixer.follow(2).iter().all(|(_, result)| result.is_ok()));
+    assert!(mixer.follow(2).expect("room").iter().all(|(_, result)| result.is_ok()));
     assert!(soon(|| fake.changes().len() == 3));
     assert_eq!(fake.changes(), vec![set(0x00, 0x01, false), set(0x00, 0x00, true), set(0x00, 0x02, true)]);
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.muted(ch(2)) == Some(false)));
-    assert!(mixer.follow(4).is_empty(), "the wide shot changes nothing");
+    assert!(mixer.follow(4).expect("room").is_empty(), "the wide shot changes nothing");
 }
 
 #[test]

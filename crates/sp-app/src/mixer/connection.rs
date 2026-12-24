@@ -315,6 +315,17 @@ impl Connection {
     }
 
     pub fn act_all_at(&mut self, actions: &[Action], origin: Origin, now: Instant) -> Result<Vec<Action>, Refused> {
+        let checked = self.checked(actions, origin, now).into_iter().map(|(_, step)| step).collect::<Result<_, _>>()?;
+        let jobs = self.jobs(&checked, now)?;
+        if !self.limiter.take_all(now, jobs.len()) {
+            return Err(Refused::TooMany);
+        }
+        self.send(checked, jobs, now)
+    }
+
+    /// Each step through the guards, as asked and as it would be sent, or why it isn't. A step for
+    /// the second of a stereo-linked pair goes to the first, and goes once.
+    fn checked(&self, actions: &[Action], origin: Origin, now: Instant) -> Vec<(Action, Result<Action, Refused>)> {
         // As the desk was last heard, with the levels sent since.
         let mut state = std::borrow::Cow::Borrowed(&self.state);
         for (fader, (db, at)) in &self.levels_sent {
@@ -329,34 +340,33 @@ impl Connection {
             armed: self.armed,
             state: &state,
         };
-        // A step for the second of a stereo-linked pair goes to the first, and goes once.
         let mut linked: Vec<Action> = Vec::with_capacity(actions.len());
         for action in actions.iter().map(|action| self.to_pair(*action)) {
             if !linked.contains(&action) {
                 linked.push(action);
             }
         }
-        let desk_changed = &self.desk_changed;
-        let mut checked = Vec::with_capacity(linked.len());
-        for action in linked {
-            checked.push(guard::check(action, origin, &rules, |param| {
-                desk_changed.get(&param).map(|at| now.saturating_duration_since(*at))
-            })?);
+        let ago = |param| self.desk_changed.get(&param).map(|at| now.saturating_duration_since(*at));
+        linked.into_iter().map(|action| (action, guard::check(action, origin, &rules, ago))).collect()
+    }
+
+    /// The bytes of steps the guards let through, for the connection held now.
+    fn jobs(&self, checked: &[Action], now: Instant) -> Result<Vec<Job>, Refused> {
+        if self.worker.is_none() || !self.status.holds() {
+            return Err(Refused::NotConnected(self.status));
         }
-        drop(state);
-        let worker = match &self.worker {
-            Some(worker) if self.status.holds() => worker,
-            _ => return Err(Refused::NotConnected(self.status)),
-        };
         let mut jobs = Vec::with_capacity(checked.len());
-        for action in &checked {
+        for action in checked {
             let bytes = self.encoder.encode(action).ok_or(Refused::NotOnDesk)?;
             let check = self.encoder.expected(action);
             jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check });
         }
-        if !self.limiter.take_all(now, jobs.len()) {
-            return Err(Refused::TooMany);
-        }
+        Ok(jobs)
+    }
+
+    /// Hands the worker steps that are checked and have their room.
+    fn send(&mut self, checked: Vec<Action>, jobs: Vec<Job>, now: Instant) -> Result<Vec<Action>, Refused> {
+        let Some(worker) = &self.worker else { return Err(Refused::NotConnected(self.status)) };
         for job in jobs {
             if worker.jobs.send(Input::Job(job)).is_err() {
                 return Err(Refused::NotConnected(Status::Lost));
@@ -448,10 +458,25 @@ impl Connection {
     }
 
     /// Runs the follow rule for an input put on program: its mutes and unmutes, each through the
-    /// guards as automation. Each step with what became of it.
-    pub fn follow(&mut self, program: u16) -> Vec<(Action, Result<Action, Refused>)> {
+    /// guards as automation. Each step with what became of it. The steps let through go together:
+    /// `None` when the rate limit has no room for them all yet, so that no cut opens its mics
+    /// and leaves the others open too.
+    pub fn follow(&mut self, program: u16) -> Option<Vec<(Action, Result<Action, Refused>)>> {
+        let now = Instant::now();
         let actions = follow::on_program(program, &self.settings.follow);
-        actions.into_iter().map(|action| (action, self.act(action, Origin::Automation { because: None }))).collect()
+        let mut steps = self.checked(&actions, Origin::Automation { because: None }, now);
+        let ready: Vec<Action> = steps.iter().filter_map(|(_, step)| step.as_ref().ok().copied()).collect();
+        let sent = match self.jobs(&ready, now) {
+            Ok(jobs) if !self.limiter.take_row(now, jobs.len()) => return None,
+            Ok(jobs) => self.send(ready, jobs, now),
+            Err(refused) => Err(refused),
+        };
+        if let Err(refused) = sent {
+            for (_, step) in steps.iter_mut().filter(|(_, step)| step.is_ok()) {
+                *step = Err(refused);
+            }
+        }
+        Some(steps)
     }
 
     /// A strip's name: the one typed, or none.
