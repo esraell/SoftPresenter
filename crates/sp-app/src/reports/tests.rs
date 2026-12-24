@@ -1306,13 +1306,13 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
     let reporter = reporter(None, &root, true, true);
     let (shared, over) = (reporter.shared.clone(), Arc::new(AtomicBool::new(false)));
     // Several, each ready to take it the moment it is free: with one that waits its turn, the choice's
-    // own thread nearly always gets it back first. Two milliseconds of that, then two in which all of
-    // them leave it alone: a thread that waits for a lock takes a moment to wake, and on a computer with
-    // nothing else to do these would have it back before that every time, for minutes on end.
-    let start = Instant::now();
+    // own thread nearly always gets it back first. They do it for the first two milliseconds of each
+    // choice and then leave the state alone until the next one: a thread that waits for a lock takes a
+    // moment to wake, longer at a low priority, and would otherwise find it taken again for minutes.
+    let asked = Arc::new(Mutex::new(Instant::now()));
     let busy: Vec<_> = (0..3)
         .map(|_| {
-            let (shared, over) = (shared.clone(), over.clone());
+            let (shared, over, asked) = (shared.clone(), over.clone(), asked.clone());
             let spin = |most: Duration| {
                 let began = Instant::now();
                 while began.elapsed() < most {
@@ -1321,8 +1321,9 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
             };
             std::thread::spawn(move || {
                 while !over.load(Ordering::Relaxed) {
-                    if start.elapsed().as_millis() % 4 < 2 {
-                        std::hint::spin_loop();
+                    let since = asked.lock().unwrap().elapsed();
+                    if since >= Duration::from_millis(2) {
+                        std::thread::sleep(Duration::from_micros(200));
                     } else if let Ok(held) = shared.state.try_lock() {
                         spin(Duration::from_micros(50));
                         drop(held);
@@ -1333,6 +1334,7 @@ fn a_choice_is_answered_while_another_thread_holds_the_state() {
         })
         .collect();
     for on in [false, true].into_iter().cycle().take(30) {
+        *asked.lock().unwrap() = Instant::now();
         let standing = choose(&shared, on);
         assert_eq!((standing.enabled, standing.seen), (on, true));
     }
