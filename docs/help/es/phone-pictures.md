@@ -9,7 +9,7 @@
 
 Toca una miniatura para mostrarla en las pantallas.
 
-**Para eliminar algo,** toca ⋯ en su miniatura y luego **Eliminar…**. SoftPresenter dice dónde se usa todavía y pregunta antes. El archivo enviado desde el móvil también se elimina, salvo que una diapositiva aún lo muestre. Lo que está en las pantallas no se puede eliminar.
+**Para eliminar algo,** toca ⋯ en su miniatura y luego **Eliminar…**. SoftPresenter dice dónde se usa todavía y pregunta antes. El archivo enviado desde el móvil también se elimina, salvo que algo aún lo muestre. Lo que está en las pantallas no se puede eliminar.
 
 **Si se rechaza un archivo,** la página dice por qué:
 

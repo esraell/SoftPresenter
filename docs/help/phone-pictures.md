@@ -9,7 +9,7 @@
 
 Tap a tile to put it on the screens.
 
-**To delete one,** tap ⋯ on its tile, then **Delete…**. SoftPresenter says where it is still used and asks first. The file sent from the phone is deleted too, unless a slide still shows it. Something that is on the screens can't be deleted.
+**To delete one,** tap ⋯ on its tile, then **Delete…**. SoftPresenter says where it is still used and asks first. The file sent from the phone is deleted too, unless something still shows it. Something that is on the screens can't be deleted.
 
 **If a file is refused,** the page says why:
 

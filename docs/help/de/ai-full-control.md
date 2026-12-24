@@ -9,7 +9,7 @@ Mit voller Kontrolle kann ein Assistent Lieder, Designs und Abläufe bearbeiten,
 
 **Manches braucht weiter dein Ja:** etwas endgültig zu löschen, den Stream des ATEM zu starten oder zu stoppen, eines seiner Makros auszuführen und seine Aufnahme zu stoppen. Die Frage steht in den Meldungen. Klicke auf **Erlauben** oder **Nicht erlauben**.
 
-Ein Assistent kann nie Passwörter sehen, andere hereinlassen oder SoftPresenter beenden.
+Ein Assistent kann nie Passwörter sehen, andere hereinlassen, SoftPresenter beenden oder festlegen, welche Kamera ein Mikrofon öffnet.
 
 **Zum Beenden** klicke oben im Fenster auf **KI stoppen** oder unter **Einstellungen › KI-Assistenten** auf **Zurücknehmen**. Die volle Kontrolle bleibt an, wenn du SoftPresenter beendest und wieder öffnest, und eine Meldung erinnert dich daran. Beende sie also, wenn du fertig bist.
 

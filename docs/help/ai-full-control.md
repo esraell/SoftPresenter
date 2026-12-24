@@ -9,7 +9,7 @@ With full control, an assistant can edit songs, themes and playlists, change set
 
 **Some things still need your yes:** a deletion that can't be undone, starting or stopping the ATEM's stream, running one of its macros, and stopping its recording. The question comes in the notices. Press **Allow** or **Don't Allow**.
 
-An assistant can never see passwords, let others connect or quit SoftPresenter.
+An assistant can never see passwords, let others connect, quit SoftPresenter or set which camera opens a microphone.
 
 **To end it,** press **Stop assistants** at the top of the window, or **Revoke** in **Settings › AI assistants**. Full control stays on when you quit and open SoftPresenter again, and a notice reminds you, so end it when you are done.
 

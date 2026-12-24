@@ -9,7 +9,7 @@
 
 Tippe auf eine Kachel, um sie auf den Bildschirmen zu zeigen.
 
-**Zum Löschen** tippe auf ⋯ auf der Kachel, dann auf **Löschen…**. SoftPresenter sagt, wo das Bild oder Video noch benutzt wird, und fragt nach. Auch die vom Handy gesendete Datei wird gelöscht, außer wenn eine Folie sie noch zeigt. Was gerade auf den Bildschirmen ist, lässt sich nicht löschen.
+**Zum Löschen** tippe auf ⋯ auf der Kachel, dann auf **Löschen…**. SoftPresenter sagt, wo das Bild oder Video noch benutzt wird, und fragt nach. Auch die vom Handy gesendete Datei wird gelöscht, außer wenn etwas sie noch zeigt. Was gerade auf den Bildschirmen ist, lässt sich nicht löschen.
 
 **Wird eine Datei abgelehnt,** nennt die Seite den Grund:
 

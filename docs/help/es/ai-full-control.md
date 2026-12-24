@@ -9,7 +9,7 @@ Con el control total, un asistente puede editar canciones, temas y listas, cambi
 
 **Algunas cosas siguen necesitando tu permiso:** eliminar algo que no se puede recuperar, iniciar o detener la emisión del ATEM, ejecutar una de sus macros y detener su grabación. La pregunta aparece en los avisos. Pulsa **Permitir** o **No permitir**.
 
-Un asistente nunca puede ver contraseñas, dejar que otros se conecten ni salir de SoftPresenter.
+Un asistente nunca puede ver contraseñas, dejar que otros se conecten, salir de SoftPresenter ni decidir qué cámara abre un micrófono.
 
 **Para terminarlo,** pulsa **Parar asistentes** en la parte de arriba de la ventana, o **Retirar** en **Ajustes › Asistentes de IA**. El control total sigue activado cuando cierras SoftPresenter y lo vuelves a abrir, y un aviso te lo recuerda, así que retíralo cuando acabes.
 
