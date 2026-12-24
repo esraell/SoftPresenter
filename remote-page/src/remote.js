@@ -35,7 +35,7 @@ const SCREEN_LIKE = clone(DOC.screens.find(x => x.kind === 'Audience') || DOC.sc
 
 /* ───────── the socket ───────── */
 function remoteStart(mode = REMOTE_MODE) {
-  remoteSliders();
+  remoteSliders(); remoteMenus();
   REMOTE.mode = mode; REMOTE.on = true; REMOTE.status = 'connecting';
   emptyDoc(); render(); remoteConnect();      // only reads are sent until someone presses something
   clearInterval(REMOTE.watch); REMOTE.watch = setInterval(remoteWatch, 5000);
@@ -247,9 +247,9 @@ function remoteApply(all, changed = []) {
   // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
   // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
   if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
-    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
-  if (has('macros')) DOC.macros = (P.macros || []).map((m, n) => ({ id: nameId('rc', m.name), name: m.name, color: SWATCHES[2 + n % 6], atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
+  if (has('macros')) DOC.macros = (P.macros || []).map(m => ({ id: nameId('rc', m.name), name: m.name, color: okColour(m.color), atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
   if (has('screens')) DOC.screens = ((P.screens || {}).screens || []).map((x, n) => ({ ...clone(SCREEN_LIKE), id: 'rs' + n, name: x.name, kind: x.kind === 'stage' ? 'Stage' : 'Audience', on: x.shown !== false, doing: x.doing || '', tone: x.tone }));
   if (all) remoteSend(['groups'], true).then(r => { if (r.ok && Array.isArray(r.data)) { DOC.groups = r.data.map(g => ({ name: g.group, color: okColour(g.color), key: g.key || '', names: g.names || [] })); render(); } });      // the groups' colours, for the dots under the slides
@@ -443,7 +443,7 @@ function remoteAudio() {
   if (a.track && at < 0 && !REMOTE.tracksAsked) { REMOTE.tracksAsked = true;
     remoteSend(['audio'], true).then(r => { REMOTE.tracksAsked = false; if (r.ok && Array.isArray(r.data)) { REMOTE.tracks = r.data.filter(x => typeof x === 'string'); remoteAudio(); render(); } }); }
   const list = names.length ? names : a.track ? [a.track] : [];
-  DOC.audio = [{ id: 'app', name: 'Audio', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
+  DOC.audio = [{ id: 'app', name: '', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
   Object.assign(state.audio, { pl: 'app', track: Math.max(0, list.indexOf(a.track)), playing: !!a.playing && !a.paused, muted: !!a.mute, volume: a.volume == null ? state.audio.volume : a.volume,
     shuffle: !!a.shuffle, through: !!a.through, loop: !!a.loop, crossfade: a.crossfade || 0 });
   remoteAudioPlace();
@@ -575,6 +575,10 @@ remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; i
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
 remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
+// The announcements layer: a presentation, or a picture or video, by its own id
+remoteWrap('playAnnSong', (orig, id) => { const s = songById(id), n = s && (s.appId || s.num); if (n) remoteSend(['announce', n]); });
+remoteWrap('playAnnMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['announce', 'media', REMOTE.mediaById ? m.id : m.num || m.name]); });
+remoteWrap('versionKeep', (orig, keep) => remoteSend(['version', 'keep', keep ? 'on' : 'off']));
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
 // A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a
 // notice is dropped.
@@ -586,6 +590,7 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 const remoteConfirm = confirmDo, remoteAsk = ask;
 for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
+remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words aren't all here, so it isn't copied from here either
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Bible and Edit aren't on the page yet: a tap says so
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
@@ -623,6 +628,26 @@ remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputF
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'importSheet', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+/* ───────── the menus ───────── */
+// A menu here holds what the app takes from a page like this one, and nothing else. Its lines say so where they are written
+// (`app`, see openMenu). A heading, a rule or a line that leads to more goes when nothing is left under it.
+const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && !(who === 'password' && pageRole() === 'room'));
+function remoteLines(items) {
+  const kept = [], out = [];
+  for (const it of items) { if (!it) continue;
+    if (it.sep || it.head || (it.app && remoteMay(it.app))) kept.push(it);
+    else if (!it.app && it.sub) { const sub = remoteLines(it.sub); if (sub.length) kept.push({ ...it, sub }); } }
+  kept.forEach((it, n) => { const next = kept[n + 1], bare = !next || next.sep || next.head;
+    if (it.head ? !bare : it.sep ? out.length && !out[out.length - 1].sep : true) out.push(it); });
+  while (out.length && out[out.length - 1].sep) out.pop();
+  return out;
+}
+// The things that have a menu here (their ⋯ shows). Of the others every line is done at the computer.
+const remoteHasMenu = kind => kind === 'media' || (kind === 'importMenu' ? atBox() : ['song', 'item'].includes(kind) && pageRole() !== 'buttons');
+// (wrapped when the page starts as a remote: some are defined after this file)
+function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
+  for (const kind of ['song', 'item', 'slide', 'pl', 'lib', 'addItem', 'media', 'mediaSrc', 'transAll', 'version', 'importMenu', 'track', 'audioPl', 'message', 'prop', 'timer', 'macro']) {
+    const orig = M[kind]; M[kind] = args => REMOTE.on ? remoteLines(orig(args)) : orig(args); } }
 /* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
    videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
    decides; at an ordinary computer each still says where it is done. */
@@ -635,7 +660,7 @@ const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if 
 // A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
 remoteWrap('songLook', (orig, s) => {
   const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
-  const theme = { t: 'Theme', dim: true, sub: [] }, trans = { t: 'Transition', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
+  const theme = { t: 'Theme', app: 'change', dim: true, sub: [] }, trans = { t: 'Transition', app: 'change', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', app: 'change', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
   remoteSend(['song', 'info', id], true).then(async r => {
     if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
     const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;

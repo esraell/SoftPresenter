@@ -512,6 +512,39 @@
     const r = await remoteSend(['menu', 'Quit']);
     ok('a refusal comes back in the app’s own words, as the cue', !r.ok && q('#hint').textContent === 'Choosing from the menu bar is done at the computer, not from the remote page.');
   });
+  await run('A key works, or isn’t there', async () => {
+    const m0 = DOC.media[0], harb = byId(DOC.songs, HARB().song), line = (items, name) => items.find(i => i && i.t === name), names = items => items.filter(i => i.t).map(i => i.t);
+    const had = JSON.stringify([DOC.playlists, DOC.media]);
+    let i = REMOTE.sent.length; line(M.song([harb.id]), 'Play on Announcements Layer').f();
+    ok('Play on Announcements Layer sends the presentation to it, by its id', sentSince(i).join('|') === `announce ${harb.appId || harb.num}` && !state.ann);
+    i = REMOTE.sent.length; line(M.media([m0.id]), 'Play on Announcements Layer').f();
+    ok('and a picture or video', sentSince(i).join('|') === `announce media ${REMOTE.mediaById ? m0.id : m0.num || m0.name}` && !state.ann);
+    state.annLast = m0.id; i = REMOTE.sent.length; A.media([m0.id]); state.annLast = null;
+    ok('a tap on a picture is a tap, whatever played on the announcements layer', sentSince(i).join('|') === `media show ${REMOTE.mediaById ? m0.id : m0.num || m0.name}`);
+    const live = REMOTE.parts.live;
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, announcements: m0.name, layers: { ...(live.layers || {}), announcements: true } } } }); await wait(20);
+    ok('what plays on it is named, with no row of keys the app says nothing for', !!state.ann && annName() === m0.name && !q('[data-a^="annVideo:"]'));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); await wait(20);
+    const n0 = NOTES.length, r0 = refusals; slideOp(HK(), 0, 'copy'); slideOp(HK(), 0, 'style');
+    ok('nothing says it was copied', NOTES.length === n0 && refusals === r0 + 2 && !state.clip);
+    ok('a slide has no ⋯ whose every line is done at the computer', !q('#slides .slide [data-a^="menu:slide"]') && !M.slide([HK(), 0]).length);
+    { const was = REMOTE.parts.versions; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { versions: { versions: [{ id: 'v1', name: 'Easter' }], on: { id: 'v1', keep: false } } } });
+      i = REMOTE.sent.length; line(M.version(), 'Keep It Until Switched Back').f(); ok('a theme version is kept by the app', sentSince(i).join('|') === 'version keep on' && state.version.keep === false);
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { versions: was || null } }); }
+    ok('Transitions holds what the app takes, with no tick of the sample’s', names(M.transAll()).join('|') === 'Goes On to the Next Song|Stays on the Last Slide');
+    ok('a rule or a heading with nothing under it goes', JSON.stringify(remoteLines([{ sep: true }, { head: 'A' }, { t: 'x' }, { sep: true }, { head: 'B' }, { t: 'y', app: 'show' }, { sep: true }, { t: 'z', sub: [{ t: 'zz' }] }, null, { sep: true }])) === JSON.stringify([{ head: 'B' }, { t: 'y', app: 'show' }]));
+    ok('the song’s bar has no key for what can’t be kept from here', !q('#slides [data-a^="songInfo:"], #slides [data-a^="songNotes:"], #slides [data-a^="songArr:"], #slides [data-a^="menu:arr"]'));
+    // the tabs: no form that can't be saved, no entry the app didn't send
+    for (const [tab, card] of [['Timers', 'timerOpen'], ['Messages', 'messageOpen'], ['Props', 'propOpen']]) { click(`tab:${tab}`); await wait(10);
+      ok(`${tab}: a card opens no settings to fill in, and has no ⋯`, !q(`#tabbody [data-a^="${card}:"]`) && !q('#tabbody .tm-fold') && !q('#tabbody .lv-more') && !q('#tabbody .lv-h .iconbtn')); }
+    click('tab:Messages'); ok('a saved message claims no look', !/Band/.test(q('#tabbody').textContent));
+    click('tab:Macros'); ok('a macro wears no colour the app didn’t send', DOC.macros.length > 0 && DOC.macros.every(m => m.color === '#808080'));
+    click('tab:Audio'); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
+    click('tab:Timers');
+    { const box = document.createElement('div'); put(box, inputDeep({ m: { name: 'Camera' }, x: { kind: 'ndi', id: 'STUDIO (Camera)', from: 'STUDIO', live: true, fmt: '' } }));
+      ok('a video input on screen shows no figures the app didn’t send', /STUDIO/.test(box.textContent) && !/dropped|Mbit|kHz|a second/.test(box.textContent)); }
+    ok('and none of it changed the page’s copy', JSON.stringify([DOC.playlists, DOC.media]) === had);
+  });
   await run('Disconnected', async () => {
     REMOTE.socket.close(4000); await wait(60);
     ok('disconnected at the computer, it stays so and says how to connect again', REMOTE.status === 'stopped' && !REMOTE.socket && q('#connBtn span').textContent === 'Connect');

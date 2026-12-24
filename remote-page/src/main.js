@@ -22,7 +22,7 @@ document.addEventListener('pointerup', pointerGone, true); document.addEventList
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
-  if (phApp()) return;      // a phone on the real page: a long press opens no menu, since every line of those menus is done at the computer for now
+  if (phApp()) return;      // a phone on the real page: a long press opens no menu
   const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
   if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
 });
@@ -1228,10 +1228,8 @@ if (['about', 'mediafold'].includes(q.get('demo'))) runDemo();
     wsetup1: mock('1'), wsetup1b: mock('1b'), wsetup2: mock('2'), wsetup2b: mock('2b'), wsetup3: mock('3'), wsetupfail: mock('fail'), wfinishing: mock('finishing') });
   if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '')) runDemo(); }
 
-// On a phone on the real page: the cards of Messages, Props, Timers and Macros do not open (their fields are changed at the computer for now),
-// and the media chooser only chooses.
-for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const orig = A[k]; if (orig) A[k] = a => { if (phApp()) return; return orig(a); }; }
-{ const src = M.mediaSrc; M.mediaSrc = () => { const all = src().filter(Boolean); if (!phApp()) return all; const cut = all.findIndex(x => x.sep); return [...(cut < 0 ? all : all.slice(0, cut)), ...all.filter(x => x.t && x.t.startsWith('Play This Playlist'))]; }; }
+// On a phone on the real page a macro's card doesn't open either (the others' don't on any page that runs the app: cardOpens).
+{ const orig = A.macroOpen; A.macroOpen = a => { if (!phApp()) orig(a); }; }
 // The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.

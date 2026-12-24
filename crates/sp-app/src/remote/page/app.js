@@ -586,8 +586,14 @@ function act(str, el, ev) {
   return A[name](args, el, ev);
 }
 
-// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true }]
-function openMenu(items, x, y) { state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
+// Whether this page runs the app (remote.js), or shows the sample
+const onApp = () => typeof REMOTE === 'object' && REMOTE.on;
+// Whether a thing's own menu (its ⋯) holds anything: on a page that runs the app only what the app takes from it (remoteLines)
+const hasMenu = kind => !onApp() || remoteHasMenu(kind);
+// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true, app: who may on a page that runs the app }]
+// (app: 'show', it runs the show; 'change', it changes what is kept; 'password', a change a phone in a room may not make: see
+// remoteLines. A line without it is done at the computer, and isn't offered there.)
+function openMenu(items, x, y) { if (!items.some(Boolean)) return; state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
 function closeMenu() { if (state.menu) { state.menu = null; renderMenu(); } }
 function renderMenu() {
   const m = state.menu, el = $('menu');
@@ -999,6 +1005,7 @@ const videoOn = () => { const m = state.mediaOn && mediaById(state.mediaOn); ret
 // Clicking what plays there (or last played there) again plays it there again, never as media.
 const annMedia = () => state.ann && state.ann.media ? mediaById(state.ann.media) : null;
 const annName = () => { if (state.ann && state.ann.remote) return state.ann.name || 'Announcements'; const a = state.ann, s = a && a.song && songById(a.song), m = annMedia(); return s ? s.title : m ? mediaLabel(m) : ''; };
+function playAnnSong(id) { const s = songById(id); if (!s || !s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render(); }
 function playAnnMedia(id) { const m = mediaById(id); if (!m) return; state.ann = { media: id }; state.annLast = id; state.annOffSlides = false;
   state.annVideo = { pos: 0, playing: !!m.video, loop: !!m.loop, mute: false }; render(); }
 // The one video row under the preview acts on the media video, or else on a video announcement
@@ -1360,9 +1367,10 @@ function versionUse(id, keep, quiet) {
 }
 A.versionUse = ([id, keep]) => versionUse(id || null, keep === 'keep');
 // The manual switch (the bar under the slides) and the item's own choice share one menu shape
-M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, f: () => versionUse(null) },
-  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
-  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, f: () => { if (state.version) { state.version.keep = !state.version.keep; render(); } } },
+function versionKeep(keep) { if (state.version) { state.version.keep = keep; render(); } }
+M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, app: 'show', f: () => versionUse(null) },
+  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, app: 'show', f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
+  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, app: 'show', f: () => state.version && versionKeep(!state.version.keep) },
   { t: 'Make or Change Versions…', f: () => { A.mode(['edit']); A.edKind(['themes']); } }];
 M.itemVersion = ([id]) => { const it = itemById(id); return [{ head: 'When this item goes on screen, show it in' }, { t: 'The usual look', on: !it.version, f: () => mutate(() => { delete it.version; delete it.versionKeep; }) },
   ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: it.version === v.id, f: () => mutate(() => { it.version = v.id; }) })), { sep: true },
@@ -1382,7 +1390,8 @@ const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
 function renderShowLeft() {
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
-  const dots = (kind, id) => html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
+  const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
+  const itemMore = key => hasMenu('item') ? html`<span class="sh-rowmore" data-a="menu:item,${key}" title="More">${I.more}</span>` : '';
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   // One row of the chooser: a mark for what kind of thing it is, its name, what is in it, and a tick on the one that is open
   const src = (type, id, name, sub, menu = '') => { const on = state.src.type === type && state.src.id === id;
@@ -1410,12 +1419,12 @@ function renderShowLeft() {
         placeholder: g(html`<rect x="2.5" y="2.5" width="11" height="11" rx="2.4" stroke-dasharray="2.1 2.3"/><path d="M8 5.900v4.200M5.900 8h4.200"/>`) }); }
     rows = decks().map(d => {
       const pk = itemSel(), multi = pk.length > 1, rowCls = multi ? (pk.includes(d.key) ? (state.openItem === d.key ? 'on' : 'pickd') : state.openItem === d.key ? 'opn' : '') : state.openItem === d.key ? 'on' : '';
-      if (d.kind === 'header') return hit(d.title) ? html`<button class="sh-hrow cap ${multi && pk.includes(d.key) ? 'pickd' : ''}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}"><span class="hn">${d.title}</span><span class="sh-rowmore" data-a="menu:item,${d.key}" title="More">${I.more}</span></button>` : '';
+      if (d.kind === 'header') return hit(d.title) ? html`<button class="sh-hrow cap ${multi && pk.includes(d.key) ? 'pickd' : ''}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}"><span class="hn">${d.title}</span>${itemMore(d.key)}</button>` : '';
       n++; if (!hit(d.title)) return '';
       const live = state.live && state.live.deck === d.key && !!state.on, ver = d.item && d.item.version && byId(DOC.versions, d.item.version);
       return html`<div class="item ${live ? 'live' : ''} ${state.dropped === d.key ? 'dropped' : ''} ${d.kind === 'missing' || (d.kind === 'media' && !d.media) ? 'gone' : ''}"><button class="rowbtn ${rowCls}" data-a="openItem:${d.key}" data-m="item:${d.key}" draggable="true" data-drag="item:${d.key}">
         <span class="num mono">${two(n)}${ver ? html`<i class="sh-vbadge ${verLive(d) ? 'on' : ''}" title="Shows with the ${ver.name} version">${I.theme}</i>` : ''}</span><span class="t"><span class="tt">${d.title}</span>${d.slot ? html`<i class="sh-slot">${d.slot}</i>` : ''}${d.kind === 'missing' ? html` <i class="sh-slot">missing</i>` : ''}</span>
-        ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}<span class="sh-rowmore" data-a="menu:item,${d.key}" title="More">${I.more}</span></button></div>`;
+        ${ic[d.kind] ? html`<span class="ico" title="${{ passage: 'A Bible passage', media: d.media && !d.media.video ? 'A picture' : 'A video', mediaPlaylist: 'A media playlist, played in turn', placeholder: 'An empty place' }[d.kind]}">${d.kind === 'media' && d.media && !d.media.video && ic.picture || ic[d.kind]}</span>` : ''}${itemMore(d.key)}</button></div>`;
     });
     add = html`<button class="btn sh-add" data-a="menu:addItem">${I.plus} Add to playlist</button>`;
   } else if (state.src.type === 'lib') {
@@ -1423,12 +1432,12 @@ function renderShowLeft() {
     if (order === 'az') listed.sort((a, b) => a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: 'base' })); if (order === 'slides') listed.sort((a, b) => b.slides.length - a.slides.length);
     const inLib = id => (DOC.libraries.find(l => l.songs.includes(id)) || {}).name;
     rows = listed.length ? listed.map(s =>
-      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span><span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span></button></div>`)
+      html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
     add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div><button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
-  put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span><button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button></div>
+  put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span>${hasMenu('importMenu') ? html`<button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button>` : ''}</div>
     <button class="plbtn ${state.srcMenu ? 'open' : ''}" data-a="srcMenu" title="Choose a library or playlist (${keyText('⌘P')})"><i class="sh-kind ${state.src.type === 'pl' ? 'pl' : state.src.type === 'cat' ? 'cat' : 'lib'}">${state.src.type === 'pl' ? I.playlist : state.src.type === 'cat' ? I.catalog : I.library}</i><span>${srcName()}</span><span class="chev">${I.chev}</span></button>${panel}${rows}</div>
     <div class="sh-foot">${add}<input class="search" placeholder="Filter" data-i="filter" value="${state.filter}"></div>`);
   fitTitles(document.getElementById('left'));
@@ -1619,15 +1628,14 @@ const NP_STARTS = [['words', 'Words', 'Type or paste them. They are split into s
   ['files', 'Files', 'Pictures, a PDF or a presentation file: each one becomes a slide', 'Start from pictures, a PDF or a presentation file.']];
 // On a page connected to the app the sheet has the app's themes, and what the app can be asked for from there: no Blank theme, no
 // template to pick (the theme's first one is taken) and no files (they are chosen at the computer).
-const npLinked = () => typeof REMOTE === 'object' && REMOTE.on;
-const npTemplates = theme => { if (theme === 'blank' || npLinked()) return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
+const npTemplates = theme => { if (theme === 'blank' || onApp()) return [];      // the Blank theme has no templates to pick: an empty slide is an empty slide
   const th = themeFor(null, theme || null); return (th ? th.templates : []).filter(t => t.for !== 'bible' && !t.version); };
-const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with.">${npLinked() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(npLinked() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
+const npThemeRow = n => html`<label class="cap" for="npTheme${n}">Theme</label><select class="sel np-theme" id="npTheme${n}" title="The theme the new presentation is drawn with.">${onApp() ? '' : html`<option value="blank">Blank</option><hr>`}<option value="" selected>Main Theme</option>${(onApp() ? REMOTE.themes : DOC.themes).map(t => html`<option value="${t.id}">${t.name}</option>`)}</select>`;
 const npTemplateRow = () => { const p = state.newP, tp = npTemplates(p.theme), now = tp.some(t => t.id === p.template) ? p.template : tp[0] && tp[0].id;
   return tp.length < 2 ? '' : html`<span class="cap">Template</span>${tp.length <= 4 ? html`<div class="seg np-seg">${tp.map(t => html`<button class="${t.id === now ? 'on' : ''}" data-a="npTemplate:${t.id}" title="The template the new presentation’s first slide is drawn with.">${t.name}</button>`)}</div>` : html`<select class="sel" id="npTpl">${tp.map(t => html`<option value="${t.id}" ${{ selected: t.id === now }}>${t.name}</option>`)}</select>`}`; };
 A.npTemplate = ([id]) => { state.newP.template = id; put('npTplRow', npTemplateRow()); };
 A.npStart = ([k]) => { const p = state.newP; p.start = k;
-  if (!p.themeSet) { p.theme = k === 'blank' && !npLinked() ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
+  if (!p.themeSet) { p.theme = k === 'blank' && !onApp() ? 'blank' : ''; for (const o of document.querySelectorAll('#sheet .np-theme')) o.value = p.theme; put('npTplRow', npTemplateRow()); }      // until a theme is picked by hand: Blank for blank slides, Main Theme for words and files
   for (const c of document.querySelectorAll('#sheet .np-card')) { const on = c.dataset.a === `npStart:${k}`; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
   for (const e of document.querySelectorAll('#sheet [data-np]')) e.hidden = !e.dataset.np.split(' ').includes(k);
   const create = $('npCreate'); if (create) { create.hidden = k === 'files'; create.disabled = !$('npName').value.trim(); } if (k !== 'files') $('npName').focus(); };
@@ -1641,7 +1649,7 @@ A.newSong = () => { const taken = n => DOC.songs.some(x => x.title === n); let t
   openSheet({ title: 'New Presentation', cls: 'dk-sheet np-sheet',
     body: html`<div class="np-rows"><label class="cap" for="npName">Name</label><span class="np-names"><input class="field" id="npName" data-np="words blank" value="${title}" title="The new presentation’s name."><input class="field" id="npFile" data-np="files" hidden placeholder="The file’s name, unless you type one here" title="A name for the presentation made from the files; without one it takes the file’s name."></span></div>
       <span class="cap np-sw">Start with</span>
-      <div class="np-cards ${npLinked() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !npLinked()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
+      <div class="np-cards ${onApp() ? 'two' : ''}">${NP_STARTS.filter(([k]) => k !== 'files' || !onApp()).map(([k, t, line, hint]) => html`<button class="np-card ${k === 'words' ? 'on' : ''}" data-a="npStart:${k}" aria-pressed="${k === 'words'}" title="${hint}"><b><i class="lamp"></i>${t}</b><span>${line}</span></button>`)}</div>
       <div class="np-under">
         <div data-np="words"><textarea class="ui-ta" id="npWords" rows="7" title="The song’s words, if you have them: a blank line starts a new slide." placeholder="[Verse 1]&#10;The first slide's lines&#10;&#10;The next slide&#10;&#10;[Chorus]&#10;…"></textarea>
           <p class="np-note">A line in square brackets starts a group; a blank line starts a new slide; -- before a line starts its translation.</p>
@@ -1700,7 +1708,7 @@ M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSe
     if (itemId) { const L = playlist().items, k = L.findIndex(x => x.id === itemId); if (k >= 0) L.splice(k + 1, 0, { id: newId('it'), kind: 'song', song: c.id }); } }) },
   { t: 'Details…', f: () => A.songInfo([id]) }, { t: 'Words…', f: () => A.songWords([id]) },
   ...songLook(s),
-  { t: 'Play on Announcements Layer', dim: !s.slides.length, f: () => { if (!s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render();  } },
+  { t: 'Play on Announcements Layer', app: 'show', dim: s.loaded !== false && !s.slides.length, f: () => playAnnSong(id) },
   { sep: true }, { t: 'Export…', f: () => exportSheet(s.title, [id]) },
   !inPl && { t: 'Delete…', f: () => confirmDo(`Delete “${s.title}”?`, 'It leaves every library. Playlists keep its place and show it as missing. This can’t be undone.', 'Delete', () => mutate(() => { DOC.songs.splice(DOC.songs.indexOf(s), 1); DOC.libraries.forEach(l => { l.songs = l.songs.filter(x => x !== id); }); if (state.openSong === id) state.openSong = (DOC.songs[0] || {}).id; })) }]; };
 
@@ -1758,7 +1766,7 @@ function slideOp(key, s, what) {
 const setSlides = (key, s, fn) => mutate(() => targets(key, s).forEach(i => fn(deckByKey(key).song.slides[i])));
 M.slide = ([key, s]) => {
   s = +s; const d = deckByKey(key), sl = d.slides[s];
-  if (!d.song) return [{ t: 'Show', f: () => go(key, null, s) }, d.kind === 'passage' && { t: 'Open on the Bible Page', f: () => { const it = d.item; if (it) state.bible.ref = { ...it.passage }; state.mode = 'bible'; render(); } }];
+  if (!d.song) return [{ t: 'Show', app: 'show', f: () => go(key, null, s) }, d.kind === 'passage' && { t: 'Open on the Bible Page', f: () => { const it = d.item; if (it) state.bible.ref = { ...it.passage }; state.mode = 'bible'; render(); } }];
   const n = targets(key, s).length, th = themeFor(d.song);
   const stepChoices = [...['all', 'slide', 'media', 'props', 'messages', 'audio'].map(w => ({ do: 'clear', what: w })), ...DOC.messages.map(m => ({ do: 'message', what: 'show', name: m.name })), { do: 'message', what: 'hide' },
     ...DOC.props.flatMap(p => [{ do: 'prop', what: 'show', name: p.name }, { do: 'prop', what: 'hide', name: p.name }]), ...DOC.timers.flatMap(t => ['start', 'stop', 'reset'].map(w => ({ do: 'timer', what: w, name: t.name }))),
@@ -1791,10 +1799,10 @@ function slideTile(d, sl, s, at) {      // `at`, when the song has an arrangemen
   const badges = [sl.check ? html`<i class="sh-b chk" title="${sl.check}. Its menu has Mark as Checked">Check</i>` : '', sl.hotkey ? html`<i class="sh-b key">${sl.hotkey}</i>` : '', sl.advance ? html`<i class="sh-b">${sl.advance}s</i>` : '', sl.actions && sl.actions.length ? html`<i class="sh-b">${sl.actions.length} act</i>` : '', sl.transition ? html`<i class="sh-b">${sl.transition.kind}</i>` : ''];
   const colour = sl.bible || sl.vox ? 'var(--c-bible)' : groupColour(sl.group), cued = isCued(d.key, q, s), cls = `${(q >= 0 ? !!state.live && !!state.on && state.live.deck === d.key && state.live.q === q : isLive(d.key, s)) ? 'live' : ''} ${cued ? 'cued' : ''} ${again ? 'again' : ''} ${at && at.out ? 'out' : ''} ${picked ? 'pickd' : ''} ${sl.enabled === false ? 'off' : ''} ${first || !d.song ? '' : 'cont'} ${state.flash === sl.id ? 'sl-new' : ''}`;
   const drag = d.song && !again && !d.key.startsWith('cat-'), a = { 'data-a': again ? `goAt:${d.key},${q}` : `go:${d.key},${s}`, 'data-m': `slide:${d.key},${s}`, draggable: drag ? 'true' : null, 'data-drag': drag ? `slide:${d.key},${s}` : null }, v = DOC.settings.view;
-  if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span><span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span></button>`;
+  if (v === 'easy') return html`<button class="sh-easy ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><i class="dot"></i><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="g">${name}</span>${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span>` : ''}</button>`;
   if (v === 'table') return html`<button class="sh-trow ${cls}" style="--g:${colour}" ${a}><span class="n mono">${num}</span><span class="g"><i class="dot"></i>${name}</span><span class="w">${slideWords(sl).replace(/\n/g, ' / ')}</span><span class="nt">${sl.notes || ''}</span></button>`;
   return html`<button class="slide ${cls}" style="--g:${colour}" ${a}>${thumb(sl, d.ctx)}<span class="ph-words">${slideWords(sl)}</span>
-    <div class="strip"><span class="n">${num}</span><i class="dot"></i><span class="lbl">${name}</span>${again ? html`<i class="sh-b" title="The same slide, sung again">again</i>` : ''}${badges}${d.song ? html`<span class="edit" data-a="editSlide:${d.key},${s}" title="Edit this slide">${I.pen}</span>` : ''}<span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span></div></button>`;
+    <div class="strip"><span class="n">${num}</span><i class="dot"></i><span class="lbl">${name}</span>${again ? html`<i class="sh-b" title="The same slide, sung again">again</i>` : ''}${badges}${d.song ? html`<span class="edit" data-a="editSlide:${d.key},${s}" title="Edit this slide">${I.pen}</span>` : ''}${hasMenu('slide') ? html`<span class="edit" data-a="menu:slide,${d.key},${s}" title="More">${I.more}</span>` : ''}</div></button>`;
 }
 function deckHTML(d) {
   const open = { id: `deck-${d.key}`, 'data-open': d.key === state.openItem ? 1 : 0 }, m = d.item ? { 'data-m': `item:${d.key}` } : null, at = html`<i class="sh-at" id="at-${d.key}"></i>`;
@@ -1815,8 +1823,8 @@ function deckHTML(d) {
       return html`<button class="sh-chip ${on ? 'on' : ''}" style="--g:${groupColour(g)}" data-a="arrGo:${d.key},${n}" data-m="arrChip:${s.id},${n}" draggable="true" data-drag="arr:${s.id},${n}" title="Click to go there · drag to move · the arrow sets how many times"><i class="dot"></i>${g}${count > 1 ? html`<b class="sh-x mono">${on ? `${pass}/${count}` : '×' + count}</b>` : ''}<span class="sh-chipmore" data-a="menu:arrChip,${s.id},${n}" title="Times, move or remove">${I.chev}</span></button>`; }), html`<button class="iconbtn" data-a="menu:arrAdd,${s.id}" title="Add a group">${I.plus}</button>`]}</div>`;
   }
   const catHere = d.key.startsWith('cat-');      // a catalog song: to look at and add, not to change
-  const tools = catHere ? '' : (!s ? (d.app ? html`<span class="pill">Opens in the app</span>` : d.kind === 'passage' ? html`<span class="pill">Bible</span>${verTool(d)}` : d.kind === 'vox' ? html`<span class="pill">Live captions</span>` : '')
-    : html`${d.slot ? html`<span class="pill">${d.slot}</span>` : ''}${s.loop ? html`<span class="pill">Loops</span>` : ''}<span class="sh-tools"><button class="iconbtn" data-a="songInfo:${s.id}" title="Details">${I.info}</button><button class="iconbtn" data-a="songWords:${s.id}" title="Edit Words">${I.words}</button><button class="iconbtn ${showArr ? 'lit' : ''}" data-a="songArr:${s.id}" title="Arrangement">${I.arr}</button>${verTool(d)}<button class="iconbtn ${s.notes ? 'lit' : ''}" data-a="songNotes:${s.id}" title="Notes">${I.notes}</button><button class="iconbtn" data-a="${d.item ? `menu:item,${d.key}` : `menu:song,${s.id}`}" title="More">${I.more}</button></span>`);
+  const tools = catHere ? '' : (!s ? (d.app ? html`<span class="pill">Opens in the app</span>` : d.kind === 'passage' ? html`<span class="pill">Bible</span>${onApp() ? '' : verTool(d)}` : d.kind === 'vox' ? html`<span class="pill">Live captions</span>` : '')
+    : html`${d.slot ? html`<span class="pill">${d.slot}</span>` : ''}${s.loop ? html`<span class="pill">Loops</span>` : ''}<span class="sh-tools">${onApp() ? '' : html`<button class="iconbtn" data-a="songInfo:${s.id}" title="Details">${I.info}</button><button class="iconbtn" data-a="songWords:${s.id}" title="Edit Words">${I.words}</button><button class="iconbtn ${showArr ? 'lit' : ''}" data-a="songArr:${s.id}" title="Arrangement">${I.arr}</button>${verTool(d)}<button class="iconbtn ${s.notes ? 'lit' : ''}" data-a="songNotes:${s.id}" title="Notes">${I.notes}</button>`}${hasMenu(d.item ? 'item' : 'song') ? html`<button class="iconbtn" data-a="${d.item ? `menu:item,${d.key}` : `menu:song,${s.id}`}" title="More">${I.more}</button>` : ''}</span>`);
   const v = DOC.settings.view, wrap = body => html`<div class="${v === 'grid' ? 'grid' : v === 'easy' ? 'sh-list' : 'sh-tbl'}">${v === 'table' ? html`<div class="sh-thead"><span></span><span>Group</span><span>Words</span><span>Notes</span></div>` : ''}${body}</div>`;
   let body;
   if (a) {       // with an arrangement the slides stand in the order they are sung: a group sung again is shown again, and what is left out waits underneath
@@ -1853,7 +1861,7 @@ ${state.mediaLook >= 2 ? '' : html`  <div class="seg mh-seg" role="group" aria-l
 M.transAll = () => { const st = DOC.settings, tr = st.transition, mt = DOC.mediaTransition, other = tr.kind !== 'Cut' && tr.kind !== 'Dissolve'; return [
   { head: 'Slides go on with' }, { t: 'Cut', on: tr.kind === 'Cut', f: () => A.trans(['Cut']) }, { t: 'Dissolve', on: tr.kind === 'Dissolve', f: () => A.trans(['Dissolve']) }, { t: other ? `${tr.kind}, and Others…` : 'Another…', on: other, f: () => A.transSheet() },
   { head: 'Media goes on with' }, ...[['Cut', 0], ['Dissolve', .4], ['Dissolve', 1], ['Fade', 1]].map(([kind, time]) => ({ t: kind === 'Cut' ? 'Cut' : `${kind}, ${time} s`, on: mt.kind === kind && mt.time === time, f: () => mutate(() => { DOC.mediaTransition = { kind, time }; }) })),
-  { head: 'At the end of a song, Next' }, { t: 'Goes On to the Next Song', on: st.continuous, f: () => { if (!st.continuous) A.continuous(); } }, { t: 'Stays on the Last Slide', on: !st.continuous, f: () => { if (st.continuous) A.continuous(); } }]; };
+  { head: 'At the end of a song, Next' }, { t: 'Goes On to the Next Song', on: st.continuous, app: 'show', f: () => { if (!st.continuous) A.continuous(); } }, { t: 'Stays on the Last Slide', on: !st.continuous, app: 'show', f: () => { if (st.continuous) A.continuous(); } }]; };
 M.slideView = () => { const st = DOC.settings, size = n => () => { st.size = n; render(); }; return [
   { head: 'Show the slides as' }, ...[['grid', 'Pictures'], ['easy', 'Words Only'], ['table', 'A Table']].map(([k, t]) => ({ t, on: st.view === k, f: () => A.view([k]) })),
   { head: 'Size' }, ...[['Small', 150], ['Medium', 210], ['Large', 280]].map(([t, n]) => ({ t, on: Math.abs(st.size - n) < 30, f: size(n) }))]; };
@@ -1873,8 +1881,8 @@ function renderShowCentre() {
   const ds = decks();
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
-        <div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button><button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button><button class="btn" data-a="emptyAdd:header">Add a header</button><button class="btn" data-a="importSheet">Import…</button></div></div>`
-    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button><button class="btn" data-a="importSheet">Import…</button></div></div>`);
+        <div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`
+    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
   sizeTail();
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
@@ -1915,6 +1923,7 @@ A.view = ([v]) => { DOC.settings.view = v; render(); };
 
 /* ───────── media bin ───────── */
 A.media = ([id], el, ev) => { if (ev && (ev.metaKey || ev.ctrlKey || ev.shiftKey)) { state.mediaPick.includes(id) ? state.mediaPick.splice(state.mediaPick.indexOf(id), 1) : state.mediaPick.push(id); return render(); } state.mediaPick = [];
+  if (onApp()) return showMedia(id);      // what a tap does with one that plays on the announcements layer is the app's to say
   if (state.ann && state.ann.media === id && !state.annOffSlides) return;      // already showing over the slides: nothing changes
   if (state.annLast === id) return playAnnMedia(id);      // what played on the announcements layer plays there again, every time
   showMedia(id); };
@@ -2006,8 +2015,8 @@ function mediaMove(id, toId, after) { const L = mediaOrder();
   const m = mediaById(id), at = mediaById(toId); if (!m || !at || m === at) return; DOC.media.splice(DOC.media.indexOf(m), 1); DOC.media.splice(DOC.media.indexOf(at) + (after ? 1 : 0), 0, m); }
 const mediaShown = () => { const L = mediaOrder(); return (L ? L.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck).map(m => m.id); };
 M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === state.openItem && x.song) || decks().find(x => x.song); return [
-  { t: 'Show', f: () => showMedia(id) },
-  { t: 'Play on Announcements Layer', f: () => playAnnMedia(id) },
+  { t: 'Show', app: 'show', f: () => showMedia(id) },
+  { t: 'Play on Announcements Layer', app: 'show', f: () => playAnnMedia(id) },
   m.input && { t: 'Change Input…', f: () => inputSheet(m.id) },
   m.input && { t: 'Sound', on: !m.mute, f: () => mutate(() => { m.mute = !m.mute; }) },
   m.input && { t: 'Rename…', f: () => ask('Rename', 'Name', m.name, v => mutate(() => { m.name = v; })) },
@@ -2024,7 +2033,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end
   ...(L => { const i = L.indexOf(id); return [{ sep: true }, { t: mediaRowsOn() ? 'Move Earlier' : 'Move Left', dim: i <= 0, f: () => mutate(() => mediaMove(id, L[i - 1], false)) }, { t: mediaRowsOn() ? 'Move Later' : 'Move Right', dim: i < 0 || i >= L.length - 1, f: () => mutate(() => mediaMove(id, L[i + 1], true)) }]; })(mediaShown()),
-  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', f: () => typeof REMOTE === 'object' && REMOTE.on ? remoteDeleteMedia(m) : confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
+  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', app: 'change', f: () => onApp() ? remoteDeleteMedia(m) : confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
 // When it starts / When it ends (automation slice 1, 26 November): a picture's or video's own lists of steps, run wherever it
 // plays (Media or Announcements layer) as the operator puts it live; "ends" is any way it leaves the screen. One sheet, opened
 // from the tile's ⋯ menu, two lists in the macro editor's rows, each with Add an Action (the same grouped menu).
@@ -2040,10 +2049,10 @@ M.mediaActAdd = ([id, k]) => [{ head: 'Add an action' }, ...stepMenu(c => { cons
 M.mediaActPick = ([id, k, n]) => { const m = mediaById(id); return [{ head: 'Change this step to' }, ...stepMenu(c => { m[k][+n] = clone(c); mutate(() => {}); mediaActsSheet(id); }, m[k][+n])]; };
 A.mediaActDel = ([id, k, n]) => { const m = mediaById(id); m[k].splice(+n, 1); mutate(() => {}); mediaActsSheet(id); };
 M.mediaSrc = () => { const mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView); return [
-  { t: 'All Media', on: !mv, f: () => { state.mediaView = null; render(); } }, ...DOC.mediaPlaylists.map(p => ({ t: p.name, on: mv === p, f: () => { state.mediaView = p.id; render(); } })), { sep: true },
+  { t: 'All Media', on: !mv, app: 'show', f: () => { state.mediaView = null; render(); } }, ...DOC.mediaPlaylists.map(p => ({ t: p.name, on: mv === p, app: 'show', f: () => { state.mediaView = p.id; render(); } })), { sep: true },
   { t: 'New Media Playlist…', f: () => { const p = { id: newId('mp'), name: 'New Media Playlist', items: [], follow: null }; mutate(() => { DOC.mediaPlaylists.push(p); state.mediaView = p.id; }); renameAt('[data-a="menu:mediaSrc"] span', p.name, v => mutate(() => { p.name = v; }), 'Name the media playlist'); } },
   samplesMissing().length && { t: 'Add the Sample Backgrounds', f: () => A.sampleBackgrounds() },
-  mv && { t: 'Play This Playlist', f: () => playMediaPlaylist(mv.id) },
+  mv && { t: 'Play This Playlist', app: 'show', f: () => playMediaPlaylist(mv.id) },
   mv && (mv.follow ? { t: 'Stop Following the Folder', f: () => mutate(() => { mv.follow = null; }) } : { t: 'Follow a Folder…', f: () => ask('Follow a folder', 'Folder', 'Announcements export', v => mutate(() => { mv.follow = v; }), { note: 'Pictures and videos put in it join the playlist as they appear' }) }),
   mv && { t: 'Rename…', f: () => ask('Rename', 'Name', mv.name, v => mutate(() => { mv.name = v; })) },
   mv && { t: 'Delete', f: () => mutate(() => { DOC.mediaPlaylists.splice(DOC.mediaPlaylists.indexOf(mv), 1); state.mediaView = null; }) }]; };
@@ -2061,7 +2070,7 @@ let mediaMngAsk = false;
 M.mediaTr = () => [['Cut', 0], ['Dissolve', .4], ['Dissolve', 1], ['Fade', 1]].map(([kind, time]) => ({ t: kind === 'Cut' ? 'Cut' : `${kind} ${time}s`, on: DOC.mediaTransition.kind === kind && DOC.mediaTransition.time === time, f: () => mutate(() => { DOC.mediaTransition = { kind, time }; }) }));
 
 /* ───────── bringing songs in and sending them out (the file part is the app's; this shows what happens) ───────── */
-M.importMenu = () => [{ head: 'Import Songs' }, (APPLE ? { t: 'A Library Folder…', f: () => A.importDo(['folder']) } : { t: 'A Library Folder…', sub: [{ t: 'A Folder…', f: () => A.importDo(['folder']) }, { t: 'Files…', f: () => A.importDo(['folder']) }] })      /* Windows' and Linux's pickers choose a folder or files, not both */, { t: 'A Song Bundle…', f: () => A.importDo(['pack']) }, { t: 'Song Files…', f: () => A.importDo(['songs']) }, { t: 'Words from Text…', f: () => A.newSong() },
+M.importMenu = () => [{ head: 'Import Songs' }, (APPLE ? { t: 'A Library Folder…', f: () => A.importDo(['folder']) } : { t: 'A Library Folder…', sub: [{ t: 'A Folder…', f: () => A.importDo(['folder']) }, { t: 'Files…', f: () => A.importDo(['folder']) }] })      /* Windows' and Linux's pickers choose a folder or files, not both */, { t: 'A Song Bundle…', f: () => A.importDo(['pack']) }, { t: 'Song Files…', f: () => A.importDo(['songs']) }, { t: 'Words from Text…', app: 'change', f: () => A.newSong() },
   { sep: true }, { t: 'Slides…', f: () => A.importSheet() }];
 A.importSheet = () => openSheet({ title: 'Import Slides', wide: true,
   body: html`<div class="ui-cards">
@@ -2385,21 +2394,25 @@ const inputSecs = () => Math.max(0, Math.floor((Date.now() - (state.inputAt || D
 const inputFrames = x => `${Math.round(inputSecs() * INPUT_FPS(x.fmt)).toLocaleString('en-US')} received · 0 dropped`;
 A.inFold = () => { state.inOpen = !state.inOpen; renderRight(); };
 A.inMute = () => { const m = state.mediaOn && mediaById(state.mediaOn); if (m) mutate(() => { m.mute = !m.mute; }); };
+// (what the app doesn't send of a feed, its size, speed and losses, a page that runs the app doesn't show)
 const inputDeep = ({ m, x }) => { const lvl = DOC.settings.sound.video.level, row = (cap, val, id) => html`<div class="vd-row in-stat"><span class="cap">${cap}</span><b class="mono" ${id ? { id } : null}>${val}</b></div>`;
   return html`<div class="vd vd-pre in-deep">
     ${row('Source', x.kind === 'ndi' ? x.id : `${x.from.replace(' · ', ', ')} (${x.plug})`)}
-    ${row('Signal', x.live ? `${INPUT_SIZE(x.fmt)} · ${INPUT_FPS(x.fmt)} a second` : x.gone || 'No signal: nothing is plugged in, or the camera is off')}
+    ${onApp() ? (x.gone ? row('Signal', x.gone) : '') : html`${row('Signal', x.live ? `${INPUT_SIZE(x.fmt)} · ${INPUT_FPS(x.fmt)} a second` : x.gone || 'No signal: nothing is plugged in, or the camera is off')}
     ${x.live ? html`${row('On screen', mmss(inputSecs()), 'inTime')}${row('Pictures', inputFrames(x), 'inFrames')}
       ${x.kind === 'ndi' ? row('Network', '38 ms behind · 92 Mbit a second') : row('Colour', '10-bit 4:2:2')}
-      ${row('Sound', '2 channels · 48 kHz')}` : ''}
+      ${row('Sound', '2 channels · 48 kHz')}` : ''}`}
     <div class="vd-row"><span class="cap">Volume</span><input type="range" class="${m.mute ? 'off' : ''}" data-i="soundLevel" min="0" max="100" value="${lvl}" style="--p:${lvl}%" aria-label="This input’s volume"><span class="mono vd-pct" id="soundPct">${lvl}%</span></div>
   </div>`; };
 TAB_VIDEO = () => { const r = rowVideo(); return html`<div class="lv-h"><span class="cap">Video</span></div>${r ? html`<div class="card vd-plate">${vidDeep(r, 'tab')}</div>` : html`<div class="empty">No video is playing.</div>`}`; };
 
 /* ───────── the tabs ───────── */
 const TAB = {}; TAB.Video = () => TAB_VIDEO();
-const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button></div>`;
-const more = (kind, id) => html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
+// On a page that runs the app nothing is offered that is done at the computer: no + (but for an audio playlist, which a Room box
+// takes: it says where it is done elsewhere), no ⋯ with nothing in it, and a card whose settings can't be kept doesn't open.
+const head = (label, action, extra = '') => html`<div class="lv-h"><span class="cap">${label}</span>${extra}${onApp() && action !== 'audioNew' ? '' : html`<button class="iconbtn" data-a="${action}" title="New">${I.plus}</button>`}</div>`;
+const cardOpens = (a, open) => onApp() ? {} : { 'data-a': a, role: 'button', tabindex: '0', 'aria-expanded': String(open) };
+const more = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn lv-more" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
 
 // The computer's clock decides how a time of day is shown and read: 24-hour (19:15) or 12-hour (7:15 PM). ?clock=12 or
 // ?clock=24 shows either on any computer. A time is kept as 24-hour HH:MM whichever way it is shown.
@@ -2415,7 +2428,7 @@ const timerHome = t => t.kind === 'down' ? t.start || 0 : t.kind === 'to' ? seco
 // The heading and its + stay (the owner tried the tab without them, with an add card at the end, and put them back: "it looks better").
 TAB.Timers = () => html`${head('Timers', 'timerEdit')}${DOC.timers.map(t => { const open = state.timerOpen === t.id, set = k => `timerSet:${t.id},${k}`;
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
-  return html`<div class="card tm-card ${t.run ? 'run' : ''} ${open ? 'open' : ''} ${t.over ? 'over' : ''}" data-a="timerOpen:${t.id}" role="button" tabindex="0" aria-expanded="${open}"><div class="t" title="${timerSays(t)}"><b>${t.name}</b></div>
+  return html`<div class="card tm-card ${t.run ? 'run' : ''} ${open ? 'open' : ''} ${t.over ? 'over' : ''}" ${cardOpens(`timerOpen:${t.id}`, open)}><div class="t" title="${timerSays(t)}"><b>${t.name}</b></div>
   <span class="time mono" data-time="${t.id}">${fmt(t.left)}</span><button class="iconbtn" data-a="timer:reset,${t.id}" aria-label="Reset">${I.reset}</button><button class="iconbtn" data-a="timer:run,${t.id}" aria-label="Start or stop">${t.run ? I.pause : I.play}</button>${more('timer', t.id)}</div>${open ? html`<div class="tm-fold ${state.timerAnim === t.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${t.name}">`, 'This timer’s name, as messages and the stage use it.')}
     <div class="tm-row" title="How this timer counts: down from a time, down to a time of day, or up."><span class="cap">Counts</span><button class="field tm-pick" data-a="menu:timerKind,${t.id}" aria-haspopup="menu"><span>${TIMER_KINDS.find(k => k[0] === t.kind)[1]}</span>${I.chev}</button></div>
@@ -2490,7 +2503,7 @@ const quickMsg = () => DOC.messages.find(m => m.quick);
 TAB.Messages = () => { const qm = quickMsg(), qOn = !!qm && state.message === qm.id, saved = DOC.messages.filter(m => !m.quick);
   const row = (cap, inner, hint) => html`<label class="tm-row" title="${hint}"><span class="cap">${cap}</span>${inner}</label>`;
   const card = m => { const open = state.msgOpen === m.id, set = k => `messageSet:${m.id},${k}`;
-    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `messageOpen:${m.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''} · <i class="say" data-say>${m.look}</i></span></div>
+    return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${state.message === m.id ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? cardOpens(`messageOpen:${m.id}`, open) : {}}><div class="t"><b>${m.name}</b><span>${m.text}${m.leaves ? html` · <i class="say" data-say>${'leaves after ' + m.leaves + 's'}</i>` : ''}${m.look ? html` · <i class="say" data-say>${m.look}</i>` : ''}</span></div>
   <button class="btn" data-a="message:${m.id}">${sw(state.message === m.id, 'Hide', 'Show')}</button>${more('message', m.id)}</div>${open ? html`<div class="tm-fold ${state.msgAnim === m.id ? 'unfold' : ''}">
     ${row('Name', html`<input class="field" data-c="${set('name')}" value="${m.name}">`, 'This message’s name, in the list and in macros.')}
     ${row('Words', html`<input class="field" data-c="${set('text')}" value="${m.text}">`, 'What the screens say. {clock} is the time; {timer:Name} is a timer.')}
@@ -2527,7 +2540,7 @@ M.message = ([id]) => { const m = byId(DOC.messages, id); return [{ t: 'Duplicat
   { t: 'Delete', f: () => mutate(() => { DOC.messages = DOC.messages.filter(x => x.id !== id); if (state.message === id) state.message = null; }) }]; };
 
 TAB.Props = () => html`${head('Props', 'propNew')}${DOC.props.map(p => { const open = state.propOpen === p.id, on = state.propsOn.includes(p.id);
-  return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${on ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? { 'data-a': `propOpen:${p.id}`, role: 'button', tabindex: '0', 'aria-expanded': String(open) } : {}}><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span data-say>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
+  return html`<div class="card ${state.tabLook ? 'tm-card' : ''} ${on ? 'shown' : ''} ${open ? 'open' : ''}" ${state.tabLook ? cardOpens(`propOpen:${p.id}`, open) : {}}><div class="lv-pthumb thumb">${slideHTML({ objects: p.objects }, { raw: true })}</div><div class="t"><b>${p.name}</b><span data-say>${p.clears ? `Clears itself after ${p.clears}s` : 'Stays until taken off'}</span></div>
   <button class="btn" data-a="prop:${p.id}">${sw(on, 'Hide', 'Show')}</button>${more('prop', p.id)}</div>${open ? html`<div class="tm-fold ${state.propAnim === p.id ? 'unfold' : ''}">
     <label class="tm-row" title="This prop’s name, in the list and in macros."><span class="cap">Name</span><input class="field" data-c="propSet:${p.id},name" value="${p.name}"></label>
     <div class="tm-row" title="A prop is drawn like a slide, in the editor."><span class="cap">Design</span><button class="btn lv-foldkey" data-a="propEdit:${p.id}">Open in the editor</button></div>
@@ -2633,12 +2646,13 @@ TAB.Audio = () => { const a = state.audio, pl = audioPl(), tr = pl && pl.tracks[
       <div class="lv-vol"><button class="iconbtn ${a.muted ? 'lit' : ''}" data-a="audio:mute" title="${a.muted ? 'Sound back on' : 'Mute'}" aria-label="Mute">${a.muted ? I.mute : I.sound}</button><input type="range" min="0" max="100" value="${a.volume}" data-i="volume" aria-label="Volume" style="--p:${a.volume}%"><span class="tm mono" id="aVol">${a.muted ? 'Muted' : a.volume + '%'}</span></div>
       <div class="lv-opts"><button class="btn sm ${a.through ? 'onkey' : ''}" data-a="audio:through" title="When a track ends, go on to the next">Play through</button><button class="btn sm ${a.shuffle ? 'onkey' : ''}" data-a="audio:shuffle" title="Play the tracks in a random order">Shuffle</button><button class="btn sm ${a.loop ? 'onkey' : ''}" data-a="audio:loop" title="Keep playing until stopped: after the last track, start again from the first (with Play through off, play this track again)">Loop</button></div>
       <div class="lv-opts"><span class="cap">Crossfade</span>${lvPick('crossfade', 'Crossfade', [0, 1, 3, 5, 10].map(n => [n, n ? `${n} s` : 'Off']), a.crossfade)}</div></div>`;
-  const list = pl ? html`<div class="lv-h lv-listh"><span class="cap">${pl.tracks.length} track${pl.tracks.length === 1 ? '' : 's'}${total ? html` · ${mmss(total)}` : ''}</span><button class="btn sm" data-a="audio:add">${I.plus} Add tracks</button></div>${
+  const list = pl ? html`<div class="lv-h lv-listh"><span class="cap">${pl.tracks.length} track${pl.tracks.length === 1 ? '' : 's'}${total ? html` · ${mmss(total)}` : ''}</span>${onApp() ? '' : html`<button class="btn sm" data-a="audio:add">${I.plus} Add tracks</button>`}</div>${
       pl.tracks.length ? pl.tracks.map((t, n) => html`<div class="lv-track ${n === a.track ? 'cur' : ''} ${n === a.track && a.playing ? 'on' : ''}" draggable="true" data-drag="track:${pl.id},${n}" data-m="track:${n}"><button class="lv-tplay" data-a="audio:track,${n}" title="Play this track"><span class="mono n">${n === a.track && a.playing ? I.play : two(n + 1)}</span>${state.audioName === String(n) ? '' : html`<span class="t">${t.name}</span><span class="mono len">${t.length ? mmss(t.length) : ''}</span>`}</button>${state.audioName === String(n) ? html`<input class="field lv-namein lv-trackname" id="audioName" data-c="audioName" value="${t.name}" aria-label="Track name"><span class="mono len lv-renlen">${t.length ? mmss(t.length) : ''}</span>` : ''}${more('track', n)}</div>`)
         : html`<div class="sh-none">No tracks yet. Add music files from this computer.</div>`}` : '';
+  // (on a page that runs the app the chooser isn't drawn: the app doesn't say which playlist is the one in use)
   // the heading is the name and + only, as on every tab (the owner, 9 December); which playlist plays is chosen in its own row above the tracks
   const which = html`${state.audioName === 'pl' && pl ? html`<input class="field lv-namein" id="audioName" data-c="audioName" value="${pl.name}" aria-label="Playlist name">` : lvPick('audioPl', 'Audio playlist', DOC.audio.map(p => [p.id, p.name]), pl && pl.id)}${pl ? more('audioPl', pl.id) : ''}`;
-  return state.tabLook ? html`${head('Audio', 'audioNew')}${player}<div class="lv-h lv-plrow"><span class="cap">Playlist</span>${which}</div>${list}` : html`${head('Audio', 'audioNew', which)}${player}${list}`; };
+  return state.tabLook ? html`${head('Audio', 'audioNew')}${player}${onApp() ? '' : html`<div class="lv-h lv-plrow"><span class="cap">Playlist</span>${which}</div>`}${list}` : html`${head('Audio', 'audioNew', onApp() ? '' : which)}${player}${list}`; };
 // A track has ended (the app, 9bc1cc6). Play through goes on to the next and stops after the last; with Loop it starts
 // again from the first (shuffled: a fresh order each pass, never the same track twice across the wrap). Loop with Play
 // through off plays this track again.
@@ -9270,7 +9284,7 @@ const SCREEN_LIKE = clone(DOC.screens.find(x => x.kind === 'Audience') || DOC.sc
 
 /* ───────── the socket ───────── */
 function remoteStart(mode = REMOTE_MODE) {
-  remoteSliders();
+  remoteSliders(); remoteMenus();
   REMOTE.mode = mode; REMOTE.on = true; REMOTE.status = 'connecting';
   emptyDoc(); render(); remoteConnect();      // only reads are sent until someone presses something
   clearInterval(REMOTE.watch); REMOTE.watch = setInterval(remoteWatch, 5000);
@@ -9482,9 +9496,9 @@ function remoteApply(all, changed = []) {
   // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
   // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
   if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
-    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
-  if (has('macros')) DOC.macros = (P.macros || []).map((m, n) => ({ id: nameId('rc', m.name), name: m.name, color: SWATCHES[2 + n % 6], atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
+  if (has('macros')) DOC.macros = (P.macros || []).map(m => ({ id: nameId('rc', m.name), name: m.name, color: okColour(m.color), atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
   if (has('screens')) DOC.screens = ((P.screens || {}).screens || []).map((x, n) => ({ ...clone(SCREEN_LIKE), id: 'rs' + n, name: x.name, kind: x.kind === 'stage' ? 'Stage' : 'Audience', on: x.shown !== false, doing: x.doing || '', tone: x.tone }));
   if (all) remoteSend(['groups'], true).then(r => { if (r.ok && Array.isArray(r.data)) { DOC.groups = r.data.map(g => ({ name: g.group, color: okColour(g.color), key: g.key || '', names: g.names || [] })); render(); } });      // the groups' colours, for the dots under the slides
@@ -9678,7 +9692,7 @@ function remoteAudio() {
   if (a.track && at < 0 && !REMOTE.tracksAsked) { REMOTE.tracksAsked = true;
     remoteSend(['audio'], true).then(r => { REMOTE.tracksAsked = false; if (r.ok && Array.isArray(r.data)) { REMOTE.tracks = r.data.filter(x => typeof x === 'string'); remoteAudio(); render(); } }); }
   const list = names.length ? names : a.track ? [a.track] : [];
-  DOC.audio = [{ id: 'app', name: 'Audio', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
+  DOC.audio = [{ id: 'app', name: '', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
   Object.assign(state.audio, { pl: 'app', track: Math.max(0, list.indexOf(a.track)), playing: !!a.playing && !a.paused, muted: !!a.mute, volume: a.volume == null ? state.audio.volume : a.volume,
     shuffle: !!a.shuffle, through: !!a.through, loop: !!a.loop, crossfade: a.crossfade || 0 });
   remoteAudioPlace();
@@ -9810,6 +9824,10 @@ remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; i
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
 remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
+// The announcements layer: a presentation, or a picture or video, by its own id
+remoteWrap('playAnnSong', (orig, id) => { const s = songById(id), n = s && (s.appId || s.num); if (n) remoteSend(['announce', n]); });
+remoteWrap('playAnnMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['announce', 'media', REMOTE.mediaById ? m.id : m.num || m.name]); });
+remoteWrap('versionKeep', (orig, keep) => remoteSend(['version', 'keep', keep ? 'on' : 'off']));
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
 // A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a
 // notice is dropped.
@@ -9821,6 +9839,7 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 const remoteConfirm = confirmDo, remoteAsk = ask;
 for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
+remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words aren't all here, so it isn't copied from here either
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Bible and Edit aren't on the page yet: a tap says so
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
@@ -9858,6 +9877,26 @@ remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputF
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'importSheet', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+/* ───────── the menus ───────── */
+// A menu here holds what the app takes from a page like this one, and nothing else. Its lines say so where they are written
+// (`app`, see openMenu). A heading, a rule or a line that leads to more goes when nothing is left under it.
+const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && !(who === 'password' && pageRole() === 'room'));
+function remoteLines(items) {
+  const kept = [], out = [];
+  for (const it of items) { if (!it) continue;
+    if (it.sep || it.head || (it.app && remoteMay(it.app))) kept.push(it);
+    else if (!it.app && it.sub) { const sub = remoteLines(it.sub); if (sub.length) kept.push({ ...it, sub }); } }
+  kept.forEach((it, n) => { const next = kept[n + 1], bare = !next || next.sep || next.head;
+    if (it.head ? !bare : it.sep ? out.length && !out[out.length - 1].sep : true) out.push(it); });
+  while (out.length && out[out.length - 1].sep) out.pop();
+  return out;
+}
+// The things that have a menu here (their ⋯ shows). Of the others every line is done at the computer.
+const remoteHasMenu = kind => kind === 'media' || (kind === 'importMenu' ? atBox() : ['song', 'item'].includes(kind) && pageRole() !== 'buttons');
+// (wrapped when the page starts as a remote: some are defined after this file)
+function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
+  for (const kind of ['song', 'item', 'slide', 'pl', 'lib', 'addItem', 'media', 'mediaSrc', 'transAll', 'version', 'importMenu', 'track', 'audioPl', 'message', 'prop', 'timer', 'macro']) {
+    const orig = M[kind]; M[kind] = args => REMOTE.on ? remoteLines(orig(args)) : orig(args); } }
 /* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
    videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
    decides; at an ordinary computer each still says where it is done. */
@@ -9870,7 +9909,7 @@ const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if 
 // A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
 remoteWrap('songLook', (orig, s) => {
   const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
-  const theme = { t: 'Theme', dim: true, sub: [] }, trans = { t: 'Transition', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
+  const theme = { t: 'Theme', app: 'change', dim: true, sub: [] }, trans = { t: 'Transition', app: 'change', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', app: 'change', dim: true }, set = (...a) => remoteSend(['song', a[0], id, ...a.slice(1)]);
   remoteSend(['song', 'info', id], true).then(async r => {
     if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
     const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;
@@ -10087,7 +10126,7 @@ document.addEventListener('pointerup', pointerGone, true); document.addEventList
 document.addEventListener('contextmenu', e => {
   const el = e.target.closest('[data-m]'); if (!el) return;
   e.preventDefault();
-  if (phApp()) return;      // a phone on the real page: a long press opens no menu, since every line of those menus is done at the computer for now
+  if (phApp()) return;      // a phone on the real page: a long press opens no menu
   const [kind, ...rest] = el.dataset.m.split(':'), args = rest.join(':').split(',');
   if (M[kind]) openMenu(M[kind](args), e.clientX, e.clientY);
 });
@@ -11293,10 +11332,8 @@ if (['about', 'mediafold'].includes(q.get('demo'))) runDemo();
     wsetup1: mock('1'), wsetup1b: mock('1b'), wsetup2: mock('2'), wsetup2b: mock('2b'), wsetup3: mock('3'), wsetupfail: mock('fail'), wfinishing: mock('finishing') });
   if (/^(upd|install|movemac|wsetup|wfinishing|whatsnew)/.test(q.get('demo') || '')) runDemo(); }
 
-// On a phone on the real page: the cards of Messages, Props, Timers and Macros do not open (their fields are changed at the computer for now),
-// and the media chooser only chooses.
-for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const orig = A[k]; if (orig) A[k] = a => { if (phApp()) return; return orig(a); }; }
-{ const src = M.mediaSrc; M.mediaSrc = () => { const all = src().filter(Boolean); if (!phApp()) return all; const cut = all.findIndex(x => x.sep); return [...(cut < 0 ? all : all.slice(0, cut)), ...all.filter(x => x.t && x.t.startsWith('Play This Playlist'))]; }; }
+// On a phone on the real page a macro's card doesn't open either (the others' don't on any page that runs the app: cardOpens).
+{ const orig = A.macroOpen; A.macroOpen = a => { if (!phApp()) orig(a); }; }
 // The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.

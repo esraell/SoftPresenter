@@ -2524,7 +2524,7 @@ body.dash-card-b .tabbody .card:last-of-type { box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .clearall, body.dash .card .btn, body.dash .card .iconbtn { transition: none; } }
 
 /* a timer's settings, folded out under its card: the card grows, as one piece */
-.tm-card { cursor: pointer; }
+.tm-card[data-a] { cursor: pointer; }
 .tm-card.over .time { min-width: 9ch; text-align: right; }      /* room for the minus sign, so the name never moves */
 .tm-fold { display: grid; gap: 6px; padding: 9px 10px 10px; margin-top: -7px; background: var(--well); border-radius: 0 0 var(--r-key) var(--r-key); overflow: hidden; }
 .tm-card.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }

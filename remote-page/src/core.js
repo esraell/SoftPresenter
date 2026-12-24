@@ -153,8 +153,14 @@ function act(str, el, ev) {
   return A[name](args, el, ev);
 }
 
-// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true }]
-function openMenu(items, x, y) { state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
+// Whether this page runs the app (remote.js), or shows the sample
+const onApp = () => typeof REMOTE === 'object' && REMOTE.on;
+// Whether a thing's own menu (its ⋯) holds anything: on a page that runs the app only what the app takes from it (remoteLines)
+const hasMenu = kind => !onApp() || remoteHasMenu(kind);
+// A menu: [{ t: label, f: what it does, on: ticked, sub: [...], sep: true, dim: true, app: who may on a page that runs the app }]
+// (app: 'show', it runs the show; 'change', it changes what is kept; 'password', a change a phone in a room may not make: see
+// remoteLines. A line without it is done at the computer, and isn't offered there.)
+function openMenu(items, x, y) { if (!items.some(Boolean)) return; state.menu = { stack: [items.filter(Boolean)], x, y }; renderMenu(); }
 function closeMenu() { if (state.menu) { state.menu = null; renderMenu(); } }
 function renderMenu() {
   const m = state.menu, el = $('menu');
@@ -566,6 +572,7 @@ const videoOn = () => { const m = state.mediaOn && mediaById(state.mediaOn); ret
 // Clicking what plays there (or last played there) again plays it there again, never as media.
 const annMedia = () => state.ann && state.ann.media ? mediaById(state.ann.media) : null;
 const annName = () => { if (state.ann && state.ann.remote) return state.ann.name || 'Announcements'; const a = state.ann, s = a && a.song && songById(a.song), m = annMedia(); return s ? s.title : m ? mediaLabel(m) : ''; };
+function playAnnSong(id) { const s = songById(id); if (!s || !s.slides.length) return; state.ann = { song: id, q: 0, left: s.slides[0].advance || 8 }; state.annOffSlides = false; render(); }
 function playAnnMedia(id) { const m = mediaById(id); if (!m) return; state.ann = { media: id }; state.annLast = id; state.annOffSlides = false;
   state.annVideo = { pos: 0, playing: !!m.video, loop: !!m.loop, mute: false }; render(); }
 // The one video row under the preview acts on the media video, or else on a video announcement
@@ -927,9 +934,10 @@ function versionUse(id, keep, quiet) {
 }
 A.versionUse = ([id, keep]) => versionUse(id || null, keep === 'keep');
 // The manual switch (the bar under the slides) and the item's own choice share one menu shape
-M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, f: () => versionUse(null) },
-  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
-  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, f: () => { if (state.version) { state.version.keep = !state.version.keep; render(); } } },
+function versionKeep(keep) { if (state.version) { state.version.keep = keep; render(); } }
+M.version = () => [{ head: 'Show the screens in' }, { t: 'The usual look', on: !state.version, app: 'show', f: () => versionUse(null) },
+  ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: !!state.version && state.version.id === v.id, app: 'show', f: () => versionUse(v.id, state.version && state.version.keep) })), { sep: true },
+  { t: 'Keep It Until Switched Back', on: !!state.version && state.version.keep, dim: !state.version, app: 'show', f: () => state.version && versionKeep(!state.version.keep) },
   { t: 'Make or Change Versions…', f: () => { A.mode(['edit']); A.edKind(['themes']); } }];
 M.itemVersion = ([id]) => { const it = itemById(id); return [{ head: 'When this item goes on screen, show it in' }, { t: 'The usual look', on: !it.version, f: () => mutate(() => { delete it.version; delete it.versionKeep; }) },
   ...DOC.versions.map(v => ({ t: `The ${v.name} version`, on: it.version === v.id, f: () => mutate(() => { it.version = v.id; }) })), { sep: true },
