@@ -7760,6 +7760,35 @@ fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, u32, Option<f64>)> {
         .collect()
 }
 
+/// A screen's window is late with its next picture as the words are cleared, and the window
+/// system then gives up on that picture (after a second, as it does). Nothing else changes
+/// after, so unless the window is asked again the slide stays on the screen after the Clear.
+#[test]
+fn a_window_whose_late_picture_never_came_is_asked_again() {
+    let name = "a_window_whose_late_picture_never_came_is_asked_again";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", "1000@6:none")]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    // With no fade, whose next step would ask in any case.
+    copy.ok(&["settings", "set", "transition=cut"]);
+    copy.ok(&["go", "Hill Road"]);
+    std::thread::sleep(Duration::from_secs(8));
+    let from = run.log().len();
+    copy.ok(&["clear", "slide"]);
+    std::thread::sleep(Duration::from_secs(5));
+    let quitted = copy.quit();
+    let after = quitted.log.get(from..).unwrap_or_default();
+    assert!(after.contains("was not given its next picture"), "the window was not late{}", run.context());
+    assert!(
+        after.contains("a window is asked for a picture after the one that never came"),
+        "nobody asked again: the slide stays on the screen{}",
+        run.context()
+    );
+    quitted.assert_clean(&run);
+}
+
 /// The fades a copy's `go` and `next` began, from its log, in order: how many of each one's
 /// pictures went to NDI by the screens' own count, `None` for one that didn't end whole (no "A
 /// Dissolve fade of" line before the next began); and whether a screen's window was uncovered

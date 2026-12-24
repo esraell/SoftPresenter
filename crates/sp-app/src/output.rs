@@ -721,8 +721,9 @@ const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
 const UNDRAWN_PAUSE: Duration = Duration::from_millis(16);
 
 /// How long a window's X that couldn't be shown (the window wasn't given its next picture in
-/// time, say) waits before it is shown again, and how many times it is tried: an X left behind
-/// would stay on the room's screen until the next slide.
+/// time, say), or a picture the window is owed, waits before it is shown again, and how many
+/// times it is tried: an X left behind would stay on the room's screen until the next slide,
+/// and so would a slide that was cleared.
 const CLOSE_AGAIN_AFTER: Duration = Duration::from_millis(100);
 const CLOSE_TRIES: u8 = 5;
 
@@ -2292,10 +2293,11 @@ struct Target {
     close: Option<crate::close_button::Drawn>,
     close_shown: Option<crate::close_button::Drawn>,
     close_mark: Arc<sp_render::CloseMark>,
-    /// How many times the X as it is now couldn't be shown (see `CLOSE_TRIES`).
+    /// How many times the picture painted last, or the X as it is now, couldn't be shown again
+    /// (see `CLOSE_TRIES`).
     close_tries: u8,
-    /// The window was uncovered while a fade was under way: it is shown again the picture it
-    /// has (see `Output::uncovered`).
+    /// The window was uncovered while a fade was under way, or was given no picture when it was
+    /// owed one: it is shown again the picture it has (see `Output::show_windows_again`).
     uncovered: bool,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
     /// panics with this window's next picture in hand.
@@ -2522,7 +2524,9 @@ pub(crate) fn next_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Cur
 
 /// A screen's window's next picture to draw into, as [`next_texture`] gives it.
 fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::CurrentSurfaceTexture> {
-    hold_next_texture_once();
+    if hold_next_texture_once() {
+        return Some(wgpu::CurrentSurfaceTexture::Timeout);
+    }
     next_texture(surface)
 }
 
@@ -2530,29 +2534,45 @@ fn next_screen_texture(surface: &wgpu::Surface<'static>) -> Option<wgpu::Current
 /// window asks for that many seconds after the start come MS milliseconds late, once, as when
 /// the window system is slow to give a window back a picture it has shown (on a Mac it can
 /// take a second). It works in a quiet run, whose windows are covered and otherwise answer at
-/// once. The operator's window is never held.
-fn hold_next_texture_once() {
-    static ASKED: std::sync::OnceLock<Option<(Duration, Instant)>> = std::sync::OnceLock::new();
-    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// once. The operator's window is never held. With `:none` after it the picture doesn't come at
+/// all, as when the window system gives up on it (true here then), and the log says when a
+/// screen's window is next asked for one.
+fn hold_next_texture_once() -> bool {
+    static ASKED: std::sync::OnceLock<Option<(Duration, Instant, bool)>> = std::sync::OnceLock::new();
+    static HELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let asked = ASKED.get_or_init(|| {
         let asked = crate::testing_aids::var("SOFTPRESENTER_HOLD_WINDOW_PICTURE")?;
-        held_picture(&asked).map(|(hold, after)| (hold, Instant::now() + after))
+        held_picture(&asked).map(|(hold, after, none)| (hold, Instant::now() + after, none))
     });
-    if let Some((hold, at)) = asked
-        && Instant::now() >= *at
-        && !HELD.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        std::thread::sleep(*hold);
+    let Some((hold, at, none)) = asked else { return false };
+    if Instant::now() < *at {
+        return false;
+    }
+    match HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 => {
+            std::thread::sleep(*hold);
+            *none
+        }
+        1 if *none => {
+            crate::applog::event(
+                "output",
+                "Testing aid: a window is asked for a picture after the one that never came",
+            );
+            false
+        }
+        _ => false,
     }
 }
 
 /// What SOFTPRESENTER_HOLD_WINDOW_PICTURE asks for: how long to hold the picture, and from how
-/// long after the start. `None` for anything but milliseconds, and seconds from nought up.
-fn held_picture(asked: &str) -> Option<(Duration, Duration)> {
+/// long after the start, and whether it then doesn't come at all. `None` for anything but
+/// milliseconds, and seconds from nought up.
+fn held_picture(asked: &str) -> Option<(Duration, Duration, bool)> {
+    let (asked, none) = asked.trim().strip_suffix(":none").map_or((asked, false), |asked| (asked, true));
     let (hold, after) = asked.split_once('@').unwrap_or((asked, "0"));
     let hold = Duration::from_millis(hold.trim().parse().ok()?);
     let after = Duration::try_from_secs_f32(after.trim().parse().ok()?).ok()?;
-    Some((hold, after))
+    Some((hold, after, none))
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_PRESENT=MS or MS@SCREEN has every picture a screen's window
@@ -7437,6 +7457,7 @@ impl Output {
         if let Some(more) = target.trouble.over() {
             crate::applog::event("output", &format!("The output draws again, after {more} more frames not drawn"));
         }
+        target.close_tries = 0;
         if show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until) {
             round.presented = true;
         }
@@ -7523,7 +7544,7 @@ impl Output {
     /// over at a fade's last step went on showing a step of the fade, and one passed over at a
     /// cut the slide before, until something else was drawn. Not in a window that is fading,
     /// whose steps show it; nor in one with no picture painted yet, which shows it with its
-    /// first. An X that couldn't be shown is tried again a few times, a moment apart; a window
+    /// first. What couldn't be shown is tried again a few times, a moment apart; a window
     /// still waiting for its next picture is shown when that comes (its thread says so). A
     /// window uncovered during a fade is owed it too (see `uncovered`).
     fn show_windows_again(&mut self) {
@@ -7533,7 +7554,8 @@ impl Output {
             let uncovered = std::mem::take(&mut self.targets[index].uncovered);
             let target = &self.targets[index];
             let close_due = target.close != target.close_shown && target.close_tries < CLOSE_TRIES;
-            if !(close_due || uncovered || target.passed_over.is_some()) || target.fade.is_some() {
+            let owed = uncovered || target.passed_over.is_some();
+            if !(close_due || owed) || target.fade.is_some() {
                 continue;
             }
             // A key shows its fill's picture as a key; any other window its own picture, solid
@@ -7551,12 +7573,14 @@ impl Output {
             let Output { device, queue, targets, held, close_again_at, .. } = self;
             let target = &mut targets[index];
             // (One still waiting for its next picture costs no try: it is shown when that comes.)
+            // The window system may have given up on that one instead: the window is still owed.
             if !show_in_window(device, queue, target, &picture, solid, held, until)
-                && close_due
+                && (close_due || owed)
                 && target.passed_over.is_none()
             {
-                target.close_tries += 1;
+                target.close_tries = target.close_tries.saturating_add(1);
                 if target.close_tries < CLOSE_TRIES {
+                    target.uncovered = owed;
                     *close_again_at = Some(Instant::now() + CLOSE_AGAIN_AFTER);
                 }
             }
@@ -7579,6 +7603,7 @@ impl Output {
         for key in keys {
             let target = &mut targets[key];
             target.state.painted();
+            target.close_tries = 0;
             if show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until) {
                 round.presented = true;
             }
@@ -10018,9 +10043,10 @@ mod tests {
             assert_eq!(PretendSlow::parse(bad), None, "{bad:?}");
         }
         let ms = Duration::from_millis;
-        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO)));
-        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90))));
-        for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3"] {
+        assert_eq!(held_picture("1000"), Some((ms(1000), Duration::ZERO, false)));
+        assert_eq!(held_picture(" 1000 @ 90 "), Some((ms(1000), Duration::from_secs(90), false)));
+        assert_eq!(held_picture("1000@6:none"), Some((ms(1000), Duration::from_secs(6), true)));
+        for bad in ["", "x", "-5", "1000@", "1000@-1", "1000@nan", "@3", "1.5@3", "1000@6:no"] {
             assert_eq!(held_picture(bad), None, "{bad:?}");
         }
         assert_eq!(slow_present("150", "Screen 1"), Some(ms(150)));
