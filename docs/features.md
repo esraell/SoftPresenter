@@ -1092,8 +1092,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   twenty seconds, fewer than two thirds of its pictures, or of 30 a second), or whose pictures come more
   than three seconds late for ten seconds on end, is named there once, with what to do. A video played by
   FFmpeg that is too slow for the computer falls further and further behind its sound: every picture is
-  still given, and the sound isn't held for them. Only a Raspberry Pi whose display lends its memory
-  for the pictures (a Room box) keeps them with their sound: it leaves late ones out, and starts
+  still given, and the sound isn't held for them. Only a Raspberry Pi as a Room box, whose display
+  lends its memory for the pictures, keeps them with their sound: it leaves late ones out, and starts
   FFmpeg again decoding lighter when it can't keep up. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
   zip `scripts/windows-package.sh` makes. Its home, though, is the user's own

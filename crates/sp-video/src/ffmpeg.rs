@@ -23,7 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::behind::{Behind, Light, Verdict, light_at_start};
+use crate::behind::{Behind, Light, ON_PI, Verdict, light_at_start, stays_with_sound};
 use crate::room::Room;
 use crate::{Begin, Chroma, Colours, Frame, Lending, Matrix, Planes};
 
@@ -3613,7 +3613,7 @@ impl Direct {
             volume: 1.0,
             hardware,
             light: light_at_start(
-                crate::room::planes_lent(),
+                stays_with_sound(ON_PI, crate::room::planes_lent()),
                 remembered_light(&LIGHT, LightKind::of(hardware, &info, planes.is_some())),
             ),
             scale_on_chip: None,
@@ -4017,8 +4017,8 @@ impl Direct {
                 // Pictures being started again, while the ones before go on being shown: the
                 // screens stood for 1.5 s on a 2014 Mac mini while the FFmpeg before was ended first.
                 let mut starting: Option<Starting> = None;
-                // (Only a Room box's pictures are kept with the sound: `stays_with_sound`.)
-                let mut behind = Behind::on(crate::room::planes_lent(), fps, light);
+                let stays = stays_with_sound(ON_PI, crate::room::planes_lent());
+                let mut behind = Behind::on(stays, fps, light);
                 // (For `Behind::early`: FFmpeg was started just before this thread.)
                 let thread_began = Instant::now();
                 // The room of a picture skipped, for the next.
@@ -4362,7 +4362,7 @@ impl Direct {
                         trace_picture(due, &clock_v, wait, heard_after);
                     }
                     pace.decoded();
-                    // On a Room box a picture that comes after its time has wholly passed is not shown, and
+                    // On a Pi's Room box a picture that comes after its time has wholly passed is not shown, and
                     // pictures that stay behind are started again where the clock is, decoded lighter if the
                     // decoder can't keep up (see `crate::behind`): the sound is the clock, and the
                     // pictures stay with it. The run's first picture is out before the clock starts.
