@@ -999,7 +999,14 @@ mod tests {
     #[test]
     fn songs_are_listed_from_a_page_but_never_looked_for_on_the_computer() {
         assert_eq!(refusal(Role::Control, &words("songs")), None);
-        for asked in ["songs find", "songs find --in /tmp", "songs find --import 1", "songs FIND"] {
+        for asked in [
+            "songs find",
+            "songs find --in /tmp",
+            "songs find --import 1",
+            "songs find --report",
+            "songs find --undo",
+            "songs FIND",
+        ] {
             let refused = refusal(Role::Control, &words(asked));
             assert_eq!(refused.as_deref(), Some(AtComputer::FindSongs.words()), "{asked}");
         }

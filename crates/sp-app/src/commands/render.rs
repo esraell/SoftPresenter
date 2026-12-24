@@ -957,11 +957,30 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "songs find --import N…|NAME",
+                "songs find --import N…|NAME [--playlists]",
                 &["songs.find-import"],
                 &[
                     "bring in the new songs of those numbered (or the one named),",
-                    "each into a library of its name; songs already here stay out",
+                    "each into a library of its name; songs already here stay out;",
+                    "--playlists brings all their playlists too, as new playlists",
+                ],
+            ),
+            line(
+                "songs find --report [N] [--names]",
+                &["songs.find-report"],
+                &[
+                    "what the last import brought, what to look at in it and what",
+                    "stayed behind, and why (N: 2 for the one before, 5 at most);",
+                    "--names lists the songs too",
+                ],
+            ),
+            line(
+                "songs find --undo [N]",
+                &["songs.find-undo"],
+                &[
+                    "take that import back: its songs nobody changed or used since,",
+                    "never one on the screens; the others stay and are named, and so",
+                    "do pictures and videos. sp redo puts them back",
                 ],
             ),
             line("libraries", &["libraries"], &["the libraries, with how many songs each has"]),
@@ -2271,9 +2290,10 @@ mod tests {
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
-        // computer (`room release|take|main`), less the one that gives the general names (`presentation
+        // computer (`room release|take|main`), and 2 for an import of songs found (`songs find
+        // --report|--undo`), less the one that gives the general names (`presentation
         // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 353, "the help's command lines");
+        assert_eq!(commands, 355, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

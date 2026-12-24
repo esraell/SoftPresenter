@@ -1461,6 +1461,30 @@ impl Copyright {
 }
 
 impl Presentation {
+    /// Gives back the room its lists and words have and don't use. A list made one item at a time
+    /// has room for four after the first: a slide of one box would take the memory of four.
+    pub fn shrink_to_fit(&mut self) {
+        self.groups.shrink_to_fit();
+        for group in &mut self.groups {
+            group.slides.shrink_to_fit();
+            for slide in &mut group.slides {
+                slide.objects.shrink_to_fit();
+                slide.actions.shrink_to_fit();
+                slide.macros.shrink_to_fit();
+                for object in &mut slide.objects {
+                    if let ObjectKind::Text { text, spans, .. } = &mut object.kind {
+                        text.shrink_to_fit();
+                        spans.shrink_to_fit();
+                    }
+                }
+            }
+        }
+        self.arrangements.shrink_to_fit();
+        for arrangement in &mut self.arrangements {
+            arrangement.groups.shrink_to_fit();
+        }
+    }
+
     pub fn slide_count(&self) -> usize {
         self.groups.iter().map(|g| g.slides.len()).sum()
     }

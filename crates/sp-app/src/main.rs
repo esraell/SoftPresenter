@@ -62,6 +62,8 @@ mod i18n;
 mod icons;
 mod images;
 mod import_ahead;
+mod import_report;
+mod import_report_cli;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -117,6 +119,7 @@ mod pictures;
 mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
+mod playlists_in;
 mod pptx;
 mod private_folder;
 mod pro_media;
@@ -187,6 +190,7 @@ mod web_notices;
 mod went_back;
 mod whats_new;
 mod when;
+mod which_library;
 mod whole_file;
 mod window_plan;
 mod writer;
@@ -1139,6 +1143,22 @@ impl ShowHistory {
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
+    }
+
+    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
+    /// puts back what went.
+    fn took_back(&mut self, went: import_report::Whole) {
+        use file_import::Added;
+        use removed::Removed;
+        let its = |step: &ShowStep| {
+            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
+                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
+        };
+        self.undo.retain(|(step, _, _)| !its(step));
+        self.redo.clear();
+        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
+        self.redo.push((step, self.next, self.by.clone()));
+        self.next += 1;
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
@@ -2196,7 +2216,7 @@ fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
-    Document { read: load::ImportedFile, path: PathBuf, library: Option<String> },
+    Document { read: Box<load::ImportedFile>, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
@@ -2309,6 +2329,8 @@ struct Imported {
     playlist: Option<String>,
     /// The library a drop on it put them into.
     library: Option<String>,
+    /// Pictures and videos shown from where they were, as they couldn't be copied into the library.
+    not_copied: usize,
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
@@ -11964,6 +11986,22 @@ impl App {
             return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
+        // A whole import goes back as far as nobody touched it since, and says so.
+        if let removed::Removed::Import(added) = &removed
+            && let file_import::Added::Whole(whole) = &**added
+        {
+            let done = if redo {
+                self.put_import_back(whole);
+                Ok(())
+            } else {
+                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.info(went.words());
+                    }
+                })
+            };
+            return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
+        }
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
         if let removed::Removed::Import(added) = &removed
@@ -13242,7 +13280,7 @@ impl App {
             return;
         }
         if let outside::Waiting::Import(id) = what {
-            self.stop_import(id);
+            self.stop_reading(id);
             return;
         }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
@@ -14018,7 +14056,7 @@ impl App {
     /// songs deleted in the app (or a Bible page) and the app's own presentations. A deleted
     /// song isn't "already here": its file can be imported again.
     fn import_compares_with(&self) -> Vec<(usize, Arc<sp_model::Presentation>)> {
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
+        let removed: std::collections::HashSet<usize> = self.removed_songs().iter().copied().collect();
         self.show
             .presentations()
             .iter()
@@ -14319,10 +14357,11 @@ impl App {
                     (copy, true)
                 }
                 None => {
+                    let first = found.there && not_copied_seen.insert(found.name.clone());
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
                         over_the_total = true;
-                    } else if found.there && not_copied_seen.insert(found.name.clone()) {
+                    } else if first {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
@@ -14389,11 +14428,13 @@ impl App {
         if over_the_total {
             self.say_copy_total(done);
         }
+        done.not_copied += not_copied_seen.len();
         let title = song.title.clone();
+        // The log says how many, never of which song: the notes and the import's report name it.
         if !not_copied.is_empty() {
             applog::event(
                 "songs",
-                &format!("{title}: {} pictures or videos not copied into the library", not_copied.len()),
+                &format!("a song: {} pictures or videos not copied into the library", not_copied.len()),
             );
             done.notes.push(crate::i18n::tf(
                 "notices.pro.not_copied",
@@ -14403,7 +14444,7 @@ impl App {
         }
         let missing = shown.missing();
         if !missing.is_empty() {
-            applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", missing.len()));
+            applog::event("songs", &format!("a song: {} pictures or videos not on this computer", missing.len()));
             done.notes.push(crate::i18n::tf(
                 "notices.pro.missing",
                 "{title}: not on this computer: {list}.",
@@ -14412,36 +14453,31 @@ impl App {
         }
         let left_out = shown.left_out;
         if !left_out.is_empty() {
-            applog::event(
-                "songs",
-                &format!(
-                    "{title}: left out what doesn't come across: {} slides with a live camera, {} with a timer, {} with a web page not https",
-                    left_out.cameras, left_out.timers, left_out.web_pages
-                ),
-            );
+            let list: Vec<String> = left_out.list().map(|(kind, count)| format!("{} {count}", kind.name())).collect();
+            applog::event("songs", &format!("a song: left out what doesn't come across: {}", list.join(", ")));
         }
-        if left_out.cameras > 0 {
+        if left_out.count(sp_model::ProKind::Cameras) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.cameras",
-                left_out.cameras as u64,
+                left_out.count(sp_model::ProKind::Cameras) as u64,
                 "{title}: {n} slide shows a live camera, which doesn't come across.",
                 "{title}: {n} slides show a live camera, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.timers > 0 {
+        if left_out.count(sp_model::ProKind::Timers) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.timers",
-                left_out.timers as u64,
+                left_out.count(sp_model::ProKind::Timers) as u64,
                 "{title}: {n} slide shows a timer, which doesn't come across.",
                 "{title}: {n} slides show a timer, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.web_pages > 0 {
+        if left_out.count(sp_model::ProKind::WebPages) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.web_pages",
-                left_out.web_pages as u64,
+                left_out.count(sp_model::ProKind::WebPages) as u64,
                 "{title}: {n} slide shows a web page that isn't https, which doesn't come across.",
                 "{title}: {n} slides show a web page that isn't https, which doesn't come across.",
                 &[("title", &title)],
@@ -14631,7 +14667,7 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written);
+            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
             running.home_window.request_redraw();
         }
         text
@@ -14862,7 +14898,8 @@ impl App {
     /// Chooses song files for first-start setup.
     fn choose_songs_to_import(&mut self) {
         let kind = crate::i18n::t("notices.dialog.filter.song_files", "Song files");
-        let endings = load::song_file_endings();
+        let mut endings = load::song_file_endings();
+        endings.push(load::SONG_PAIR_ENDING);
         let window = dialogs::Files::new(
             dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_song_files", "Import Song Files"),
@@ -17149,8 +17186,9 @@ impl App {
                     // Settings › Song files with Find pressed at once (find-songs), and with Import
                     // pressed too once the search has ended (find-songs-import: see
                     // `find_songs_cli::end_search`), or Stop once it has found two
-                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`).
-                    "find-songs" | "find-songs-import" | "find-songs-stop" => {
+                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`), or the songs of the
+                    // first source to choose from (find-songs-choose: see `end_search`).
+                    "find-songs" | "find-songs-import" | "find-songs-stop" | "find-songs-choose" => {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.asks.push(find_songs::Ask::Find);
                     }
@@ -18919,7 +18957,6 @@ impl App {
         let began = Instant::now();
         self.hand_over_all();
         self.say_saving_to_windows();
-        self.finish_saves();
         self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
@@ -19093,8 +19130,12 @@ impl App {
         self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
-        self.finish_saves();
         self.wait_for_saves();
+        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
+            self.wait_for_saves();
+        }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -19261,6 +19302,12 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
+            return;
+        }
+        // Songs of an import just taken back whose files stay after all: their libraries, saved
+        // without them as the quit began, are saved again, and the writer is waited for once more.
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
             return;
         }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
@@ -23681,6 +23728,32 @@ mod tests {
         assert!(history.undo.is_empty());
     }
 
+    /// An import taken back from its report is no step to undo any more, only one to redo.
+    #[test]
+    fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
+        let import = |report| {
+            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
+        };
+        let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
+        let (taken, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = ShowHistory::default();
+        for step in [import(other), import(taken), timer.clone()] {
+            history.remember_removed(step);
+        }
+        history.took_back(import_report::Whole {
+            report: taken,
+            songs: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+        });
+        assert_eq!(history.undo.len(), 2);
+        assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
+        assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
+        assert_eq!(history.step_removed(false), Some(timer));
+        assert_eq!(history.step_removed(false), Some(import(other)));
+    }
+
     #[test]
     fn the_history_knows_a_video_its_steps_can_bring_back() {
         let video = std::env::temp_dir().join("Clip.mp4");
@@ -24572,9 +24645,9 @@ mod tests {
             zip.write_all(&song(title)).unwrap();
         }
         zip.finish().unwrap();
-        let opened = bundle::open(&bundle, &dir.join("staging")).unwrap();
+        let opened = bundle::open(&bundle, &dir.join("staging"), &|| false).unwrap();
         // The library has Evening Lantern already, from another import (so another id).
-        let earlier = bundle::open(&bundle, &dir.join("staging-2")).unwrap();
+        let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
         let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);

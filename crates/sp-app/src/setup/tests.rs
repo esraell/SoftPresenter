@@ -654,8 +654,12 @@ fn source(name: &str, songs: usize) -> crate::find_songs::Source {
         twice: 0,
         why: None,
         caution: None,
+        said: Vec::new(),
         cloud: false,
         new: (0..songs as u64).map(|n| n + songs as u64 * 1000).collect(),
+        listed: Vec::new(),
+        playlists: Vec::new(),
+        left: Vec::new(),
     }
 }
 
@@ -684,8 +688,8 @@ fn songs_found_are_ticked_and_come_in_with_bring_in_and_continue() {
             assert!(said(&found, wanted), "{wanted:?}: {found:?}");
         }
         // The card's own line goes once there are results.
-        assert!(said(&before, "Song libraries, SoftProjector songbooks and song files"));
-        assert!(!said(&found, "Song libraries, SoftProjector songbooks and song files"));
+        assert!(said(&before, "Song libraries, EasyWorship and SoftProjector songs, and song files"));
+        assert!(!said(&found, "Song libraries, EasyWorship and SoftProjector songs, and song files"));
         // The key keeps its place and size whatever it says.
         let (was, now) = (place(&before, "Continue"), place(&found, "Bring In and Continue"));
         assert!((was.center().x - now.center().x).abs() < 2.0 && (was.center().y - now.center().y).abs() < 2.0);

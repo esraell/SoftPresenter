@@ -320,7 +320,7 @@ impl App {
 
     /// Stop was pressed for songs still being read: none of them come in, and whoever asked is
     /// told. A thread that waits for a drive that has gone is left to it.
-    pub(crate) fn stop_import(&mut self, id: u64) {
+    pub(crate) fn stop_reading(&mut self, id: u64) {
         let Some(job) = self.bringing.waiting.remove(&id) else { return };
         self.no_longer_long(id, &job);
         if let Some(stop) = &job.stop {

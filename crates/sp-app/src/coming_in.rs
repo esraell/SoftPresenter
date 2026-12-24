@@ -422,6 +422,7 @@ impl App {
                 }
                 Some(SongRead::Song { song: Err(problem), .. }) => done.problems.push(problem),
                 Some(SongRead::Document { read, path, library }) => {
+                    let read = *read;
                     let from = read_import_layout(read.shown.as_ref(), read.as_written);
                     self.take_song(read.song, &path, &library, from, &read.other_keys, into, known, brought, done);
                 }
@@ -488,8 +489,9 @@ impl App {
     /// were asked for, and who waits is told. Gives what didn't come in whole, for the next start to
     /// say.
     pub(crate) fn stop_coming_in(&mut self) -> Vec<String> {
-        let (mut unsaved, found) = self.stop_find_import();
-        let mut lost = Vec::from_iter(found);
+        // The one of Find too: its songs are in their libraries, and it has its report.
+        let mut lost: Vec<String> = self.stop_import(true).into_iter().collect();
+        let mut unsaved = false;
         for coming in std::mem::take(&mut self.coming_in) {
             match coming {
                 Coming::Songs(mut coming) => {

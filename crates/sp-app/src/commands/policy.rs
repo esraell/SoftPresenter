@@ -356,7 +356,7 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "value.add" | "value.edit" | "value.remove" => at(At::LiveValues),
         "songbook.remove" => at(At::RemoveSongs),
         "songbook.install" => at(At::DownloadSongs),
-        "songs.find" | "songs.find-import" => at(At::FindSongs),
+        "songs.find" | "songs.find-import" | "songs.find-report" | "songs.find-undo" => at(At::FindSongs),
         "song.import" | "song.import-into" | "song.import-pack" | "song.import-pptx" => at(At::ImportSongs),
         "song.export" => at(At::ExportPack),
         "media.add" => at(At::AddMedia),

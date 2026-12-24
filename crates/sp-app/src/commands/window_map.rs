@@ -692,9 +692,10 @@ routes! {
     /// Find songs on this computer.
     of_find_songs, find_songs_arm, FIND_SONGS_ARMS: FindAsk {
         FindAsk::Find => Import, Command("songs.find");
-        FindAsk::Stop => Import, Missing("stop a search under way: only a new one stops it (I19)");
+        FindAsk::Stop => Import, Missing("stop a search under way: only a new one stops it (I19); or an import");
         FindAsk::AnotherFolder => Import, Command("songs.find");
         FindAsk::Import => Import, Command("songs.find-import");
+        FindAsk::TakeBack(_) => Import, Command("songs.find-undo");
     }
 }
 
@@ -1118,7 +1119,7 @@ mod tests {
 
     fn find_asks() -> Vec<FindAsk> {
         use FindAsk as F;
-        vec![F::Find, F::Stop, F::AnotherFolder, F::Import]
+        vec![F::Find, F::Stop, F::AnotherFolder, F::Import, F::TakeBack(ID)]
     }
 
     fn bible_choices() -> Vec<BibleChoice> {

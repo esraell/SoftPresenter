@@ -1143,6 +1143,22 @@ impl Removed {
                     songs.retain(|at| !gone.has_song(*at));
                     !songs.is_empty()
                 }
+                Added::Whole(whole) => {
+                    // Its playlists come after the others, and are there only once it is in.
+                    if redo {
+                        places.extend(whole.lists.iter().map(|list| gone.places_of(list)));
+                    } else {
+                        for list in whole.lists.iter().rev() {
+                            if let Some(at) = places.iter().rposition(|have| have.name == list.name) {
+                                places.remove(at);
+                            }
+                        }
+                    }
+                    for list in &mut whole.lists {
+                        list.edit(|items| items.retain(|(item, _)| !gone.names(item)));
+                    }
+                    whole.forget(|at| gone.has_song(at), |key| gone.names_key(key))
+                }
             },
             _ => true,
         }
@@ -1852,11 +1868,25 @@ mod tests {
         // Into a library, and into All Presentations.
         let id = Uuid::new_v4();
         let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+        let whole = |at: &[usize]| {
+            use crate::import_report::{IntoLibrary, Whole, WholeSong};
+            let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone(), print: String::new() };
+            let (name, songs) = ("Youth".to_owned(), keys(&["b", "c"]));
+            let into = IntoLibrary { id, name, made: true, songs, gone: Vec::new() };
+            Added::Whole(Whole {
+                report: id,
+                songs: at.iter().map(song).collect(),
+                libraries: vec![into],
+                lists: Vec::new(),
+            })
+        };
         for (added, others) in [
             (Added::Library { id, songs: keys(&["a", "b"]) }, true),
             (Added::Library { id, songs: keys(&["b"]) }, false),
             (Added::AllSongs(vec![1, 2]), true),
             (Added::AllSongs(vec![1]), false),
+            (whole(&[1, 2]), true),
+            (whole(&[1]), false),
         ] {
             let mut step = import(added);
             assert_eq!(step.forget_gone(&gone, &mut list(&[]), true), others, "{step:?}");
@@ -1864,6 +1894,10 @@ mod tests {
                 Removed::Import(added) => match *added {
                     Added::Library { songs, .. } => assert!(!songs.contains(&"b".to_owned())),
                     Added::AllSongs(songs) => assert!(!songs.contains(&1)),
+                    Added::Whole(whole) => {
+                        assert!(whole.songs.iter().all(|song| song.at != 1));
+                        assert_eq!(whole.libraries[0].songs, ["c"]);
+                    }
                     Added::Playlist(_) => unreachable!(),
                 },
                 _ => unreachable!(),

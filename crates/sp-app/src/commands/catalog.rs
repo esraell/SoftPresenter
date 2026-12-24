@@ -2811,10 +2811,30 @@ pub const CATALOG: &[Spec] = &[
         .says("Look for songbooks, libraries and song files on this computer; nothing comes in.")
         .ex(&["songs find", "songs find --in hymns"]),
     row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
-        .params(&[Param::Words { key: "--import", most: usize::MAX }])
+        .params(&[
+            Param::Words { key: "--import", most: usize::MAX },
+            Param::Optional(&Param::Flag { word: "--playlists" }),
+        ])
         .finishes(Job)
         .says("Bring in the new songs of those found, each into a library of its name.")
-        .ex(&["songs find --import 1 2"]),
+        .ex(&["songs find --import 1 2", "songs find --import 1 --playlists"]),
+    // The window's card has the last import's; the others kept are for `sp` alone.
+    row("songs.find-report", Import, &["songs", "find"], Read, Computer)
+        .params(&[
+            Param::Flag { word: "--report" },
+            Param::Optional(&Param::Words { key: "N", most: 1 }),
+            Param::Optional(&Param::Flag { word: "--names" }),
+        ])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("What the last import of songs found brought, what to look at and what stayed behind.")
+        .ex(&["songs find --report", "songs find --report 2 --names"]),
+    row("songs.find-undo", Import, &["songs", "find"], Remove, Computer)
+        .params(&[Param::Flag { word: "--undo" }, Param::Optional(&Param::Words { key: "N", most: 1 })])
+        .finishes(Job)
+        .since(UNRELEASED)
+        .says("Take that import back: the songs nobody changed or used since.")
+        .ex(&["songs find --undo"]),
     row("libraries", Songs, &["libraries"], Read, Everyone)
         .read()
         .room()
