@@ -4636,6 +4636,8 @@ struct App {
     /// ready (`show_kept_ndi`), unless the item changes or goes, or something else is shown on
     /// the Media layer, or it is cleared, meanwhile.
     ndi_show_kept: Option<(Uuid, sp_model::NdiMedia)>,
+    /// What was said of pictures that wait for files that don't answer.
+    pictures_wait_said: Option<&'static str>,
     /// The video on the Media layer whose own time in the media playlist is up, since it was opened: it
     /// goes on without its sound until the next item is there.
     video_had_its_time: Option<Uuid>,
@@ -4697,6 +4699,9 @@ struct App {
     /// For each of those layers, the wait for a file lined up to follow its video to give its
     /// first picture, and what the operator was told when it didn't (see `video_wait::LinedUp`).
     lined_up_wait: [video_wait::LinedUp; 2],
+    /// The video on the Media layer that hadn't started in time when its media playlist was stopped, by its
+    /// media bin item: it isn't opened again while it stays up, unless it is asked for again.
+    video_given_up: Option<Uuid>,
     /// The videos the operator was told this computer doesn't keep up with: once each while the app
     /// runs.
     videos_behind: std::collections::HashSet<std::path::PathBuf>,
@@ -5846,6 +5851,40 @@ impl App {
             || state.files.failed_to_play(&item.path) && !shown
     }
 
+    /// Stop, from the operator: what is on the screens stays up, and what the playlist was still to put
+    /// there doesn't come any more: its picture still being read, or its video that hasn't started in
+    /// time. What was said of either is taken back.
+    fn stop_media_playlist_as_asked(&mut self) {
+        let shown = self.media_cycle.as_ref().map(|cycle| cycle.shown);
+        self.stop_media_playlist();
+        if let Some(running) = self.running.as_mut()
+            && let Some(asked) = running.home_state.asked_picture.take_if(|asked| asked.playlist.is_some())
+        {
+            applog::event("media", "the picture the media playlist asked for isn't shown any more");
+            if let Some(told) = &asked.wait.notice {
+                running.home_state.notices.withdraw(told);
+            }
+            running.home_window.request_redraw();
+            if asked.clear_after {
+                self.take_ended_video_off();
+            }
+        }
+        if shown.is_some()
+            && shown == self.show.live_media()
+            && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue)
+            && let Some((id, _)) = self.video.take()
+        {
+            applog::event("video", "the media playlist's video that hasn't started isn't waited for any more");
+            self.video_given_up = Some(id);
+            self.end_video_wait();
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.video_live = None;
+                running.home_window.request_redraw();
+            }
+            self.refresh_output();
+        }
+    }
+
     /// The media bin places of a media playlist's files, in its order (as its view shows them), for
     /// playing it on the Media layer.
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
@@ -5936,6 +5975,7 @@ impl App {
         let mut keeping = None;
         let live = self.show.live_media();
         let mut waits_for = None;
+        let mut open_again = false;
         // The ended video a picture waited for was to replace is still up, and what was asked for
         // instead can't be shown.
         let mut ended_stays = false;
@@ -5976,6 +6016,7 @@ impl App {
                     waits_for = Some((item.id, item.name.clone(), item.path.clone()));
                     return false;
                 }
+                open_again |= live == Some(*at) && self.video_given_up == Some(item.id);
                 true
             })
             .collect();
@@ -5984,6 +6025,10 @@ impl App {
         }
         if let Some(item) = look_at.and_then(|at| self.show.media().get(at)) {
             running.home_state.asked_for_refused(item);
+        }
+        // A video that is up and isn't waited for any more: asked for again, it is opened again.
+        if open_again {
+            self.video_given_up = None;
         }
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
@@ -6327,7 +6372,21 @@ impl App {
         if self.backdrop_reader.again().is_some_and(|at| at <= now) {
             self.sync_backdrop();
         }
-        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).min()
+        // Files that don't answer keep no reader from the others; if too many don't, it is said.
+        let readers_at = self.bin_pictures.look_at_readers(now);
+        let told = self.bin_pictures.stuck_told(now);
+        if told != self.pictures_wait_said
+            && let Some(running) = self.running.as_mut()
+        {
+            if let Some(old) = std::mem::replace(&mut self.pictures_wait_said, told) {
+                running.home_state.notices.withdraw(old);
+            }
+            if let Some(new) = told {
+                running.home_state.notices.lasting_trouble(new);
+            }
+            running.home_window.request_redraw();
+        }
+        self.bin_pictures.next_short().into_iter().chain(self.backdrop_reader.again()).chain(readers_at).min()
     }
 
     /// Has the bin's items that couldn't be read read again (FFmpeg has just come, so a video
@@ -7006,7 +7065,9 @@ impl App {
         // One that said it can't play isn't opened again while it stays on screen: each try
         // runs FFmpeg's prober, and the screens would be told something new each time.
         let failed = live.as_ref().is_some_and(|item| self.failed_to_play(&item.path));
-        if self.video.is_none() && failed {
+        // (Nor is one given up as its playlist was stopped.)
+        self.video_given_up = self.video_given_up.filter(|id| live.as_ref().is_some_and(|item| item.id == *id));
+        if self.video.is_none() && (failed || self.video_given_up.is_some()) {
             return;
         }
         if self.video.as_ref().map(|(id, _)| *id) == live.as_ref().map(|item| item.id) {
@@ -11626,7 +11687,7 @@ impl App {
         match request {
             // A refusal is said in the window.
             MediaRequest::PlayPlaylist(Some(id)) => drop(self.play_media_playlist(id)),
-            MediaRequest::PlayPlaylist(None) => self.stop_media_playlist(),
+            MediaRequest::PlayPlaylist(None) => self.stop_media_playlist_as_asked(),
             MediaRequest::WatchFolder(id, true) => {
                 let window = dialogs::Files::new(
                     dialogs::Choose::Folder,
@@ -21816,7 +21877,9 @@ fn main() -> ExitCode {
         ndi: ndi_in::Inputs::default(),
         ndi_wanted: false,
         ndi_show_kept: None,
+        pictures_wait_said: None,
         video_had_its_time: None,
+        video_given_up: None,
         picture_reply_due: None,
         ndi_network: ndi_network::Check::default(),
         ndi_media_thumbnails: std::collections::HashMap::new(),

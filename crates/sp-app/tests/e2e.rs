@@ -19489,6 +19489,65 @@ fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_th
     copy.quit().assert_clean(&run);
 }
 
+/// Stop on a media playlist ends its wait for a picture: the notice goes, and the picture never comes.
+/// Another picture asked for by hand is still waited for.
+#[test]
+fn a_media_playlist_stopped_while_its_picture_is_waited_for_never_shows_it() {
+    let Some(run) = Run::new("a_media_playlist_stopped_while_its_picture_is_waited_for_never_shows_it") else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png", "Slower.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    let from = run.log().len();
+    copy.ok(&["media", "show", "Blue.png"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    wait_until(&run, "the notice", Duration::from_secs(8), || late_pictures(&copy) == 1);
+    copy.ok(&["media-playlist", "stop"]);
+    let status = copy.status();
+    assert!(status["media"] == "Blue.png" && status["media_coming"].is_null(), "{status}");
+    assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    // Every picture has been read: it doesn't come.
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(40));
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(copy.status()["media"], "Blue.png", "it came up after Stop{}", run.context());
+    copy.quit().assert_clean(&run);
+
+    // One asked for by hand is not the playlist's: Stop leaves it to come.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slower"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.ok(&["media", "show", "Slower.png"]);
+    copy.ok(&["media-playlist", "stop"]);
+    copy.wait_for("the one asked for by hand", Duration::from_secs(40), |status| status["media"] == "Slower.png");
+    copy.quit().assert_clean(&run);
+}
+
+/// Stop on a media playlist whose only video hasn't started in time: the notice goes, and the video never
+/// starts. Shown again, it is opened again.
+#[test]
+fn a_media_playlist_stopped_while_its_video_is_late_never_starts_it() {
+    let name = "a_media_playlist_stopped_while_its_video_is_late_never_starts_it";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_for_ffmpeg(&run, name) else { return };
+    // Testing aids: FFmpeg held back 6 s, the screens' wait 1 s.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "6000"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Grey.mkv", "to", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    wait_until(&run, "the notice", Duration::from_secs(5), || !not_started_notices(&copy).is_empty());
+    copy.ok(&["media-playlist", "stop"]);
+    assert!(not_started_notices(&copy).is_empty(), "{}", run.context());
+    let came = || run.log().contains("the first picture of Grey.mkv came");
+    assert!(!came(), "too slow to tell what follows{}", run.context());
+    std::thread::sleep(Duration::from_secs(8));
+    assert!(!came(), "it started all the same{}", run.context());
+    assert_eq!(copy.status()["media"], "Grey.mkv", "what is on the screens stays up{}", run.context());
+    copy.ok(&["media", "show", "Grey.mkv"]);
+    wait_until(&run, "the video to start", Duration::from_secs(40), came);
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
 /// leaves the screens as they are.
 #[test]
@@ -19536,6 +19595,27 @@ fn a_media_playlist_goes_round_until_a_late_picture_asked_for_comes() {
         status["media"] == "Slow.png" && status["media_playlist"].is_null()
     });
     assert_eq!(late_pictures(&copy), 0, "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A picture asked for whose file never answers doesn't keep the reader of the screens' pictures: another
+/// shown after it comes in its full size.
+#[test]
+fn a_picture_whose_file_never_answers_leaves_the_next_one_its_full_size() {
+    let name = "a_picture_whose_file_never_answers_leaves_the_next_one_its_full_size";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"], &[]);
+    let large = run.file("Large.png");
+    image::RgbImage::from_pixel(1920, 1080, image::Rgb([30, 90, 200])).save(&large).expect("a large picture");
+    copy.ok(&["media", "add", &large.to_string_lossy()]);
+    copy.quit().assert_clean(&run);
+    // The first three keep the readers of small copies, and the fourth, asked for, the screens' reader.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "120000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "2000")]);
+    copy.ok(&["media", "show", "Slow 4.png"]);
+    let from = run.log().len();
+    copy.ok(&["media", "show", "Large.png"]);
+    copy.wait_for("the next one", Duration::from_secs(10), |status| status["media"] == "Large.png");
+    wait_for_log(&run, from, "full-size picture on screen", Duration::from_secs(15));
     copy.quit().assert_clean(&run);
 }
 
