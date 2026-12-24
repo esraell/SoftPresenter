@@ -4486,7 +4486,7 @@ dependencies = [
 
 [[package]]
 name = "sp-kms"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "drm",
  "drm-ffi",
@@ -4544,7 +4544,7 @@ dependencies = [
 
 [[package]]
 name = "sp-streamdeck"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "image",
  "nix",
