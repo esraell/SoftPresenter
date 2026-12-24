@@ -168,14 +168,12 @@ pub fn left_column(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         };
         // A verse double-clicked is picked and goes on screen as Enter puts a verse picked on: the
         // app presses Enter for it once the passage is in the show.
-        if let Some((slide, show_it)) = picked {
+        if let Some((slide, show_it)) = picked
+            && state.pick_made_verse(show, slide)
+        {
             // (A book's, a chapter's or a kept passage's first verse wasn't itself clicked.)
-            let made = if side == BibleSide::Books && state.bible.list_from.is_some() {
-                state.pick_clicked_verse(show, slide)
-            } else {
-                state.pick_made_verse(show, slide)
-            };
-            state.enter_after |= made && show_it;
+            state.set_pick_clicked(side == BibleSide::Books && state.bible.list_from.is_some());
+            state.enter_after |= show_it;
         }
     });
     round_corners(ui, column_panel(shown.response.rect, Column::Left));
@@ -1328,8 +1326,10 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 (state.bible.list_book, state.bible.list_chapter) = (book, number);
             }
             let choice = Choice::Verse { verse: verse.verse, shift, double: false };
-            if let Some((slide, _)) = choose(&mut state.bible, choice, live) {
-                state.pick_clicked_verse(show, slide);
+            if let Some((slide, _)) = choose(&mut state.bible, choice, live)
+                && state.pick_made_verse(show, slide)
+            {
+                state.set_pick_clicked(true);
             }
         }
     }
