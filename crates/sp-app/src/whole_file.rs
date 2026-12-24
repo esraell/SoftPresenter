@@ -22,16 +22,25 @@
 //! settings, and the app is running on the usual ones. The first save refused of a file not told
 //! at the start says so ([`refusal`]); starting the app again reads the file.
 //!
+//! - **A settings file, list or bin that something else saved since the app read or last wrote it**
+//!   (another computer with the library in a synced or shared folder, a person, a script) is kept
+//!   beside itself before the app's own goes over it ([`keep_changed_elsewhere`]), as
+//!   `services (changed elsewhere 2026-12-23 23.20.05).json`, the newest [`CHANGED_KEPT`] of each
+//!   file. The notices say where, once a run for each file. Nothing is asked or put together, and
+//!   nothing stops the save. A file only touched, or copied again as it was, is left at that.
+//!
 //! These files are small, but flushing one waits for the disk: on an Apple silicon Mac about
 //! 5.4 ms a file, 10.8 ms with its folder. So none is written on the window's thread or the
 //! screens': every one goes to the library's writer (`writer.rs`), which flushes a folder once
 //! after a run of files into it, and the small settings files are paced (`writer::Paced`), so a
 //! slider dragged doesn't write one at every step.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::i18n::{t, tf};
+use crate::outside::{self, Stamp};
 
 /// Which settings file it is, which says what the operator is told when it can't be read or
 /// saved.
@@ -43,6 +52,7 @@ pub enum What {
     Audio,
     Macros,
     Timers,
+    LiveValues,
     Playlists,
     Libraries,
     Messages,
@@ -50,9 +60,37 @@ pub enum What {
     StageLayouts,
     BiblePage,
     BibleHistory,
+    Mixer,
+    Atem,
+    Sources,
+    Outputs,
 }
 
 impl What {
+    /// What is in the file, as the start of what the window says of it.
+    fn named(self) -> &'static str {
+        match self {
+            What::Screens => t("notices.changed_elsewhere.what.screens", "The screens"),
+            What::Settings => t("notices.changed_elsewhere.what.settings", "The settings"),
+            What::MediaList => t("notices.changed_elsewhere.what.media", "The media list"),
+            What::Audio => t("notices.changed_elsewhere.what.audio", "The audio list"),
+            What::Macros => t("notices.changed_elsewhere.what.macros", "The macros"),
+            What::Timers => t("notices.changed_elsewhere.what.timers", "The timers"),
+            What::LiveValues => t("notices.changed_elsewhere.what.live_values", "The live values"),
+            What::Playlists => t("notices.changed_elsewhere.what.playlists", "The playlists"),
+            What::Libraries => t("notices.changed_elsewhere.what.libraries", "The libraries"),
+            What::Messages => t("notices.changed_elsewhere.what.messages", "The messages"),
+            What::Props => t("notices.changed_elsewhere.what.props", "The props"),
+            What::StageLayouts => t("notices.changed_elsewhere.what.stage_layouts", "The stage layouts"),
+            What::BiblePage => t("notices.changed_elsewhere.what.bible_page", "The Bible page's settings"),
+            What::BibleHistory => t("notices.changed_elsewhere.what.bible_history", "The Bible history"),
+            What::Mixer => t("notices.changed_elsewhere.what.mixer", "The mixer's settings"),
+            What::Atem => t("notices.changed_elsewhere.what.atem", "The ATEM's settings"),
+            What::Sources => t("notices.changed_elsewhere.what.sources", "The live values' sources"),
+            What::Outputs => t("notices.changed_elsewhere.what.outputs", "The outputs"),
+        }
+    }
+
     /// What the window says when the file couldn't be written: a plain sentence with the
     /// system's reason.
     pub fn not_saved(self, error: &std::io::Error) -> String {
@@ -64,6 +102,7 @@ impl What {
             What::MediaList => tf("media.not_saved", "Could not save the media list: {error}", &error),
             What::Audio => tf("tools.audio.not_saved", "Could not save the audio list: {error}", &error),
             What::Macros => tf("tools.macros.not_saved", "Could not save the macros: {error}", &error),
+            What::LiveValues => tf("live_values.not_saved", "Could not save the live values: {error}", &error),
             What::Timers => tf("tools.timers.not_saved", "Could not save the timers: {error}", &error),
             What::Playlists => tf("notices.save.services", "Could not save the playlists: {error}", &error),
             What::Libraries => tf("notices.save.libraries", "Could not save the libraries: {error}", &error),
@@ -74,12 +113,16 @@ impl What {
                 tf("notices.save.bible_page", "Could not save the Bible page's settings: {error}", &error)
             }
             What::BibleHistory => tf("notices.save.bible_history", "Could not save the Bible history: {error}", &error),
+            What::Mixer => tf("notices.save.mixer", "Could not save the mixer's settings: {error}", &error),
+            What::Atem => tf("notices.save.atem", "Could not save the ATEM's settings: {error}", &error),
+            What::Sources => tf("notices.save.sources", "Could not save the live values' sources: {error}", &error),
+            What::Outputs => tf("notices.save.outputs", "Could not save the outputs: {error}", &error),
         }
     }
 }
 
 /// A settings file that was there but couldn't be read, and where it was kept.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Unread {
     pub what: What,
     /// The copy kept, or why none could be kept (a plain sentence).
@@ -108,6 +151,9 @@ impl Unread {
             What::Macros => {
                 t("notices.unread.macros", "SoftPresenter couldn't read its macros, so it started with none.")
             }
+            What::LiveValues => {
+                t("live_values.unread", "SoftPresenter couldn't read its live values, so it started with none.")
+            }
             What::Timers => {
                 t("notices.unread.timers", "SoftPresenter couldn't read its timers, so it started with none.")
             }
@@ -133,6 +179,22 @@ impl Unread {
             What::BibleHistory => t(
                 "notices.unread.bible_history",
                 "SoftPresenter couldn't read the Bible passages looked up before, so the history starts empty.",
+            ),
+            What::Mixer => t(
+                "notices.unread.mixer",
+                "SoftPresenter couldn't read its mixer settings, so no mixer is set up and nothing is sent to it.",
+            ),
+            What::Atem => t(
+                "notices.unread.atem",
+                "SoftPresenter couldn't read its ATEM settings, so no ATEM is set up and nothing is sent to it.",
+            ),
+            What::Sources => t(
+                "notices.unread.sources",
+                "SoftPresenter couldn't read the sources of its live values, so it started with none.",
+            ),
+            What::Outputs => t(
+                "notices.unread.outputs",
+                "SoftPresenter couldn't read where it sends what is on screen, so it started with no outputs.",
             ),
         };
         let then = match &self.kept {
@@ -175,9 +237,17 @@ pub fn tell(notices: &mut crate::notices::Notices, unread: impl IntoIterator<Ite
 /// there and neither read nor kept aside is never saved over this run ([`refuses`]).
 pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, Unread> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    // From before it is read: a file changed meanwhile isn't taken for the one read.
+    let stamp = outside::stamp(path);
     let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(bytes) => {
+            note_seen(path, stamp.map(|stamp| stamp.holding(&bytes)));
+            bytes
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            note_seen(path, None);
+            return Ok(None);
+        }
         Err(e) => {
             let refused = e.kind() == std::io::ErrorKind::PermissionDenied;
             return match set_aside(path, None, &format!("{name} could not be read ({e}).")) {
@@ -256,13 +326,266 @@ pub fn refusal(path: &Path) -> Option<String> {
     let mut left = not_read();
     let left = left.iter_mut().find(|left| left.path == path && !left.told)?;
     left.told = true;
-    Some(
-        t(
-            "notices.reason.not_read",
-            "the file couldn't be read when SoftPresenter started, so it won't be saved over until SoftPresenter is started again",
-        )
-        .to_owned(),
+    Some(not_read_reason().to_owned())
+}
+
+fn not_read_reason() -> &'static str {
+    t(
+        "notices.reason.not_read",
+        "the file couldn't be read when SoftPresenter started, so it won't be saved over until SoftPresenter is started again",
     )
+}
+
+/// How the app last read or wrote a settings file, list or bin (with what it held; `None`: there
+/// was none), and what the operator has been told this run of something else changing it: that its
+/// version was kept (`Some(true)`), or couldn't be.
+struct Seen {
+    stamp: Option<Stamp>,
+    told: Option<bool>,
+}
+
+/// The files [`keep_changed_elsewhere`] looks after, for the whole run (as [`NOT_READ`] is).
+static SEEN: Mutex<BTreeMap<PathBuf, Seen>> = Mutex::new(BTreeMap::new());
+
+fn seen() -> std::sync::MutexGuard<'static, BTreeMap<PathBuf, Seen>> {
+    SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Notes how a file is, as the app has just read or written it.
+fn note_seen(path: &Path, stamp: Option<Stamp>) {
+    seen().entry(path.to_path_buf()).or_insert(Seen { stamp: None, told: None }).stamp = stamp;
+}
+
+/// Notes the `bytes` the app has just written at `path`, found there as `stamp`.
+pub fn note_written(path: &Path, stamp: Option<Stamp>, bytes: &[u8]) {
+    note_seen(path, stamp.map(|stamp| stamp.holding(bytes)));
+}
+
+/// How many copies of one file changed elsewhere are kept whatever their age: the newest. An older
+/// one goes once it is past [`CHANGED_DAYS`] too: two computers saving in turn make a copy at each
+/// turn, and one of them may be all there is of what somebody made there.
+pub const CHANGED_KEPT: usize = 5;
+
+/// How many days a copy past those is kept, by the date in its name.
+const CHANGED_DAYS: i64 = 30;
+
+/// How many are kept at most, so they never fill the folder: past that the oldest go, however new.
+const CHANGED_MOST: usize = 50;
+
+/// What such a copy's name has after the file's own, before the date and time.
+pub const CHANGED_ELSEWHERE: &str = " (changed elsewhere ";
+
+/// The date and time in its name, which sort as text.
+const CHANGED_WHEN: &str = "%Y-%m-%d %H.%M.%S";
+
+/// Before the app's own (`ours`) goes over a settings file, list or bin: one that isn't as the app
+/// last read or wrote it is copied beside itself, and the notices say so ([`take_unsaid`]), once a
+/// run for each file; the log has each. Nothing here stops the save: a copy that can't be made is
+/// said. Called on the thread that writes the file.
+///
+/// A file whose date changed but not what it holds (a sync program touched it) is left at that, and
+/// so is one that holds what the app is about to write. One this run never read isn't known.
+pub fn keep_changed_elsewhere(path: &Path, what: What, ours: &[u8]) {
+    let now = outside::stamp(path);
+    let last = match seen().get(path) {
+        Some(seen) => seen.stamp,
+        None => return,
+    };
+    // Gone, or as it was by its date and size.
+    if now.is_none() || outside::same(now, last) {
+        return;
+    }
+    let (theirs, copied) = match std::fs::read(path) {
+        Ok(theirs) if theirs == ours || last.is_some_and(|last| last.held(&theirs)) => {
+            note_seen(path, now.map(|now| now.holding(&theirs)));
+            return;
+        }
+        Ok(theirs) => {
+            let copied = keep_beside(path, |kept| write_new_private(kept, &theirs));
+            (Some(theirs), copied)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => (None, Err(e)),
+    };
+    // With no room for a copy, or a file that can't be read, the file itself is given the copy's name
+    // as well, which takes no room: the save then puts the app's own at `path` as a new file. (Not
+    // renamed: should the save fail, the file is still there.)
+    let kept = copied.or_else(|error| keep_beside(path, |kept| std::fs::hard_link(path, kept)).map_err(|_| error));
+    if kept.is_ok() {
+        // Noted, so a save that fails and is tried again doesn't keep it twice.
+        note_seen(path, now.map(|now| theirs.as_deref().map_or(now, |theirs| now.holding(theirs))));
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let said = match &kept {
+        Ok(kept) => {
+            crate::applog::event(
+                "saving",
+                &format!("{name} was changed outside the app: kept as {}, and saved over", kept.display()),
+            );
+            tf(
+                "notices.changed_elsewhere.kept",
+                "{what}: another computer or program changed this while SoftPresenter was running. SoftPresenter keeps its own version; the other one is kept as {file}.",
+                &[("what", what.named()), ("file", &crate::applog::plain_paths(&kept.display().to_string()))],
+            )
+        }
+        Err(error) => {
+            crate::applog::problem(
+                "saving",
+                &format!("{name} was changed outside the app and is saved over; it couldn't be kept: {error}"),
+            );
+            tf(
+                "notices.changed_elsewhere.not_kept",
+                "{what}: another computer or program changed this while SoftPresenter was running. SoftPresenter keeps its own version; the other one couldn't be kept: {error}",
+                &[("what", what.named()), ("error", &crate::notices::write_problem(error))],
+            )
+        }
+    };
+    let news = seen().get_mut(path).is_some_and(|seen| {
+        let news = seen.told.is_none() || (seen.told == Some(false) && kept.is_ok());
+        if news {
+            seen.told = Some(kept.is_ok());
+        }
+        news
+    });
+    if news {
+        say(said);
+    }
+}
+
+/// Has `put` keep the file at `path` beside it, under its name with the date and time, never over a
+/// file there, and lets old copies go. Where it went.
+fn keep_beside(path: &Path, put: impl Fn(&Path) -> std::io::Result<()>) -> std::io::Result<PathBuf> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let when = crate::when::now().strftime(CHANGED_WHEN);
+    let kept = (1..=KEPT_MOST).find_map(|n| {
+        let more = if n == 1 { String::new() } else { format!(" {n}") };
+        let kept = path.with_file_name(format!("{stem}{CHANGED_ELSEWHERE}{when}{more}).{ending}"));
+        match put(&kept) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+            put => Some(put.map(|()| kept)),
+        }
+    });
+    let kept = kept.unwrap_or_else(|| Err(std::io::Error::other("no free name")))?;
+    let_old_copies_go(path, &kept);
+    Ok(kept)
+}
+
+/// Deletes the copies of `path` changed elsewhere that are past [`CHANGED_KEPT`] and older than
+/// [`CHANGED_DAYS`], and any past [`CHANGED_MOST`]; never the one just `kept`.
+fn let_old_copies_go(path: &Path, kept: &Path) {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    let (before, after) = (format!("{stem}{CHANGED_ELSEWHERE}"), format!(").{ending}"));
+    // By the date and time in their names, the newest last.
+    let mut copies: Vec<(String, PathBuf)> = std::fs::read_dir(path.parent().unwrap_or(Path::new(".")))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let when = name.strip_prefix(&before)?.strip_suffix(&after)?.to_owned();
+            Some((when, entry.path()))
+        })
+        .collect();
+    copies.sort();
+    let old = crate::when::local_at(crate::when::unix_now() - CHANGED_DAYS * 24 * 60 * 60)
+        .map_or_else(String::new, |at| at.strftime(CHANGED_WHEN).to_string());
+    let past = copies.len().saturating_sub(CHANGED_KEPT);
+    let too_many = copies.len().saturating_sub(CHANGED_MOST);
+    for (at, (when, copy)) in copies.iter().take(past).enumerate() {
+        if copy.as_path() == kept || (at >= too_many && *when >= old) {
+            continue;
+        }
+        if let Err(e) = std::fs::remove_file(copy) {
+            crate::applog::problem("saving", &format!("{} couldn't be let go: {e}", copy.display()));
+        }
+    }
+}
+
+/// What the operator is still to be told of files saved outside the window's thread: a save refused
+/// ([`save_refused`]) or that failed (`gear::here`), and a file changed elsewhere
+/// ([`keep_changed_elsewhere`]).
+static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// For the settings files the library's writer doesn't save (the mixer's, the ATEM's, the
+/// sources' and the outputs'): why a save of `path` is refused this run ([`refuses`]), a sentence;
+/// `None` when it isn't. The first one refused of a file not told at the start is kept for the
+/// notices ([`take_unsaid`]).
+pub fn save_refused(path: &Path, what: What) -> Option<String> {
+    if !refuses(path) {
+        return None;
+    }
+    if let Some(reason) = refusal(path) {
+        say(what.not_saved(&std::io::Error::other(reason)));
+    }
+    Some(what.not_saved(&std::io::Error::other(not_read_reason())))
+}
+
+/// Keeps something to tell the operator until the window's thread takes it ([`take_unsaid`]).
+pub fn say(said: String) {
+    UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(said);
+}
+
+/// What was kept for the notices, once.
+pub fn take_unsaid() -> Vec<String> {
+    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
+/// Where this computer keeps what the last saves of a quit had to tell, for the next start: with its
+/// own files, never in the library, which other computers may use.
+fn untold_file() -> Option<PathBuf> {
+    crate::applog::learned_decoding_file().map(|file| file.with_file_name("not-told.json"))
+}
+
+/// The app has quit, its last saves done: what they had to tell, with no window left to say it, is
+/// kept for the next start ([`untold`]).
+pub fn keep_untold() {
+    if let Some(file) = untold_file() {
+        keep_untold_in(&file, take_unsaid());
+    }
+}
+
+/// What the last run couldn't tell any more, once.
+pub fn untold() -> Vec<String> {
+    untold_file().map(|file| take_untold(&file)).unwrap_or_default()
+}
+
+/// Adds `said` to what `file` has already (a quit may save more than once).
+fn keep_untold_in(file: &Path, said: Vec<String>) {
+    if said.is_empty() {
+        return;
+    }
+    let mut all = read_untold(file);
+    all.extend(said);
+    let folder = file.parent().map_or(Ok(()), std::fs::create_dir_all);
+    let bytes = serde_json::to_vec_pretty(&all).unwrap_or_default();
+    if let Err(e) = folder.and_then(|()| replace_note(file, &bytes)) {
+        crate::applog::problem("saving", &format!("what the next start should say couldn't be kept: {e}"));
+    }
+}
+
+fn read_untold(file: &Path) -> Vec<String> {
+    std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn take_untold(file: &Path) -> Vec<String> {
+    let said = read_untold(file);
+    let _ = std::fs::remove_file(file);
+    said
+}
+
+/// Saves a small settings file whole, at once: for the mixer's and the ATEM's, which are saved
+/// only when somebody changes a setting of theirs. Never over a file the start could neither read
+/// nor keep aside. The error is a sentence.
+pub fn save_now(path: &Path, what: What, bytes: &[u8]) -> Result<(), String> {
+    if let Some(refused) = save_refused(path, what) {
+        return Err(refused);
+    }
+    path.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| replace_note(path, bytes))
+        .map_err(|error| what.not_saved(&error))
 }
 
 /// [`read`], with the usual value when there is no file or it was kept aside.
@@ -284,7 +607,9 @@ const KEPT_MOST: u32 = 999;
 /// (`screens (could not be read).json`, then `screens (could not be read 2).json`…), so what the
 /// app uses instead is never saved over it, and logs why (`why`, a sentence). The file is renamed;
 /// where it can't be (Windows won't rename a file another program has open), the `bytes` read
-/// from it are written there instead. Returns the copy kept, or why none could be.
+/// from it are written there instead, to a file only its user may read (mode 600 on a Mac and on
+/// Linux: a settings file can hold keys, as `sources.json`'s headers do). Returns the copy kept,
+/// or why none could be.
 pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf, String> {
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let ending = path.extension().map_or_else(|| "json".to_owned(), |e| e.to_string_lossy().into_owned());
@@ -304,7 +629,7 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
         return Err(tf("notices.reason.kept_most", "{n} copies of it are kept already", &[("n", &n)]));
     };
     let kept = std::fs::rename(path, &aside).or_else(|renaming| match bytes {
-        Some(bytes) => write_new(&aside, bytes).map_err(|_| renaming),
+        Some(bytes) => write_new_private(&aside, bytes).map_err(|_| renaming),
         None => Err(renaming),
     });
     match kept {
@@ -325,7 +650,20 @@ pub fn set_aside(path: &Path, bytes: Option<&[u8]>, why: &str) -> Result<PathBuf
 /// Writes `bytes` to a new file at `path`, flushed to the disk, never over a file there (one that
 /// came meanwhile). A copy that can't be finished is taken away.
 pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    write_new_with(path, bytes, std::fs::OpenOptions::new())
+}
+
+/// [`write_new`], to a file only its user may read (made so, never changed after).
+fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_new_with(path, bytes, options)
+}
+
+fn write_new_with(path: &Path, bytes: &[u8], mut options: std::fs::OpenOptions) -> std::io::Result<()> {
+    let mut file = options.write(true).create_new(true).open(path)?;
     let written = std::io::Write::write_all(&mut file, bytes).and_then(|()| flush(&file));
     if written.is_err() {
         drop(file);
@@ -371,7 +709,7 @@ pub fn replace(path: &Path, temporary: &Path, bytes: &[u8]) -> std::io::Result<(
 /// the disk, as its folder can't be flushed; one it doesn't take (a path longer than Windows' old
 /// limit) is renamed as before, and the log says so the first time, so a computer where it never
 /// takes is seen.
-fn rename_into_place(temporary: &Path, path: &Path) -> std::io::Result<()> {
+pub fn rename_into_place(temporary: &Path, path: &Path) -> std::io::Result<()> {
     if !cfg!(windows) {
         return std::fs::rename(temporary, path);
     }
@@ -402,7 +740,7 @@ thread_local! {
 
 /// Flushes a file's bytes to the disk (on a Mac, past the disk's own cache too). A disk that
 /// can't be asked to (some network folders) has the file as it was written.
-fn flush(file: &std::fs::File) -> std::io::Result<()> {
+pub fn flush(file: &std::fs::File) -> std::io::Result<()> {
     match file.sync_all() {
         Err(e) if matches!(e.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput) => Ok(()),
         flushed => flushed,
@@ -578,6 +916,20 @@ pub mod tests {
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 3);
     }
 
+    /// Where the file can't be moved, the copy written in its place may hold what it held (a
+    /// source's keys): only its user may read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_written_where_the_file_cant_be_moved_is_for_its_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("private-copy");
+        // Nothing at the path to move: the bytes read from it are written instead.
+        let path = dir.0.join("sources.json");
+        let kept = set_aside(&path, Some(b"{\"key\": \"s3cret\"}"), "sources.json is damaged.").unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"{\"key\": \"s3cret\"}");
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
     #[test]
     fn a_copy_written_where_the_file_cant_be_moved_never_goes_over_another() {
         let dir = TestDir::new("copy");
@@ -734,6 +1086,222 @@ pub mod tests {
                 &saved(settings_save(path.clone(), What::Screens, b"{}".to_vec())),
                 What::Screens
             ));
+        });
+    }
+
+    /// The copies of `file` kept because something else changed it, the oldest first.
+    fn changed_copies(folder: &Path, stem: &str) -> Vec<String> {
+        let mut copies: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&format!("{stem}{CHANGED_ELSEWHERE}")))
+            .collect();
+        copies.sort();
+        copies
+    }
+
+    /// Takes what is kept for the notices and `ours` picks out: other tests keep theirs in the same
+    /// list, and they stay in it.
+    pub fn take_unsaid_of(ours: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut unsaid = UNSAID.lock().unwrap();
+        let (taken, others) = std::mem::take(&mut *unsaid).into_iter().partition(|said| ours(said));
+        *unsaid = others;
+        taken
+    }
+
+    /// Those that name something in `folder`.
+    fn unsaid_of(folder: &Path) -> Vec<String> {
+        let folder = folder.display().to_string();
+        take_unsaid_of(|said| said.contains(&folder))
+    }
+
+    fn any(text: &str) -> Result<String, String> {
+        Ok(text.to_owned())
+    }
+
+    /// The playlists another computer saved in a shared folder while the app ran are kept beside
+    /// the app's own, which are saved as ever, and the operator is told once, with where.
+    #[test]
+    fn a_list_another_computer_saved_is_kept_before_the_apps_own_goes_over_it() {
+        let dir = TestDir::new("elsewhere");
+        let path = dir.0.join("services.json");
+        std::fs::write(&path, "as the app read it").unwrap();
+        assert!(read(&path, What::Playlists, any).unwrap().is_some());
+        let save = |text: &str| {
+            let bytes = text.as_bytes().to_vec();
+            let mut save = settings_save(path.clone(), What::Playlists, bytes);
+            save.kind = crate::writer::Kind::Playlists;
+            written(save);
+        };
+        // The app's own saves, one after another, keep nothing.
+        save("the app's first");
+        save("the app's second");
+        assert!(changed_copies(&dir.0, "services").is_empty());
+        std::fs::write(&path, "Sunday, made on the office computer").unwrap();
+        save("the app's third");
+        assert_eq!(std::fs::read(&path).unwrap(), b"the app's third", "nothing stops the save");
+        let copies = changed_copies(&dir.0, "services");
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let kept = dir.0.join(&copies[0]);
+        assert_eq!(std::fs::read(&kept).unwrap(), b"Sunday, made on the office computer");
+        let said = unsaid_of(&dir.0);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains(&copies[0]) && !said[0].contains("services.json"), "{said:?}");
+        // Changed again: kept too, and not said again.
+        std::fs::write(&path, "and changed there again, later").unwrap();
+        save("the app's fourth");
+        assert_eq!(changed_copies(&dir.0, "services").len(), 2);
+        assert!(unsaid_of(&dir.0).is_empty(), "once a run");
+        // One made where there was none.
+        let other = dir.0.join("timers.json");
+        assert!(read(&other, What::Timers, any).unwrap().is_none());
+        std::fs::write(&other, "another computer's timers").unwrap();
+        written(settings_save(other, What::Timers, b"[]".to_vec()));
+        assert_eq!(changed_copies(&dir.0, "timers").len(), 1);
+    }
+
+    /// A sync program that touches a file, or copies it again as it was, changes nothing: nothing
+    /// is kept or said. Nor when the file holds what the app is about to save.
+    #[test]
+    fn a_file_only_touched_keeps_no_copy_and_says_nothing() {
+        let dir = TestDir::new("touched");
+        let path = dir.0.join("media.json");
+        std::fs::write(&path, "the bin").unwrap();
+        assert!(read(&path, What::MediaList, any).unwrap().is_some());
+        let touch = |days: u64| {
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            let when = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 60 * 60);
+            file.set_modified(when).unwrap();
+        };
+        touch(3);
+        written(settings_save(path.clone(), What::MediaList, b"the bin, changed".to_vec()));
+        touch(2);
+        written(settings_save(path.clone(), What::MediaList, b"the bin, changed twice".to_vec()));
+        std::fs::write(&path, "the same on both computers").unwrap();
+        written(settings_save(path.clone(), What::MediaList, b"the same on both computers".to_vec()));
+        assert!(changed_copies(&dir.0, "media").is_empty());
+        assert!(unsaid_of(&dir.0).is_empty());
+    }
+
+    /// Two computers that save one file in turn make a copy at each turn: today's all stay, however
+    /// many, and those past the newest five go once they are a month old. No other file's go for them.
+    #[test]
+    fn a_copy_of_a_file_changed_elsewhere_goes_only_once_it_is_old() {
+        let dir = TestDir::new("newest");
+        let path = dir.0.join("preferences.json");
+        let day = |days: i64| {
+            let at = crate::when::local_at(crate::when::unix_now() - days * 24 * 60 * 60).unwrap();
+            at.strftime("%Y-%m-%d").to_string()
+        };
+        let copy = |day: &str, n: u32| dir.0.join(format!("preferences (changed elsewhere {day} 00.00.0{n}).json"));
+        let (today, old) = (day(0), day(60));
+        for n in 1..=7 {
+            std::fs::write(copy(&today, n), "today's").unwrap();
+            std::fs::write(copy(&old, n), "two months old").unwrap();
+        }
+        let others = dir.0.join("media (changed elsewhere 2025-01-01 10.00.00).json");
+        std::fs::write(&others, "another file's").unwrap();
+        std::fs::write(&path, "{}").unwrap();
+        assert!(read(&path, What::Settings, any).unwrap().is_some());
+        std::fs::write(&path, "changed on the other computer").unwrap();
+        written(settings_save(path.clone(), What::Settings, b"the app's".to_vec()));
+        let copies = changed_copies(&dir.0, "preferences");
+        assert!((1..=7).all(|n| copy(&today, n).is_file()), "{copies:?}");
+        assert!((1..=7).all(|n| !copy(&old, n).exists()), "{copies:?}");
+        assert_eq!(copies.len(), 8, "with the one just made: {copies:?}");
+        assert!(others.is_file(), "another file's stay");
+    }
+
+    /// There is a most, so they never fill the folder; the one just made is never among those that go.
+    #[test]
+    fn the_copies_of_a_file_changed_elsewhere_have_a_most() {
+        let dir = TestDir::new("most");
+        let path = dir.0.join("timers.json");
+        let copy = |n: usize| {
+            let when = crate::when::now().strftime("%Y-%m-%d").to_string();
+            dir.0.join(format!("timers (changed elsewhere {when} 00.00.00 {n:03}).json"))
+        };
+        (1..=CHANGED_MOST + 4).for_each(|n| std::fs::write(copy(n), "today's").unwrap());
+        let_old_copies_go(&path, &copy(1));
+        let left: Vec<usize> = (1..=CHANGED_MOST + 4).filter(|n| copy(*n).is_file()).collect();
+        assert_eq!(left, std::iter::once(1).chain(5..=CHANGED_MOST + 4).collect::<Vec<_>>());
+    }
+
+    /// A file changed elsewhere that can't be copied (here it can't be read) is kept all the same, by
+    /// giving it the copy's name, and the save goes on.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_changed_elsewhere_that_cant_be_copied_is_kept_itself() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("not-copied");
+        let path = dir.0.join("macros.json");
+        std::fs::write(&path, "[]").unwrap();
+        assert!(read(&path, What::Macros, any).unwrap().is_some());
+        std::fs::write(&path, "the other computer's macros").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        written(settings_save(path.clone(), What::Macros, b"the app's".to_vec()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"the app's");
+        let copies = changed_copies(&dir.0, "macros");
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let kept = dir.0.join(&copies[0]);
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&kept).unwrap(), b"the other computer's macros");
+    }
+
+    /// What the last saves of a quit had to tell is said at the next start, all of it, once.
+    #[test]
+    fn what_a_quit_couldnt_tell_is_told_at_the_next_start_once() {
+        let dir = TestDir::new("untold");
+        let file = dir.0.join("made/not-told.json");
+        keep_untold_in(&file, Vec::new());
+        assert!(!file.exists(), "nothing to tell, nothing kept");
+        keep_untold_in(&file, vec!["The playlists: \u{2026}".to_owned()]);
+        keep_untold_in(&file, vec!["The macros: \u{2026}".to_owned()]);
+        assert_eq!(take_untold(&file), ["The playlists: \u{2026}", "The macros: \u{2026}"]);
+        assert!(take_untold(&file).is_empty(), "once");
+    }
+
+    /// The files the library's writer doesn't save are left alone the same way: a mixer's or an
+    /// ATEM's file the app was kept out of at the start keeps its names and address, and the first
+    /// save refused is kept for the notices.
+    #[cfg(unix)]
+    #[test]
+    fn the_studios_files_the_app_was_kept_out_of_are_not_saved_over() {
+        use std::os::unix::fs::PermissionsExt;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let dir = TestDir::new("studio-shut");
+            let folder = dir.0.join("shut");
+            std::fs::create_dir_all(&folder).unwrap();
+            let files = [What::Mixer, What::Atem].map(|what| (what, folder.join(format!("{what:?}.json"))));
+            for (_, path) in &files {
+                std::fs::write(path, r#"{"address": "192.168.1.20"}"#).unwrap();
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // The system's administrator is let in everywhere: nothing to check then.
+            let shut = std::fs::read(&files[0].1).is_err();
+            let mixer = shut.then(|| crate::mixer::store::load(Some(&files[0].1), None));
+            let atem = shut.then(|| crate::atem::load(Some(&files[1].1), None));
+            // The app is let in.
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for (_, path) in &files {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            }
+            let (Some((mixer, no_mixer_told)), Some((atem, no_atem_told))) = (mixer, atem) else { return };
+            assert!(mixer.address.is_empty() && atem.address.is_empty());
+            assert_eq!((no_mixer_told, no_atem_told), (None, None), "said only in the log so far");
+            let refused = [
+                crate::mixer::store::save(Some(&files[0].1), &mixer, None).expect_err("refused"),
+                crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused"),
+            ];
+            let unsaid = take_unsaid_of(|said| refused.iter().any(|refused| refused == said));
+            for ((what, path), said) in files.iter().zip(&refused) {
+                assert_eq!(std::fs::read(path).unwrap(), br#"{"address": "192.168.1.20"}"#, "{what:?}: as it was");
+                assert!(said.contains("won't be saved over until SoftPresenter is started again"), "{said}");
+                assert!(unsaid.contains(said), "{what:?}: for the notices");
+                assert!(save_refused(path, *what).is_some(), "{what:?}: for the rest of the run");
+            }
         });
     }
 

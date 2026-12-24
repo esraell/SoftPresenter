@@ -25,6 +25,23 @@ use sp_render::vello;
 /// audience would have seen the picture stand still for three pictures of a 30 fps video.
 pub(super) const HELD: Duration = Duration::from_millis(100);
 
+/// The shortest pass SOFTPRESENTER_HELD_PASSES can have written: shorter ones are most passes
+/// of a playing video, and writing each would itself hold the thread.
+const WRITTEN_FROM_AT_LEAST: Duration = Duration::from_millis(10);
+
+/// How long a pass must be held to be written to the log, as SOFTPRESENTER_HELD_PASSES asks:
+/// a whole number of milliseconds from [`WRITTEN_FROM_AT_LEAST`] up to [`HELD`], to see where
+/// the time of passes shorter than [`HELD`] goes (a slide's first drawing under a playing
+/// video, which costs it a picture or two). [`HELD`] for anything else: the switch only ever
+/// has more written, never less.
+pub(super) fn written_from_asked(asked: Option<&str>) -> Duration {
+    asked
+        .and_then(|asked| asked.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .filter(|from| (WRITTEN_FROM_AT_LEAST..=HELD).contains(from))
+        .unwrap_or(HELD)
+}
+
 /// A pass this long already costs a 30 fps video a picture or so. Counted each minute, not
 /// written one by one.
 pub(super) const SLOW: Duration = Duration::from_millis(50);
@@ -177,6 +194,12 @@ pub(super) struct Totals {
     pub log: Duration,
     /// Where the painter's own time has gone (see `paint_work`).
     pub work: vello::PaintWork,
+    /// How many textures were made for moving pictures (a fade's sides, a video's picture), and
+    /// how long making them took (`sp_render::moving_textures_made`); and how long this thread
+    /// painted on the processor, where slides are painted there.
+    pub textures: u64,
+    pub texture_making: Duration,
+    pub on_processor: Duration,
 }
 
 /// One pass's steps: when it began, each part's time and count, its longest step and what that
@@ -213,6 +236,9 @@ pub(super) struct Held {
     /// The last few other things that can hold a picture up, with when, and the next place.
     happened: [Option<(Instant, Happened)>; HAPPENINGS],
     next_happened: usize,
+    /// A pass held this long or longer is written to the log: [`HELD`], unless a tester asked
+    /// for shorter ones too (see [`written_from_asked`]).
+    written_from: Duration,
 }
 
 /// What the per-minute line says of the passes and the windows.
@@ -310,6 +336,7 @@ impl Pass {
                 let reruns = now.reruns.saturating_sub(self.at_begin.reruns);
                 said.push_str(&format!(" (GPU wait {}, {runs} runs, {reruns} again for room", ms(waited)));
                 said.push_str(&paint_work(self.at_begin.work, now.work));
+                said.push_str(&paint_parts(self.at_begin, now));
                 said.push(')');
             }
             parts.push(said);
@@ -362,6 +389,24 @@ fn paint_work(began: vello::PaintWork, now: vello::PaintWork) -> String {
     said
 }
 
+/// What else a pass's painting was made of, each said only when it happened: textures made for
+/// moving pictures, and painting on the processor on this thread. (A fade's side painted in
+/// 20 ms was once a paint of 0.4 s, all but those 20 ms waiting for the texture it was never
+/// drawn from.)
+fn paint_parts(began: Totals, now: Totals) -> String {
+    let mut said = String::new();
+    let made = now.textures.saturating_sub(began.textures);
+    if made > 0 {
+        let making = now.texture_making.saturating_sub(began.texture_making);
+        said.push_str(&format!("; {} made {}", count(made as u32, "texture", "textures"), ms(making)));
+    }
+    let painting = now.on_processor.saturating_sub(began.on_processor);
+    if painting > Duration::ZERO {
+        said.push_str(&format!("; painting on the processor {}", ms(painting)));
+    }
+    said
+}
+
 impl Held {
     pub(super) fn new(now: Instant) -> Held {
         Held {
@@ -372,7 +417,15 @@ impl Held {
             next_kept: 0,
             happened: [None; HAPPENINGS],
             next_happened: 0,
+            written_from: HELD,
         }
+    }
+
+    /// The same, with passes held `from` or longer written to the log (see
+    /// [`written_from_asked`]); the minute's counts stay as they are.
+    pub(super) fn writing_from(mut self, from: Duration) -> Held {
+        self.written_from = from;
+        self
     }
 
     /// A pass begins, with the running totals as they stand.
@@ -530,8 +583,9 @@ impl Held {
         self.minute.waits.add(asked, waited);
     }
 
-    /// The pass ends now. Its length when it was held for [`HELD`] or more (it should then be
-    /// written, with [`Held::words`]); counted for the minute either way.
+    /// The pass ends now. Its length when it was held for [`HELD`] or more, or for as long as a
+    /// tester asked to have written (it should then be written, with [`Held::words`]); counted
+    /// for the minute either way, a held one only from [`HELD`].
     pub(super) fn end(&mut self, now: Instant) -> Option<Duration> {
         let took = now.saturating_duration_since(self.pass.began);
         crate::reports::stats::screens_pass(took);
@@ -540,11 +594,10 @@ impl Held {
             self.minute.slow += 1;
         }
         self.minute.longest = self.minute.longest.max(took);
-        if took < HELD {
-            return None;
+        if took >= HELD {
+            self.minute.held += 1;
         }
-        self.minute.held += 1;
-        Some(took)
+        (took >= self.written_from).then_some(took)
     }
 
     /// The line for the pass under way, held `took` (see `Pass::words`).
@@ -647,6 +700,61 @@ mod tests {
         // What no part covers is said, so the parts add up to the whole.
         assert!(line.contains("other 7.0 ms."), "{line}");
         assert!(!line.contains("scene build"), "parts that did not happen are left out: {line}");
+    }
+
+    /// SOFTPRESENTER_HELD_PASSES has shorter passes written too, never fewer, and counts no
+    /// more of them as held.
+    #[test]
+    fn a_tester_can_have_passes_shorter_than_held_written_too() {
+        let ms = Duration::from_millis;
+        assert_eq!(written_from_asked(None), HELD);
+        assert_eq!(written_from_asked(Some("30")), ms(30));
+        assert_eq!(written_from_asked(Some(" 10 ")), ms(10));
+        assert_eq!(written_from_asked(Some("100")), HELD);
+        for other in ["", "0", "9", "101", "5000", "-30", "30ms", "on"] {
+            assert_eq!(written_from_asked(Some(other)), HELD, "{other:?} changes nothing");
+        }
+
+        let start = Instant::now();
+        let mut held = Held::new(start);
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(40)), None, "40 ms is not written as it is");
+        let mut held = Held::new(start).writing_from(ms(30));
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(29)), None);
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(40)), Some(ms(40)), "written when asked from 30 ms");
+        assert_eq!(held.minute.held, 0, "and still not counted as held over 100 ms");
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(140)), Some(ms(140)));
+        assert_eq!(held.minute.held, 1);
+    }
+
+    #[test]
+    fn a_held_pass_says_the_textures_made_in_it_and_the_painting_on_the_processor() {
+        let start = Instant::now();
+        let mut held = Held::new(start);
+        let began = Totals { textures: 7, texture_making: Duration::from_millis(9), ..Totals::default() };
+        held.begin(start, began);
+        held.add(Part::Paint, For::Nothing, Duration::from_millis(441));
+        let took = held.end(start + Duration::from_millis(450)).expect("held over 100 ms");
+        let at_end = Totals {
+            textures: 8,
+            texture_making: Duration::from_millis(424),
+            on_processor: Duration::from_millis(21),
+            ..Totals::default()
+        };
+        let line = held.words(took, "21:19:08.343", at_end, named);
+        assert!(
+            line.contains("commands 0.0 ms; 1 texture made 415.0 ms; painting on the processor 21.0 ms)"),
+            "{line}"
+        );
+        // Neither is said of a pass that made no texture and painted nothing on the processor.
+        held.begin(start, at_end);
+        held.add(Part::Paint, For::Nothing, Duration::from_millis(441));
+        let took = held.end(start + Duration::from_millis(450)).expect("held over 100 ms");
+        let line = held.words(took, "21:19:08.343", at_end, named);
+        assert!(line.contains("commands 0.0 ms)"), "{line}");
     }
 
     #[test]

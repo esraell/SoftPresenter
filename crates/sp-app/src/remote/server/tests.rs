@@ -2,7 +2,7 @@
 //! HTTP and a real WebSocket, with a stand-in for the app behind it.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -20,13 +20,31 @@ const PASSWORD: &str = "right password";
 struct Fake {
     commands: Mutex<Vec<Vec<String>>>,
     expects: Mutex<Vec<Expect>>,
+    /// Each command's `if_rev`, as passed on.
+    if_revs: Mutex<Vec<Option<serde_json::Value>>>,
+    /// Each command's `dry_run`, as passed on.
+    dry_runs: Mutex<Vec<bool>>,
     refreshed: AtomicUsize,
+    /// Whether the app is busy when asked to publish: the answers, held.
+    hold_refresh: AtomicBool,
+    held_refresh: Mutex<Vec<oneshot::Sender<()>>>,
     drawn: AtomicUsize,
     versions_asked: Mutex<Vec<Option<Uuid>>>,
+    /// Something is on the audience screens.
+    screens_in_use: AtomicBool,
+    /// Whether the screens are asked about with no answer yet: the answers, held.
+    hold_screens: AtomicBool,
+    held_screens: Mutex<Vec<oneshot::Sender<bool>>>,
+    /// What the server wrote in the app's log.
+    logged: Mutex<Vec<String>>,
     /// The version each command's page had ([`Caller::seen`]).
     seen: Mutex<Vec<Option<u64>>>,
     /// How long the app takes to answer a command.
     answers_after: Mutex<Duration>,
+    /// The files pages sent, as the server handed them over: where, and whether put there for it.
+    uploaded: Mutex<Vec<(PathBuf, bool)>>,
+    /// The answers to files whose names begin with "Slow", kept: the app still reads them.
+    reading: Mutex<Vec<oneshot::Sender<Reply>>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -42,7 +60,9 @@ impl Backend for FakeBackend {
         caller: Caller,
         args: Vec<String>,
         expect: Option<Expect>,
+        if_rev: Option<serde_json::Value>,
         _ask: Option<String>,
+        dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let (said, after) = (answer_for(&args), *self.0.answers_after.lock().unwrap());
@@ -54,6 +74,8 @@ impl Backend for FakeBackend {
                 let _ = reply.send(said);
             });
         }
+        self.0.if_revs.lock().unwrap().push(if_rev);
+        self.0.dry_runs.lock().unwrap().push(dry_run);
         if let Ok(mut commands) = self.0.commands.lock() {
             commands.push(args);
         }
@@ -88,13 +110,50 @@ impl Backend for FakeBackend {
     fn refresh(&self) -> oneshot::Receiver<()> {
         self.0.refreshed.fetch_add(1, Ordering::AcqRel);
         let (reply, answer) = oneshot::channel();
-        let _ = reply.send(());
+        if self.0.hold_refresh.load(Ordering::Acquire) {
+            if let Ok(mut held) = self.0.held_refresh.lock() {
+                held.push(reply);
+            }
+        } else {
+            let _ = reply.send(());
+        }
         answer
     }
 
     fn pages_changed(&self) {}
 
-    fn log(&self, _line: &str) {}
+    fn screens_in_use(&self) -> oneshot::Receiver<bool> {
+        let (reply, answer) = oneshot::channel();
+        if self.0.hold_screens.load(Ordering::Acquire) {
+            if let Ok(mut held) = self.0.held_screens.lock() {
+                held.push(reply);
+            }
+        } else {
+            let _ = reply.send(self.0.screens_in_use.load(Ordering::Acquire));
+        }
+        answer
+    }
+
+    fn log(&self, line: &str) {
+        if let Ok(mut logged) = self.0.logged.lock() {
+            logged.push(line.to_owned());
+        }
+    }
+
+    fn media_uploaded(&self, _caller: Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.starts_with("Slow") {
+            self.0.reading.lock().expect("kept").push(reply);
+        } else {
+            let _ =
+                reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        }
+        if let Ok(mut uploaded) = self.0.uploaded.lock() {
+            uploaded.push((file, placed));
+        }
+        answer
+    }
 }
 
 struct Test {
@@ -117,13 +176,22 @@ impl Drop for Test {
 }
 
 fn start_test(name: &str) -> Test {
+    start_test_with(name, true)
+}
+
+/// A server with a password set or not (Remote Control asks for one before it switches on, but
+/// the server itself never needs it to let a phone join the room).
+fn start_test_with(name: &str, password: bool) -> Test {
     let folder = std::env::temp_dir().join(format!("sp-remote-server-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     let mut store = auth::Store::open(&folder);
-    store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
+    if password {
+        store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
+    }
     let cert = crate::remote::cert::make(&folder, &crate::remote::cert::Names::now(None), false).expect("certificate");
     let fake = Arc::new(Fake::default());
-    let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone()))).expect("shared");
+    let engine = crate::showstate::Engine::new();
+    let shared = Shared::new(Arc::new(Mutex::new(store)), Box::new(FakeBackend(fake.clone())), engine);
     let config = Config { bind: IpAddr::from([127, 0, 0, 1]), port: 0, cert: cert.clone() };
     let running = start(config, shared.clone()).expect("listening");
     let port = running.local.port();
@@ -230,6 +298,17 @@ impl Test {
             request.headers_mut().insert("Origin", origin.parse().expect("header"));
         }
         request.headers_mut().insert("Cookie", format!("{COOKIE}={token}").parse().expect("header"));
+        tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+    }
+
+    /// A program's connection: its token as `Authorization: Bearer`, and no `Origin`.
+    async fn bearer_socket(
+        &self,
+        authorization: &str,
+    ) -> Result<WebSocketStream<TlsStream<TcpStream>>, tungstenite::Error> {
+        let stream = self.tls().await.map_err(tungstenite::Error::Io)?;
+        let mut request = format!("wss://{}/api/ws", self.host()).into_client_request()?;
+        request.headers_mut().insert("Authorization", authorization.parse().expect("header"));
         tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
     }
 }
@@ -353,6 +432,15 @@ fn the_page_and_the_sign_in_page_say_the_apps_language_before_anything_else_come
     assert_eq!(test.get("/login", None).text(), LOGIN_HTML);
 }
 
+/// The page shows a reply's warnings where it shows a refusal: a change made but not saved over a
+/// song file changed outside SoftPresenter is ok now, with the warning `not_saved`, and its words
+/// must still reach the person. Pinned by its words, as nothing here runs the page's script.
+#[test]
+fn the_page_shows_a_replys_warnings_where_it_shows_a_refusal() {
+    assert!(APP_JS.contains("r.warnings.map(w => w && w.text)"), "the page reads a reply's warnings");
+    assert!(APP_JS.contains("const says = quiet ? '' : remoteSays(r); if (says) refuse(says);"), "and shows them");
+}
+
 #[test]
 fn sign_in_answers_refusals_and_errors_come_in_the_apps_language() {
     let test = start_test("spanish");
@@ -384,7 +472,10 @@ fn sign_in_answers_refusals_and_errors_come_in_the_apps_language() {
             "Elegir en la barra de menús se hace en el ordenador, no desde la página remota."
         );
         page.send(tungstenite::Message::text("not JSON")).await.expect("sent");
-        assert_eq!(next_json(&mut page).await, serde_json::json!({"type": "error", "text": "Eso no es JSON."}));
+        assert_eq!(
+            next_json(&mut page).await,
+            serde_json::json!({"type": "error", "code": "bad_request", "text": "Eso no es JSON."})
+        );
         page.send(tungstenite::Message::text(r#"{"type":"command","id":2,"args":[1]}"#)).await.expect("sent");
         assert_eq!(next_json(&mut page).await["reply"]["text"], "Los args de un comando son una lista de palabras.");
         // In English again as soon as the app is.
@@ -729,9 +820,9 @@ fn a_page_disconnected_while_a_write_to_it_is_stuck_still_hears_why() {
         assert_eq!(next_json(&mut page).await["type"], "snapshot");
         // More than the network holds, and the page reads none of it.
         let stuck = Instant::now();
-        test.shared.publish([("library", format!("\"{}\"", "x".repeat(3 * 1024 * 1024)))]);
+        test.shared.engine.publish([("library", format!("\"{}\"", "x".repeat(3 * 1024 * 1024)))]);
         tokio::time::sleep(Duration::from_millis(300)).await;
-        test.shared.publish([("live", r#"{"slide":"after"}"#.to_owned())]);
+        test.shared.engine.publish([("live", r#"{"slide":"after"}"#.to_owned())]);
         tokio::time::sleep(Duration::from_millis(300)).await;
         let id = test.shared.pages()[0].id;
         test.shared.disconnect(id);
@@ -878,8 +969,9 @@ fn a_slide_picture_is_drawn_once_and_kept_with_its_look() {
 fn a_page_gets_a_snapshot_then_the_changes_and_catches_up_after_reconnecting() {
     let test = start_test("state");
     let token = test.token();
-    let publish =
-        |parts: &[(&str, &str)]| test.shared.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())));
+    let publish = |parts: &[(&str, &str)]| {
+        test.shared.engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())))
+    };
     publish(&[("live", r#"{"slide":1}"#), ("timers", "[]"), ("playlist", r#"{"name":"Sunday"}"#)]);
     let (epoch, had) = test.runtime.block_on(async {
         let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
@@ -930,7 +1022,7 @@ fn a_command_says_which_state_its_page_had() {
     let test = start_test("seen");
     let token = test.token();
     let publish =
-        |slide: u32| test.shared.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+        |slide: u32| test.shared.engine.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
     let next = |id: u32| {
         tungstenite::Message::text(serde_json::json!({"type": "command", "id": id, "args": ["next"]}).to_string())
     };
@@ -1109,6 +1201,53 @@ fn a_clear_is_taken_whatever_else_of_the_page_waits() {
     });
 }
 
+/// Nor is a Clear refused for how much was sent before it, by its page or by all of them
+/// together, in words or by its id; Next is, straight after. Clears have a limit of their own.
+#[test]
+fn a_clear_is_taken_whatever_was_sent_before_it() {
+    let test = start_test("clear-limits");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let clears = [
+            serde_json::json!({"args": ["clear", "all"]}),
+            serde_json::json!({"args": ["prop", "hide"]}),
+            serde_json::json!({"cmd": "message.hide"}),
+            serde_json::json!({"cmd": "stage.message-clear"}),
+        ];
+        let next = serde_json::json!({"args": ["next"]});
+        for (which, shared) in [("the page's own limit", false), ("every page's together", true)] {
+            let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+            if shared {
+                *test.shared.commands.lock().unwrap() = Bucket::new(0.0, 0.0);
+            } else {
+                for _ in 0..60 {
+                    page.send(tungstenite::Message::text(r#"{"type":"preview","on":false}"#)).await.expect("sent");
+                }
+            }
+            // (Of two Nexts the first may still get the last place.)
+            for (id, command) in [&next, &next].into_iter().chain(&clears).enumerate() {
+                let mut command = command.clone();
+                command["type"] = "command".into();
+                command["id"] = id.into();
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                let reply = next_json(&mut page).await;
+                assert_eq!(reply["id"], id);
+                if id > 0 {
+                    assert_eq!(reply["reply"]["ok"], id > 1, "{which}: {reply}");
+                }
+            }
+            // Without end they aren't let in either.
+            let mut refused = 0;
+            for id in 0..200 {
+                let command = serde_json::json!({"type": "command", "id": id, "args": ["clear"]});
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                refused += u32::from(next_json(&mut page).await["reply"]["ok"] == false);
+            }
+            assert!(refused > 0, "{which}");
+        }
+    });
+}
+
 /// The computer's clock set forward by an hour makes a page's next press look an hour old. The
 /// refusal says what the clock says now, so the press after it is right.
 #[test]
@@ -1164,7 +1303,7 @@ fn the_pings_a_page_is_sent_are_empty_and_the_last_change_is_asked_about() {
     let test = start_test("pings");
     let token = test.token();
     let publish =
-        |slide: u32| test.shared.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
+        |slide: u32| test.shared.engine.publish([("live", format!(r#"{{"slide":{slide}}}"#))]).expect("a new version");
     publish(1);
     test.runtime.block_on(async {
         let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
@@ -1187,6 +1326,103 @@ fn the_pings_a_page_is_sent_are_empty_and_the_last_change_is_asked_about() {
         page.send(tungstenite::Message::text(next)).await.expect("sent");
         while tokio::time::timeout(Duration::from_millis(300), page.next()).await.is_ok() {}
         assert_eq!(*test.fake.seen.lock().unwrap(), [Some(last)]);
+    });
+}
+
+#[test]
+fn a_page_asks_for_parts_and_events_and_catches_up_on_the_events_it_missed() {
+    let test = start_test("events");
+    let token = test.token();
+    let engine = test.shared.engine.clone();
+    let publish = |parts: &[(&str, &str)]| engine.publish(parts.iter().map(|(name, json)| (*name, (*json).to_owned())));
+    let say = |event: &str, n: u64| engine.emit(event, serde_json::json!({"n": n}), &crate::showstate::Who::Clock);
+    publish(&[("live", r#"{"slide":1}"#), ("timers", "[]"), ("now", r#"{"slide":1}"#)]);
+    say("slide.changed", 0);
+    let (epoch, version, seq) = test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        // A page that asks for nothing is sent every part and no events (as the app's own page).
+        page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["api"], 1);
+        assert_eq!(snapshot["seq"], 1, "the last event before it");
+        assert_eq!(snapshot["parts"].as_object().map(|parts| parts.len()), Some(3));
+        say("slide.changed", 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err(),
+            "no events unasked"
+        );
+        // It asks for one part and the slide events: a snapshot of that part, then the events.
+        let subscribe = serde_json::json!({"type": "subscribe", "parts": ["now"], "events": ["slide.*"]});
+        assert!(engine.reads("bin"), "it named no parts: it reads them all");
+        page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        assert_eq!(snapshot["seq"], 2);
+        assert!(engine.reads("now") && !engine.reads("bin"), "the bin is made for nobody now");
+        say("timer.zero", 2);
+        say("slide.changed", 3);
+        let event = next_json(&mut page).await;
+        assert_eq!(
+            (event["type"].as_str(), event["event"].as_str(), event["seq"].as_u64()),
+            (Some("event"), Some("slide.changed"), Some(4))
+        );
+        assert_eq!(event["by"]["kind"], "clock");
+        assert_eq!(event["data"]["n"], 3);
+        // A part it didn't ask for changes: nothing is sent; one it asked for: only that one.
+        publish(&[("live", r#"{"slide":2}"#), ("timers", "[]"), ("now", r#"{"slide":1}"#)]);
+        assert!(tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err());
+        publish(&[("live", r#"{"slide":2}"#), ("timers", "[]"), ("now", r#"{"slide":2}"#)]);
+        let change = next_json(&mut page).await;
+        assert_eq!(change["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        // Asking for what can't be read is refused, and what it asked for before stays.
+        let bad = serde_json::json!({"type": "subscribe", "events": ["Slide changed"]});
+        page.send(tungstenite::Message::text(bad.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "error");
+        // A part nothing read meanwhile may be from long ago: the app publishes it anew first, until
+        // it has published it for a reader.
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        for (parts, asked) in [(["now", "timers"], 0), (["now", "bin"], 1), (["now", "bin"], 1)] {
+            let subscribe = serde_json::json!({"type": "subscribe", "parts": parts, "events": ["slide.*"]});
+            page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+            assert_eq!(next_json(&mut page).await["type"], "snapshot");
+            assert_eq!(test.fake.refreshed.load(Ordering::Acquire), refreshed + asked, "{parts:?}");
+            engine.went_through(&crate::remote::state::SLOW_PARTS);
+        }
+        (snapshot["epoch"].as_str().unwrap().to_owned(), change["version"].as_u64().unwrap(), 4)
+    });
+    // Away, it misses two slide events and a timer's; back, saying its seq, it is sent the parts
+    // that changed and the events it asked for, in order.
+    publish(&[("live", r#"{"slide":3}"#), ("timers", "[]"), ("now", r#"{"slide":3}"#)]);
+    say("slide.changed", 5);
+    say("timer.zero", 6);
+    say("item.changed", 7);
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = serde_json::json!({"type": "hello", "parts": ["now"], "events": ["slide.*", "item.changed"],
+            "resume": {"epoch": epoch, "version": version, "seq": seq}});
+        page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+        let change = next_json(&mut page).await;
+        assert_eq!(change["type"], "change");
+        assert_eq!(change["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        let missed: Vec<(String, u64)> = [next_json(&mut page).await, next_json(&mut page).await]
+            .iter()
+            .map(|event| (event["event"].as_str().unwrap().to_owned(), event["seq"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(missed, [("slide.changed".to_owned(), 5), ("item.changed".to_owned(), 7)]);
+    });
+    // Coming back after more events than are kept: a snapshot, from the seq it has to go on from.
+    for n in 0..=crate::showstate::KEPT_EVENTS as u64 {
+        say("value.changed", n);
+    }
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let hello = serde_json::json!({"type": "hello", "events": ["*"],
+            "resume": {"epoch": epoch, "version": version, "seq": 7}});
+        page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+        let snapshot = next_json(&mut page).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["seq"].as_u64(), Some(8 + crate::showstate::KEPT_EVENTS as u64));
     });
 }
 
@@ -1305,6 +1541,91 @@ fn a_malformed_expect_is_refused_before_the_app() {
     );
 }
 
+/// A command's `if_rev` of the wrong shape is refused by the server (`bad_request`), and the app
+/// never sees it; one of the right shape is passed on as sent, for the app to compare.
+#[test]
+fn an_if_rev_of_the_wrong_shape_is_refused_before_the_app() {
+    use serde_json::json;
+
+    let test = start_test("command-if-rev");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let send = |id, if_rev| json!({"type": "command", "id": id, "args": ["next"], "if_rev": if_rev});
+        for (id, if_rev) in [(1, json!(["song:a"])), (2, json!({"song:a": 7})), (3, json!({"song:a": ""}))] {
+            page.send(tungstenite::Message::text(send(id, if_rev).to_string())).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!(reply["id"], id);
+            assert_eq!(reply["reply"]["ok"], false, "{reply}");
+            assert_eq!(reply["reply"]["code"], "bad_request", "{reply}");
+        }
+        assert!(test.fake.commands.lock().unwrap().is_empty());
+        let good = json!({"song:0e9a": "0123456789abcdef"});
+        page.send(tungstenite::Message::text(send(4, good.clone()).to_string())).await.expect("sent");
+        let reply = next_json(&mut page).await;
+        assert_eq!((reply["id"].clone(), reply["reply"]["ok"].clone()), (json!(4), json!(true)), "{reply}");
+        assert_eq!(*test.fake.if_revs.lock().unwrap(), [Some(good)]);
+    });
+}
+
+/// A page's command in the structured form reaches the app as the row's words, as typed words
+/// do; one of the wrong shape is refused by the server, naming the param, and the app never sees
+/// it; a secret is never a page's, and never said back; a dry run is passed on as one.
+#[test]
+fn a_structured_command_reaches_the_app_as_its_rows_words() {
+    use serde_json::json;
+
+    let test = start_test("command-structured");
+    let token = test.token();
+    test.runtime.block_on(async {
+        // The snapshot says the server takes them, so a page may send them.
+        let mut reader = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        reader.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut reader).await;
+        assert_eq!(snapshot["type"], "snapshot");
+        assert_eq!(snapshot["takes"], json!(["cmd", "dry_run"]), "{snapshot}");
+        drop(reader);
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        let messages = [
+            (1, json!({"cmd": "playlist.go", "params": {"item": 2, "in": "Sunday"}}), None, None),
+            (2, json!({"cmd": "next", "dry_run": true}), None, None),
+            (3, json!({"cmd": "go", "params": {}}), Some("usage"), Some("song")),
+            (4, json!({"cmd": "go", "params": {"song": "x", "colour": "red"}}), Some("usage"), Some("colour")),
+            (5, json!({"cmd": "no.such"}), Some("unknown_command"), Some("cmd")),
+            (6, json!({"cmd": "next", "args": ["next"]}), Some("bad_request"), None),
+            (7, json!({"args": ["next"], "params": {}}), Some("bad_request"), None),
+            (8, json!({"cmd": "next", "dry_run": "yes"}), Some("bad_request"), None),
+            (
+                9,
+                json!({"cmd": "remote.password", "params": {"password": "hunter2"}}),
+                Some("refused_here"),
+                Some("password"),
+            ),
+        ];
+        for (id, mut message, code, param) in messages {
+            message["type"] = json!("command");
+            message["id"] = json!(id);
+            page.send(tungstenite::Message::text(message.to_string())).await.expect("sent");
+            let reply = next_json(&mut page).await;
+            assert_eq!(reply["id"], id, "{reply}");
+            assert_eq!(reply["reply"]["ok"], code.is_none(), "{reply}");
+            assert_eq!(reply["reply"]["code"].as_str(), code, "{reply}");
+            if code.is_some() {
+                assert_eq!(reply["reply"]["data"]["param"].as_str(), param, "{reply}");
+            }
+            assert!(!reply.to_string().contains("hunter2"), "{reply}");
+        }
+    });
+    assert_eq!(
+        *test.fake.commands.lock().unwrap(),
+        [
+            vec!["playlist".to_owned(), "go".to_owned(), "2".to_owned(), "in".to_owned(), "Sunday".to_owned()],
+            vec!["next".to_owned()]
+        ]
+    );
+    assert_eq!(*test.fake.dry_runs.lock().unwrap(), [false, true]);
+}
+
 #[test]
 fn a_disconnected_page_stops_counting_before_its_socket_closes() {
     let test = start_test("disconnect");
@@ -1316,6 +1637,7 @@ fn a_disconnected_page_stops_counting_before_its_socket_closes() {
         name: "Page".to_owned(),
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
+        via: policy::Via::Password,
         seen: None,
     };
     let kick = Arc::new(Kick::default());
@@ -1369,7 +1691,7 @@ fn credential_body_read_errors_are_bad_requests_unless_too_long() {
     let test = start_test("credential-body");
     let local = SocketAddr::from(([127, 0, 0, 1], test.port));
     test.runtime.block_on(async {
-        for path in ["/api/login", "/api/pair"] {
+        for path in ["/api/login", "/api/pair", "/api/join"] {
             let broken = Body::from_stream(futures_util::stream::iter([
                 Ok(Bytes::from_static(b"{")),
                 Err(std::io::Error::other("body read failed")),
@@ -1607,6 +1929,7 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         name: "x".to_owned(),
         ip: IpAddr::from([127, 0, 0, 1]),
         role: Role::Control,
+        via: policy::Via::Paired,
         seen: None,
     };
     assert!(register(&test.shared, &caller, Arc::new(Kick::default())).is_none());
@@ -1618,8 +1941,30 @@ fn a_device_forgotten_while_its_page_connects_or_waits_is_closed_and_sent_nothin
         // Forgotten without its pages being told (as if the sign-out had missed this one): the
         // next change isn't sent; the page is closed, signed out.
         test.shared.store.lock().unwrap().forget(&id).expect("saved");
-        test.shared.publish([("live", "{\"slide\":9}".to_owned())]);
+        test.shared.engine.publish([("live", "{\"slide\":9}".to_owned())]);
         assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+    });
+}
+
+#[test]
+fn a_device_forgotten_without_being_told_is_sent_no_events_on_its_socket_or_stream() {
+    let test = start_test("forgotten-events");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let token = test.paired_token(&code, "Overlay");
+    let id = test.shared.store.lock().unwrap().device_of(&token).expect("remembered").id.clone();
+    let bearer = format!("Bearer {token}");
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        page.send(tungstenite::Message::text(r#"{"type":"hello","events":["*"]}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut page).await["type"], "snapshot");
+        let mut events = Events::open(&test, "/api/v1/events?events=*", &[("Authorization", &bearer)]).await;
+        assert_eq!(events.next().await.expect("a snapshot").0, "snapshot");
+        // Forgotten without its pages being told: the next event isn't sent, and both end.
+        test.shared.store.lock().unwrap().forget(&id).expect("saved");
+        test.shared.engine.emit("timer.zero", serde_json::json!({"name": "Walk-in"}), &crate::showstate::Who::Clock);
+        assert_eq!(closed_with(&mut page).await, Some(close::SIGNED_OUT));
+        let (kind, _, closed) = events.next().await.expect("why it ends");
+        assert_eq!((kind.as_str(), closed["code"].as_u64()), ("closed", Some(u64::from(close::SIGNED_OUT))));
     });
 }
 
@@ -1737,6 +2082,68 @@ fn hosts_are_the_connections_own_address() {
     assert!(host_allowed("[fe80::1]:4316", v6));
 }
 
+#[test]
+fn on_443_a_host_may_leave_the_port_out() {
+    let https: SocketAddr = "192.168.1.5:443".parse().unwrap();
+    assert!(host_allowed("192.168.1.5", https));
+    assert!(host_allowed("192.168.1.5:443", https));
+    assert!(!host_allowed("192.168.1.5:4316", https));
+    assert!(host_is("k7q2m9.r.example.com", "k7q2m9.r.example.com", 443));
+    assert!(host_is("k7q2m9.r.example.com:443", "k7q2m9.r.example.com", 443));
+    assert!(!host_is("k7q2m9.r.example.com", "k7q2m9.r.example.com", 4316), "the port, off 443");
+    assert!(!host_is("other.r.example.com", "k7q2m9.r.example.com", 443), "a sibling name");
+}
+
+/// The public name: its certificate for that name alone (the one made here for anything else,
+/// with the same key), its Host let in only while it is held, and a sibling name refused.
+#[test]
+fn the_public_name_gets_its_certificate_and_is_let_in_and_a_sibling_isnt() {
+    const NAME: &str = "k7q2m9.r.example.com";
+    let test = start_test("public-name");
+    let token = test.token();
+    let cookie = format!("{COOKIE}={token}");
+    let key = rcgen::KeyPair::try_from(std::fs::read(test.folder.join("key.der")).unwrap().as_slice()).unwrap();
+    let (pem, ca) = crate::remote::name::test_chain(&key, &[NAME], -1, 90);
+    let certs = test.shared.certs().expect("started").clone();
+    let host_at = |host: &str| format!("{host}:{}", test.port);
+    let get_at =
+        |host: &str| test.runtime.block_on(test.http("GET", "/", &[("Host", host), ("Cookie", &cookie)], b"")).status;
+    // Not held yet: the name is another name.
+    assert_eq!(get_at(&host_at(NAME)), 421);
+    certs.set_public(Some(Arc::new(crate::remote::name::check(pem.as_bytes(), certs.key()).expect("checked"))));
+    assert_eq!(get_at(&host_at(NAME)), 200);
+    assert_eq!(get_at(&host_at("other.r.example.com")), 421, "a sibling name");
+    assert_eq!(get_at(&host_at(&format!("x.{NAME}"))), 421);
+    // What each name is presented: the public chain for the name only; both for one key.
+    let presented = |name: &str, trusted: &rustls::pki_types::CertificateDer<'static>| {
+        test.runtime.block_on(async {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(trusted.clone()).unwrap();
+            let config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+            let tcp = TcpStream::connect(("127.0.0.1", test.port)).await.unwrap();
+            let name = rustls::pki_types::ServerName::try_from(name).unwrap().to_owned();
+            let stream = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.ok()?;
+            stream.get_ref().1.peer_certificates().map(|chain| chain[0].clone())
+        })
+    };
+    let public = presented(NAME, &ca).expect("the name is presented the public chain");
+    let own = presented("localhost", &test.cert.chain[0]).expect("localhost, the one made here");
+    assert_eq!(own.as_ref(), test.cert.chain[0].as_ref());
+    assert!(presented("other.r.example.com", &ca).is_none(), "another name: not the public chain");
+    let spki = |der: &rustls::pki_types::CertificateDer<'static>| {
+        webpki::EndEntityCert::try_from(der).unwrap().subject_public_key_info().as_ref().to_vec()
+    };
+    assert_eq!(spki(&public), spki(&own), "one key");
+    // Released: the name is refused again.
+    certs.set_public(None);
+    assert_eq!(get_at(&host_at(NAME)), 421);
+}
+
 /// A six-figure code that isn't `code`.
 fn another_code(code: &str) -> String {
     let last = code.as_bytes()[code.len() - 1] - b'0';
@@ -1769,6 +2176,105 @@ impl Test {
     fn paired(&self) -> Vec<auth::Device> {
         self.shared.store.lock().unwrap().saved.paired.clone()
     }
+}
+
+/// The admin's commands (setting up an OSC output or a webhook) get past the server only from a
+/// page signed in with the password: a program paired with editing allowed (Control too) is
+/// refused them in words, whether its token comes in a cookie or as a bearer token; each may
+/// list the outputs.
+#[test]
+fn only_a_page_signed_in_with_the_password_sets_up_an_output() {
+    let test = start_test("admin-outputs");
+    let page = test.token();
+    let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+    let program = test.paired_token(&code, "Companion on studio-pc");
+    {
+        let store = test.shared.store.lock().unwrap();
+        let (page, program) = (store.device_of(&page).expect("page"), store.device_of(&program).expect("program"));
+        assert_eq!((page.role, store.via(&page.id)), (Role::Control, policy::Via::Password));
+        assert_eq!((program.role, store.via(&program.id)), (Role::Control, policy::Via::Paired));
+    }
+    test.runtime.block_on(async {
+        let add = ["output", "add", "osc", "192.168.1.20:8000"];
+        let mut signed_in = test.socket(&page, Some(&test.origin())).await.expect("connected");
+        assert_eq!(test.command(&mut signed_in, 1, &add).await["ok"], true);
+        let by_cookie = test.socket(&program, Some(&test.origin())).await.expect("connected");
+        let by_bearer = test.bearer_socket(&format!("Bearer {program}")).await.expect("connected");
+        for (n, mut socket) in [by_cookie, by_bearer].into_iter().enumerate() {
+            let id = 10 * (n as u64 + 1);
+            let refused = test.command(&mut socket, id, &add).await;
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(
+                refused["text"].as_str().is_some_and(|text| text.contains("signed in with the password")),
+                "{refused}"
+            );
+            assert_eq!(test.command(&mut socket, id + 1, &["output", "list"]).await["ok"], true);
+        }
+    });
+    let added =
+        test.fake.commands.lock().unwrap().iter().filter(|args| args.get(1).is_some_and(|w| w == "add")).count();
+    assert_eq!(added, 1, "only the signed-in page's add reached the app");
+}
+
+#[test]
+fn a_program_paired_to_read_connects_with_its_bearer_token_and_only_reads() {
+    let test = start_test("pair-read");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let answer = test.pair(&code, "Overlay on test");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let said = said(&answer);
+    assert_eq!(said["device"]["role"], "read");
+    let token = said["token"].as_str().expect("a token").to_owned();
+    // Kept in its own list, as Read, its token only as a hash; the paired list is left alone.
+    let read = test.shared.store.lock().unwrap().saved.read.clone();
+    assert_eq!(read.len(), 1);
+    assert_eq!((read[0].role, read[0].token.as_str()), (Role::Read, auth::token_hash(&token).as_str()));
+    assert!(test.paired().is_empty());
+    let page = test.token();
+    test.runtime.block_on(async {
+        // No Origin: its token comes as a bearer token, which no other site's page can send.
+        let mut program = test.bearer_socket(&format!("Bearer {token}")).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut program).await;
+        assert_eq!(snapshot["you"]["role"], "read");
+        // What reads reaches the app; anything else, and expect, is refused in its words.
+        let status = serde_json::json!({"type": "command", "id": 1, "args": ["status"]});
+        program.send(tungstenite::Message::text(status.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["reply"]["ok"], true);
+        for (id, args) in [(2, vec!["next"]), (3, vec!["clear", "all"]), (4, vec!["notices", "seen"])] {
+            let command = serde_json::json!({"type": "command", "id": id, "args": args});
+            program.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+            let refused = next_json(&mut program).await;
+            assert_eq!((refused["id"].as_i64(), refused["reply"]["ok"].as_bool()), (Some(id), Some(false)), "{args:?}");
+        }
+        let expect =
+            serde_json::json!({"type": "command", "id": 5, "args": ["status"], "expect": {"version": 1, "parts": []}});
+        program.send(tungstenite::Message::text(expect.to_string())).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["reply"]["ok"], false);
+        // The scheme's case doesn't matter; a token that isn't one, or a second header, lets nobody in,
+        // and a request with the header is never let in by a cookie beside it.
+        assert!(test.bearer_socket(&format!("bearer {token}")).await.is_ok());
+        for authorization in [
+            format!("Basic {token}"),
+            "Bearer".to_owned(),
+            format!("Bearer {token}x"),
+            format!("Bearer {token} {token}"),
+        ] {
+            assert!(test.bearer_socket(&authorization).await.is_err(), "{authorization}");
+        }
+        let stream = test.tls().await.expect("connected");
+        let mut request = format!("wss://{}/api/ws", test.host()).into_client_request().expect("request");
+        request.headers_mut().insert("Origin", test.origin().parse().unwrap());
+        request.headers_mut().insert("Cookie", format!("{COOKIE}={page}").parse().unwrap());
+        request.headers_mut().insert("Authorization", "Bearer nobody".parse().unwrap());
+        assert!(tokio_tungstenite::client_async(request, stream).await.is_err(), "the cookie isn't read beside it");
+        // A page's cookie still needs this page's Origin.
+        assert!(test.socket(&page, None).await.is_err());
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![vec!["status".to_owned()]]);
+    // Forgotten with every other device when the password changes.
+    test.shared.store.lock().unwrap().set_password(auth::hash_password("another long password").unwrap()).unwrap();
+    assert!(test.shared.store.lock().unwrap().saved.read.is_empty());
 }
 
 #[test]
@@ -1821,6 +2327,29 @@ fn a_program_pairs_with_the_code_and_connects_with_its_role() {
         assert_eq!(reply["reply"]["ok"], true);
     });
     assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![vec!["next".to_owned()]]);
+}
+
+/// Companion or a Stream Deck, paired to run the show (Buttons), sets a picture value to a web
+/// address: the command reaches the app as it was sent. (The fetch keeps its own guards
+/// whoever set it: `pictures::remote`.)
+#[test]
+fn a_program_paired_to_run_the_show_sets_a_picture_value_to_a_web_address() {
+    let test = start_test("pair-buttons-picture");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let answer = test.pair(&code, "Companion on test");
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let token = said(&answer)["token"].as_str().expect("a token").to_owned();
+    let args = ["value", "set", "speaker", "https://example.org/faces/ann.jpg"].map(str::to_owned);
+    test.runtime.block_on(async {
+        let mut program = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        program.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut program).await["you"]["role"], "buttons");
+        let set = serde_json::json!({"type": "command", "id": 1, "args": args});
+        program.send(tungstenite::Message::text(set.to_string())).await.expect("sent");
+        let reply = next_json(&mut program).await;
+        assert_eq!((&reply["id"], &reply["reply"]["ok"]), (&serde_json::json!(1), &serde_json::json!(true)), "{reply}");
+    });
+    assert_eq!(test.fake.commands.lock().unwrap().clone(), vec![args.to_vec()]);
 }
 
 #[test]
@@ -2187,6 +2716,1515 @@ fn a_role_asked_for_in_the_body_is_not_taken() {
     assert_eq!(test.paired().iter().map(|d| d.role).collect::<Vec<_>>(), [Role::Buttons]);
 }
 
+impl Test {
+    /// A code sent to join the room, as the join page's script sends it (JSON, this server's
+    /// Origin), with a device's cookie if `token` is given.
+    async fn join_request(&self, code: &str, token: Option<&str>) -> Answer {
+        let body = serde_json::json!({"code": code}).to_string();
+        let (origin, cookie) = (self.origin(), token.map(|token| format!("{COOKIE}={token}")));
+        let mut headers = vec![
+            ("Origin", origin.as_str()),
+            ("Content-Type", "application/json"),
+            ("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Safari/604.1"),
+        ];
+        if let Some(cookie) = &cookie {
+            headers.push(("Cookie", cookie.as_str()));
+        }
+        self.http("POST", "/api/join", &headers, body.as_bytes()).await
+    }
+
+    fn join(&self, code: &str) -> Answer {
+        self.runtime.block_on(self.join_request(code, None))
+    }
+
+    /// Joins the room with `code`, and the token the phone was given as its cookie.
+    fn joined_token(&self, code: &str) -> String {
+        let answer = self.join(code);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(said(&answer)["ok"], true);
+        let cookie = answer.header("set-cookie").expect("a cookie").to_owned();
+        for part in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.contains(part), "{cookie} lacks {part}");
+        }
+        cookie.strip_prefix(&format!("{COOKIE}=")).and_then(|rest| rest.split(';').next()).expect("token").to_owned()
+    }
+
+    fn room(&self) -> Vec<auth::Device> {
+        self.shared.store.lock().unwrap().saved.room.clone()
+    }
+
+    /// A command a page sends, and the reply's JSON.
+    async fn command(
+        &self,
+        page: &mut WebSocketStream<TlsStream<TcpStream>>,
+        id: u64,
+        args: &[&str],
+    ) -> serde_json::Value {
+        let command = serde_json::json!({"type": "command", "id": id, "args": args});
+        page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+        let reply = next_json(page).await;
+        assert_eq!(reply["id"], id);
+        reply["reply"].clone()
+    }
+}
+
+#[test]
+fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
+    // No password is set: the code is the proof, and nothing asks for one.
+    let test = start_test_with("room-join", false);
+    let code = test.shared.open_room().expect("drawn");
+    // Eight letters, a hyphen in the middle ("K7M2-9QXP").
+    assert_eq!(code.len(), auth::ROOM_CODE_LETTERS + 1);
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
+    // The page the QR code opens spends nothing: a link preview fetching it twice uses nothing up.
+    for _ in 0..2 {
+        let page = test.get(&format!("/join/{code}"), None);
+        assert_eq!(page.status, 200, "{}", page.text());
+        assert_eq!(page.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(page.header("referrer-policy"), Some("no-referrer"));
+        assert!(page.header("content-security-policy").is_some_and(|policy| policy.contains("script-src 'self'")));
+        let text = page.text();
+        assert!(text.contains(&format!("<input type=\"hidden\" name=\"code\" value=\"{code}\">")), "{text}");
+        assert!(text.contains("<form id=\"join\" class=\"lg-form\" method=\"post\" action=\"/api/join\">"), "{text}");
+        assert!(text.contains("<script src=\"/join.js\"></script>") && !text.contains("<script>"), "{text}");
+        assert!(text.contains("Join the room") && text.contains(">Join</button>"), "{text}");
+    }
+    let script = test.get("/join.js", None);
+    assert_eq!(script.status, 200);
+    assert_eq!(script.header("content-type"), Some("text/javascript; charset=utf-8"));
+    assert!(script.text().contains("fetch(\"/api/join\""));
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing was spent");
+    assert!(test.room().is_empty());
+
+    // The script's POST spends it: a cookie, as a sign-in gives, and the room phone kept.
+    let answer = test.join(&code);
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    let cookie = answer.header("set-cookie").expect("a cookie").to_owned();
+    assert!(cookie.ends_with("; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=31536000"), "{cookie}");
+    let token =
+        cookie.strip_prefix(&format!("{COOKIE}=")).and_then(|rest| rest.split(';').next()).expect("token").to_owned();
+    let room = test.room();
+    assert_eq!(room.len(), 1);
+    assert_eq!((room[0].role, room[0].name.as_str()), (Role::Room, "Safari on an iPhone"));
+    assert_eq!(room[0].token, auth::token_hash(&token));
+    // Spent, and a new code drawn in its place: the address scanned works no more.
+    let fresh = test.shared.room_code().expect("a new code");
+    assert_ne!(fresh, code);
+    let again = test.join(&code);
+    assert_eq!(again.status, 403, "{}", again.text());
+    assert_eq!(said(&again)["text"], "This code doesn't work. Ask whoever is running the screens for the room's code.");
+    assert!(again.header("set-cookie").is_none());
+    assert_eq!(test.room().len(), 1);
+    // The log names the phone and its address, never a code.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line.contains("joined the room from 127.0.0.1")), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains(&code) || line.contains(&fresh)), "{logged:?}");
+
+    // Signed in as the room phone: the remote page, and its WebSocket in the Room role.
+    assert_eq!(test.get("/", Some(&token)).status, 200);
+    test.runtime.block_on(async {
+        let mut phone = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        phone.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        let snapshot = next_json(&mut phone).await;
+        assert_eq!(snapshot["you"]["role"], "room");
+        // A library song shown, Next, a message typed onto the screens, a song edited and one
+        // layer cleared by itself: they reach the app, as from Control.
+        assert_eq!(test.command(&mut phone, 1, &["go", "River Song", "2"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 2, &["next"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 3, &["message", "show", "--text", "Parking"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 4, &["song", "rename", "River Song", "Other"]).await["ok"], true);
+        assert_eq!(test.command(&mut phone, 5, &["clear", "media"]).await["ok"], true);
+        // A setting, a song deleted, Remote Control: refused, never sent on.
+        let room_words = |command: &str| {
+            format!(
+                "A phone joined to the room can't use \u{201c}{command}\u{201d}; sign in with the password for that."
+            )
+        };
+        let setting = test.command(&mut phone, 6, &["settings", "set", "continuous=on"]).await;
+        assert_eq!((setting["ok"].clone(), setting["text"].clone()), (false.into(), room_words("settings set").into()));
+        let delete = test.command(&mut phone, 7, &["song", "delete", "River Song", "--yes"]).await;
+        assert_eq!((delete["ok"].clone(), delete["text"].clone()), (false.into(), room_words("song delete").into()));
+        let remote = test.command(&mut phone, 8, &["remote", "status"]).await;
+        assert_eq!(remote["ok"], false);
+        let control = crate::i18n::with_language(Language::English, || {
+            policy::refusal(Role::Control, &["remote".to_owned(), "status".to_owned()])
+        });
+        assert_eq!(remote["text"].as_str(), control.as_deref(), "refused as for any page");
+        // `clear` alone takes everything off (the owner's word, 15 Dec 2026).
+        assert_eq!(test.command(&mut phone, 9, &["clear"]).await["ok"], true);
+    });
+    let sent: Vec<Vec<String>> = test.fake.commands.lock().unwrap().clone();
+    let expected: Vec<Vec<String>> = [
+        &["go", "River Song", "2"][..],
+        &["next"],
+        &["message", "show", "--text", "Parking"],
+        &["song", "rename", "River Song", "Other"],
+        &["clear", "media"],
+        &["clear"],
+    ]
+    .iter()
+    .map(|args| args.iter().map(|w| (*w).to_owned()).collect())
+    .collect();
+    assert_eq!(sent, expected);
+}
+
+#[test]
+fn a_phone_isnt_let_into_the_room_while_something_is_on_the_screens() {
+    let test = start_test("room-in-use");
+    let code = test.shared.open_room().expect("drawn");
+    test.fake.screens_in_use.store(true, Ordering::Release);
+    let refused = test.join(&code);
+    assert_eq!(refused.status, 409, "{}", refused.text());
+    assert_eq!(said(&refused)["text"], "The screens are in use; ask whoever is running them.");
+    assert!(refused.header("set-cookie").is_none());
+    assert!(test.room().is_empty());
+    // The code isn't spent, and the screens in use aren't a wrong code: tried again and again,
+    // the address is never made to wait.
+    for _ in 0..4 {
+        assert_eq!(test.join(&code).status, 409);
+    }
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()));
+    // In the app's language.
+    test.shared.set_language(Language::Spanish);
+    assert_eq!(said(&test.join(&code))["text"], "Las pantallas están en uso; pregunta a quien las lleva.");
+    test.shared.set_language(Language::English);
+    // Once the screens are clear, the same code lets the phone in.
+    test.fake.screens_in_use.store(false, Ordering::Release);
+    test.joined_token(&code);
+    assert_eq!(test.room().len(), 1);
+}
+
+#[test]
+fn the_last_phone_to_scan_takes_the_room_and_the_one_before_is_closed() {
+    let test = start_test("room-last");
+    let first_code = test.shared.open_room().expect("drawn");
+    let first = test.joined_token(&first_code);
+    let first_id = test.room()[0].id.clone();
+    test.runtime.block_on(async {
+        let mut before = test.socket(&first, Some(&test.origin())).await.expect("connected");
+        before.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        next_json(&mut before).await;
+        // The next code (drawn as the first was spent) lets a second phone in.
+        let second_code = test.shared.room_code().expect("a new code");
+        let answer = test.join_request(&second_code, None).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        // The phone before is closed with its own code: another phone took the room.
+        assert_eq!(closed_with(&mut before).await, Some(close::TAKEN_OVER));
+    });
+    assert_eq!(close::TAKEN_OVER, 4409);
+    let room = test.room();
+    assert_eq!(room.len(), 1);
+    assert_ne!(room[0].id, first_id);
+    // The phone before is let in no more.
+    assert_eq!(test.get("/", Some(&first)).header("location"), Some("/login"));
+}
+
+#[test]
+fn a_room_phone_unused_for_twelve_hours_is_let_in_no_more() {
+    let test = start_test("room-unused");
+    let code = test.shared.open_room().expect("drawn");
+    let token = test.joined_token(&code);
+    let id = test.room()[0].id.clone();
+    let now = auth::now_seconds();
+    test.shared.store.lock().unwrap().saved.room[0].last_seen = now - 11 * 60 * 60;
+    assert_eq!(test.get("/", Some(&token)).status, 200, "eleven hours on, it is let in");
+    // Seen just now, by that request: set back again past twelve hours.
+    test.shared.store.lock().unwrap().saved.room[0].last_seen = now - auth::ROOM_FORGET_UNUSED_AFTER - 1;
+    assert_eq!(test.get("/", Some(&token)).header("location"), Some("/login"));
+    let socket = test.runtime.block_on(test.socket(&token, Some(&test.origin())));
+    assert!(socket.is_err(), "its WebSocket is refused");
+    // And forgotten when devices are next looked through (every ten minutes, in the app).
+    assert_eq!(test.shared.store.lock().unwrap().forget_unused(auth::now_seconds()), vec![id]);
+    assert!(test.room().is_empty());
+}
+
+/// On a box that runs its screens only, the phone that joined holds the room: no code is drawn
+/// in the spent one's place, so nobody joins with a code seen on the TV before, and the phone
+/// is known to be here from its join and from each request of its.
+#[test]
+fn a_join_on_a_box_its_phone_holds_draws_no_code() {
+    let test = start_test("room-held");
+    test.shared.room_held_by_its_phone.store(true, std::sync::atomic::Ordering::Relaxed);
+    let code = test.shared.open_room().expect("drawn");
+    let before = Instant::now();
+    let token = test.joined_token(&code);
+    assert_eq!(test.shared.room_code(), None, "no new code");
+    assert!(!test.shared.room_drawn(), "none at all");
+    // While its phone holds the room, any code is told so, the one scanned before too: untried
+    // and uncounted.
+    let held = test.join(&code);
+    assert_eq!(held.status, 409, "{}", held.text());
+    assert_eq!(
+        said(&held)["text"],
+        "Someone is running this room now. Its code comes back on the screen when they leave."
+    );
+    let id = test.room()[0].id.clone();
+    let joined = test.shared.room_last(&id).expect("here, from its join");
+    assert!(joined >= before);
+    assert_eq!(test.shared.room_last("another"), None);
+    // A request of its says it is here still.
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(test.get("/", Some(&token)).status, 200);
+    assert!(test.shared.room_last(&id).expect("here") > joined);
+}
+
+/// Ten wrong room codes from everywhere: a new code is drawn, the old one works no more, and
+/// every join is refused for a while, the right code too.
+#[test]
+fn ten_wrong_room_codes_draw_a_new_code_and_refuse_every_join() {
+    let test = start_test("room-many-wrong");
+    let code = test.shared.open_room().expect("drawn");
+    let now = Instant::now();
+    // Each from an address of its own, as the server counts them (the guard of sign-ins,
+    // which would make one address wait, is not what is tested here).
+    for n in 1..auth::ROOM_WRONG_MOST as u8 {
+        assert!(test.shared.try_room("WRNG-WRNG", IpAddr::from([10, 0, 0, n]), now).is_none());
+        assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "the code stays after {n}");
+    }
+    assert!(test.shared.try_room("WRNG-WRNG", IpAddr::from([10, 0, 0, 200]), now).is_none());
+    let fresh = test.shared.room_code().expect("a new code");
+    assert_ne!(fresh, code);
+    let elsewhere = IpAddr::from([10, 0, 1, 1]);
+    assert_eq!(test.shared.room_wait(elsewhere, now), Some(auth::ROOM_REFUSED_FOR));
+    assert_eq!(test.shared.room_wait(elsewhere, now + auth::ROOM_REFUSED_FOR), None);
+    // Over the wire the right new code is refused meanwhile, and nothing is spent.
+    let answer = test.join(&fresh);
+    assert_eq!(answer.status, 429, "{}", answer.text());
+    assert_eq!(test.shared.room_code().as_deref(), Some(fresh.as_str()));
+    // Neither a code nor a guess is in the log.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line.starts_with("Too many wrong room codes")), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains("WRNG") || line.contains(&code) || line.contains(&fresh)));
+}
+
+#[test]
+fn wrong_room_codes_are_counted_by_the_guard() {
+    let test = start_test("room-wrong");
+    // With no code drawn, any code is wrong, and counted.
+    assert_eq!(test.join("AAAAAAAAAAAAAAAAAAAAAA").status, 403);
+    let code = test.shared.open_room().expect("drawn");
+    let wrong = format!("{}{}", &code[..8], if code.ends_with('A') { 'B' } else { 'A' });
+    for _ in 0..2 {
+        let answer = test.join(&wrong);
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "This code doesn't work. Ask whoever is running the screens for the room's code."
+        );
+    }
+    // The fourth in a row must wait, as a fourth wrong password does; while it waits, even the
+    // right code isn't looked at, nor a password: it is the same guard.
+    let slowed = test.join(&wrong);
+    assert_eq!(slowed.status, 429, "{}", slowed.text());
+    assert_eq!(slowed.header("retry-after"), Some("1"));
+    assert_eq!(said(&slowed)["text"], "Too many wrong tries. Try again in 1 s.");
+    assert_eq!(test.join(&code).status, 429);
+    assert_eq!(test.sign_in(PASSWORD).status, 429, "the same guard as sign-in");
+    assert!(test.room().is_empty());
+    // Waited out, the right code still works: the one refused unread didn't spend it.
+    std::thread::sleep(Duration::from_millis(1100));
+    test.joined_token(&code);
+    // Each wrong code is in the log by its address, never by what was sent.
+    let logged = test.fake.logged.lock().unwrap().clone();
+    assert!(logged.iter().any(|line| line == "A wrong room code from 127.0.0.1."), "{logged:?}");
+    assert!(!logged.iter().any(|line| line.contains(&wrong)), "{logged:?}");
+}
+
+#[test]
+fn a_device_signed_in_already_spends_no_code_and_keeps_its_cookie() {
+    let test = start_test("room-signed-in");
+    let token = test.token();
+    let code = test.shared.open_room().expect("drawn");
+    let page = test.get(&format!("/join/{code}"), Some(&token));
+    assert_eq!((page.status, page.header("location")), (303, Some("/")));
+    let answer = test.runtime.block_on(test.join_request(&code, Some(&token)));
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(said(&answer)["ok"], true);
+    assert!(answer.header("set-cookie").is_none(), "its cookie is left as it is");
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing spent");
+    assert!(test.room().is_empty());
+    let devices = test.shared.store.lock().unwrap().saved.devices.clone();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].role, Role::Control);
+}
+
+#[test]
+fn the_join_takes_only_its_own_pages_post_and_works_as_a_form_without_script() {
+    let test = start_test("room-form");
+    let code = test.shared.open_room().expect("drawn");
+    let body = format!("code={code}");
+    let other = "https://example.org".to_owned();
+    let send = |method: &str, headers: &[(&str, &str)]| {
+        test.runtime.block_on(test.http(method, "/api/join", headers, body.as_bytes()))
+    };
+    let form = ("Content-Type", "application/x-www-form-urlencoded");
+    let origin = test.origin();
+    // Not this server's page, no Origin, not a POST, not a form or JSON: refused, nothing spent.
+    assert_eq!(send("POST", &[form, ("Origin", other.as_str())]).status, 403);
+    assert_eq!(send("POST", &[form, ("Origin", "null")]).status, 403);
+    assert_eq!(send("POST", &[form]).status, 403);
+    assert_eq!(send("GET", &[form, ("Origin", origin.as_str())]).status, 405);
+    assert_eq!(send("POST", &[("Content-Type", "text/plain"), ("Origin", origin.as_str())]).status, 415);
+    // Another site's address for the computer (DNS rebinding) is refused before anything.
+    let rebound =
+        test.runtime.block_on(test.http("GET", &format!("/join/{code}"), &[("Host", "evil.example:4316")], b""));
+    assert_eq!(rebound.status, 421);
+    // A path that isn't shaped like a code is refused, and never put in the page.
+    let odd = test.get("/join/%3Cscript%3E", None);
+    assert_eq!(odd.status, 404);
+    assert!(!odd.text().contains("script"), "{}", odd.text());
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "nothing spent");
+    // The page's form, sent with scripts off: on to the remote page, with the cookie.
+    let joined = send("POST", &[form, ("Origin", origin.as_str())]);
+    assert_eq!(joined.status, 303, "{}", joined.text());
+    assert_eq!(joined.header("location"), Some("/"));
+    assert_eq!(joined.header("referrer-policy"), Some("no-referrer"));
+    assert!(joined.header("set-cookie").is_some_and(|cookie| cookie.contains("SameSite=Strict")));
+    assert_eq!(test.room().len(), 1);
+    // A wrong code by the form is answered with the page to type the code, saying why.
+    let wrong = send("POST", &[form, ("Origin", origin.as_str())]);
+    assert_eq!(wrong.status, 403);
+    assert_eq!(wrong.header("content-type"), Some("text/html; charset=utf-8"));
+    let page = wrong.text();
+    assert!(
+        page.contains("This code doesn&#39;t work. Ask whoever is running the screens for the room&#39;s code."),
+        "{page}"
+    );
+    assert!(page.contains("<input class=\"field lg-code\" id=\"code\" name=\"code\""), "{page}");
+}
+
+#[test]
+fn a_new_password_or_forget_all_closes_the_rooms_code() {
+    let test = start_test("room-wiped");
+    let code = test.shared.open_room().expect("drawn");
+    test.shared.store.lock().unwrap().forget_all().expect("saved");
+    test.shared.sign_out_all();
+    assert_eq!(test.shared.room_code(), None);
+    assert_eq!(test.join(&code).status, 403);
+    // A code drawn before every device was forgotten, but still the room's, lets nobody in.
+    let code = test.shared.open_room().expect("drawn");
+    test.shared.store.lock().unwrap().forget_all().expect("saved");
+    let answer = test.join(&code);
+    assert_eq!(answer.status, 403, "{}", answer.text());
+    assert!(test.room().is_empty());
+    assert_eq!(test.shared.room_code(), None, "it closed");
+}
+
+#[test]
+fn a_phone_gone_while_the_app_is_asked_leaves_the_code_working() {
+    let test = start_test("room-gone");
+    let code = test.shared.open_room().expect("drawn");
+    test.fake.hold_screens.store(true, Ordering::Release);
+    test.runtime.block_on(async {
+        // The phone's join, as a browser sends it (its connection kept open for more), given up
+        // on while the app is asked about the screens: the phone's connection closes.
+        let mut stream = test.tls().await.expect("connected");
+        let body = serde_json::json!({"code": code}).to_string();
+        let request = format!(
+            "POST /api/join HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            test.host(),
+            test.origin(),
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.fake.held_screens.lock().unwrap().is_empty() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(test.fake.held_screens.lock().unwrap().len(), 1, "the app was asked");
+        assert_eq!(test.shared.room_code(), None, "the code is in use meanwhile");
+        drop(stream);
+        // The server sees the connection go, and the join with it: the code works again.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while test.shared.room_code().is_none() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    assert_eq!(test.shared.room_code().as_deref(), Some(code.as_str()), "the code works again");
+    // The app's late answer changes nothing.
+    for answer in test.fake.held_screens.lock().unwrap().drain(..) {
+        let _ = answer.send(false);
+    }
+    assert!(test.room().is_empty());
+    test.fake.hold_screens.store(false, Ordering::Release);
+    test.joined_token(&code);
+}
+
+#[test]
+fn a_code_in_use_as_the_server_starts_again_is_given_as_a_new_one() {
+    let test = start_test("room-restart");
+    let code = test.shared.open_room().expect("drawn");
+    let mut room = test.shared.take_room().expect("drawn");
+    assert_eq!(room.code(), code, "not in use: the same code");
+    test.shared.keep_room(room);
+    // In use this moment, by a join the server switching off may cut short.
+    room = test.shared.take_room().expect("drawn");
+    let typed = room.code().to_owned();
+    assert!(room.try_code(&typed).is_some());
+    test.shared.keep_room(room);
+    let fresh = test.shared.take_room().expect("a new code");
+    assert_ne!(fresh.code(), code);
+    assert!(!fresh.spent());
+}
+
+/// The room link (`/api/room` and `room::link`), in one process: a main desk attached with the
+/// code and key check, its states followed in order, and every refusal PROTOCOL.md 8.1 lists.
+mod room_link {
+    use super::*;
+    use crate::output::OutputMsg;
+    use crate::room::link::{self, Address, Tee};
+    use crate::room::wire::{self as room_wire, RoomMsg};
+
+    fn address(test: &Test) -> Address {
+        Address::parse(&test.host()).expect("address")
+    }
+
+    /// Attaches a main desk as `sp room attach` does: the box's attach opened, then the code and
+    /// the key check typed.
+    fn attach(test: &Test) -> link::Attached {
+        let (code, _) = test.shared.open_pairing(Role::Main).expect("opened");
+        let check = crate::remote::key_check(&test.cert.fingerprint);
+        test.runtime.block_on(link::attach(address(test), code, check, "Test main".to_owned())).expect("attached")
+    }
+
+    /// Waits up to ten seconds for `ok`.
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < until, "waited ten seconds for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn applied_seq(test: &Test) -> Option<u64> {
+        test.shared.follow.lock().unwrap().applied.as_ref().map(|applied| applied.seq)
+    }
+
+    /// Puts `words` on the main's screens. One frame (and so one theme) for every test: the
+    /// built-in theme is made with new ids each time.
+    fn show(tee: &Tee, words: &str) -> crate::output::Frame {
+        static BASE: std::sync::OnceLock<crate::output::Frame> = std::sync::OnceLock::new();
+        let mut frame = BASE.get_or_init(room_wire::tests::frame).clone();
+        frame.slide = Some(Arc::new(room_wire::tests::song_slide(words)));
+        tee.take(&OutputMsg::Show(frame.clone()));
+        frame
+    }
+
+    async fn room_socket(
+        test: &Test,
+        token: Option<&str>,
+    ) -> Result<WebSocketStream<TlsStream<TcpStream>>, tungstenite::Error> {
+        let stream = test.tls().await.map_err(tungstenite::Error::Io)?;
+        let mut request = format!("wss://{}/api/room", test.host()).into_client_request()?;
+        request.headers_mut().insert("Origin", test.origin().parse().expect("header"));
+        if let Some(token) = token {
+            request.headers_mut().insert("Cookie", format!("{COOKIE}={token}").parse().expect("header"));
+        }
+        tokio_tungstenite::client_async(request, stream).await.map(|(socket, _)| socket)
+    }
+
+    /// The close code the box sends, passing over what comes before it.
+    async fn closed_with(socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> Option<u16> {
+        let read = async {
+            while let Some(Ok(message)) = socket.next().await {
+                if let tungstenite::Message::Close(frame) = message {
+                    return frame.map(|frame| u16::from(frame.code));
+                }
+            }
+            None
+        };
+        tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time")
+    }
+
+    async fn next_room_message(socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> RoomMsg {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+                .await
+                .expect("a message in time")
+                .expect("open")
+                .expect("read");
+            if let tungstenite::Message::Text(text) = message {
+                return RoomMsg::parse(text.as_str()).expect("a room message").0;
+            }
+        }
+    }
+
+    fn hello(protocol: u32, epoch: &str) -> tungstenite::Message {
+        let hello = serde_json::json!({
+            "t": "hello", "protocol": protocol, "model": 5, "app": "test", "main_id": Uuid::from_u128(9),
+            "main_name": "Raw main", "epoch": epoch,
+        });
+        tungstenite::Message::text(hello.to_string())
+    }
+
+    /// A state message of `tee`'s, renumbered and in another epoch if asked.
+    fn state_text(tee: &Tee, epoch: &str, seq: u64) -> String {
+        let mut state: serde_json::Value = serde_json::from_str(&tee.current().expect("a state").text).expect("JSON");
+        state["epoch"] = serde_json::json!(epoch);
+        state["seq"] = serde_json::json!(seq);
+        state.to_string()
+    }
+
+    #[test]
+    fn a_main_attaches_with_the_key_check_and_its_states_are_followed_in_order() {
+        let test = start_test("room-follow");
+        let attached = attach(&test);
+        {
+            let store = test.shared.store.lock().unwrap();
+            assert_eq!(store.saved.main.len(), 1);
+            assert_eq!(store.saved.main[0].role, Role::Main);
+            assert!(store.saved.paired.is_empty(), "a main desk is kept apart from paired programs");
+        }
+        assert_eq!(attached.room.fingerprint, test.cert.fingerprint);
+        assert_eq!(attached.room.box_id, crate::room::box_id_of(&test.cert.fingerprint));
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Verse one");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the first state", || applied_seq(&test) == Some(1));
+        wait_for("the box's status", || link.status().box_hash == link.status().sent_hash);
+        assert!(link.status().connected);
+        {
+            let follow = test.shared.follow.lock().unwrap();
+            assert!(follow.connected);
+            assert_eq!(follow.words.as_deref(), Some("Verse one"));
+            assert!(follow.missing.is_empty(), "the theme came first: {:?}", follow.missing);
+            assert_eq!(follow.state_hash, link.status().sent_hash);
+        }
+        let shown = show(&tee, "Verse two");
+        tee.take(&OutputMsg::Show(shown));
+        wait_for("the second state", || applied_seq(&test) == Some(2));
+        assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Verse two"));
+        assert_eq!(tee.current().unwrap().seq, 2, "the same state again isn't numbered again");
+
+        // A box that lost what it had (started again) gets the theme and the newest state on the
+        // link's next connection: documents are counted per connection.
+        *test.shared.follow.lock().unwrap() = crate::room::follow::Follower::default();
+        test.shared.kick_main_link(None, close::DISCONNECTED);
+        wait_for("the snapshot after reconnecting", || applied_seq(&test) == Some(2));
+        let follow = test.shared.follow.lock().unwrap();
+        assert!(follow.missing.is_empty(), "the theme came again: {:?}", follow.missing);
+        assert_eq!(follow.words.as_deref(), Some("Verse two"));
+    }
+
+    /// `show`, with the words in a theme of its own: theme `n`.
+    fn show_in_theme(tee: &Tee, n: usize) {
+        // One theme with its ids for all: the built-in one is made with new ids each time.
+        static BASE: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
+        let base = BASE.get_or_init(sp_model::Theme::builtin);
+        let mut frame = room_wire::tests::frame();
+        let theme = sp_model::Theme { name: format!("Theme {n}"), ..base.clone() };
+        frame.slide = Some(Arc::new(room_wire::tests::song_slide(&format!("In theme {n}"))));
+        frame.theme = Arc::new(theme);
+        frame.version = None;
+        tee.take(&OutputMsg::Show(frame));
+    }
+
+    /// The box holds a few themes only: one it let go of comes again before the state that names
+    /// it, and one it lacks all the same is sent again with that state.
+    #[test]
+    fn a_theme_the_box_let_go_of_comes_again() {
+        let test = start_test("room-themes");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        let themes = room_wire::MOST_DOCS + 4;
+        for n in (0..themes).chain([0, 1]) {
+            show_in_theme(&tee, n);
+            let seq = tee.current().expect("a state").seq;
+            wait_for("the state", || applied_seq(&test) == Some(seq));
+            assert!(test.shared.follow.lock().unwrap().missing.is_empty(), "theme {n} was there with its state");
+        }
+        // The box loses what it had with the link up: the next state in the same theme is drawn
+        // with it all the same.
+        *test.shared.follow.lock().unwrap() = crate::room::follow::Follower::default();
+        show_in_theme(&tee, 1);
+        show_in_theme(&tee, 0);
+        let seq = tee.current().expect("a state").seq;
+        wait_for("the theme sent again", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.applied.as_ref().is_some_and(|applied| applied.seq == seq) && follow.missing.is_empty()
+        });
+        wait_for("the main told", || link.status().missing.is_empty());
+        assert!(link.status().connected);
+    }
+
+    #[test]
+    fn a_replayed_seq_is_ignored_and_a_new_epoch_is_taken() {
+        let test = start_test("room-replay");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Kept");
+        let first = state_text(&tee, "one", 5);
+        show(&tee, "Replayed");
+        let older = state_text(&tee, "one", 3);
+        let again = state_text(&tee, "one", 5);
+        let later = state_text(&tee, "two", 1);
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&attached.token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            assert!(matches!(next_room_message(&mut socket).await, RoomMsg::Welcome { applied: None, .. }));
+            for text in [&first, &older, &again] {
+                socket.send(tungstenite::Message::text(text.clone())).await.expect("sent");
+                let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+                assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("one".to_owned(), 5)));
+            }
+            assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Kept"));
+            // The main started again: a new epoch, whatever its number.
+            socket.send(tungstenite::Message::text(later.clone())).await.expect("sent");
+            let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+            assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
+            assert_eq!(test.shared.follow.lock().unwrap().words.as_deref(), Some("Replayed"));
+            // The box's own show back on its screens: the same state sent again is taken, as a
+            // link that comes back without the main starting again sends it.
+            test.shared.follow.lock().unwrap().left();
+            socket.send(tungstenite::Message::text(later.clone())).await.expect("sent");
+            let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+            assert_eq!(applied.map(|applied| (applied.epoch, applied.seq)), Some(("two".to_owned(), 1)));
+            assert!(
+                test.shared.follow.lock().unwrap().take_change().is_some_and(|change| change.is_some()),
+                "taken again, to be drawn"
+            );
+        });
+    }
+
+    #[test]
+    fn only_a_main_desk_is_let_in_and_its_token_nowhere_else() {
+        let test = start_test("room-roles");
+        let main = attach(&test).token;
+        let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+        let buttons = test.paired_token(&code, "Stream Deck");
+        let page = test.token();
+        test.runtime.block_on(async {
+            for other in [&buttons, &page] {
+                let mut socket = room_socket(&test, Some(other)).await.expect("upgraded");
+                assert_eq!(closed_with(&mut socket).await, Some(close::NOT_MAIN));
+            }
+            // No token: refused before any upgrade.
+            match room_socket(&test, None).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+                other => panic!("{:?}", other.map(|_| ())),
+            }
+            // A main desk's token opens no page.
+            match test.socket(&main, Some(&test.origin())).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 401),
+                other => panic!("{:?}", other.map(|_| ())),
+            }
+        });
+        // Nor the page: it is answered as if no token came.
+        let cookie = format!("{COOKIE}={main}");
+        let with_main = test.runtime.block_on(test.http("GET", "/", &[("Cookie", cookie.as_str())], b""));
+        let without = test.runtime.block_on(test.http("GET", "/", &[], b""));
+        assert_eq!((with_main.status, with_main.body), (without.status, without.body));
+    }
+
+    #[test]
+    fn the_wrong_protocol_is_refused_with_4426() {
+        let test = start_test("room-protocol");
+        let token = attach(&test).token;
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL + 1, "one")).await.expect("sent");
+            assert!(matches!(next_room_message(&mut socket).await, RoomMsg::Refused { .. }));
+            assert_eq!(closed_with(&mut socket).await, Some(close::PROTOCOL));
+        });
+    }
+
+    #[test]
+    fn a_message_of_1_mib_and_1_byte_is_closed_with_4413() {
+        let test = start_test("room-large");
+        let token = attach(&test).token;
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            next_room_message(&mut socket).await;
+            let large = format!("\"{}\"", "a".repeat(room_wire::MOST_TEXT_BYTES - 1));
+            assert_eq!(large.len(), room_wire::MOST_TEXT_BYTES + 1);
+            socket.send(tungstenite::Message::text(large)).await.expect("sent");
+            assert_eq!(closed_with(&mut socket).await, Some(close::TOO_MUCH));
+        });
+        assert!(test.fake.logged.lock().unwrap().iter().any(|line| line.contains("1048577 bytes")));
+    }
+
+    /// What a network that stood still delivers at once: the link stays, and the newest state is
+    /// the one on the screens, soon after; also when the main goes straight after sending it.
+    /// (Whether they came within a second is asked only where this computer sent them so fast.)
+    #[test]
+    fn of_more_than_50_states_a_second_the_newest_is_followed() {
+        let test = start_test("room-flood");
+        let token = attach(&test).token;
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Again and again");
+        let texts = |seqs: std::ops::RangeInclusive<u64>| -> Vec<String> {
+            seqs.map(|seq| state_text(&tee, "one", seq)).collect()
+        };
+        let (sent, rest) = (texts(1..=120), texts(121..=300));
+        let at_once = test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
+            socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
+            next_room_message(&mut socket).await;
+            let began = Instant::now();
+            for text in sent {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            let mut answers = 0;
+            loop {
+                let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+                answers += 1;
+                if applied.map(|applied| applied.seq) == Some(120) {
+                    break;
+                }
+            }
+            let at_once = began.elapsed() < Duration::from_millis(900);
+            assert!(answers < 120 || !at_once, "each applied, whatever their number");
+            for text in rest {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            socket.close(None).await.expect("closed");
+            // Read to the end: a socket gone with answers unread would cut off what it sent.
+            let read = async { while let Some(Ok(_)) = socket.next().await {} };
+            tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time");
+            at_once
+        });
+        wait_for("the last state", || applied_seq(&test) == Some(300));
+        let logged = test.fake.logged.lock().unwrap().iter().filter(|line| line.contains("50 states")).count();
+        assert!(logged == 1 || (logged == 0 && !at_once), "logged {logged} times");
+    }
+
+    /// A box that takes a state and says nothing back is taken for gone within seconds, and the
+    /// link is made again; one with nothing to answer isn't.
+    #[test]
+    fn a_box_that_stops_answering_is_connected_to_again() {
+        let test = start_test("room-silent");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the first answer", || {
+            let status = link.status();
+            status.sent_hash.is_some() && status.box_hash == status.sent_hash
+        });
+        std::thread::sleep(Duration::from_millis(3500));
+        let connected = || test.fake.logged.lock().unwrap().iter().filter(|line| line.ends_with("connected.")).count();
+        assert!(link.status().connected);
+        assert_eq!(connected(), 1, "answered, it was left as it is");
+        // The box stands still.
+        let held = test.shared.follow.lock().unwrap();
+        show(&tee, "Not answered");
+        wait_for("the link dropped", || !link.status().connected);
+        assert!(link.status().problem.is_some_and(|problem| problem.contains("stopped answering")));
+        drop(held);
+        wait_for("the link again", || link.status().connected && applied_seq(&test) == Some(2));
+    }
+
+    /// A message the box refused ends the link for a while, not for good: the main says why, and
+    /// tries again.
+    #[test]
+    fn a_main_whose_message_was_refused_tries_again() {
+        let test = start_test("room-refused");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.kick_main_link(None, close::TOO_MUCH);
+        wait_for("the main to say why", || {
+            let status = link.status();
+            !status.connected && status.problem.is_some_and(|problem| problem.contains("refused what was sent"))
+        });
+        assert!(!link.status().stopped);
+        show(&tee, "After");
+        wait_for("the link again", || applied_seq(&test) == Some(2));
+        assert!(link.status().connected);
+    }
+
+    #[test]
+    fn a_wrong_key_is_refused_before_anything_is_written() {
+        let real = start_test("room-real-key");
+        let other = start_test("room-other-key");
+        let attached = attach(&real);
+        // The attach: a key check that isn't the box's sends no code; the code still works.
+        let (code, _) = other.shared.open_pairing(Role::Main).expect("opened");
+        let check = crate::remote::key_check(&real.cert.fingerprint);
+        let refused =
+            other.runtime.block_on(link::attach(address(&other), code.clone(), check, "Test main".to_owned()));
+        let problem = refused.err().expect("refused");
+        assert!(problem.contains("doesn't match"), "{problem}");
+        assert!(other.shared.store.lock().unwrap().saved.main.is_empty());
+        assert_eq!(other.pair(&code, "Stream Deck").status, 200, "the code was never sent");
+        // The link: the real box's pin, another box at its address.
+        let mut room = attached.room.clone();
+        room.address = other.host();
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Not for that box");
+        let link = link::test_link(room, attached.token.clone(), tee);
+        wait_for("the refusal", || link.status().problem.is_some_and(|problem| problem.contains("another key")));
+        assert!(other.shared.connects.lock().unwrap().is_empty(), "no request reached the other box");
+        assert!(other.shared.follow.lock().unwrap().applied.is_none());
+        assert!(!link.status().connected);
+    }
+
+    #[test]
+    fn forgetting_the_main_at_the_box_closes_its_link_and_it_stops() {
+        let test = start_test("room-forget");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee);
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        assert!(test.shared.store.lock().unwrap().forget(&attached.room.device) == Ok(true));
+        test.shared.sign_out(&attached.room.device);
+        wait_for("the link to stop", || link.status().stopped);
+        assert!(link.status().problem.unwrap().contains("attach it again"));
+        wait_for("the box to see it gone", || !test.shared.follow.lock().unwrap().connected);
+        // The box keeps what it had.
+        assert_eq!(applied_seq(&test), Some(1));
+    }
+
+    #[test]
+    fn a_second_attach_replaces_the_first_and_detach_forgets_it_at_the_box() {
+        let test = start_test("room-replace");
+        let first = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "First");
+        let first_link = link::test_link(first.room.clone(), first.token.clone(), tee.clone());
+        wait_for("the first link", || first_link.status().connected);
+        let second = attach(&test);
+        wait_for("the first link to stop", || first_link.status().stopped);
+        {
+            let store = test.shared.store.lock().unwrap();
+            assert_eq!(store.saved.main.len(), 1);
+            assert_eq!(store.saved.main[0].id, second.room.device);
+        }
+        let second_link = link::test_link(second.room.clone(), second.token.clone(), tee);
+        wait_for("the second link", || second_link.status().connected);
+        second_link.detach_for_test();
+        wait_for("the box to forget it", || test.shared.store.lock().unwrap().saved.main.is_empty());
+        wait_for("the box to let it go", || test.shared.follow.lock().unwrap().main.is_none());
+    }
+
+    /// Rule 4 (owner, 16 Dec): the room's admin disconnects the box from its main: the main's
+    /// link closes with 4423 and the main says why; it stays paired, and is refused with 423,
+    /// sending nothing, until the admin turns following back on, when it is let in again and its
+    /// newest state followed.
+    #[test]
+    fn the_admins_disconnect_keeps_the_main_out_until_it_is_turned_back_on() {
+        let test = start_test("room-admin-off");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.set_main_off(true).expect("disconnected");
+        wait_for("the main to say why", || {
+            let status = link.status();
+            status.admin_off && !status.connected && status.problem.is_some_and(|p| p.contains("admin disconnected"))
+        });
+        wait_for("the box to see it gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!link.status().stopped, "it tries again");
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        // Refused at the door, as a main the admin disconnected.
+        test.runtime.block_on(async {
+            match room_socket(&test, Some(&attached.token)).await {
+                Err(tungstenite::Error::Http(response)) => assert_eq!(response.status().as_u16(), 423),
+                other => panic!("let in: {:?}", other.map(|_| "a socket")),
+            }
+        });
+        // What the main shows meanwhile isn't followed.
+        show(&tee, "While disconnected");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(applied_seq(&test), Some(1));
+        // Turned back on: let in again, and its newest state followed.
+        test.shared.set_main_off(false).expect("connected");
+        wait_for("the main followed again", || applied_seq(&test) == Some(2));
+        wait_for("the main's status", || {
+            let status = link.status();
+            status.connected && !status.admin_off
+        });
+    }
+
+    /// Rule 5 (owner, 16 Dec): the main lets go of the room: its link closes with 4411, the box
+    /// says the main let go (so the room phone may take over, as when the main has gone), keeps
+    /// what it applied, and the main doesn't come back by itself.
+    #[test]
+    fn a_main_that_lets_go_says_so_and_does_not_come_back_by_itself() {
+        let test = start_test("room-let-go");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        link.release_for_test();
+        wait_for("the box to see the main let go", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.let_go && !follow.connected
+        });
+        wait_for("the main's status", || link.status().let_go && !link.status().connected);
+        assert_eq!(applied_seq(&test), Some(1), "the picture kept");
+        show(&tee, "After");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!test.shared.follow.lock().unwrap().connected, "it came back by itself");
+        assert_eq!(applied_seq(&test), Some(1));
+        assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        assert!(!test.shared.main_holds(Instant::now()), "the room is still kept for a main that let go");
+    }
+
+    /// A main that quits says so as its link closes, and the room is free at once; one whose link
+    /// breaks off without a word has the room kept for it for a time.
+    #[test]
+    fn a_main_that_quits_frees_the_room_at_once_and_a_link_lost_does_not() {
+        let test = start_test("room-goodbye");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        assert!(test.shared.main_holds(Instant::now()));
+        drop(link);
+        wait_for("the box to see the main gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!test.shared.main_holds(Instant::now()), "kept for a main that quit");
+        // Linked, and cut without a close.
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&attached.token)).await.expect("connected");
+            let hello = RoomMsg::Hello {
+                protocol: room_wire::PROTOCOL,
+                model: sp_model::FORMAT_VERSION,
+                app: "test".to_owned(),
+                main_id: sp_model::Uuid::from_u128(7),
+                main_name: "Test main".to_owned(),
+                epoch: "two".to_owned(),
+            };
+            let hello = serde_json::to_string(&hello).expect("json");
+            socket.send(tungstenite::Message::text(hello)).await.expect("sent");
+            while !test.shared.follow.lock().unwrap().connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        wait_for("the box to see the link lost", || !test.shared.follow.lock().unwrap().connected);
+        let now = Instant::now();
+        assert!(test.shared.main_holds(now), "a hiccup frees the room");
+        assert!(!test.shared.main_holds(now + crate::room::follow::MAIN_LOST_FOR));
+    }
+}
+
+/// Pictures and videos sent from a page (`upload`).
+mod uploads {
+    use std::path::Path;
+
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// A disk with room to spare.
+    fn plenty(_: &Path) -> Option<u64> {
+        Some(100 * GIB)
+    }
+
+    /// A disk with 3000 bytes free.
+    fn nearly_full(_: &Path) -> Option<u64> {
+        Some(3000)
+    }
+
+    /// A disk whose free space can't be read.
+    fn unknown(_: &Path) -> Option<u64> {
+        None
+    }
+
+    /// An MP4's first 64 bytes.
+    fn ftyp_mp4() -> Vec<u8> {
+        let mut head = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2".to_vec();
+        head.resize(64, 0);
+        head
+    }
+
+    /// A PNG's first bytes, then `size` bytes in all, made different by `mark`.
+    fn png(size: usize, mark: u8) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        bytes.resize(size, mark);
+        bytes
+    }
+
+    /// Percent-encoded, as the page's `encodeURIComponent` sends a name.
+    fn encoded(name: &str) -> String {
+        name.bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect()
+    }
+
+    struct Folders {
+        media: PathBuf,
+        uploading: PathBuf,
+    }
+
+    impl Folders {
+        fn in_media(&self) -> Vec<String> {
+            names_in(&self.media)
+        }
+
+        fn left_writing(&self) -> Vec<String> {
+            names_in(&self.uploading)
+        }
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .map(|entries| entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
+    impl Test {
+        /// Takes files into the test's own folders, leaving `keep_free` on a disk with `free`.
+        fn take_files(&self, keep_free: u64, free: fn(&Path) -> Option<u64>) -> Folders {
+            let folders = Folders { media: self.folder.join("Media"), uploading: self.folder.join(".uploading") };
+            self.shared.set_upload_place(Some(upload::Place {
+                media: folders.media.clone(),
+                uploading: folders.uploading.clone(),
+                keep_free,
+                free,
+            }));
+            folders
+        }
+
+        /// A file sent as the page sends it: this server's Origin, the device's cookie, the bytes
+        /// as `application/octet-stream`, the name percent-encoded; `?check` with `check` as the
+        /// size the page says, and `body` the first bytes.
+        async fn upload_request(&self, token: Option<&str>, name: &str, body: &[u8], check: Option<u64>) -> Answer {
+            let (origin, name) = (self.origin(), encoded(name));
+            let cookie = token.map(|token| format!("{COOKIE}={token}"));
+            let size = check.map(|size| size.to_string());
+            let mut headers = vec![
+                ("Origin", origin.as_str()),
+                ("Content-Type", "application/octet-stream"),
+                ("X-SP-Name", name.as_str()),
+            ];
+            if let Some(cookie) = &cookie {
+                headers.push(("Cookie", cookie.as_str()));
+            }
+            if let Some(size) = &size {
+                headers.push(("X-SP-Size", size.as_str()));
+            }
+            let path = if check.is_some() { "/api/media/upload?check" } else { "/api/media/upload" };
+            self.post(path, &headers, body).await
+        }
+
+        /// A POST with its body in the same write as its head, and the answer read even when the
+        /// server answers before reading the body (a refusal), as a browser reads it.
+        async fn post(&self, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+            let mut stream = self.tls().await.expect("connected");
+            let mut request = format!(
+                "POST {path} HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nContent-Length: {}\r\n",
+                self.host(),
+                body.len()
+            );
+            for (name, value) in headers {
+                request.push_str(&format!("{name}: {value}\r\n"));
+            }
+            request.push_str("\r\n");
+            let mut bytes = request.into_bytes();
+            bytes.extend_from_slice(body);
+            let _ = stream.write_all(&bytes).await;
+            let _ = stream.flush().await;
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+            Answer::parse(&answer)
+        }
+
+        fn upload(&self, token: Option<&str>, name: &str, body: &[u8]) -> Answer {
+            self.runtime.block_on(self.upload_request(token, name, body, None))
+        }
+
+        fn upload_check(&self, token: &str, name: &str, size: u64, head: &[u8]) -> Answer {
+            self.runtime.block_on(self.upload_request(Some(token), name, head, Some(size)))
+        }
+
+        /// A file begun and not finished: `sent` of the `size` bytes it says, on a connection
+        /// held open until it is dropped.
+        async fn upload_begun(&self, token: &str, name: &str, size: usize, sent: usize) -> TlsStream<TcpStream> {
+            let mut stream = self.tls().await.expect("connected");
+            let head = format!(
+                "POST /api/media/upload HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nOrigin: {}\r\nCookie: {COOKIE}={token}\r\n\
+                 Content-Type: application/octet-stream\r\nX-SP-Name: {}\r\nContent-Length: {size}\r\n\r\n",
+                self.host(),
+                self.origin(),
+                encoded(name)
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.write_all(&png(size, 1)[..sent]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            stream
+        }
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_picture_sent_from_a_page_is_written_moved_into_media_and_added() {
+        let test = start_test("upload-added");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let answer = test.upload(Some(&token), "Sky.png", &png(3000, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(said(&answer)["ok"], true);
+        assert_eq!(said(&answer)["text"], "Added Sky.png to the media bin.");
+        // The connection let last for the sending ends with it.
+        assert_eq!(answer.header("connection"), Some("close"));
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        assert_eq!(std::fs::read(folders.media.join("Sky.png")).expect("kept"), png(3000, 1));
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+        // Another picture of the same name is numbered, never written over the first.
+        let answer = test.upload(Some(&token), "Sky.png", &png(3000, 2));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky 2.png", "Sky.png"]);
+        // The same picture again is the one there: nothing more is kept.
+        let answer = test.upload(Some(&token), "Again.png", &png(3000, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky 2.png", "Sky.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+        let uploaded = test.fake.uploaded.lock().unwrap().clone();
+        let expected = [
+            (folders.media.join("Sky.png"), true),
+            (folders.media.join("Sky 2.png"), true),
+            (folders.media.join("Sky.png"), false),
+        ];
+        assert_eq!(uploaded, expected);
+    }
+
+    /// A file the app takes long to read (a long video on a small computer) is no failure: the page
+    /// is told in time that it came and is still being read, and the same device's next file is
+    /// taken meanwhile.
+    #[test]
+    fn a_file_still_being_read_is_said_so_and_holds_up_no_other() {
+        let test = start_test("upload-reading");
+        let _folders = test.take_files(0, plenty);
+        let token = test.token();
+        let started = Instant::now();
+        let (first, second) = (png(3000, 1), png(3000, 2));
+        let (slow, next) = test.runtime.block_on(async {
+            let slow = test.upload_request(Some(&token), "Slow.png", &first, None);
+            let next = async {
+                while test.fake.reading.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let answer = test.upload_request(Some(&token), "Sky.png", &second, None).await;
+                (answer, started.elapsed())
+            };
+            tokio::join!(slow, next)
+        });
+        let (next, taken) = next;
+        assert_eq!(next.status, 200, "{}", next.text());
+        assert!(taken < Duration::from_millis(500), "the next waited for the first: {taken:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(slow.status, 200, "{}", slow.text());
+        assert!(slow.text().contains("Slow.png was sent, and is still being read."), "{}", slow.text());
+        assert!(slow.text().contains("\"reading\":true"), "{}", slow.text());
+    }
+
+    #[test]
+    fn a_file_larger_than_what_is_gathered_at_once_comes_whole_and_in_order() {
+        let test = start_test("upload-large");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        // A PNG's head, then 2.5 MB that differ from place to place, so a piece written twice,
+        // left out or out of order shows.
+        let mut bytes = png(16, 0);
+        bytes.extend((0..5 * 1024 * 1024 / 2).map(|at: u32| (at.wrapping_mul(2_654_435_761) >> 13) as u8));
+        let answer = test.upload(Some(&token), "Large.png", &bytes);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let kept = std::fs::read(folders.media.join("Large.png")).expect("kept");
+        assert_eq!(kept.len(), bytes.len());
+        assert!(kept == bytes, "the file kept isn't the one sent");
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    #[test]
+    fn only_a_device_that_runs_the_show_from_this_page_may_send_a_file() {
+        let test = start_test("upload-who");
+        let folders = test.take_files(0, plenty);
+        // No device.
+        let answer = test.upload(None, "Sky.png", &png(300, 1));
+        assert_eq!(answer.status, 401, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "Sign in again to add pictures and videos from here.");
+        // A program paired for buttons.
+        let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+        let buttons = test.paired_token(&code, "Deck");
+        let answer = test.upload(Some(&buttons), "Sky.png", &png(300, 1));
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "This device can't add pictures and videos.");
+        // A signed-in page elsewhere: no Origin of this server's.
+        let token = test.token();
+        let cookie = format!("{COOKIE}={token}");
+        let headers = [
+            ("Origin", "https://elsewhere.example"),
+            ("Cookie", cookie.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", "Sky.png"),
+        ];
+        let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+        assert_eq!(answer.status, 403, "{}", answer.text());
+        // As a form or as text, which another site's page could send without asking first.
+        for kind in ["text/plain", "multipart/form-data; boundary=x", "application/x-www-form-urlencoded"] {
+            let origin = test.origin();
+            let headers = [
+                ("Origin", origin.as_str()),
+                ("Cookie", cookie.as_str()),
+                ("Content-Type", kind),
+                ("X-SP-Name", "Sky.png"),
+            ];
+            let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+            assert_eq!(answer.status, 415, "{kind}: {}", answer.text());
+        }
+        // A GET, told what is taken.
+        let get = test.get("/api/media/upload", Some(&token));
+        assert_eq!((get.status, get.header("allow")), (405, Some("POST")));
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        assert!(test.fake.uploaded.lock().unwrap().is_empty());
+        // The room's phone may, as a page signed in with the password may.
+        let code = test.shared.open_room().expect("a code");
+        let room = test.joined_token(&code);
+        let answer = test.upload(Some(&room), "Room.png", &png(300, 3));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let answer = test.upload(Some(&token), "Desk.png", &png(300, 4));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Desk.png", "Room.png"]);
+    }
+
+    #[test]
+    fn the_wrong_kind_and_too_little_room_are_refused_and_leave_nothing() {
+        let test = start_test("upload-limits");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        // Neither a picture nor a video, by its name.
+        for name in ["notes.txt", "song.pro", "show.exe", "Sky", "Sky.png.exe", ".png", "Sky.svg", "Sky.psd"] {
+            let answer = test.upload(Some(&token), name, &png(300, 1));
+            assert_eq!(answer.status, 415, "{name}: {}", answer.text());
+        }
+        // A picture by its name that isn't one by its bytes, or another kind than its name says.
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpeg.resize(300, 0);
+        for (name, bytes) in
+            [("Sky.png", jpeg.clone()), ("Sky.jpg", png(300, 1)), ("Clip.mp4", png(300, 1)), ("Sky.png", vec![0; 300])]
+        {
+            let answer = test.upload(Some(&token), name, &bytes);
+            assert_eq!(answer.status, 415, "{name}: {}", answer.text());
+            assert_eq!(said(&answer)["text"], format!("{name} isn't what its name says it is, so it isn't added."));
+        }
+        // A JPEG named as one is taken.
+        let answer = test.upload(Some(&token), "Sky.JPG", &jpeg);
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky.jpg"]);
+        // Leaving less than the floor: 3000 free, 2000 to keep, 1500 asked.
+        let test = start_test("upload-floor");
+        let folders = test.take_files(2000, nearly_full);
+        let token = test.token();
+        let answer = test.upload(Some(&token), "Sky.png", &png(1500, 1));
+        assert_eq!(answer.status, 507, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "There isn't room for Sky.png on this computer: it would leave less than 1 MB free."
+        );
+        let answer = test.upload(Some(&token), "Small.png", &png(900, 1));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Small.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    #[test]
+    fn a_name_with_folders_dots_or_hidden_characters_is_kept_as_its_last_part() {
+        let test = start_test("upload-names");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let sent = [
+            ("../../Escape.png", "Escape.png"),
+            ("/etc/Rooted.png", "Rooted.png"),
+            ("C:\\Users\\Back.png", "Back.png"),
+            ("..Hidden.png", "Hidden.png"),
+            ("\u{202E}Turned.png", "Turned.png"),
+            ("Colon: and star*.png", "Colon- and star-.png"),
+        ];
+        for (at, (name, _)) in sent.iter().enumerate() {
+            let answer = test.upload(Some(&token), name, &png(300, at as u8));
+            assert_eq!(answer.status, 200, "{name}: {}", answer.text());
+        }
+        let mut kept: Vec<String> = sent.iter().map(|(_, kept)| (*kept).to_owned()).collect();
+        kept.sort();
+        assert_eq!(folders.in_media(), kept);
+        // Nothing outside the Media folder.
+        assert_eq!(names_in(&test.folder).iter().filter(|name| name.ends_with(".png")).count(), 0);
+        // A name that turns `.exe` around to look like a picture's is no picture's.
+        let answer = test.upload(Some(&token), "Photo\u{202E}gnp.exe", &png(300, 9));
+        assert_eq!(answer.status, 415, "{}", answer.text());
+    }
+
+    #[test]
+    fn one_file_at_a_time_from_a_device_and_two_in_all() {
+        let test = start_test("upload-one-at-a-time");
+        let folders = test.take_files(0, plenty);
+        let first = test.token();
+        let second = test.token();
+        let third = test.token();
+        let mut going = test.runtime.block_on(test.upload_begun(&first, "Slow.png", 5000, 100));
+        wait_until("the first file is being written", || folders.left_writing().len() == 1);
+        // The same device again, sending or asking first.
+        let answer = test.upload(Some(&first), "Other.png", &png(300, 1));
+        assert_eq!(answer.status, 409, "{}", answer.text());
+        assert_eq!(said(&answer)["text"], "One file at a time: wait until the one being sent is in.");
+        assert_eq!(test.upload_check(&first, "Other.png", 300, &png(64, 1)).status, 409);
+        // Another device may send one meanwhile.
+        let mut also = test.runtime.block_on(test.upload_begun(&second, "Also.png", 5000, 100));
+        wait_until("the second file is being written", || folders.left_writing().len() == 2);
+        // A third waits for one of them.
+        let answer = test.upload(Some(&third), "Third.png", &png(300, 1));
+        assert_eq!(answer.status, 429, "{}", answer.text());
+        assert!(answer.header("retry-after").is_some(), "{:?}", answer.headers);
+        // The first is given up part way: its file goes, and its device may send again.
+        test.runtime.block_on(async {
+            let _ = going.shutdown().await;
+        });
+        drop(going);
+        wait_until("the file given up is taken away", || folders.left_writing().len() == 1);
+        let answer = test.upload(Some(&first), "Next.png", &png(300, 2));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        // The second finishes.
+        test.runtime.block_on(async {
+            also.write_all(&png(5000, 1)[100..]).await.expect("sent");
+            also.flush().await.expect("sent");
+            let mut bytes = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), also.read_to_end(&mut bytes)).await;
+            let answer = Answer::parse(&bytes);
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        });
+        assert_eq!(folders.in_media(), ["Also.png", "Next.png"]);
+        assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    /// A program paired with editing allowed sends its token as `Authorization: Bearer`, with no
+    /// Origin: its file is taken as a page's is, and one it was sending as it was forgotten isn't.
+    #[test]
+    fn a_program_that_edits_sends_a_file_with_its_bearer_token_until_it_is_forgotten() {
+        let test = start_test("upload-bearer");
+        let folders = test.take_files(0, plenty);
+        let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+        let token = test.paired_token(&code, "A program that edits");
+        let bearer = format!("Bearer {token}");
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", "Sky.png"),
+        ];
+        let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        // Forgotten part way.
+        let id = test.paired()[0].id.clone();
+        test.runtime.block_on(async {
+            let mut stream = test.tls().await.expect("connected");
+            let bytes = png(5000, 2);
+            let head = format!(
+                "POST /api/media/upload HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nAuthorization: {bearer}\r\n\
+                 Content-Type: application/octet-stream\r\nX-SP-Name: Late.png\r\nContent-Length: 5000\r\n\r\n",
+                test.host()
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.write_all(&bytes[..100]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            while folders.left_writing().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            test.shared.store.lock().unwrap().forget(&id).expect("kept");
+            stream.write_all(&bytes[100..]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+            let answer = Answer::parse(&answer);
+            assert_eq!(answer.status, 401, "{}", answer.text());
+        });
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        assert!(folders.left_writing().is_empty());
+    }
+
+    /// What is being sent already counts as taken: a second file that fits only without the first
+    /// is refused, and taken once the first is given up.
+    #[test]
+    fn a_file_being_sent_counts_against_the_room_left() {
+        let test = start_test("upload-counted");
+        let folders = test.take_files(500, nearly_full);
+        let (first, second) = (test.token(), test.token());
+        let going = test.runtime.block_on(test.upload_begun(&first, "Slow.png", 2000, 100));
+        wait_until("the first file is being written", || folders.left_writing().len() == 1);
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 507);
+        assert_eq!(test.upload_check(&second, "Sky.png", 900, &png(64, 1)).status, 507);
+        drop(going);
+        wait_until("the file given up is taken away", || folders.left_writing().is_empty());
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 200);
+    }
+
+    #[test]
+    fn a_check_says_what_a_send_would_and_writes_nothing() {
+        let test = start_test("upload-check");
+        let folders = test.take_files(0, plenty);
+        let token = test.token();
+        let answer = test.upload_check(&token, "Sky.png", 900, &png(64, 1));
+        assert_eq!((answer.status, said(&answer)["ok"].clone()), (200, serde_json::json!(true)), "{}", answer.text());
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // No largest file: 60 GB is taken on a disk with 100 GB free and 2 GB to keep, 99 GB isn't.
+        let test = start_test("upload-check-size");
+        let folders = test.take_files(2 * GIB, plenty);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Long.mp4", 60 * GIB, &ftyp_mp4()).status, 200);
+        let answer = test.upload_check(&token, "Long.mp4", 99 * GIB, &ftyp_mp4());
+        assert_eq!(answer.status, 507, "{}", answer.text());
+        assert_eq!(
+            said(&answer)["text"],
+            "There isn't room for Long.mp4 on this computer: it would leave less than 2.0 GB free."
+        );
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        // Free space that can't be read takes nothing.
+        let test = start_test("upload-check-unknown");
+        let folders = test.take_files(2 * GIB, unknown);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 900, &png(64, 1)).status, 507);
+        assert_eq!(test.upload(Some(&token), "Sky.png", &png(900, 1)).status, 507);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        let test = start_test("upload-check-more");
+        let folders = test.take_files(0, nearly_full);
+        let token = test.token();
+        assert_eq!(test.upload_check(&token, "Sky.png", 5000, &png(64, 1)).status, 507);
+        assert_eq!(test.upload_check(&token, "Sky.jpg", 900, &png(64, 1)).status, 415);
+        assert_eq!(test.upload_check(&token, "Sky.txt", 900, &png(64, 1)).status, 415);
+        assert_eq!(test.upload_check(&token, "Sky.png", 0, &png(64, 1)).status, 411);
+        assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
+        assert!(test.fake.uploaded.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_stop_left_part_way_is_taken_away_when_the_server_starts() {
+        let test = start_test("upload-sweep");
+        let uploading = test.folder.join(".uploading");
+        std::fs::create_dir_all(&uploading).expect("made");
+        std::fs::write(uploading.join("up-0123.png"), b"part").expect("written");
+        std::fs::write(uploading.join("keep.txt"), b"not ours").expect("written");
+        test.take_files(0, plenty);
+        assert_eq!(names_in(&uploading), ["keep.txt"]);
+    }
+}
+
 // API audit, 18 Dec 2026. The finding's number
 // is in each test's name. One still ignored is the contract its fix should meet: run it with
 // `--ignored` to see the finding, and un-ignore it with its fix.
@@ -2230,7 +4268,7 @@ fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
     let login = test.get("/api/login", None);
     assert_eq!(login.status, 405);
     assert_eq!(login.header("allow"), Some("POST"), "{:?}", login.headers);
-    for path in ["/api/pair", "/api/logout"] {
+    for path in ["/api/pair", "/api/logout", "/api/join"] {
         let answer = test.get(path, None);
         assert_eq!(answer.status, 405);
         assert_eq!(answer.header("allow"), Some("POST"), "{:?}", answer.headers);
@@ -2248,17 +4286,16 @@ fn audit_a4_a_wrong_method_is_told_which_one_is_right() {
 }
 
 /// Every refusal says what kind of refusal it is in a word a program can match, whatever language
-/// the app speaks: `code` beside the words. Today a program can tell two 401s, three 503s or a
-/// policy refusal from a usage line only by the words, which follow the app's language.
+/// the app speaks: `code` beside the words (`commands::codes`), at the top of the reply, as `ok`
+/// and `text` are.
 #[test]
-#[ignore = "API audit A1: refusals carry no machine-readable code"]
 fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
     let test = start_test("audit-a1");
     // HTTP: no pairing open.
     let answer = test.pair("123456", "Companion");
     assert_eq!(answer.status, 409, "{}", answer.text());
-    assert!(said(&answer)["code"].is_string(), "no code: {}", answer.text());
-    // HTTP: a body that isn't the right shape is plain English text, not JSON at all.
+    assert_eq!(said(&answer)["code"], "nothing_done", "{}", answer.text());
+    // HTTP: a body that isn't the right shape is JSON with its code too.
     let wrong = test.runtime.block_on(test.http(
         "POST",
         "/api/pair",
@@ -2267,7 +4304,8 @@ fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
     ));
     assert_eq!(wrong.status, 400);
     let body: serde_json::Value = serde_json::from_slice(&wrong.body).unwrap_or_default();
-    assert!(body["code"].is_string(), "not JSON with a code: {}", wrong.text());
+    assert_eq!(body["code"], "bad_request", "not JSON with a code: {}", wrong.text());
+    assert_eq!(body["ok"], false, "{}", wrong.text());
     // WebSocket: a command closed to pages.
     let token = test.token();
     test.runtime.block_on(async {
@@ -2278,7 +4316,14 @@ fn audit_a1_every_refusal_carries_a_code_beside_its_words() {
         page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
         let reply = next_json(&mut page).await;
         assert_eq!(reply["reply"]["ok"], false, "{reply}");
-        assert!(reply["reply"]["data"]["code"].is_string(), "no code: {reply}");
+        assert_eq!(reply["reply"]["code"], "refused_here", "done at the computer only: {reply}");
+        // A message of no known type: its code, and its id given back.
+        page.send(tungstenite::Message::text(r#"{"type":"frobnicate","id":"m-1"}"#)).await.expect("sent");
+        let error = next_json(&mut page).await;
+        assert_eq!(
+            (&error["type"], &error["code"], &error["id"]),
+            (&"error".into(), &"bad_request".into(), &"m-1".into())
+        );
     });
 }
 
@@ -2295,6 +4340,500 @@ fn audit_a5_a_message_past_the_limit_is_closed_as_too_big() {
         assert_eq!(closed_with(&mut page).await, Some(1009), "0 means no close frame at all");
     });
 }
+
+/// An event stream read as a program reads it: the answer's head, then each event.
+struct Events {
+    stream: TlsStream<TcpStream>,
+    got: String,
+    at: usize,
+}
+
+impl Events {
+    async fn open(test: &Test, path: &str, headers: &[(&str, &str)]) -> Events {
+        let mut stream = test.tls().await.expect("connected");
+        let mut request = format!("GET {path} HTTP/1.1\r\nHost: {}\r\n", test.host());
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        stream.write_all(request.as_bytes()).await.expect("sent");
+        stream.flush().await.expect("sent");
+        Events { stream, got: String::new(), at: 0 }
+    }
+
+    async fn more(&mut self) -> bool {
+        let mut buffer = [0u8; 16 * 1024];
+        match tokio::time::timeout(Duration::from_secs(5), self.stream.read(&mut buffer)).await {
+            Ok(Ok(read)) if read > 0 => {
+                self.got.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The status line and headers.
+    async fn head(&mut self) -> String {
+        loop {
+            if let Some(end) = self.got.find("\r\n\r\n") {
+                self.at = end + 4;
+                return self.got[..end].to_owned();
+            }
+            assert!(self.more().await, "no head: {}", self.got);
+        }
+    }
+
+    /// The next event (beats and the chunks' sizes passed over): its type, id and JSON; `None`
+    /// when the stream has ended.
+    async fn next(&mut self) -> Option<(String, String, serde_json::Value)> {
+        loop {
+            if let Some(start) = self.got[self.at..].find("event: ").map(|start| self.at + start)
+                && let Some(end) = self.got[start..].find("\n\n")
+            {
+                let block = self.got[start..start + end].to_owned();
+                self.at = start + end + 2;
+                let (mut kind, mut id, mut data) = (String::new(), String::new(), String::new());
+                for line in block.lines() {
+                    if let Some(word) = line.strip_prefix("event: ") {
+                        kind = word.to_owned();
+                    } else if let Some(word) = line.strip_prefix("id: ") {
+                        id = word.to_owned();
+                    } else if let Some(word) = line.strip_prefix("data: ") {
+                        data.push_str(word);
+                    }
+                }
+                return Some((kind, id, serde_json::from_str(&data).expect("JSON")));
+            }
+            if !self.more().await {
+                return None;
+            }
+        }
+    }
+}
+
+fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !ok() {
+        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Nothing in an answer lets another site's page read it.
+fn not_for_other_sites(answer: &Answer) {
+    assert!(answer.headers.iter().all(|(name, _)| !name.starts_with("access-control-")), "{:?}", answer.headers);
+    assert_eq!(answer.header("cross-origin-resource-policy"), Some("same-origin"));
+    assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+}
+
+#[test]
+fn a_program_reads_the_state_over_http_and_another_sites_page_cant() {
+    let test = start_test("api-state");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let engine = test.shared.engine.clone();
+    let publish = |words: &str| {
+        engine.publish([("live", format!("{{\"words\":\"{words}\"}}")), ("now", format!("{{\"words\":\"{words}\"}}"))])
+    };
+    publish("Grace");
+    let ask = |method: &str, path: &str, headers: &[(&str, &str)]| {
+        test.runtime.block_on(test.http(method, path, headers, b""))
+    };
+    let get = |path: &str, headers: &[(&str, &str)]| ask("GET", path, headers);
+    let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+    let state = get("/api/v1/state", &[("Authorization", &bearer)]);
+    assert_eq!(state.status, 200, "{}", state.text());
+    not_for_other_sites(&state);
+    assert_eq!(state.header("content-type"), Some("application/json"));
+    assert!(test.fake.refreshed.load(Ordering::Acquire) > refreshed, "the app published it first");
+    let body = said(&state);
+    assert_eq!(body["api"], 1);
+    assert!(body["now"].as_u64().is_some());
+    assert_eq!(body["parts"]["now"]["words"], "Grace");
+    let tag = format!("\"{}.{}\"", body["epoch"].as_str().expect("an epoch"), body["version"]);
+    assert_eq!(state.header("etag"), Some(tag.as_str()));
+    // Asked again with its tag: unchanged, until a part changes.
+    let same = get("/api/v1/state", &[("Authorization", &bearer), ("If-None-Match", &tag)]);
+    assert_eq!((same.status, same.body.len()), (304, 0));
+    assert_eq!(same.header("etag"), Some(tag.as_str()));
+    not_for_other_sites(&same);
+    publish("Mercy");
+    assert_eq!(get("/api/v1/state", &[("Authorization", &bearer), ("If-None-Match", &tag)]).status, 200);
+    // One part, and `now` as the short way to it.
+    for path in ["/api/v1/state/now", "/api/v1/now"] {
+        let part = get(path, &[("Authorization", &bearer)]);
+        assert_eq!(part.status, 200, "{path}");
+        let body = said(&part);
+        assert_eq!((body["api"].as_u64(), body["part"].as_str()), (Some(1), Some("now")));
+        assert_eq!(body["value"]["words"], "Mercy");
+    }
+    assert_eq!(get("/api/v1/state/nothing", &[("Authorization", &bearer)]).status, 404);
+    // An output that has only just come on: nothing is published for it yet, and `now` and the rest may
+    // be hours old.
+    let output = engine.listen(&["now"], &[]);
+    for path in ["/api/v1/now", "/api/v1/state/live"] {
+        *test.shared.refreshed.blocking_lock() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, 1, "{path}");
+    }
+    // Once the app has published for it, which reads `now` alone: `now` is as it published it, and
+    // the bin, which is made for nobody then, is asked for anew.
+    engine.went_through(&[]);
+    for (path, anew) in [("/api/v1/now", 0), ("/api/v1/state/live", 0), ("/api/v1/state/bin", 1), ("/api/v1/state", 1)]
+    {
+        *test.shared.refreshed.blocking_lock() = None;
+        let refreshed = test.fake.refreshed.load(Ordering::Acquire);
+        get(path, &[("Authorization", &bearer)]);
+        assert_eq!(test.fake.refreshed.load(Ordering::Acquire) - refreshed, anew, "{path}");
+    }
+    drop(output);
+    let head = ask("HEAD", "/api/v1/now", &[("Authorization", &bearer)]);
+    assert_eq!((head.status, head.body.len()), (200, 0));
+    // Only GET and HEAD: a preflight is refused with no Access-Control header.
+    for method in ["POST", "OPTIONS", "DELETE"] {
+        let answer = ask(
+            method,
+            "/api/v1/state",
+            &[("Authorization", &bearer), ("Origin", "https://example.com"), ("Access-Control-Request-Method", "GET")],
+        );
+        assert_eq!(answer.status, 405, "{method}");
+        assert_eq!(answer.header("allow"), Some("GET, HEAD"));
+        not_for_other_sites(&answer);
+    }
+    // No token, or one that isn't one: refused.
+    let none = get("/api/v1/now", &[]);
+    assert_eq!((none.status, none.header("www-authenticate")), (401, Some("Bearer")));
+    assert_eq!(get("/api/v1/now", &[("Authorization", "Bearer nobody")]).status, 401);
+    // A program's token is taken whatever page it says it is from; a page's cookie only from
+    // this page (or from none, an address typed).
+    assert_eq!(get("/api/v1/now", &[("Authorization", &bearer), ("Origin", "https://example.com")]).status, 200);
+    let cookie = format!("{COOKIE}={}", test.token());
+    let origin = test.origin();
+    for (headers, status) in [
+        (vec![], 200),
+        (vec![("Origin", origin.as_str()), ("Sec-Fetch-Site", "same-origin")], 200),
+        (vec![("Sec-Fetch-Site", "none")], 200),
+        (vec![("Origin", "https://example.com")], 403),
+        (vec![("Origin", "null")], 403),
+        (vec![("Sec-Fetch-Site", "cross-site")], 403),
+        (vec![("Sec-Fetch-Site", "same-site")], 403),
+    ] {
+        let mut headers = headers;
+        headers.push(("Cookie", cookie.as_str()));
+        assert_eq!(get("/api/v1/now", &headers).status, status, "{headers:?}");
+    }
+    // A device asking too often is told to wait.
+    let answers: Vec<Answer> = (0..40).map(|_| get("/api/v1/now", &[("Cookie", &cookie)])).collect();
+    let slowed = answers.iter().find(|answer| answer.status == 429).expect("slowed down");
+    assert_eq!(slowed.header("retry-after"), Some("1"));
+}
+
+/// The app is asked for what nothing read until now, and is busy: a second program that asks
+/// meanwhile, beside a page that has just begun to read it, waits for the same publish. It was told
+/// "No such part", or what was so hours ago. So with the bin, which seldom changes, and with `now`.
+#[test]
+fn a_program_that_asks_while_another_is_waiting_has_the_same_fresh_part() {
+    for part in ["bin", "now"] {
+        second_asker_has_what_the_first_asked_for(part);
+    }
+}
+
+fn second_asker_has_what_the_first_asked_for(part: &'static str) {
+    let test = start_test(&format!("api-two-askers-{part}"));
+    let path = format!("/api/v1/state/{part}");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let headers = [("Authorization", bearer.as_str())];
+    let (engine, fake) = (&test.shared.engine, &test.fake);
+    let _output = engine.listen(&["now"], &[]);
+    let _page = engine.subscribe();
+    let before = fake.refreshed.load(Ordering::Acquire);
+    fake.hold_refresh.store(true, Ordering::Release);
+    let asked = || async {
+        for _ in 0..2_000 {
+            if fake.refreshed.load(Ordering::Acquire) > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the app was never asked");
+    };
+    let (first, second, ()) = test.runtime.block_on(async {
+        tokio::join!(
+            test.http("GET", &path, &headers, b""),
+            async {
+                asked().await;
+                test.http("GET", &path, &headers, b"").await
+            },
+            async {
+                asked().await;
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                engine.publish([(part, r#"{"words":"Sky"}"#.to_owned())]);
+                fake.hold_refresh.store(false, Ordering::Release);
+                for reply in fake.held_refresh.lock().expect("kept").drain(..) {
+                    let _ = reply.send(());
+                }
+            }
+        )
+    });
+    for answer in [first, second] {
+        assert_eq!(answer.status, 200, "{part}: {}", answer.text());
+        assert_eq!(said(&answer)["value"]["words"], "Sky");
+    }
+    // Published for the page, it is kept up: nobody asks the app for it again.
+    engine.went_through(&["bin"]);
+    *test.shared.refreshed.blocking_lock() = None;
+    let before = fake.refreshed.load(Ordering::Acquire);
+    assert_eq!(test.runtime.block_on(test.http("GET", &path, &headers, b"")).status, 200);
+    assert_eq!(fake.refreshed.load(Ordering::Acquire), before);
+}
+
+#[test]
+fn a_program_follows_the_state_and_the_events_as_a_stream_and_takes_up_where_it_was() {
+    let test = start_test("api-events");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let bearer = format!("Bearer {}", test.paired_token(&code, "Overlay"));
+    let engine = test.shared.engine.clone();
+    let publish =
+        |n: u64| engine.publish([("live", format!("{{\"slide\":{n}}}")), ("now", format!("{{\"slide\":{n}}}"))]);
+    let say = |event: &str, n: u64| engine.emit(event, serde_json::json!({"n": n}), &crate::showstate::Who::Clock);
+    publish(1);
+    say("slide.changed", 0);
+    let asked = "/api/v1/events?parts=now&events=slide.%2A";
+    let last = test.runtime.block_on(async {
+        let mut events = Events::open(&test, asked, &[("Authorization", &bearer)]).await;
+        let head = events.head().await.to_lowercase();
+        assert!(head.starts_with("http/1.1 200"), "{head}");
+        for line in
+            ["content-type: text/event-stream", "connection: close", "cross-origin-resource-policy: same-origin"]
+        {
+            assert!(head.contains(line), "{head}");
+        }
+        assert!(!head.contains("access-control-"), "{head}");
+        // A snapshot of the part it asked for, its id where it is.
+        let (kind, id, snapshot) = events.next().await.expect("a snapshot");
+        assert_eq!(kind, "snapshot");
+        assert_eq!((snapshot["api"].as_u64(), snapshot["you"]["role"].as_str()), (Some(1), Some("read")));
+        assert_eq!(snapshot["parts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["now"]);
+        assert_eq!(id, format!("{}.{}.1", snapshot["epoch"].as_str().unwrap(), snapshot["version"]));
+        assert_eq!(test.shared.pages().len(), 1, "it is a page connected");
+        assert!(engine.reads("now") && !engine.reads("bin"), "it reads what it asked for");
+        // A change, then the events it asked for, and only those.
+        publish(2);
+        let (kind, _, change) = events.next().await.expect("a change");
+        assert_eq!((kind.as_str(), change["parts"]["now"]["slide"].as_u64()), ("change", Some(2)));
+        say("timer.zero", 1);
+        say("slide.changed", 2);
+        let (kind, id, event) = events.next().await.expect("an event");
+        assert_eq!(
+            (kind.as_str(), event["event"].as_str(), event["seq"].as_u64()),
+            ("event", Some("slide.changed"), Some(3))
+        );
+        assert_eq!(event["by"]["kind"], "clock");
+        assert!(id.ends_with(".3"), "{id}");
+        id
+    });
+    // Gone: its place is given back.
+    wait_until("the stream's place given back", || test.shared.pages().is_empty());
+    // Away, it misses a change and three events; back with its last id: the change and the
+    // two slide events, no snapshot.
+    publish(3);
+    say("slide.changed", 3);
+    say("timer.zero", 4);
+    say("slide.changed", 5);
+    test.runtime.block_on(async {
+        let mut events = Events::open(&test, asked, &[("Authorization", &bearer), ("Last-Event-ID", &last)]).await;
+        events.head().await;
+        let (kind, _, change) = events.next().await.expect("what it missed");
+        assert_eq!((kind.as_str(), change["parts"]["now"]["slide"].as_u64()), ("change", Some(3)));
+        let mut seqs = Vec::new();
+        for _ in 0..2 {
+            let (kind, _, event) = events.next().await.expect("an event it missed");
+            assert_eq!(kind, "event");
+            seqs.push(event["seq"].as_u64().unwrap());
+        }
+        assert_eq!(seqs, [4, 6]);
+        // Signed out at the computer: told why, and the stream ends.
+        let device = test.shared.store.lock().unwrap().saved.read[0].id.clone();
+        test.shared.sign_out(&device);
+        let (kind, _, closed) = events.next().await.expect("why it ends");
+        assert_eq!((kind.as_str(), closed["code"].as_u64()), ("closed", Some(u64::from(close::SIGNED_OUT))));
+        assert!(events.next().await.is_none(), "ended");
+    });
+    wait_until("the signed-out stream's place given back", || test.shared.pages().is_empty());
+    // An id from another run: a snapshot, of every part when it names none.
+    test.runtime.block_on(async {
+        let mut events =
+            Events::open(&test, "/api/v1/events", &[("Authorization", &bearer), ("Last-Event-ID", "other.1.1")]).await;
+        events.head().await;
+        let (kind, _, snapshot) = events.next().await.expect("a snapshot");
+        assert_eq!((kind.as_str(), snapshot["parts"].as_object().map(|parts| parts.len())), ("snapshot", Some(2)));
+    });
+    // A page's cookie from another site's page: refused, and nothing is started.
+    let cookie = format!("{COOKIE}={}", test.token());
+    test.runtime.block_on(async {
+        let mut events =
+            Events::open(&test, "/api/v1/events", &[("Cookie", &cookie), ("Origin", "https://example.com")]).await;
+        assert!(events.head().await.starts_with("HTTP/1.1 403"));
+        let mut events = Events::open(&test, "/api/v1/events?events=Slide", &[("Authorization", &bearer)]).await;
+        assert!(events.head().await.starts_with("HTTP/1.1 400"));
+    });
+    wait_until("no stream left", || test.shared.pages().is_empty());
+}
+
+#[test]
+fn a_stream_whose_reader_takes_nothing_is_let_go_and_gives_its_place_back() {
+    let test = start_test("api-slow");
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    test.paired_token(&code, "Overlay");
+    let device = test.shared.store.lock().unwrap().saved.read[0].clone();
+    let caller = Caller {
+        client: 9,
+        device: device.id,
+        name: device.name,
+        ip: IpAddr::from([127, 0, 0, 1]),
+        role: Role::Read,
+        via: policy::Via::Paired,
+        seen: None,
+    };
+    let engine = test.shared.engine.clone();
+    test.runtime.block_on(async {
+        let kick = Arc::new(Kick::default());
+        let registered = register(&test.shared, &caller, kick.clone()).expect("a place");
+        let (frames, never_taken) = mpsc::channel(api::EVENTS_WAITING);
+        let running = tokio::spawn(api::stream_for_test(test.shared.clone(), caller, kick, registered, frames));
+        for n in 0..3 * api::EVENTS_WAITING {
+            engine.publish([("now", format!("{{\"n\":{n}}}"))]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(test.shared.pages().len(), 1, "still waiting for room");
+        tokio::time::timeout(WRITE_WITHIN + Duration::from_secs(3), running)
+            .await
+            .expect("let go in time")
+            .expect("ran");
+        assert!(test.shared.pages().is_empty(), "its place given back");
+        drop(never_taken);
+    });
+}
+
+/// How the screens go out and which services are connected (the `outputs` and `integrations`
+/// parts) go to every role but a room phone. For a phone that scanned the room's code they don't
+/// exist: not in a snapshot, a change or a resume, not when asked for by name, not over HTTP or
+/// the event stream, and an expect naming one is refused as one naming a part the app doesn't
+/// have.
+#[test]
+fn a_room_phone_is_never_sent_the_outputs_or_integrations_parts_and_every_other_role_is() {
+    let test = start_test("parts-roles");
+    let engine = test.shared.engine.clone();
+    let (step, slide) = (std::cell::Cell::new(0u64), std::cell::Cell::new(1u64));
+    // Each call changes the outputs part, and the live part too when `live` is set.
+    let publish = |live: bool| {
+        step.set(step.get() + 1);
+        slide.set(slide.get() + u64::from(live));
+        let n = step.get();
+        engine.publish([
+            ("live", format!("{{\"slide\":{}}}", slide.get())),
+            ("outputs", format!("{{\"outputs\":[{{\"id\":\"a\",\"health\":{{\"state\":\"s{n}\"}}}}]}}")),
+            ("integrations", r#"{"integrations":{"voxlive":{"connected":true,"syncing":false}}}"#.to_owned()),
+        ])
+    };
+    publish(false);
+    let control = test.token();
+    let (code, _) = test.shared.open_pairing(Role::Read).expect("opened");
+    let read = test.paired_token(&code, "Overlay");
+    let (code, _) = test.shared.open_pairing(Role::Buttons).expect("opened");
+    let buttons = test.paired_token(&code, "Companion");
+    let code = test.shared.open_room().expect("drawn");
+    let room = test.joined_token(&code);
+    let keys = |message: &serde_json::Value| -> Vec<String> {
+        let mut keys: Vec<String> =
+            message["parts"].as_object().map(|parts| parts.keys().cloned().collect()).unwrap_or_default();
+        keys.sort();
+        keys
+    };
+    let words = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+    for (token, role) in [(&control, "control"), (&read, "read"), (&buttons, "buttons"), (&room, "room")] {
+        let withheld = role == "room";
+        let every = if withheld { words(&["live"]) } else { words(&["integrations", "live", "outputs"]) };
+        let (epoch, had) = test.runtime.block_on(async {
+            let mut page = test.socket(token, Some(&test.origin())).await.expect("connected");
+            page.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+            let snapshot = next_json(&mut page).await;
+            assert_eq!(snapshot["you"]["role"], role);
+            assert_eq!(keys(&snapshot), every, "{role}: the parts it is sent");
+            // Asked for by name: the same.
+            let subscribe = serde_json::json!({"type": "subscribe", "parts": ["outputs", "integrations", "live"]});
+            page.send(tungstenite::Message::text(subscribe.to_string())).await.expect("sent");
+            let asked = next_json(&mut page).await;
+            assert_eq!(asked["type"], "snapshot");
+            assert_eq!(keys(&asked), every, "{role}: asked for by name");
+            let had = (asked["epoch"].as_str().expect("an epoch").to_owned(), asked["version"].as_u64().unwrap());
+            // Only the outputs change: a room phone is sent nothing; then the slide too: only that.
+            publish(false);
+            if withheld {
+                assert!(tokio::time::timeout(Duration::from_millis(300), next_text(&mut page)).await.is_err());
+            } else {
+                assert_eq!(keys(&next_json(&mut page).await), words(&["outputs"]), "{role}");
+            }
+            publish(true);
+            let change = next_json(&mut page).await;
+            let changed = if withheld { words(&["live"]) } else { words(&["live", "outputs"]) };
+            assert_eq!(keys(&change), changed, "{role}");
+            if withheld {
+                // An expect naming a part it isn't sent: refused as one the app doesn't have,
+                // before the app; one naming a part it is sent goes through.
+                let expect = |id: u64, part: &str| {
+                    serde_json::json!({"type": "command", "id": id, "args": ["next"],
+                        "expect": {"epoch": had.0, "version": had.1, "parts": [part]}})
+                };
+                page.send(tungstenite::Message::text(expect(7, "outputs").to_string())).await.expect("sent");
+                let refused = next_json(&mut page).await;
+                let reply = &refused["reply"];
+                assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("bad_request")));
+                assert!(refused["reply"]["text"].as_str().is_some_and(|text| text.contains("outputs")), "{refused}");
+                page.send(tungstenite::Message::text(expect(8, "live").to_string())).await.expect("sent");
+                assert_eq!(next_json(&mut page).await["reply"]["ok"], true);
+            }
+            had
+        });
+        // Back after the outputs changed: what it is sent of what it missed.
+        test.runtime.block_on(async {
+            let mut page = test.socket(token, Some(&test.origin())).await.expect("connected");
+            let hello = serde_json::json!({"type": "hello", "resume": {"epoch": epoch, "version": had}});
+            page.send(tungstenite::Message::text(hello.to_string())).await.expect("sent");
+            let caught_up = next_json(&mut page).await;
+            assert_eq!(caught_up["type"], "change");
+            let missed = if withheld { words(&["live"]) } else { words(&["live", "outputs"]) };
+            assert_eq!(keys(&caught_up), missed, "{role}: resumed");
+        });
+        // Over HTTP, with its cookie: the whole state, and each part by name.
+        let cookie = format!("{COOKIE}={token}");
+        let get = |path: &str| test.runtime.block_on(test.http("GET", path, &[("Cookie", &cookie)], b""));
+        let state = get("/api/v1/state");
+        assert_eq!(state.status, 200, "{role}: {}", state.text());
+        assert_eq!(keys(&said(&state)), every, "{role}: /api/v1/state");
+        for part in ["outputs", "integrations"] {
+            let answer = get(&format!("/api/v1/state/{part}"));
+            assert_eq!(answer.status, if withheld { 404 } else { 200 }, "{role}: {part}");
+        }
+        assert_eq!(get("/api/v1/state/live").status, 200, "{role}");
+        // The event stream, asked for them by name.
+        test.runtime.block_on(async {
+            let asked = "/api/v1/events?parts=outputs,integrations,live";
+            let mut events = Events::open(&test, asked, &[("Cookie", &cookie)]).await;
+            let head = events.head().await.to_lowercase();
+            assert!(head.starts_with("http/1.1 200"), "{role}: {head}");
+            let (kind, _, snapshot) = events.next().await.expect("a snapshot");
+            assert_eq!(kind, "snapshot");
+            assert_eq!(keys(&snapshot), every, "{role}: the event stream");
+        });
+    }
+}
+
+/// The overlay pages over Remote Control: who is given them, and how a browser source pairs.
+mod overlays;
 
 /// It hears so even when it reads that only a moment later, with more of its own on the way: the
 /// connection isn't cut off under it.

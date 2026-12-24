@@ -19,6 +19,8 @@ use crate::quick_help::Hint;
 use crate::studio::{CARD, CARE, LINE, PANEL, TEXT, TEXT_DIM, TEXT_FAINT, semibold};
 use crate::voxlive::{Status, View};
 
+mod studio_pages;
+
 /// The green of something connected.
 const GOOD: Color32 = crate::studio::READY;
 
@@ -54,7 +56,9 @@ pub struct Ndi<'a> {
 
 /// The pane: the list of services, or the page of the one open, or a screen's look.
 /// `songbooks` is given only where the song catalog is offered. The list's last card opens the
-/// window of `ask`. True when NDI's page asked for Settings › Screens.
+/// window of `ask`. True when NDI's page asked for Settings › Screens. `gear` is a studio's
+/// switcher, mixer and Stream Decks (`studio_cards`).
+#[allow(clippy::too_many_arguments)]
 pub fn pane(
     ui: &mut egui::Ui,
     view: &mut View,
@@ -62,6 +66,7 @@ pub fn pane(
     mut songbooks: Option<&mut crate::songbooks::View>,
     timelychurch: &mut crate::timelychurch::View,
     ndi: Ndi<'_>,
+    gear: &mut crate::studio_cards::View,
     ask: &mut crate::report_request::ReportRequest,
 ) -> bool {
     let songbooks_open = songbooks.as_ref().is_some_and(|songbooks| songbooks.open);
@@ -81,8 +86,12 @@ pub fn pane(
         scrolled_to_end(ui);
     } else if let (true, Some(songbooks)) = (songbooks_open, songbooks.as_deref_mut()) {
         songbooks_page(ui, songbooks);
+    } else if let Some(page) = gear.open {
+        studio_pages::page(ui, gear, page);
+        scrolled_to_end(ui);
     } else {
-        list(ui, view, canva, songbooks, timelychurch, ndi, ask);
+        list(ui, view, canva, songbooks, timelychurch, ndi, gear, ask);
+        scrolled_to_end(ui);
     }
     false
 }
@@ -130,8 +139,8 @@ fn ndi_page(ui: &mut egui::Ui, mut ndi: Ndi<'_>) -> bool {
 }
 
 /// Testing aid: `SOFTPRESENTER_CAPTURE_PREFERENCES=voxlive-end` (`canva-end`,
-/// `timelychurch-end`) opens that service's page scrolled to its end, to see its last cards in a
-/// capture.
+/// `timelychurch-end`, `atem-end`…) opens that service's page scrolled to its end, to see its
+/// last cards in a capture; `integrations-end` the list of them, at its last cards.
 fn scrolled_to_end(ui: &mut egui::Ui) {
     if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_PREFERENCES").is_some_and(|page| page.ends_with("-end"))
     {
@@ -172,6 +181,7 @@ struct Service<'a> {
 /// The list: a line saying what it is, then a card for each service, the same for all of them,
 /// and a last card that asks for another. A card opens that service's page; the last opens the
 /// Report a Problem or Ask for Something window at Connect an App or Device.
+#[allow(clippy::too_many_arguments)]
 fn list(
     ui: &mut egui::Ui,
     view: &mut View,
@@ -179,6 +189,7 @@ fn list(
     songbooks: Option<&mut crate::songbooks::View>,
     timelychurch: &mut crate::timelychurch::View,
     mut ndi: Ndi<'_>,
+    gear: &mut crate::studio_cards::View,
     ask: &mut crate::report_request::ReportRequest,
 ) {
     let about = t("integrations.list.about", "Other services SoftPresenter works with. Every one opens the same way.");
@@ -191,6 +202,7 @@ fn list(
     let open = t("integrations.open", "Open");
     let songbooks_offered = songbooks.is_some();
     let songbooks_state = songbooks.as_deref().map(crate::songbooks::state_words);
+    let mixer_initials = Mark::initials_of(studio_pages::mixer_name());
     let services = [
         Service {
             mark: Mark::Logo(Logo::WorshipLeaderApp),
@@ -232,6 +244,34 @@ fn list(
             name: "NDI",
             about: t("integrations.ndi.what", "Send a screen over the network, and bring a camera into a slide"),
             state: ndi_state(&mut ndi),
+            key: open,
+            soon: false,
+        },
+        // A studio's gear: the video switcher, the sound mixer, and the keys on the desk. The
+        // switcher and the mixer show initials, as any service without a logo does: Blackmagic
+        // Design offers no logo to use, and Allen & Heath's terms forbid it. The Stream Deck card
+        // shows Stream Deck's logo from Elgato's own icon set (docs/licences/logos.md).
+        Service {
+            mark: Mark::Initials("A"),
+            name: studio_pages::ATEM,
+            about: studio_pages::atem_about(),
+            state: studio_pages::atem_state(gear),
+            key: if gear.atem.address.is_empty() { connect } else { open },
+            soon: false,
+        },
+        Service {
+            mark: Mark::Initials(&mixer_initials),
+            name: studio_pages::mixer_name(),
+            about: studio_pages::mixer_about(),
+            state: studio_pages::mixer_state(gear),
+            key: if gear.mixer.address.is_empty() { connect } else { open },
+            soon: false,
+        },
+        Service {
+            mark: Mark::Logo(Logo::StreamDeck),
+            name: studio_pages::DECK,
+            about: studio_pages::deck_about(),
+            state: studio_pages::deck_state(gear),
             key: open,
             soon: false,
         },
@@ -282,6 +322,9 @@ fn list(
         Some(2) => canva.open = true,
         Some(3) => timelychurch.open = true,
         Some(4) => *ndi.open = true,
+        Some(5) => gear.open = Some(crate::studio_cards::Page::Atem),
+        Some(6) => gear.open = Some(crate::studio_cards::Page::Mixer),
+        Some(7) => gear.open = Some(crate::studio_cards::Page::Deck),
         _ => {}
     }
 }
@@ -344,7 +387,15 @@ fn service_card(ui: &mut egui::Ui, rect: Rect, service: &Service, index: usize) 
         1 => t("integrations.voxlive.row.hint", "Connect VoxLive, or see its screens"),
         2 => t("integrations.canva.row.hint", "Connect Canva Sync, choose the presentation, or sync now"),
         3 => t("integrations.timelychurch.row.hint", "Connect TimelyChurch, or see its services"),
-        _ => t("integrations.ndi.row.hint", "Install NDI, check for a newer one, or remove it"),
+        4 => t("integrations.ndi.row.hint", "Install NDI, check for a newer one, or remove it"),
+        5 => t(
+            "integrations.atem.row.hint",
+            "Connect the ATEM, check its keyer, or choose what SoftPresenter may do on it",
+        ),
+        6 => {
+            t("integrations.mixer.row.hint", "Connect the mixer, see its channels, or set which mics follow the camera")
+        }
+        _ => t("integrations.deck.row.hint", "See the Stream Decks plugged in and their keys, or leave one alone"),
     };
     response.hint_or_greyed(hint, service.soon.then(|| t("integrations.state.soon", "Coming soon"))).clicked()
 }
@@ -2046,7 +2097,8 @@ mod tests {
                 crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
             let ndi = Ndi { download: &mut download, found: false, open: &mut false };
             let mut ask = crate::report_request::ReportRequest::default();
-            pane(ui, &mut voxlive, &mut canva, songbooks.as_deref_mut(), timelychurch, ndi, &mut ask);
+            let mut gear = crate::studio_cards::View::default();
+            pane(ui, &mut voxlive, &mut canva, songbooks.as_deref_mut(), timelychurch, ndi, &mut gear, &mut ask);
         });
         drawn.textures_delta.clear();
         let mut words = Vec::new();
@@ -2109,6 +2161,7 @@ mod tests {
         voxlive: View,
         canva: crate::canva::View,
         timelychurch: crate::timelychurch::View,
+        gear: crate::studio_cards::View,
     }
 
     /// Draws the pane twice (the second with every size known) in a page `width` wide, with what
@@ -2144,12 +2197,12 @@ mod tests {
             };
             let output = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
-                    let Services { voxlive, canva, timelychurch } = services;
+                    let Services { voxlive, canva, timelychurch, gear } = services;
                     let mut download =
                         crate::ndi_download::NdiDownload::in_folder(std::env::temp_dir().join("softpresenter-no-ndi"));
                     let ndi = Ndi { download: &mut download, found: false, open: &mut false };
                     let mut ask = crate::report_request::ReportRequest::default();
-                    pane(ui, voxlive, canva, None, timelychurch, ndi, &mut ask);
+                    pane(ui, voxlive, canva, None, timelychurch, ndi, gear, &mut ask);
                 });
             });
             words.clear();
@@ -3103,6 +3156,17 @@ mod tests {
         asked_to_wait.timelychurch.trouble = Some(wait.clone());
         asked_to_wait.timelychurch.pair_wait = Some(wait);
         asked_to_wait.timelychurch.typed_code = "DEMO-2026".to_owned();
+        let mut atem_refused = studio_page(crate::studio_cards::Page::Atem);
+        atem_refused.gear.refused = Some((
+            crate::studio_cards::Page::Atem,
+            crate::i18n::t("integrations.atem.not_connected", "The ATEM isn't connected.").to_owned(),
+        ));
+        let mut deck_own = studio_gear("streamdeck-off");
+        deck_own.gear.deck.decks[0].on = true;
+        deck_own.gear.deck.decks[0].page = Some((2, 2));
+        deck_own.gear.deck.automatic = false;
+        deck_own.gear.deck.pages.push(deck_own.gear.deck.pages[0].clone());
+        deck_own.gear.typed.deck_page = 1;
         let mut code_refused = timelychurch_signed_out();
         code_refused.timelychurch.trouble = Some(
             crate::i18n::t(
@@ -3141,7 +3205,155 @@ mod tests {
             ("timelychurch asked to wait", asked_to_wait),
             ("timelychurch code refused", code_refused),
             ("timelychurch disconnected there", disconnected_there),
+            ("the list with a studio's gear connected", studio_gear("integrations-studio")),
+            ("atem never set up", studio_page(crate::studio_cards::Page::Atem)),
+            ("atem connected", studio_gear("atem-connected")),
+            ("atem with problems", studio_gear("atem-problems")),
+            ("atem full", studio_gear("atem-full")),
+            ("atem refused", atem_refused),
+            ("mixer never set up", studio_page(crate::studio_cards::Page::Mixer)),
+            ("mixer connected", studio_gear("mixer-connected")),
+            ("mixer taken", studio_gear("mixer-taken")),
+            ("stream deck, none", studio_page(crate::studio_cards::Page::Deck)),
+            ("stream deck off", studio_gear("streamdeck-off")),
+            ("stream deck on, its own keys", deck_own),
         ]
+    }
+
+    /// One of the studio's pages as it stands with nothing set up.
+    fn studio_page(page: crate::studio_cards::Page) -> Services {
+        let mut services = Services::default();
+        services.gear.open = Some(page);
+        services
+    }
+
+    /// A made-up state of the studio's gear, by its capture word (in the language set).
+    fn studio_gear(word: &str) -> Services {
+        Services { gear: crate::studio_cards::staged(word).expect("a made-up state"), ..Services::default() }
+    }
+
+    /// The three cards are always listed, each with how it stands and its key; each opens its
+    /// page, and the way back closes it.
+    #[test]
+    fn a_studios_gear_is_listed_and_each_card_opens_its_page() {
+        use crate::studio_cards::Page;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut services = Services::default();
+            let listed = drawn(&ctx, &mut services, 740.0, vec![]);
+            for words in ["ATEM", "Mixer", "Stream Deck", "NONE PLUGGED IN"] {
+                assert!(has(&listed, words), "{words}: {listed:?}");
+            }
+            let mut connected = studio_gear("integrations-studio");
+            let listed = drawn(&ctx, &mut connected, 740.0, vec![]);
+            assert!(has(&listed, "1 DECK IN USE"), "{listed:?}");
+            assert_eq!(listed.iter().filter(|(said, _)| said == "CONNECTED").count(), 2, "{listed:?}");
+            for (name, page, on_it) in [
+                ("ATEM", Page::Atem, "What SoftPresenter may do"),
+                ("Mixer", Page::Mixer, "Mics follow the camera"),
+                ("Stream Deck", Page::Deck, "Brightness"),
+            ] {
+                let mut services = Services::default();
+                let listed = drawn(&ctx, &mut services, 740.0, vec![]);
+                let centre = at(&listed, name).center();
+                click_at(&ctx, &mut services, centre);
+                assert_eq!(services.gear.open, Some(page), "{name}");
+                let shown = drawn(&ctx, &mut services, 740.0, vec![]);
+                assert!(has(&shown, on_it), "{name}: {shown:?}");
+                assert!(services.gear.asks.is_empty(), "opening a page asks for nothing");
+                let back = at(&shown, "Integrations").center();
+                click_at(&ctx, &mut services, back);
+                assert_eq!(services.gear.open, None, "{name}: back to the list");
+            }
+        });
+    }
+
+    /// The pages change nothing themselves: a switch asks for the command that turns it, in
+    /// `sp`'s own words, and the ATEM's page asks for nothing but its connection and its switches.
+    #[test]
+    fn a_switch_asks_for_its_command_and_sends_nothing_itself() {
+        use crate::studio_cards::{Ask, Page};
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+            // The key at the right end of the row whose name is `name`.
+            let press = |services: &mut Services, name: &str| {
+                let shown = drawn(&ctx, services, 740.0, vec![]);
+                let row = at(&shown, name);
+                // Its own key: the nearest On or Off to its right, on its line.
+                let key = shown
+                    .iter()
+                    .filter(|(said, rect)| {
+                        (said == "On" || said == "Off")
+                            && rect.center().x > row.max.x
+                            && (rect.center().y - row.center().y).abs() < 26.0
+                    })
+                    .min_by(|(_, one), (_, other)| one.center().x.total_cmp(&other.center().x))
+                    .map(|(_, rect)| rect.center())
+                    .unwrap_or_else(|| panic!("{name} has no key"));
+                click_at(&ctx, services, key);
+                std::mem::take(&mut services.gear.asks)
+            };
+            let mut atem = studio_gear("atem-connected");
+            assert_eq!(press(&mut atem, "Cut"), [Ask { page: Page::Atem, words: words("atem allow cut") }]);
+            assert_eq!(
+                press(&mut atem, "Graphics fade"),
+                [Ask { page: Page::Atem, words: words("atem forbid dsk-auto") }],
+                "on in the made-up state, so the key turns it off"
+            );
+            assert_eq!(press(&mut atem, "Use this ATEM"), [Ask { page: Page::Atem, words: words("atem off") }]);
+            let mut mixer = studio_gear("mixer-connected");
+            assert_eq!(press(&mut mixer, "Scenes"), [Ask { page: Page::Mixer, words: words("mixer allow scenes on") }]);
+            assert_eq!(press(&mut mixer, "Mutes"), [Ask { page: Page::Mixer, words: words("mixer allow mutes off") }]);
+            assert_eq!(
+                press(&mut mixer, "Mixer automations"),
+                [Ask { page: Page::Mixer, words: words("mixer automation off") }]
+            );
+            let mut deck = studio_gear("streamdeck-off");
+            assert_eq!(
+                press(&mut deck, "Stream Deck XL"),
+                [Ask { page: Page::Deck, words: words("deck on CL12K1A00042") }]
+            );
+            // Drawing a page, with nothing pressed, asks for nothing.
+            for word in ["atem-connected", "atem-problems", "atem-full", "mixer-connected", "mixer-taken"] {
+                let mut services = studio_gear(word);
+                let _ = drawn(&ctx, &mut services, 740.0, vec![]);
+                let _ = drawn(&ctx, &mut services, 490.0, vec![]);
+                assert!(services.gear.asks.is_empty(), "{word}: {:?}", services.gear.asks);
+            }
+            // The switcher's page names its stream only as something to start and stop: never
+            // an address or a key of it (the view it is drawn from holds neither).
+            let mut atem = studio_gear("atem-connected");
+            let shown = drawn(&ctx, &mut atem, 740.0, vec![]);
+            assert!(has(&shown, "Start and stop the ATEM\u{2019}s stream."), "{shown:?}");
+            assert!(!shown.iter().any(|(said, _)| said.contains("rtmp") || said.contains("://")), "{shown:?}");
+        });
+    }
+
+    /// The page says what a command refused, and the made-up problems are said in amber's words.
+    /// Who holds the mixer is said once, by its status (a line of its own said it again until
+    /// 19 Dec).
+    #[test]
+    fn a_page_says_what_was_refused_and_what_is_wrong() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut refused = studio_page(crate::studio_cards::Page::Atem);
+            refused.gear.refused = Some((crate::studio_cards::Page::Atem, "That is no address.".to_owned()));
+            assert!(has(&drawn(&ctx, &mut refused, 740.0, vec![]), "That is no address."));
+            refused.gear.open = Some(crate::studio_cards::Page::Mixer);
+            assert!(!has(&drawn(&ctx, &mut refused, 740.0, vec![]), "That is no address."), "on its own page only");
+            let mut problems = studio_gear("atem-problems");
+            let shown = drawn(&ctx, &mut problems, 740.0, vec![]);
+            for words in ["Off air", "Downstream keyer 1 takes its fill from Camera 4, not SoftPresenter Fill."] {
+                assert!(has(&shown, words), "{words}: {shown:?}");
+            }
+            let mut taken = studio_gear("mixer-taken");
+            let shown = drawn(&ctx, &mut taken, 740.0, vec![]);
+            let status = "Another program holds the mixer's only control connection, such as Companion. Turn its connection off; trying again.";
+            assert!(has(&shown, status), "{shown:?}");
+            assert!(!shown.iter().any(|(said, _)| said.starts_with("Who holds")), "said once: {shown:?}");
+            assert!(has(&shown, "Let Go"), "the connection is still being tried: {shown:?}");
+        });
     }
 
     #[test]

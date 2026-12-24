@@ -52,6 +52,10 @@ pub const KEEP_MINE: &str = "outside:keep";
 pub const ALLOW: &str = "mirror:allow";
 pub const DONT_ALLOW: &str = "mirror:deny";
 
+/// The answers a question about an AI assistant's command offers (`mcp::confirm`).
+pub const AGENT_ALLOW: &str = "agent:allow";
+pub const AGENT_DENY: &str = "agent:deny";
+
 /// The answers the one-time notice that anonymous reports are on offers.
 pub const KEEP_REPORTS: &str = "reports:keep";
 pub const REPORTS_OFF: &str = "reports:off";
@@ -60,6 +64,8 @@ pub const REPORTS_OFF: &str = "reports:off";
 pub const ADD_DROPPED: &str = "drop:add";
 pub const LIBRARY_ONLY: &str = "drop:library";
 pub const AS_WRITTEN: &str = "import:as-written";
+/// The answer the notice that songs are still being read offers.
+pub const STOP_IMPORT: &str = "import:stop";
 
 /// What kind of entry a notice is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -116,11 +122,25 @@ pub struct Notice {
     /// again): a remote page can't mark it seen or clear it; only the operator, in the app.
     #[serde(skip)]
     pub secure: bool,
+    /// Its words for someone who isn't at the computer, where its buttons work only there.
+    #[serde(skip)]
+    away: Option<String>,
 }
 
 impl Notice {
+    /// The entry for a phone's page or an assistant: one whose buttons work only at the
+    /// computer says so instead of showing them.
+    pub(crate) fn for_elsewhere(&self) -> Notice {
+        let mut notice = self.clone();
+        if let Some(words) = &self.away {
+            notice.text.clone_from(words);
+            notice.actions.clear();
+        }
+        notice
+    }
+
     pub(crate) fn remote_entry(&self) -> serde_json::Value {
-        let mut entry = serde_json::json!(self);
+        let mut entry = serde_json::json!(self.for_elsewhere());
         if !self.names.is_empty() {
             entry["kind"] = serde_json::json!("keychain-denied");
         }
@@ -193,6 +213,25 @@ impl Look {
     }
 }
 
+/// What the window shows of the notices, as far as it tells whether to draw it again: something
+/// came, went or was seen, or a refusal waits to be drawn ([`Notices::shown`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    newest: u64,
+    entries: usize,
+    seen: usize,
+    refusal_waits: bool,
+}
+
+impl Shown {
+    /// What a drawing leaves shown: what there was before it (`self`), for what came in while
+    /// the window was being laid out may have come after the bar. A refusal's cue that waited
+    /// before it waits on only if the drawing had no place for it (`after`).
+    pub fn drawn(self, after: Shown) -> Shown {
+        Shown { refusal_waits: self.refusal_waits && after.refusal_waits, ..self }
+    }
+}
+
 /// The list of notices, newest first, and the cue of the last refusal.
 #[derive(Debug, Default)]
 pub struct Notices {
@@ -258,6 +297,32 @@ impl Notices {
     pub fn withdraw(&mut self, text: &str) {
         let text = crate::applog::plain_paths(text).into_owned();
         self.list.retain(|notice| !(notice.kind == Kind::Trouble && notice.text == text.trim()));
+    }
+
+    /// Whether a trouble with these words is still in the list.
+    pub fn lists_trouble(&self, text: &str) -> bool {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.iter().any(|notice| notice.kind == Kind::Trouble && notice.text == text.trim())
+    }
+
+    /// A trouble that is so in other words now (one of the files it counts is well again): its entry says
+    /// that in its place, seen if it was. One that was cleared from the list isn't said again.
+    pub fn reword(&mut self, text: &str, now: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        let now = crate::applog::plain_paths(now.trim()).into_owned();
+        let this = |notice: &Notice, words: &str| notice.kind == Kind::Trouble && notice.text == words.trim();
+        if self.list.iter().any(|notice| this(notice, &now)) {
+            self.list.retain(|notice| !this(notice, &text));
+        } else if let Some(notice) = self.list.iter_mut().find(|notice| this(notice, &text)) {
+            notice.text = now;
+        }
+    }
+
+    /// A warning that is over (an assistant's full control, taken back): its entry, the one
+    /// with these words, leaves the list, so nothing there says what is no longer so.
+    pub fn withdraw_warning(&mut self, text: &str) {
+        let text = crate::applog::plain_paths(text).into_owned();
+        self.list.retain(|notice| !(notice.kind == Kind::Warning && notice.text == text.trim()));
     }
 
     /// Something about security, in the list like any other, but kept from a remote page's
@@ -357,6 +422,21 @@ impl Notices {
         self.push(Kind::Question, text.into(), Some(about), actions);
     }
 
+    /// Asks whether an AI assistant's command may go on (Allow, Don't Allow): one that can't be
+    /// undone, or a change to the screens while Live lock is on (`number`, its question's,
+    /// `mcp::confirm`). It waits at the head of the list until answered, ended or out of time.
+    pub fn ask_for_agent(&mut self, number: u64, text: impl Into<String>) {
+        let about = Waiting::Agent(number);
+        if self.asks_about(about) {
+            return;
+        }
+        let actions = vec![
+            Action { id: AGENT_ALLOW.to_owned(), label: t("notices.ask.allow", "Allow").to_owned() },
+            Action { id: AGENT_DENY.to_owned(), label: t("notices.ask.dont_allow", "Don\u{2019}t Allow").to_owned() },
+        ];
+        self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
     /// Says, once, that anonymous reports are on, with Turn off beside it (and Keep on). It
     /// waits at the head of the list until answered.
     pub fn ask_reports(&mut self, text: impl Into<String>) {
@@ -383,6 +463,35 @@ impl Notices {
             Action { id: LIBRARY_ONLY.to_owned(), label: t("notices.ask.library_only", "Library Only").to_owned() },
         ];
         self.push(Kind::Question, text.into(), Some(about), actions);
+    }
+
+    /// Says that songs are still being read (`id`, the work's number), with a Stop. A page is told
+    /// without the button.
+    pub(crate) fn import_takes_long(&mut self, id: u64, text: String) {
+        let about = Waiting::Import(id);
+        let stop = Action { id: STOP_IMPORT.to_owned(), label: t("notices.import.stop", "Stop").to_owned() };
+        self.push(Kind::Warning, text.clone(), Some(about), vec![stop]);
+        if let Some(notice) = self.list.iter_mut().find(|notice| notice.about == Some(about)) {
+            notice.away = Some(text);
+        }
+    }
+
+    /// The one notice that no camera can be used: its words and buttons as they are now, put in
+    /// the list when `raise` (seen before, it is new again), else only kept up to date. `away`
+    /// is what a page is told in their place.
+    pub(crate) fn about_camera(&mut self, raise: bool, text: String, away: &str, actions: Vec<Action>) {
+        let about = Some(Waiting::Camera);
+        if !self.list.iter().any(|notice| notice.about == about) {
+            if !raise {
+                return;
+            }
+            self.push(Kind::Trouble, text.clone(), about, Vec::new());
+        }
+        let Some(notice) = self.list.iter_mut().find(|notice| notice.about == about) else { return };
+        notice.seen &= !raise;
+        notice.text = text;
+        notice.actions = actions;
+        notice.away = Some(away.to_owned());
     }
 
     /// Whether a question about this waits for an answer.
@@ -415,7 +524,8 @@ impl Notices {
                 || action == ALLOW
                 || action == KEEP_REPORTS
                 || action == ADD_DROPPED
-                || action == AS_WRITTEN,
+                || action == AS_WRITTEN
+                || action == AGENT_ALLOW,
         ))
     }
 
@@ -454,6 +564,18 @@ impl Notices {
     pub fn take_newest(&mut self) -> Option<String> {
         let at = self.list.iter().position(|notice| notice.kind != Kind::Question)?;
         Some(self.list.remove(at).text)
+    }
+
+    /// What the window shows of them now. The loop compares it at each pass with what was last
+    /// drawn (`main.rs`), so a notice raised or taken back anywhere shows at once, whoever raised
+    /// it and whether or not they asked for a drawing.
+    pub fn shown(&self) -> Shown {
+        Shown {
+            newest: self.next,
+            entries: self.list.len(),
+            seen: self.list.iter().filter(|notice| notice.seen).count(),
+            refusal_waits: self.cue.as_ref().is_some_and(|cue| cue.since.is_none()),
+        }
     }
 
     /// A mark to ask [`Notices::said_since`] about later.
@@ -569,9 +691,21 @@ impl Notices {
         // A warning counts with trouble there, as it did when it was said as trouble.
         crate::reports::stats::notice(matches!(kind, Kind::Trouble | Kind::Warning));
         self.next += 1;
+        crate::showstate::emit("notice.added", serde_json::json!({"id": self.next, "kind": kind, "text": text}));
         self.list.insert(
             0,
-            Notice { id: self.next, kind, text, time, seen: false, actions, names: Vec::new(), about, secure: false },
+            Notice {
+                id: self.next,
+                kind,
+                text,
+                time,
+                seen: false,
+                actions,
+                names: Vec::new(),
+                about,
+                secure: false,
+                away: None,
+            },
         );
         let mut kept = 0;
         self.list.retain(|notice| {
@@ -796,6 +930,11 @@ pub fn open_list(ctx: &egui::Context) {
 /// seen.
 pub fn button(ui: &mut egui::Ui, state: &mut crate::home::HomeState, rect: Rect, form: &crate::clock::TimeForm) {
     let response = ui.interact(rect, button_id(), Sense::click());
+    // Testing aid: SOFTPRESENTER_CAPTURE_NOTICES=1 keeps the list open once there is a notice, for
+    // a capture.
+    if !state.notices.list.is_empty() && crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_NOTICES").is_some() {
+        open_list(ui.ctx());
+    }
     // Escape closes the list, and it is taken here, so nothing drawn after (the playlist
     // chooser, the Reflow editor) closes on the same press.
     if list_open(ui.ctx()) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -884,7 +1023,11 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
     ui.painter().hline(head.x_range(), head.max.y - 0.5, Stroke::new(1.0, LINE));
     let entries: Vec<Notice> = state.notices.entries().cloned().collect();
     let mut answered = None;
-    egui::ScrollArea::vertical().max_height(LIST_HIGH - head.height()).auto_shrink([false, true]).show(ui, |ui| {
+    // (A popup gives its content the height it had last: without the least height, a list left open
+    // stays as tall as it was and cuts off a longer notice.)
+    let high = LIST_HIGH - head.height();
+    let area = egui::ScrollArea::vertical().max_height(high).min_scrolled_height(high).auto_shrink([false, true]);
+    area.show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         if entries.is_empty() {
             let words = t(
@@ -906,10 +1049,36 @@ fn list(ui: &mut egui::Ui, state: &mut crate::home::HomeState, form: &crate::clo
     if let Some((id, action)) = answered {
         if action == keychain::RETRY {
             state.notices.keychain_asked = Some(id);
+        } else if let Some(act) = crate::camera_access::Act::of(&action) {
+            state.camera.press(act, &mut state.clear_all_asked);
         } else if let Some(choice) = state.notices.answer(id, &action) {
             state.waiting_choice = Some(choice);
         }
     }
+}
+
+/// How long, in seconds, an assistant's question is on show where it is before its Allow takes a
+/// press: an assistant can ask another at any moment, or end one, and the list moves under the
+/// pointer. A press meant for the question just read never allows one that took its place.
+const ALLOW_WAIT: f64 = 1.0;
+
+/// Whether the key `id` has been drawn at `at`, pass after pass, for [`ALLOW_WAIT`]: moved, new, or
+/// back in a list opened again, it waits anew.
+fn settled(ui: &egui::Ui, id: egui::Id, at: Rect) -> bool {
+    let ctx = ui.ctx();
+    let (now, pass) = (ctx.input(|input| input.time), ctx.cumulative_pass_nr());
+    let key = id.with("settled");
+    let was: Option<(egui::Pos2, f64, u64)> = ctx.data(|data| data.get_temp(key));
+    let since = match was {
+        Some((place, since, last)) if place.distance(at.min) < 1.0 && pass <= last + 1 => since,
+        _ => now,
+    };
+    ctx.data_mut(|data| data.insert_temp(key, (at.min, since, pass)));
+    let left = ALLOW_WAIT - (now - since);
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    left <= 0.0
 }
 
 /// One entry of the list. Returns the answer clicked, if one was.
@@ -966,7 +1135,8 @@ fn row(ui: &mut egui::Ui, notice: &Notice, line_above: bool, form: &crate::clock
         // The first answer is the main one (Reload): the ink, with dark words.
         let look = if place == 0 { crate::studio::Flat::Main } else { crate::studio::Flat::Plain };
         let id = list_id().with((notice.id, place));
-        let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, true);
+        let enabled = action.id != AGENT_ALLOW || settled(ui, id, at);
+        let button = crate::studio::flat_button(ui, at, id, &action.label, font, look, enabled);
         let button = if action.id == keychain::RETRY { button.hint(keychain::retry_hint()) } else { button };
         if button.clicked() {
             clicked = Some(action.id.clone());
@@ -1172,6 +1342,52 @@ fn paint_mark(painter: &egui::Painter, at: egui::Pos2, kind: Kind) {
 mod tests {
     use super::*;
 
+    /// What the loop draws the window for: a notice raised, taken back or seen, and a refusal, by
+    /// whoever; not the same said again, and never the same thing twice.
+    #[test]
+    fn whatever_changes_the_notices_is_something_to_draw() {
+        let mut notices = Notices::default();
+        let mut last = notices.shown();
+        let mut changed = |notices: &Notices| std::mem::replace(&mut last, notices.shown()) != notices.shown();
+        assert!(!changed(&notices));
+        notices.trouble("The disk is full.");
+        assert!(changed(&notices) && !changed(&notices));
+        notices.trouble("The disk is full.");
+        assert!(!changed(&notices), "said again, unseen: nothing new to show");
+        notices.mark_seen();
+        assert!(changed(&notices));
+        notices.withdraw("The disk is full.");
+        assert!(changed(&notices));
+        notices.refuse("Look a passage up first.");
+        assert!(changed(&notices) && !changed(&notices));
+
+        // A drawing shows what there was before it, and the refusal's cue once it is drawn.
+        let before = notices.shown();
+        if let Some(cue) = notices.cue.as_mut() {
+            cue.since = Some(1.0);
+        }
+        assert_eq!(before.drawn(notices.shown()), notices.shown());
+        // One raised while the window was being laid out is still to be drawn.
+        let before = notices.shown();
+        notices.refuse("Look a passage up first.");
+        notices.info("Saved.");
+        assert_ne!(before.drawn(notices.shown()), notices.shown());
+    }
+
+    #[test]
+    fn a_warning_that_is_over_leaves_the_list_and_nothing_else_does() {
+        let mut notices = Notices::default();
+        notices.secure(Kind::Warning, "An assistant has full control.");
+        notices.warning("The disk is nearly full.");
+        notices.info("An assistant has full control.");
+        notices.clear_all_for_page();
+        assert_eq!(notices.list.len(), 1, "a page clears all but the secure one");
+        notices.warning("The disk is nearly full.");
+        notices.withdraw_warning(" An assistant has full control. ");
+        let left: Vec<&str> = notices.list.iter().map(|notice| notice.text.as_str()).collect();
+        assert_eq!(left, ["The disk is nearly full."]);
+    }
+
     #[test]
     fn a_file_not_written_says_why_in_the_language_set() {
         use crate::i18n::{Language, with_language};
@@ -1300,6 +1516,127 @@ mod tests {
         assert_eq!(notices.entries().count(), 2);
         notices.settle(Waiting::Mirror(7));
         assert!(!notices.asks_about(Waiting::Mirror(7)) && notices.asks_about(Waiting::Mirror(8)));
+    }
+
+    /// An AI assistant's command waiting on a yes is a question with Allow and Don't Allow, which
+    /// takes only its own answers (`agent:allow`, `agent:deny`), and Clear All leaves it.
+    #[test]
+    fn an_assistants_command_waiting_on_a_yes_is_a_question_with_allow_and_dont_allow() {
+        let mut notices = Notices::default();
+        notices.ask_for_agent(3, "\u{201c}Claude Code\u{201d} asks: Delete \u{201c}Old Hymn\u{201d}?");
+        notices.ask_for_agent(3, "the same question again");
+        assert_eq!(notices.entries().count(), 1);
+        let question = notices.entries().next().unwrap().clone();
+        assert_eq!(question.kind, Kind::Question);
+        assert_eq!(
+            question.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(),
+            ["Allow", "Don\u{2019}t Allow"]
+        );
+        assert_eq!(notices.answer(question.id, AGENT_ALLOW), Some((Waiting::Agent(3), true)));
+        assert_eq!(notices.answer(question.id, AGENT_DENY), Some((Waiting::Agent(3), false)));
+        // Not a device's answers, nor a file's.
+        assert_eq!(notices.answer(question.id, ALLOW), None);
+        assert_eq!(notices.answer(question.id, RELOAD), None);
+        notices.clear_all();
+        assert!(notices.asks_about(Waiting::Agent(3)));
+        notices.settle(Waiting::Agent(3));
+        assert_eq!(notices.entries().count(), 0);
+    }
+
+    /// Allow under the pointer takes no press until its question has been where it is for a moment:
+    /// one asked in place of the one being read, or moved under the pointer, isn't allowed by the
+    /// click meant for the other. Don't Allow is never held back.
+    #[test]
+    fn allow_waits_until_its_question_has_been_on_show_where_it_is() {
+        let ctx = egui::Context::default();
+        let form = crate::clock::TimeForm::default();
+        let asked = |number: u64| {
+            let mut notices = Notices { next: number * 10, ..Notices::default() };
+            notices.ask_for_agent(number, "\u{201c}Claude Code\u{201d} asks: Delete \u{201c}Old Hymn\u{201d}?");
+            notices.entries().next().unwrap().clone()
+        };
+        let (one, other) = (asked(1), asked(2));
+        assert_ne!(one.id, other.id);
+        // One frame at `time`, the pointer at `at`, pressed or let go or neither; the answer clicked.
+        let frame = |notice: &Notice, down: f32, time: f64, at: egui::Pos2, press: Option<bool>| {
+            let mut events = vec![egui::Event::PointerMoved(at)];
+            events.extend(press.map(|pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            }));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0))),
+                time: Some(time),
+                events,
+                ..egui::RawInput::default()
+            };
+            let mut clicked = None;
+            ctx.run_ui(input, |ui| {
+                ui.add_space(down);
+                clicked = row(ui, notice, false, &form).or(clicked.take());
+            })
+            .drop_without_applying_deltas();
+            clicked
+        };
+        let place = |notice: &Notice, which: usize| {
+            ctx.read_response(list_id().with((notice.id, which))).expect("drawn").rect.center()
+        };
+        let click = |notice: &Notice, down: f32, time: f64, at: egui::Pos2| {
+            frame(notice, down, time, at, Some(true));
+            frame(notice, down, time + 0.02, at, Some(false))
+        };
+        let away = pos2(590.0, 590.0);
+        frame(&one, 0.0, 0.0, away, None);
+        frame(&one, 0.0, 0.05, away, None);
+        let (allow, deny) = (place(&one, 0), place(&one, 1));
+        assert_eq!(click(&one, 0.0, 0.5, allow), None, "just asked");
+        frame(&one, 0.0, 1.2, away, None);
+        assert_eq!(click(&one, 0.0, 1.3, allow).as_deref(), Some(AGENT_ALLOW), "read");
+        // Another in its place, as the click comes.
+        frame(&other, 0.0, 1.5, allow, None);
+        assert_eq!(click(&other, 0.0, 1.6, allow), None, "the question that took its place");
+        assert_eq!(click(&other, 0.0, 1.8, deny).as_deref(), Some(AGENT_DENY), "no is never held back");
+        frame(&other, 0.0, 2.6, allow, None);
+        assert_eq!(click(&other, 0.0, 2.7, allow).as_deref(), Some(AGENT_ALLOW));
+        // The same question moved down the list: it waits where it is now.
+        frame(&other, 60.0, 3.0, away, None);
+        assert_eq!(click(&other, 60.0, 3.1, allow + vec2(0.0, 60.0)), None, "moved under the pointer");
+    }
+
+    /// A list left open grows for a longer notice that comes, as tall as one opened then.
+    #[test]
+    fn an_open_list_shows_all_of_a_longer_notice() {
+        let key = Rect::from_min_size(pos2(420.0, 10.0), vec2(120.0, 32.0));
+        let form = crate::clock::TimeForm::default();
+        let long = "Baptism.mp4: ".to_owned() + &"this computer doesn't keep up with this video. ".repeat(8);
+        let high = |told_from: u32| {
+            let ctx = egui::Context::default();
+            crate::studio::apply_style(&ctx);
+            let mut state = crate::home::HomeState::default();
+            for step in 0..12_u32 {
+                if step == told_from {
+                    state.notices.trouble(long.clone());
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 800.0))),
+                    time: Some(f64::from(step) * 0.1),
+                    ..egui::RawInput::default()
+                };
+                ctx.run_ui(input, |ui| {
+                    if step == 1 {
+                        egui::Popup::open_id(ui.ctx(), list_id());
+                    }
+                    button(ui, &mut state, key, &form);
+                })
+                .drop_without_applying_deltas();
+            }
+            ctx.memory(|memory| memory.area_rect(list_id())).expect("the list is drawn").height()
+        };
+        let (opened_after, left_open) = (high(0), high(6));
+        assert!(opened_after > 150.0, "{opened_after}");
+        assert!((left_open - opened_after).abs() < 1.0, "left open: {left_open}, opened after: {opened_after}");
     }
 
     #[test]

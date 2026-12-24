@@ -282,6 +282,16 @@ impl<P: Purpose> Dialogs<P> {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_DIALOGS_UNSEEN=1 shows no file window or question, and never answers
+/// one, so a test can do something else, or quit, while the app waits for the answer.
+pub struct Unseen;
+
+impl Shows for Unseen {
+    fn show(&mut self, _window: Window, _parent: Option<&dyn Parent>, _done: Box<dyn FnOnce(Answer) + Send>) {
+        applog::event("dialog", "it isn't shown, nor answered (a test)");
+    }
+}
+
 /// The system's own windows, through rfd.
 #[derive(Default)]
 pub struct System {
@@ -582,15 +592,8 @@ pub enum For {
     },
     /// The Bibles window's Install from File….
     BibleFile,
-    /// A picture behind the theme open in the theme editor (by its id).
-    ThemePicture {
-        theme: Uuid,
-    },
-    /// A file for the open slide or layout (by draft number), optionally replacing a given box.
-    SlidePicture {
-        draft: Option<u64>,
-        replace: Option<Uuid>,
-    },
+    /// A picture or video for what the editor had open.
+    Picture(crate::placing::PictureFor),
     /// A folder for this media playlist to follow.
     FollowFolder {
         playlist: Uuid,
@@ -646,24 +649,12 @@ pub enum For {
     },
 }
 
-/// What a theme's picture is asked for: the theme open in the theme editor, by its id (its place
-/// in the list changes when a theme before it is deleted, or the list is put in another order).
-pub fn theme_asked(edit: Option<&crate::home::ThemeEdit>) -> Option<Uuid> {
-    edit.map(|edit| edit.theme.id)
-}
-
-/// Whether the theme open now is the one a picture was asked for.
-fn same_theme(edit: Option<&crate::home::ThemeEdit>, asked: Uuid) -> bool {
-    edit.is_some_and(|edit| edit.theme.id == asked)
-}
-
 impl Purpose for For {
     fn name(&self) -> &'static str {
         match self {
             For::AddAudio { .. } => "Add Audio",
             For::BibleFile => "Install Bible from File",
-            For::ThemePicture { .. } => "Theme Picture",
-            For::SlidePicture { .. } => "Slide Picture or Video",
+            For::Picture(asked) => asked.window_name(),
             For::FollowFolder { .. } => "Folder to Follow",
             For::AddMedia { .. } => "Add Media",
             For::LocateMedia { .. } => "Locate Media",
@@ -693,7 +684,13 @@ impl crate::App {
     /// operator's window isn't there).
     pub(crate) fn asked(&mut self, purpose: For, window: Window) -> bool {
         let Some(running) = self.running.as_ref() else { return false };
-        let parent: &dyn Parent = &*running.home_window;
+        // A screens-only copy shows none: nobody is at the computer, and a window of its own
+        // would cover the screens.
+        let Some(home_window) = running.home_window.window() else {
+            crate::applog::event("dialog", "not shown: a screens-only copy has no window of its own");
+            return false;
+        };
+        let parent: &dyn Parent = &**home_window;
         let asked = self.dialogs.ask(purpose, window, Some(parent), running.frames);
         running.home_window.request_redraw();
         asked == Asked::Shown
@@ -702,7 +699,11 @@ impl crate::App {
     /// Shows a window that work done in the background needs answered, once none is open.
     pub(crate) fn ask_in_turn(&mut self, purpose: For, window: Window) {
         let Some(running) = self.running.as_ref() else { return };
-        let parent: &dyn Parent = &*running.home_window;
+        let Some(home_window) = running.home_window.window() else {
+            crate::applog::event("dialog", "not shown: a screens-only copy has no window of its own");
+            return;
+        };
+        let parent: &dyn Parent = &**home_window;
         self.dialogs.ask_in_turn(purpose, window, Some(parent), running.frames);
     }
 
@@ -719,8 +720,7 @@ impl crate::App {
                     self.install_bible(path);
                 }
             }
-            For::ThemePicture { theme } => self.theme_picture_chosen(theme, answer.paths()),
-            For::SlidePicture { draft, replace } => self.slide_picture_chosen(draft, replace, answer.paths()),
+            For::Picture(asked) => self.picture_chosen(asked, answer.paths()),
             For::FollowFolder { playlist } => {
                 if let Some(folder) = answer.paths().into_iter().next() {
                     self.follow_folder(playlist, Some(folder));
@@ -728,7 +728,7 @@ impl crate::App {
             }
             For::AddMedia { playlist } => {
                 for path in answer.paths() {
-                    self.add_dropped_file_to(&path, playlist);
+                    self.add_chosen_file_to(path, playlist);
                 }
             }
             // The file becomes the backdrop, and the window that asked closes; with none
@@ -762,9 +762,11 @@ impl crate::App {
             }
             For::ExportTo { export } => {
                 if let Some(to) = answer.paths().into_iter().next() {
+                    // (A pack without videos is written at once: only that it is done is said.)
+                    let long = !export.videos.is_empty();
                     let said = self.write_pack(*export, to);
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.outcome(said);
+                    if let Some(running) = self.running.as_mut().filter(|_| long) {
+                        running.home_state.notices.outcome(Ok(said));
                     }
                 }
             }
@@ -774,8 +776,10 @@ impl crate::App {
                     Some(1) => pack::Same::KeepBoth,
                     _ => pack::Same::Skip,
                 };
-                let result = self.apply_pack(*opened, Some(same), library);
-                self.pack_finished(job, result, false);
+                // (Or its copies are being made; the job ends once it is in.)
+                if let crate::pack_keep::Step::Done(result) = self.bring_in_pack(*opened, Some(same), library, job) {
+                    self.pack_finished(job, result);
+                }
             }
             For::ImportPictures(asked) => {
                 let pictures: Vec<PathBuf> = answer
@@ -811,14 +815,14 @@ impl crate::App {
                         deck_theme: asked.theme,
                         ..crate::SongsTo::default()
                     };
-                    self.import_songs_to(&files, &to);
+                    self.import_songs_to(&files, &to, |_, _| {});
                 }
             }
             For::ImportFiles(to) => self.import_files(answer.paths(), to),
             For::ImportFolder => {
                 let paths = answer.paths();
                 if !paths.is_empty() {
-                    self.import_songs(&paths);
+                    self.import_songs_to(&paths, &crate::SongsTo::default(), |_, _| {});
                 }
             }
             For::ImportSongs => {
@@ -840,7 +844,8 @@ impl crate::App {
         #[cfg(windows)]
         if !self.quiet()
             && let Some(running) = self.running.as_ref()
-            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&*running.home_window)
+            && let Some(home_window) = running.home_window.window()
+            && let Ok(handle) = winit::raw_window_handle::HasWindowHandle::window_handle(&**home_window)
             && let winit::raw_window_handle::RawWindowHandle::Win32(handle) = handle.as_raw()
             && sp_winapi::front_back_to(handle.hwnd.get())
         {
@@ -848,8 +853,10 @@ impl crate::App {
         }
         // Then a question that waited its turn, unless what was done asked for a window of its
         // own (that one goes first; the question comes once it closes).
-        if let Some(running) = self.running.as_ref() {
-            let parent: &dyn Parent = &*running.home_window;
+        if let Some(running) = self.running.as_ref()
+            && let Some(home_window) = running.home_window.window()
+        {
+            let parent: &dyn Parent = &**home_window;
             self.dialogs.show_waiting(Some(parent), running.frames);
             running.home_window.request_redraw();
         }
@@ -873,50 +880,6 @@ impl crate::App {
         }
         // Saved, and the tab told, as for any change asked of the audio.
         self.handle_audio();
-    }
-
-    /// A picture chosen for a theme goes behind it, copied into the Images folder, if that theme
-    /// is still the one open.
-    fn theme_picture_chosen(&mut self, theme: Uuid, chosen: Vec<PathBuf>) {
-        let Some(path) = chosen.first() else { return };
-        let Some(running) = self.running.as_mut() else { return };
-        let state = &mut running.home_state;
-        if !same_theme(state.theme_edit.as_ref(), theme) {
-            return;
-        }
-        match crate::images::import(path) {
-            Ok(picture) => state.set_theme_picture(Some(picture)),
-            Err(problem) => state.notices.trouble(problem),
-        }
-    }
-
-    /// A file chosen for a slide goes on it or into the chosen box, if the target is still open.
-    fn slide_picture_chosen(&mut self, draft: Option<u64>, replace: Option<Uuid>, chosen: Vec<PathBuf>) {
-        let Some(path) = chosen.first() else { return };
-        let Some(running) = self.running.as_mut() else { return };
-        let state = &mut running.home_state;
-        if state.editing.as_ref().map(|editing| editing.serial) != draft {
-            return;
-        }
-        let replacement = draft.zip(replace);
-        if let Some((_, id)) = replacement
-            && !state.editing.as_ref().is_some_and(|editing| {
-                editing
-                    .slide
-                    .objects
-                    .iter()
-                    .any(|object| object.id == id && matches!(object.kind, sp_model::ObjectKind::Image { .. }))
-            })
-        {
-            return;
-        }
-        match crate::images::import(path) {
-            Ok(picture) => match replacement {
-                Some((serial, object)) => state.picture_to_replace = Some((serial, object, picture)),
-                None => state.picture_to_add.push(picture),
-            },
-            Err(problem) => state.notices.trouble(problem),
-        }
     }
 
     /// Asks where to save a planned song pack.
@@ -1124,22 +1087,6 @@ mod tests {
         );
         on_its_own_thread(answering, || panic!("a file name that isn't whole UTF-16"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Answer::Paths(Vec::new())));
-    }
-
-    /// The app goes on while the window is open: the theme open in the editor at the answer may
-    /// be another one at the same place in the list (the first deleted, or the list reordered),
-    /// or the same one at another place.
-    #[test]
-    fn a_themes_picture_goes_to_that_theme_wherever_it_is_in_the_list() {
-        use crate::home::ThemeEdit;
-        let edit = |index, theme: &sp_model::Theme| ThemeEdit::of(index, theme.clone());
-        let (mut one, mut two) = (sp_model::Theme::builtin(), sp_model::Theme::builtin());
-        one.id = Uuid::from_u128(1);
-        two.id = Uuid::from_u128(2);
-        let asked = theme_asked(Some(&edit(2, &one))).unwrap();
-        assert!(!same_theme(Some(&edit(2, &two)), asked), "another theme now at that place");
-        assert!(same_theme(Some(&edit(1, &one)), asked), "the same theme, moved");
-        assert!(!same_theme(None, asked), "the editor closed");
     }
 
     #[test]

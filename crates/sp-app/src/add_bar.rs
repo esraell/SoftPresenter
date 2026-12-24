@@ -527,6 +527,13 @@ fn linked_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>, editor: Editor,
         }
     }
     let Some((choice, words)) = chosen else { return };
+    add_chosen(draft, editor, choice, words);
+    ui.close();
+}
+
+/// Adds what one of Add › Linked Text's choices adds ([`linked_choices`]), named `words`, as
+/// the menu does (and `object add … linked`), selected.
+pub fn add_chosen(draft: &mut EditDraft, editor: Editor, choice: Linked, words: String) {
     match (choice, editor) {
         (Linked::Item(role), _) => draft.add(crate::stage_editor::item_object(role)),
         // On a stage, the item that shows it, or a box placed and sized as an item is.
@@ -544,7 +551,6 @@ fn linked_menu(ui: &mut egui::Ui, draft: Option<&mut EditDraft>, editor: Editor,
         },
         (Linked::Link(link), _) => add_linked(draft, link, words),
     }
-    ui.close();
 }
 
 /// Adds a text box linked to `link`, named `name` (a timer's box by the timer's name, in the

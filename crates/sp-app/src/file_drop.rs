@@ -52,8 +52,7 @@ pub enum Kind {
     Slides,
     /// A Bible file: the app's own, or one in another program's format it can read.
     Bible,
-    /// Anything else (one with an ending no Bible has may still turn out to be one, looked
-    /// into when it is dropped).
+    /// Anything else.
     Other,
     /// Never a file: a Bible passage or verse carried from the find box in the window, which a
     /// playlist takes and a library doesn't. (Songs carried in the window are `Song`, pictures
@@ -61,9 +60,50 @@ pub enum Kind {
     Passage,
 }
 
+/// What a file is by its ending alone. The disk isn't looked at: a drive that has gone would hold
+/// up whoever asks. `None` when the ending says nothing, as a folder's name doesn't.
+fn kind_by_ending(path: &Path) -> Option<Kind> {
+    if crate::pack::is_pack(path) {
+        Some(Kind::Pack)
+    } else if crate::bible_store::has_bible_ending(path) {
+        Some(Kind::Bible)
+    } else if crate::deck::is_pdf(path) || crate::deck::is_presentation_file(path) {
+        Some(Kind::Slides)
+    } else if crate::load::has_song_ending(path) {
+        Some(Kind::Song)
+    } else {
+        crate::media::is_media(path).then_some(Kind::Media)
+    }
+}
+
+/// What a file held over the window is taken for, by its name alone: [`kind_of`] finds out what it
+/// is once it has been dropped, on a thread. A name that has no ending is taken for a folder of
+/// songs, which lands where a folder of anything else does.
+pub fn kind_by_name(path: &Path) -> Kind {
+    let ending = path.extension().map(|ending| ending.to_string_lossy());
+    // ("St. Mary" and "Hymns 1.2" have none.)
+    let is_ending = |ending: &str| {
+        (1..=8).contains(&ending.len())
+            && ending.chars().all(|c| c.is_ascii_alphanumeric())
+            && ending.chars().any(|c| c.is_ascii_alphabetic())
+    };
+    kind_by_ending(path).unwrap_or(if ending.is_some_and(|ending| is_ending(&ending)) {
+        Kind::Other
+    } else {
+        Kind::Song
+    })
+}
+
+/// Whether this may be a folder, by its name alone: only the disk tells.
+pub fn may_be_a_folder(path: &Path) -> bool {
+    kind_by_ending(path).is_none()
+}
+
 /// What a dropped file is, as the drop decides it (song packs and Bibles first, then slides,
-/// then songs, then pictures and videos).
+/// then songs, then pictures and videos; whatever nothing else takes is looked into in case it is
+/// a Bible). It looks at the file, or through the folder: never on the window's thread.
 pub fn kind_of(path: &Path) -> Kind {
+    crate::bringing::window_reads("what a file is");
     if crate::pack::is_pack(path) {
         return Kind::Pack;
     }
@@ -87,7 +127,7 @@ pub fn kind_of(path: &Path) -> Kind {
     if crate::media::is_media(path) {
         return Kind::Media;
     }
-    Kind::Other
+    if sp_bible::import::looks_like_bible(path) { Kind::Bible } else { Kind::Other }
 }
 
 /// A place files can be dropped on.
@@ -152,7 +192,7 @@ impl Place {
 /// Files being dragged over the window.
 #[derive(Debug, Default)]
 pub struct FileDrag {
-    /// Each file, and what it is.
+    /// Each file, and what it is by its name.
     pub files: Vec<(PathBuf, Kind)>,
     /// Where the pointer is, in the window's points, when the system says during the drag.
     pub pointer: Option<Pos2>,
@@ -175,7 +215,7 @@ impl FileDrag {
     pub fn add(&mut self, path: PathBuf) {
         self.since.get_or_insert_with(Instant::now);
         if !self.files.iter().any(|(have, _)| *have == path) {
-            let kind = kind_of(&path);
+            let kind = kind_by_name(&path);
             self.files.push((path, kind));
         }
     }
@@ -253,10 +293,7 @@ pub struct Listening {
 impl Listening {
     /// Starts taking files dragged onto `window`, if it is on a Wayland desktop; the app is
     /// told through `waker` (`AppEvent::FilesDragged`). It stops when this is dropped.
-    pub fn start(
-        window: &winit::window::Window,
-        waker: Option<winit::event_loop::EventLoopProxy<crate::AppEvent>>,
-    ) -> Listening {
+    pub fn start(window: &winit::window::Window, waker: Option<crate::host::LoopWaker>) -> Listening {
         #[cfg(target_os = "linux")]
         {
             use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -325,6 +362,20 @@ pub fn place_at<'a>(places: &'a [Place], pointer: Pos2, kinds: &[Kind]) -> Optio
                 }
         })
         .min_by(|a, b| a.hit.area().total_cmp(&b.hit.area()))
+}
+
+/// Where files dropped with the pointer at `pointer` land, by their names. One whose name says
+/// nothing may be a folder of songs, and lands where songs do.
+pub fn place_dropped<'a>(
+    places: &[Place],
+    paths: impl IntoIterator<Item = &'a PathBuf>,
+    pointer: Option<Pos2>,
+) -> Option<DropTarget> {
+    let files = paths.into_iter().map(|path| {
+        let kind = kind_by_name(path);
+        (path.clone(), if kind == Kind::Other { Kind::Song } else { kind })
+    });
+    target_at(places, &files.collect::<Vec<_>>(), pointer)
 }
 
 /// Starts a frame of the window: the place under the pointer, from the places the last frame
@@ -760,6 +811,58 @@ mod tests {
         assert!(straight_to_media(&pictures, None, true, true), "in the editor: onto the slide");
         // Into the bin, with no playlist: as master routed a drop on no place.
         assert_eq!(route(&pictures, None).media_playlist, None);
+    }
+
+    #[test]
+    fn files_held_over_the_window_are_judged_by_their_names_alone() {
+        let folder = std::env::temp_dir().join(format!("sp-held-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = [
+            ("Genesis.txt", Kind::Song),
+            ("Grace.xml", Kind::Song),
+            ("Hymns.zip", Kind::Song),
+            ("Genesis.usfm", Kind::Bible),
+            ("Talk.PDF", Kind::Slides),
+            ("Sky.png", Kind::Media),
+            ("Sunday.sppack", Kind::Pack),
+            ("Letter.bk", Kind::Other),
+        ];
+        files.iter().for_each(|(name, _)| std::fs::write(folder.join(name), "\\id GEN\n\\c 1\n\\v 1 Words").unwrap());
+        let folders = ["Hymns", "St. Mary", "Hymns 1.2", "2026.12.24"];
+        folders.iter().for_each(|name| std::fs::create_dir_all(folder.join(name)).unwrap());
+        // Asked for as the window does: any look at the disk is a panic.
+        let drag = crate::bringing::as_the_window(|| {
+            let mut drag = FileDrag::default();
+            files.iter().for_each(|(name, _)| drag.add(folder.join(name)));
+            folders.iter().for_each(|name| drag.add(folder.join(name)));
+            drag
+        });
+        let kinds = files.iter().map(|(_, kind)| *kind).chain(folders.map(|_| Kind::Song));
+        assert_eq!(drag.kinds(), kinds.collect::<Vec<_>>());
+        // On a thread, what they are.
+        assert_eq!(kind_of(&folder.join("Genesis.txt")), Kind::Bible);
+        assert_eq!(kind_of(&folder.join("Letter.bk")), Kind::Bible, "whatever its ending");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    #[should_panic(expected = "file work on the window's thread")]
+    fn a_file_looked_into_on_the_windows_thread_is_found() {
+        let _ = crate::bringing::as_the_window(|| kind_of(Path::new("/nowhere/Hymns")));
+    }
+
+    #[test]
+    fn a_folder_lands_where_it_was_dropped_whatever_its_name() {
+        let list = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 600.0));
+        for target in [DropTarget::Library(Some(Uuid::new_v4())), DropTarget::Playlist { index: 0, after: Some(1) }] {
+            let places = vec![Place::onto(list, target.clone())];
+            for name in ["Hymns", "Hymns.old", "St. Mary"] {
+                let dropped = [PathBuf::from("/nowhere").join(name)];
+                assert_eq!(place_dropped(&places, &dropped, Some(list.center())), Some(target.clone()), "{name}");
+            }
+        }
+        let strip = vec![Place::onto(list, DropTarget::MediaStrip)];
+        assert_eq!(place_dropped(&strip, &[PathBuf::from("Hymns.old")], Some(list.center())), None);
     }
 
     #[test]

@@ -955,6 +955,47 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
+name = "drm"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a41816e58f47f49acfd956651055ddcf137c4882c2098c30c448817af21183a"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "bytemuck_derive",
+ "drm-ffi",
+ "drm-fourcc",
+ "libc",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "drm-ffi"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51a91c9b32ac4e8105dec255e849e0d66e27d7c34d184364fb93e469db08f690"
+dependencies = [
+ "drm-sys",
+ "rustix 1.1.6",
+]
+
+[[package]]
+name = "drm-fourcc"
+version = "2.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0aafbcdb8afc29c1a7ee5fbe53b5d62f4565b35a042a662ca9fecd0b54dae6f4"
+
+[[package]]
+name = "drm-sys"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ecc8e1361066d91f5ffccff060a3c3be9c3ecde15be2959c1937595f7a82a9f8"
+dependencies = [
+ "libc",
+ "linux-raw-sys 0.9.4",
+]
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1083,7 +1124,7 @@ dependencies = [
  "unicode-general-category",
  "unicode-properties",
  "unicode-segmentation",
- "vello_cpu",
+ "vello_cpu 0.4.0",
 ]
 
 [[package]]
@@ -1149,6 +1190,12 @@ checksum = "1e6853b52649d4ac5c0bd02320cddc5ba956bdb407c4b75a2c6b75bf51500f8c"
 dependencies = [
  "simd-adler32",
 ]
+
+[[package]]
+name = "fearless_simd"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
 
 [[package]]
 name = "fearless_simd"
@@ -1586,6 +1633,22 @@ dependencies = [
 
 [[package]]
 name = "glifo"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "282a26c1e23de04bdab3e34a21b6f877a479b96737792516b9b8b8f69b6661be"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.2",
+ "log",
+ "peniko",
+ "skrifa 0.44.0",
+ "smallvec",
+ "vello_common 0.2.0",
+]
+
+[[package]]
+name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ae2e3b09ea1cc45c994a405e4d4154901d4caa867d3e1be3a02be641f62fefa"
@@ -1597,7 +1660,7 @@ dependencies = [
  "peniko",
  "skrifa 0.49.0",
  "smallvec",
- "vello_common",
+ "vello_common 0.4.0",
 ]
 
 [[package]]
@@ -2374,6 +2437,12 @@ name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d26c52dbd32dccf2d10cac7725f8eae5296885fb5703b261f7d0a0739ec807ab"
+
+[[package]]
+name = "linux-raw-sys"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd945864f07fe9f5371a27ad7b52a172b4b499999f1d97574c9fa68373937e12"
 
 [[package]]
 name = "linux-raw-sys"
@@ -3578,6 +3647,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
+
+[[package]]
 name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3692,6 +3767,17 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+dependencies = [
+ "bytemuck",
+ "font-types",
+ "once_cell",
 ]
 
 [[package]]
@@ -4122,6 +4208,16 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "skrifa"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
@@ -4311,10 +4407,12 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "png",
  "pollster 1.0.3",
+ "qrcodegen",
  "rcgen",
  "rfd",
  "rodio",
  "roxmltree",
+ "rustls-webpki",
  "security-framework",
  "serde",
  "serde_json",
@@ -4323,9 +4421,11 @@ dependencies = [
  "sp-capture",
  "sp-decklink",
  "sp-engine",
+ "sp-kms",
  "sp-model",
  "sp-ndi",
  "sp-render",
+ "sp-streamdeck",
  "sp-video",
  "sp-wayland",
  "sp-winapi",
@@ -4333,10 +4433,15 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tower",
+ "tungstenite",
  "uds_windows",
  "unicode-segmentation",
  "ureq",
+ "webpki-roots",
+ "wgpu",
+ "wgpu-hal",
  "winit",
+ "yasna",
  "zip",
 ]
 
@@ -4377,6 +4482,15 @@ name = "sp-engine"
 version = "1.0.1"
 dependencies = [
  "sp-model",
+]
+
+[[package]]
+name = "sp-kms"
+version = "1.0.1"
+dependencies = [
+ "drm",
+ "drm-ffi",
+ "nix",
 ]
 
 [[package]]
@@ -4424,12 +4538,22 @@ dependencies = [
  "pollster 1.0.3",
  "sp-model",
  "vello",
+ "vello_cpu 0.2.0",
+]
+
+[[package]]
+name = "sp-streamdeck"
+version = "1.0.1"
+dependencies = [
+ "image",
+ "nix",
 ]
 
 [[package]]
 name = "sp-video"
 version = "1.0.1"
 dependencies = [
+ "alsa",
  "block2 0.6.2",
  "gtk",
  "image",
@@ -4450,6 +4574,7 @@ dependencies = [
  "rcgen",
  "regex",
  "rodio",
+ "rustix 1.1.6",
  "rustls",
  "serde_json",
  "sp-render",
@@ -4473,6 +4598,7 @@ dependencies = [
 name = "sp-winapi"
 version = "1.0.1"
 dependencies = [
+ "nix",
  "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
@@ -5239,12 +5365,27 @@ dependencies = [
 
 [[package]]
 name = "vello_common"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbb2141a2bca6e6d598e471fd4d1d7eed8e020aad6a28187edda07f091a325dd"
+dependencies = [
+ "bytemuck",
+ "fearless_simd 0.4.1",
+ "guillotiere",
+ "log",
+ "peniko",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "vello_common"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d9447018538224861c1bd825471dcc67ffa973c97de666bf6296b72dbb2f166"
 dependencies = [
  "bytemuck",
- "fearless_simd",
+ "fearless_simd 1.3.0",
  "fearless_simd_macros",
  "guillotiere",
  "log",
@@ -5255,16 +5396,28 @@ dependencies = [
 
 [[package]]
 name = "vello_cpu"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
+dependencies = [
+ "bytemuck",
+ "glifo 0.3.0",
+ "hashbrown 0.17.2",
+ "vello_common 0.2.0",
+]
+
+[[package]]
+name = "vello_cpu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d6b3db720c5d3aa8783cb1c042d8a77142df70bd0f742dc9005f6d6efe33ebf"
 dependencies = [
  "bytemuck",
- "fearless_simd",
+ "fearless_simd 1.3.0",
  "fearless_simd_macros",
- "glifo",
+ "glifo 0.5.0",
  "hashbrown 0.17.2",
- "vello_common",
+ "vello_common 0.4.0",
 ]
 
 [[package]]

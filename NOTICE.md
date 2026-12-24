@@ -165,6 +165,11 @@ built from are in the Mac app's `Contents/Resources/FFmpeg`, the Windows package
 folder and the Linux package's `/usr/share/doc/softpresenter`. No FFmpeg code is in or linked with SoftPresenter itself.
 On a PC, the Linux package's FFmpeg is built with NVIDIA's codec headers (nv-codec-headers, MIT
 licence) for NVIDIA's video decoder; their notices are in `nv-codec-headers.txt` in that folder.
+These FFmpeg programs decode AV1 with dav1d 1.5.4, linked into them unchanged: copyright ©
+2018-2025, VideoLAN and dav1d authors, under the BSD 2-clause licence. Its licence, that of the
+x86inc.asm file in it (ISC, the x264 project) and the Alliance for Open Media's patent licence that
+comes with it are in `SOURCE.txt` beside FFmpeg's licence (`FFmpeg-SOURCE.txt` in the Windows and
+Linux packages).
 FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
 [`docs/licences/ffmpeg.md`](docs/licences/ffmpeg.md) explains.
 
@@ -227,7 +232,9 @@ SoftPresenter draws with Vello (<https://github.com/linebender/vello>), copyrigh
 Authors, licensed under Apache-2.0 OR MIT. Its `vello` crate, version 0.12.0, is built from the
 copy in `third_party/vello`, which SoftPresenter has changed: the copy keeps Vello's licence
 files, marks each change, and says what was changed and why in its `PROVENANCE.md`.
-[`docs/licences/vello.md`](docs/licences/vello.md) explains.
+On a Raspberry Pi the slides are painted by the same project's `vello_cpu` crate, version 0.2.0,
+unchanged and under the same licences. [`docs/licences/vello.md`](docs/licences/vello.md)
+explains.
 
 ### Fontique
 
@@ -290,9 +297,35 @@ not covered by the GNU GPL, their permission can't be passed on, and they are re
 They are kept as their companies provide them in `assets/logos/third-party`, apart from the rest:
 the Canva icon (for Canva Sync, under canva.dev's brand guidelines) and Grok's logomark (under
 xAI's brand guidelines, implying no endorsement); and Claude's spark (Anthropic), OpenAI's
-Blossom (for ChatGPT) and Worship Leader App's note, which are used without the owner's approval.
-VoxLive's and TimelyChurch's are the owner's own. [`docs/licences/logos.md`](docs/licences/logos.md)
-gives each one's source, date and rules.
+Blossom (for ChatGPT), Worship Leader App's note and Stream Deck's logo, which are used without
+the owner's approval. VoxLive's and TimelyChurch's are the owner's own.
+[`docs/licences/logos.md`](docs/licences/logos.md) gives each one's source, date and rules.
+
+Stream Deck's logo (`assets/logos/third-party/stream-deck.svg`, and the picture drawn from it) is
+copied unchanged from Elgato's icon set (<https://github.com/elgatosf/icons>), under this licence,
+which covers the file, not the mark:
+
+> MIT License
+>
+> Copyright (c) 2025 Corsair Memory Inc.
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
 
 ### Song catalog
 

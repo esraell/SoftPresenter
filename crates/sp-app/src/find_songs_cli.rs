@@ -5,8 +5,8 @@
 //! The window and `sp` share one search and one list, so `sp songs find --import 2` brings in
 //! the second row the window lists. An import reads its sources again on a thread of its own,
 //! through the import's own readers, and its songs come into the library on the main thread
-//! through `App::take_song`, as File › Import takes them, a few milliseconds' worth at a
-//! time, so neither the window nor the screens ever wait: each source into a library of its
+//! through `App::take_song`, a few milliseconds' worth at a time, as every import's do
+//! (`coming_in`), so neither the window nor the screens ever wait: each source into a library of its
 //! name, with only its new songs (`only_new`: a song the library has stays where it is).
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -14,15 +14,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use sp_model::{Presentation, Uuid};
-
+use crate::coming_in::{Known, Pace};
 use crate::control::Reply;
 use crate::find_songs::{self, Ask, Brought, Ended, Found, Phase, Source};
 use crate::i18n::{t, tf};
+use crate::pack;
 
-/// How long each turn of taking songs in may take on the main thread, before the window and
-/// everything else have theirs.
-const SLICE: Duration = Duration::from_millis(8);
 /// How many songs the reading thread hands over at once.
 const BATCH: usize = 50;
 
@@ -63,8 +60,8 @@ enum Taken {
     /// What the library has, by the import's key, to look each song up in.
     Have(HashMap<(String, String), usize>),
     /// Songs of a source (its place in the import), each with the file it came from (and what a
-    /// song document of pictures shows).
-    Songs(usize, Vec<find_songs::ReadSong>),
+    /// song document of pictures shows), and the pictures and videos put in the library for them.
+    Songs(usize, Vec<find_songs::ReadSong>, Box<pack::Brought>),
     /// What the operator should be told of a source (a file that couldn't be read).
     Problems(Vec<String>),
     Done,
@@ -77,12 +74,11 @@ struct Importing {
     rx: Receiver<Taken>,
     /// The sources' names, the libraries their songs go into.
     names: Vec<String>,
-    /// What the library has, once the thread has worked it out, and every id given out.
-    have: Option<HashMap<(String, String), usize>>,
-    ids: HashSet<Uuid>,
-    /// The library's songs looked at for `have`; songs added since are looked at as they come.
-    known_upto: usize,
-    queue: VecDeque<(usize, find_songs::ReadSong)>,
+    /// The library's songs, and whether the thread has worked out what they are yet.
+    known: Known,
+    pace: Pace,
+    looked: bool,
+    queue: VecDeque<(usize, VecDeque<find_songs::ReadSong>, Box<pack::Brought>)>,
     done: crate::Imported,
     /// Songs that came in, by source, and those the library had already.
     came: Vec<usize>,
@@ -170,15 +166,6 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
 }
 
 impl crate::App {
-    /// Marks a job done with what it said.
-    fn finish_find_job(&mut self, job: Option<u64>, result: Result<String, String>) {
-        if let Some(job) = job
-            && let Some((_, kept)) = self.jobs.iter_mut().find(|(have, _)| *have == job)
-        {
-            *kept = Some(result);
-        }
-    }
-
     /// Redraw the song search while Settings or setup can show its progress.
     fn redraw_settings(&self) {
         if let Some(running) = &self.running
@@ -248,7 +235,7 @@ impl crate::App {
         let chosen = card.chosen();
         if let Some(job) = self.finding.find_job.take() {
             self.finding.job_data = Some((job, data));
-            self.finish_find_job(Some(job), Ok(text));
+            self.finish_job(Some(job), Ok(text));
         }
         self.redraw_settings();
         // Testing aid: SOFTPRESENTER_CAPTURE_PREFERENCES=find-songs-import presses Import, with
@@ -277,8 +264,9 @@ impl crate::App {
             return Err(t("settings.find.none_ticked", "Nothing ticked has songs new to your library.").to_owned());
         }
         let bringing = find_songs::new_in(sources.iter());
-        self.start_copying();
-        let compare = self.import_compares_with();
+        let (known, compare) = (Known::now(self), self.import_compares_with());
+        let mut ahead =
+            crate::import_ahead::Ahead::new(crate::bible_store::data_dir().as_deref(), self.document_copies.clone());
         let (tx, rx) = channel();
         let waker = self.waker.clone();
         let wake = move || {
@@ -294,8 +282,9 @@ impl crate::App {
                 // A panic in reading a file (ours, or a library's) ends the import as failed,
                 // never the app, and never as if every song had come in.
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let have = compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
-                    let _ = tx.send(Taken::Have(have));
+                    let have: HashMap<_, _> =
+                        compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
+                    let _ = tx.send(Taken::Have(have.clone()));
                     wake();
                     for (at, source) in reading.iter().enumerate() {
                         let (songs, problems) = find_songs::read_again(source);
@@ -308,7 +297,17 @@ impl crate::App {
                             if !slow.is_zero() {
                                 std::thread::sleep(slow);
                             }
-                            if tx.send(Taken::Songs(at, batch)).is_err() {
+                            // What a song shows that the library has already isn't copied.
+                            for (read, path) in &batch {
+                                if let Some(shown) = &read.shown {
+                                    let song = crate::load::as_imported(read.song.clone(), path);
+                                    if !have.contains_key(&crate::load::import_key(&song)) {
+                                        ahead.document(shown);
+                                    }
+                                }
+                            }
+                            let brought = Box::new(ahead.hand_over());
+                            if tx.send(Taken::Songs(at, batch, brought)).is_err() {
                                 return;
                             }
                             wake();
@@ -325,9 +324,9 @@ impl crate::App {
         self.finding.importing = Some(Importing {
             rx,
             names: sources.iter().map(|source| source.name.clone()).collect(),
-            have: None,
-            ids: self.import_ids(),
-            known_upto: self.show.presentations().len(),
+            known,
+            pace: Pace::default(),
+            looked: false,
             queue: VecDeque::new(),
             done: crate::Imported::default(),
             came: vec![0; sources.len()],
@@ -387,14 +386,18 @@ impl crate::App {
                 self.end_search(ended);
             }
         }
+        // The libraries are saved as a quit begins, and not again.
+        if self.quitting.is_some() {
+            return None;
+        }
         let mut importing = self.finding.importing.take()?;
-        let slice = Instant::now() + SLICE;
         loop {
             match importing.rx.try_recv() {
-                Ok(Taken::Have(have)) => importing.have = Some(have),
-                Ok(Taken::Songs(at, songs)) => {
-                    importing.queue.extend(songs.into_iter().map(|read| (at, read)));
+                Ok(Taken::Have(have)) => {
+                    importing.known.found(Some(have));
+                    importing.looked = true;
                 }
+                Ok(Taken::Songs(at, songs, brought)) => importing.queue.push_back((at, songs.into(), brought)),
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
                 Ok(Taken::Done) => importing.read_all = true,
                 Ok(Taken::Failed) => (importing.read_all, importing.failed) = (true, true),
@@ -410,49 +413,46 @@ impl crate::App {
                 }
             }
         }
-        if let Some(mut have) = importing.have.take() {
-            // Songs added to the library since (by hand, or in an earlier slice) are looked for
-            // too.
-            let now = self.show.presentations().len();
-            if importing.known_upto < now {
-                let added: Vec<(usize, std::sync::Arc<Presentation>)> =
-                    self.import_compares_with().into_iter().filter(|(at, _)| *at >= importing.known_upto).collect();
-                for (at, song) in added {
-                    have.entry(crate::load::import_key(&song)).or_insert(at);
+        if importing.looked && importing.pace.not_yet().is_none() {
+            let Importing { known, pace, queue, names, done, came, brought_at, twice, left_out, taken, .. } =
+                &mut importing;
+            self.take_slice(pace, |app, until| {
+                if !app.keep_up(known, until) {
+                    return true;
                 }
-            }
-            while Instant::now() < slice
-                && let Some((at, (read, path))) = importing.queue.pop_front()
-            {
-                let library = importing.names.get(at).cloned();
-                let before = importing.done.titles.len();
-                let landed = importing.done.landed.len();
-                self.take_song(
+                let Some((at, songs, brought)) = queue.front_mut() else { return false };
+                let at = *at;
+                let Some((read, path)) = songs.pop_front() else {
+                    queue.pop_front();
+                    return !queue.is_empty();
+                };
+                let (before, landed) = (done.titles.len(), done.landed.len());
+                app.take_song(
                     read.song,
                     &path,
-                    &library,
+                    &names.get(at).cloned(),
                     crate::read_import_layout(read.shown.as_ref(), read.as_written),
                     &read.other_keys,
-                    None,
-                    (&mut have, &mut importing.ids),
-                    true,
-                    &mut importing.done,
+                    crate::IntoLibrary { chosen: None, shown: None, only_new: true },
+                    (&mut known.have, &mut known.ids),
+                    brought,
+                    done,
                 );
+                known.come(app);
                 // Where it landed tells a song that came in now (from another source, or earlier
                 // in this one) from one the library had before.
-                let at_now = importing.done.landed.get(landed).copied();
-                if importing.done.titles.len() > before {
-                    importing.came[at] += 1;
-                    importing.brought_at.extend(at_now);
-                } else if at_now.is_some_and(|index| importing.brought_at.contains(&index)) {
-                    importing.twice += 1;
+                let at_now = done.landed.get(landed).copied();
+                if done.titles.len() > before {
+                    came[at] += 1;
+                    brought_at.extend(at_now);
+                } else if at_now.is_some_and(|index| brought_at.contains(&index)) {
+                    *twice += 1;
                 } else {
-                    importing.left_out += 1;
+                    *left_out += 1;
                 }
-                importing.taken += 1;
-            }
-            importing.known_upto = self.show.presentations().len();
-            importing.have = Some(have);
+                *taken += 1;
+                true
+            });
         }
         if importing.read_all && importing.queue.is_empty() {
             self.finish_import(importing);
@@ -464,9 +464,32 @@ impl crate::App {
             running.home_window.request_redraw();
         }
         self.redraw_settings();
-        let busy = !importing.queue.is_empty();
+        let (busy, due) = (!importing.queue.is_empty(), importing.pace.not_yet());
         self.finding.importing = Some(importing);
-        busy.then(|| Instant::now() + Duration::from_millis(4))
+        busy.then(|| due.unwrap_or_else(|| Instant::now() + Duration::from_millis(4)))
+    }
+
+    /// What an import of found songs that isn't done takes songs from.
+    pub(crate) fn find_import_names(&self) -> Option<String> {
+        self.finding.importing.as_ref().map(|importing| importing.names.join(", "))
+    }
+
+    /// The app quits: no more songs come in, and an `sp` waiting for them is told. Gives whether a
+    /// library with those that did isn't saved, and what the next start says of the rest.
+    pub(crate) fn stop_find_import(&mut self) -> (bool, Option<String>) {
+        let Some(importing) = self.finding.importing.take() else { return (false, None) };
+        let unsaved = importing.pace.unsaved;
+        if importing.read_all && importing.queue.is_empty() {
+            self.finish_import(importing);
+            return (unsaved, None);
+        }
+        let (came, taken) = (importing.done.titles.len(), importing.taken);
+        let said = format!("SoftPresenter is quitting: {came} songs came in, and the rest didn't.");
+        crate::applog::event("find", &said);
+        let job = self.finding.import_job.take();
+        self.finish_job(job, Err(said));
+        let all = importing.expected.max(taken);
+        (unsaved, Some(crate::coming_in::part_in(&importing.names.join(", "), taken, all)))
     }
 
     /// The import has taken in every song: the card and a notice say what came in, from where,
@@ -504,7 +527,7 @@ impl crate::App {
         let english =
             crate::i18n::with_language(crate::i18n::Language::English, || find_songs::brought_words(&brought).concat());
         let job = self.finding.import_job.take();
-        self.finish_find_job(job, Ok(english));
+        self.finish_job(job, Ok(english));
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.notices.imported(crate::notices::Kind::Info, said, &importing.done.as_written);

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 sp-model.workspace = true
 vello.workspace = true
+vello_cpu.workspace = true
 parley.workspace = true
 pollster.workspace = true
 

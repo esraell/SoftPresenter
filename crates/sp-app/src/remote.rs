@@ -5,8 +5,8 @@
 //! - `auth`: the password (argon2id), the devices remembered, the guard against guessing.
 //! - `cert`: the certificate made on this computer, and its fingerprint.
 //! - `policy`: which of `sp`'s commands a page may send.
-//! - `hub`: the state pages are sent, in versioned parts.
-//! - `state`: what the app publishes into the hub, and the pictures it draws for pages.
+//! - `state`: what the app publishes into the show's state (`crate::showstate`, whose versioned
+//!   parts pages are sent), and the pictures it draws for pages.
 //! - `pane`: Settings › Remote Control.
 //! - `announce`: announcing itself on the network while it listens there, for programs to list.
 //!
@@ -16,11 +16,13 @@
 
 pub mod announce;
 #[path = "asks.rs"]
-mod asks;
+pub(crate) mod asks;
 pub mod auth;
 pub mod cert;
-pub mod hub;
+pub use crate::showstate::hub;
 mod items_up;
+pub mod name;
+pub mod overlays;
 pub mod pane;
 pub mod policy;
 pub mod server;
@@ -28,14 +30,16 @@ pub mod state;
 
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sp_model::Uuid;
 use tokio::sync::oneshot;
 
+use crate::commands::codes::Code;
 use crate::control::Reply;
+use crate::control::revs::Reader;
 use crate::i18n::{t, tf, tn};
 use policy::Role;
 
@@ -45,7 +49,11 @@ pub enum ToApp {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        /// What the change depends on (`control::revs`), as the page sent it.
+        if_rev: Option<serde_json::Value>,
         ask: Option<String>,
+        /// Only say what would happen (`control::dry`).
+        dry_run: bool,
         reply: oneshot::Sender<Reply>,
     },
     Thumb {
@@ -60,6 +68,20 @@ pub enum ToApp {
     },
     /// A page connected or went.
     Pages,
+    /// Whether anything is on the audience screens now (a phone is joining the room).
+    ScreensInUse {
+        reply: oneshot::Sender<bool>,
+    },
+    /// The main desk sent a state, or its link opened or closed (`room::follow`).
+    Room,
+    /// A picture or video a page sent, in the Media folder now (`server::upload`): to add to the
+    /// media bin.
+    Uploaded {
+        caller: server::Caller,
+        file: PathBuf,
+        placed: bool,
+        reply: oneshot::Sender<Reply>,
+    },
 }
 
 impl ToApp {
@@ -79,14 +101,19 @@ struct ThumbRequest {
 
 /// The server's way to the app: each request wakes the event loop.
 pub struct Bridge {
-    send: Box<dyn Fn(ToApp) -> bool + Send + Sync>,
+    send: Arc<dyn Fn(ToApp) -> bool + Send + Sync>,
 }
 
 impl Bridge {
     pub fn new(send: impl Fn(ToApp) -> bool + Send + Sync + 'static) -> Bridge {
-        Bridge { send: Box::new(send) }
+        Bridge { send: Arc::new(send) }
     }
 }
+
+/// How long a page's `output add` or `output set` waits for the names it gives to be looked up
+/// before it is carried out; past that it is carried out, and what the name resolves to is judged
+/// as each message is sent.
+const OUTPUT_LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl server::Backend for Bridge {
     fn command(
@@ -94,10 +121,36 @@ impl server::Backend for Bridge {
         caller: server::Caller,
         args: Vec<String>,
         expect: Option<hub::Expect>,
+        if_rev: Option<serde_json::Value>,
         ask: Option<String>,
+        dry_run: bool,
     ) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
-        (self.send)(ToApp::Command { caller, args, expect, ask, reply });
+        // A page's output never sends to this computer itself: a name it gives that resolves here
+        // is refused as one written so is. Looking it up waits for the network, so it is done here,
+        // on a thread of its own, before the app sees the command. Only a page signed in with the
+        // password gets that far; anyone else is refused by the policy. Refused as done at the
+        // computer only (`refused_here`), as a target written so is.
+        if caller.via == policy::Via::Password && !crate::outputs::page_targets(&args).is_empty() {
+            let send = Arc::clone(&self.send);
+            // With no thread to look it up, the reply is dropped: the page is told it failed.
+            let _ = std::thread::Builder::new().name("output lookup".into()).spawn(move || {
+                match crate::outputs::refuse_page_target_here_within(&args, OUTPUT_LOOKUP_WAIT) {
+                    Some(refused) => {
+                        let _ = reply.send(if dry_run {
+                            crate::control::dry::refused(Code::RefusedHere, refused)
+                        } else {
+                            Reply::refused(Code::RefusedHere, refused)
+                        });
+                    }
+                    None => {
+                        send(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
+                    }
+                }
+            });
+            return answer;
+        }
+        (self.send)(ToApp::Command { caller, args, expect, if_rev, ask, dry_run, reply });
         answer
     }
 
@@ -117,9 +170,46 @@ impl server::Backend for Bridge {
         (self.send)(ToApp::Pages);
     }
 
+    fn screens_in_use(&self) -> oneshot::Receiver<bool> {
+        let (reply, answer) = oneshot::channel();
+        (self.send)(ToApp::ScreensInUse { reply });
+        answer
+    }
+
     fn log(&self, line: &str) {
         crate::applog::event("remote", line);
     }
+
+    fn room_changed(&self) {
+        (self.send)(ToApp::Room);
+    }
+
+    fn media_uploaded(&self, caller: server::Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
+        let (reply, answer) = oneshot::channel();
+        (self.send)(ToApp::Uploaded { caller, file, placed, reply });
+        answer
+    }
+}
+
+/// A picture or video a page sent, its item in the bin and its picture still being read: the answer
+/// it gets once it is read.
+struct UploadReading {
+    id: sp_model::Uuid,
+    file: PathBuf,
+    answer: Reply,
+    reply: oneshot::Sender<Reply>,
+}
+
+/// The answer to a page whose file couldn't be added, with why: the reader's words begin with the
+/// file's name, which the answer says itself.
+fn not_added(file: &Path, problem: &str) -> Reply {
+    let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let problem = problem.strip_prefix(&format!("{name}: ")).unwrap_or(problem);
+    Reply::failed(tf(
+        "remote.upload.not_added",
+        "{name} couldn't be added: {problem}",
+        &[("name", &name), ("problem", problem)],
+    ))
 }
 
 /// Where Remote Control keeps its settings, devices and certificate: `remote` in the data
@@ -145,6 +235,16 @@ fn bind_address(this_computer_only: bool) -> IpAddr {
 /// [`bind_address`], told whether this is a quiet copy.
 fn listen_on(this_computer_only: bool, quiet: bool) -> IpAddr {
     if this_computer_only || quiet { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0]) }
+}
+
+/// The port a Room box (a screens-only copy) listens on, so its addresses need no port number:
+/// `https://k7q2m9.r.example.com/join/…`. When it can't (no permission, or in use), it listens
+/// on the port kept (4316) and `sp remote` says why. The desktop app keeps 4316.
+pub const ROOM_PORT: u16 = server::HTTPS_PORT;
+
+/// The port as an address writes it: nothing for 443, which HTTPS needs no number for.
+fn at_port(port: u16) -> String {
+    if port == server::HTTPS_PORT { String::new() } else { format!(":{port}") }
 }
 
 /// The computer's address on its network, as other devices reach it: the one the system would
@@ -200,6 +300,9 @@ impl Default for Clock {
 /// server while it runs, and what is waiting for the main thread.
 pub struct Remote {
     store: Option<Arc<Mutex<auth::Store>>>,
+    /// The show's state for this run of the app, which the server reads (`crate::showstate`):
+    /// the same across every switch on and off.
+    engine: Arc<crate::showstate::Engine>,
     /// A quiet test copy, which listens on this computer only whatever is chosen
     /// ([`bind_address`]). Where it listens is decided each time it is switched on, from this
     /// and what is kept then.
@@ -238,6 +341,10 @@ pub struct Remote {
     /// When the state was last published, and its seldom-changing parts.
     pub(crate) published: Option<Instant>,
     pub(crate) published_slow: Option<Instant>,
+    /// What the library and the bin were made of when last published: neither is made again until
+    /// that changes.
+    library_from: Option<state::LibraryFrom<'static>>,
+    bin_from: Option<state::BinFrom<'static>>,
     /// Something has happened since the state was last published that may have changed it: an
     /// event came, or a clock's time ([`Remote::stir`]).
     pub(crate) stirred: bool,
@@ -250,8 +357,6 @@ pub struct Remote {
     items_up: items_up::ItemsUp,
     /// The same of the pictures, videos and media playlists on the Media layer, by their own ids.
     media_up: items_up::ItemsUp,
-    /// The item a page's Next is aimed at, when the page hadn't yet heard that it has come off.
-    pub(crate) just_left: Option<usize>,
     /// While a page's command is carried out: the version of the state that page had when it sent
     /// it, if known ([`server::Caller::seen`]).
     page_seen: Option<u64>,
@@ -264,6 +369,26 @@ pub struct Remote {
     /// Wrong passwords or pairing codes have been said in the notices, and not yet stopped for
     /// the hour.
     wrong_said: bool,
+    /// The room's code, while the server is switched off to start again at once (a new
+    /// certificate, port or place to listen): the code a QR code on the wall shows works on.
+    room_kept: Option<auth::RoomCode>,
+    /// The room phone and when it was last here, kept the same way: one put down locked a few
+    /// minutes before still holds the room on the server started again.
+    room_last_kept: Option<(String, Instant)>,
+    /// When the main computer's link was lost, kept the same way: a box goes on being kept for a
+    /// main that links again in a moment.
+    main_lost_kept: Option<Instant>,
+    /// Pictures and videos sent from pages, in the bin and still being read: their pages wait for
+    /// their answer (`App::upload_read`).
+    uploads_reading: Vec<UploadReading>,
+    /// This computer's lookup of its public name (`name`), for the join address.
+    lookup: name::Lookup,
+    /// Why a Room box listens on the port kept rather than [`ROOM_PORT`], when it couldn't.
+    port_problem: Option<String>,
+    /// Why the public certificate kept can't be used, when one is kept that can't.
+    name_problem: Option<String>,
+    /// The overlay pages' own listener on this computer, and what is kept of it.
+    pub overlays: overlays::Overlays,
     /// It has been said that what was forgotten couldn't be saved, and that Remote Control being
     /// off couldn't, and neither has been saved since.
     forgotten_said: bool,
@@ -283,7 +408,7 @@ fn wrong_notice() -> &'static str {
 }
 
 /// What is said when devices were forgotten and that couldn't be saved.
-fn forgotten_unsaved(problem: &str) -> String {
+pub(crate) fn forgotten_unsaved(problem: &str) -> String {
     tf(
         "remote.forget.not_saved",
         "Forgotten devices are refused now, but Remote Control couldn't save that. {error}. SoftPresenter tries again in a moment; if it still can't when it closes, they may be let in again the next time it opens.",
@@ -305,23 +430,21 @@ pub const DRAW_AT_ONCE: usize = 3;
 /// The most slides waiting to be drawn; past that a page is told the app is busy.
 pub const MOST_WAITING_THUMBS: usize = 64;
 
-impl Default for Remote {
-    fn default() -> Remote {
-        Remote::open()
-    }
-}
-
 impl Remote {
-    /// Reads Remote Control's settings; nothing listens yet.
-    pub fn open() -> Remote {
-        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))))
+    /// Reads Remote Control's settings; nothing listens yet. Its server reads the show's state
+    /// from `engine`.
+    pub fn open(engine: Arc<crate::showstate::Engine>) -> Remote {
+        Remote::with_store(folder().map(|folder| Arc::new(Mutex::new(auth::Store::open(&folder)))), engine)
     }
 
     /// Remote Control with these settings and devices (none without a data folder); nothing
     /// listens yet.
-    fn with_store(store: Option<Arc<Mutex<auth::Store>>>) -> Remote {
+    fn with_store(store: Option<Arc<Mutex<auth::Store>>>, engine: Arc<crate::showstate::Engine>) -> Remote {
+        let folder = store.as_ref().and_then(|store| store.lock().ok().map(|store| store.folder().to_owned()));
         Remote {
+            overlays: overlays::Overlays::open(folder),
             store,
+            engine,
             quiet: quiet(),
             here_only: false,
             announcer: None,
@@ -341,18 +464,26 @@ impl Remote {
             thumbs_reading: Vec::new(),
             published: None,
             published_slow: None,
+            library_from: None,
+            bin_from: None,
             stirred: false,
             published_language: None,
             clock: Clock::new(),
             looks: state::Looks::default(),
             items_up: items_up::ItemsUp::default(),
             media_up: items_up::ItemsUp::default(),
-            just_left: None,
             page_seen: None,
             cert_news: None,
             cert_checked: None,
             devices_checked: None,
             wrong_said: false,
+            room_kept: None,
+            room_last_kept: None,
+            main_lost_kept: None,
+            uploads_reading: Vec::new(),
+            lookup: name::Lookup::default(),
+            port_problem: None,
+            name_problem: None,
             forgotten_said: false,
             off_said: false,
         }
@@ -415,10 +546,10 @@ impl Remote {
     pub fn address(&self) -> Option<String> {
         let running = self.running.as_ref()?;
         if running.local.ip().is_loopback() {
-            return Some(format!("https://{}", running.local));
+            return Some(format!("https://{}{}", running.local.ip(), at_port(running.local.port())));
         }
         match &self.local_name {
-            Some(name) => Some(format!("https://{name}:{}", running.local.port())),
+            Some(name) => Some(format!("https://{name}{}", at_port(running.local.port()))),
             None => self.address_by_ip(),
         }
     }
@@ -429,10 +560,7 @@ impl Remote {
     pub fn address_by_ip(&self) -> Option<String> {
         let running = self.running.as_ref().filter(|running| !running.local.ip().is_loopback())?;
         let ip = lan_address().unwrap_or(running.local.ip());
-        Some(match ip {
-            IpAddr::V4(v4) => format!("https://{v4}:{}", running.local.port()),
-            IpAddr::V6(v6) => format!("https://[{v6}]:{}", running.local.port()),
-        })
+        Some(format!("https://{}{}", host_of(ip), at_port(running.local.port())))
     }
 
     pub fn fingerprint(&self) -> Option<&str> {
@@ -582,7 +710,29 @@ impl Remote {
                 );
             }
         }
-        let shared = server::Shared::new(store, Box::new(bridge()))?;
+        let shared = server::Shared::new(store, Box::new(bridge()), self.engine.clone());
+        // Pictures and videos sent from pages go into a folder of their own in the library's
+        // Media folder (`media::UPLOADS`), each written first in a folder of the server's own in
+        // the data folder (on the same disk, so it is moved).
+        shared.set_upload_place(crate::bible_store::data_dir().map(|data| server::upload::Place {
+            media: data.join("Media").join(crate::media::UPLOADS),
+            uploading: data.join(".uploading"),
+            keep_free: server::upload::KEEP_FREE,
+            free: crate::pack::free_space,
+        }));
+        // The room's code drawn before a restart works on.
+        if let Some(room) = self.room_kept.take() {
+            shared.keep_room(room);
+        }
+        // And the room phone's hold goes on as it was: not from the restart's moment, nor ended.
+        if let Some((phone, at)) = self.room_last_kept.take() {
+            shared.room_present(&phone, at);
+        }
+        if let Some(at) = self.main_lost_kept.take()
+            && let Ok(mut follow) = shared.follow.lock()
+        {
+            follow.was_lost(Some(at));
+        }
         self.local_name = names.local_name();
         shared.set_local_name(self.local_name.clone());
         shared.set_language(crate::i18n::current());
@@ -592,7 +742,37 @@ impl Remote {
         // A test never listens on the network: the computers the tests run on may be live.
         #[cfg(test)]
         assert!(bind.is_loopback(), "a test would listen on the network");
-        let running = server::start(server::Config { bind, port, cert }, shared)?;
+        // A Room box listens on 443 unless another port was chosen, and on the port kept when it
+        // can't; never a quiet test copy.
+        let room_port = crate::screens_only::on() && !self.quiet && port == auth::DEFAULT_PORT;
+        self.port_problem = None;
+        let running = match room_port {
+            true => match server::start(server::Config { bind, port: ROOM_PORT, cert: cert.clone() }, shared.clone()) {
+                Ok(running) => running,
+                Err(problem) => {
+                    crate::applog::problem("remote", &format!("Could not listen on port {ROOM_PORT}: {problem}"));
+                    self.port_problem = Some(problem);
+                    server::start(server::Config { bind, port, cert }, shared)?
+                }
+            },
+            false => server::start(server::Config { bind, port, cert }, shared)?,
+        };
+        // The public certificate kept, presented for its name; its name looked up here.
+        self.name_problem = None;
+        self.lookup.clear();
+        if let Some(certs) = running.shared.certs() {
+            match name::load(&folder, certs.key()) {
+                Ok(Some(public)) => {
+                    self.lookup.start(public.about.name.clone(), running.local.port());
+                    certs.set_public(Some(Arc::new(public)));
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    crate::applog::problem("remote", &format!("The public certificate kept can't be used: {problem}"));
+                    self.name_problem = Some(problem);
+                }
+            }
+        }
         let only = if this_computer_only { ", on this computer only" } else { "" };
         crate::applog::event("remote", &format!("Switched on, on port {}{only}.", running.local.port()));
         self.here_only = this_computer_only;
@@ -626,6 +806,18 @@ impl Remote {
             // A pairing open closes now, while the server's own thread lets its last
             // requests go, and is never open after: the next switch on starts with none.
             running.shared.close_pairing();
+            // The room's code is kept for the server started again at once, so the address a
+            // QR code shows works on; switched off for good, it closes.
+            let room = running.shared.take_room();
+            self.room_kept = room.filter(|_| restarting);
+            self.room_last_kept = running.shared.take_room_last(Instant::now()).filter(|_| restarting);
+            self.main_lost_kept = running
+                .shared
+                .follow
+                .lock()
+                .ok()
+                .and_then(|follow| follow.lost_for_restart(Instant::now()))
+                .filter(|_| restarting);
             self.stopping = running.stop();
             crate::applog::event("remote", "Switched off.");
         }
@@ -639,6 +831,10 @@ impl Remote {
         let on = self.switch(true, bridge);
         if on.is_err() {
             self.stop_announcing_soon();
+            // Off now: the room's code isn't kept for some later switch on, nor its phone's hold.
+            self.room_kept = None;
+            self.room_last_kept = None;
+            self.main_lost_kept = None;
             // It stays off, for the next start too.
             if let Some(mut store) = self.store.as_ref().and_then(|store| store.lock().ok()) {
                 let _ = store.switched_off();
@@ -708,6 +904,10 @@ impl Remote {
         }
         let pages = self.page_count();
         self.restart(bridge)?;
+        // Listening on this computer only, no phone could join: the room's code closes.
+        if only && let Some(shared) = self.shared() {
+            shared.close_room();
+        }
         Ok(pages)
     }
 
@@ -769,14 +969,38 @@ impl Remote {
         self.saved().is_some_and(|saved| saved.password.is_some() && saved.password_short)
     }
 
-    /// Every device remembered: the pages signed in with the password, then the programs paired
-    /// (each with its role).
+    /// Every device remembered: the pages signed in with the password, the programs paired (each
+    /// with its role), the room phone, then the programs paired to read.
     pub fn devices(&self) -> Vec<auth::Device> {
-        self.saved().map(|saved| saved.devices.into_iter().chain(saved.paired).collect()).unwrap_or_default()
+        self.saved()
+            .map(|saved| saved.devices.into_iter().chain(saved.paired).chain(saved.room).chain(saved.read).collect())
+            .unwrap_or_default()
     }
 
     pub fn pages(&self) -> Vec<server::Page> {
         self.shared().map(|shared| shared.pages()).unwrap_or_default()
+    }
+
+    /// Sets the password, already hashed: every device is forgotten with the old one, and every
+    /// page closes now.
+    pub(crate) fn keep_password(&self, hash: String) -> Result<(), String> {
+        let store = self.store.clone().ok_or("There is no data folder.")?;
+        store.lock().map_err(|_| "Busy.")?.set_password(hash)?;
+        if let Some(shared) = self.shared() {
+            shared.sign_out_all();
+        }
+        crate::applog::event("remote", "A new password was set; every device was forgotten.");
+        Ok(())
+    }
+
+    /// Whether there is a data folder to keep the password and the devices in.
+    pub(crate) fn has_store(&self) -> bool {
+        self.store.is_some()
+    }
+
+    /// Whether a device is remembered by this id (so [`Remote::forget`] would forget one).
+    pub(crate) fn keeps(&self, id: &str) -> bool {
+        self.store.as_ref().and_then(|store| store.lock().ok()).is_some_and(|store| store.keeps(id))
     }
 
     /// Forgets a device: it signs in again with the password, and its pages close now. An error
@@ -794,6 +1018,38 @@ impl Remote {
             crate::applog::event("remote", &format!("Forgot the device {id}."));
         }
         gone
+    }
+
+    /// The main computer paired with this box, if one is (`sp remote pair --main`).
+    pub fn main_desk(&self) -> Option<auth::Device> {
+        self.store.as_ref().and_then(|store| store.lock().ok()).and_then(|store| store.main_desk().cloned())
+    }
+
+    /// Whether the room's admin disconnected this box from its main computer (`true` too when
+    /// the store's lock was poisoned: the main then isn't followed; `room::follow::or_refused`).
+    pub fn main_off(&self) -> bool {
+        self.store.as_ref().is_some_and(|store| crate::room::follow::or_refused(store, auth::Store::main_off))
+    }
+
+    /// Whether this box's main computer is connected and in control now (`true` too when the
+    /// lock was poisoned). Never with Remote Control off: no main can be connected then.
+    pub fn main_connected(&self) -> bool {
+        self.shared().is_some_and(|shared| shared.main_connected())
+    }
+
+    /// Whether the room is kept for its main computer now ([`server::Shared::main_holds`]).
+    pub fn main_holds(&self, now: Instant) -> bool {
+        self.shared().is_some_and(|shared| shared.main_holds(now))
+    }
+
+    /// Disconnects this box from its main computer (the pairing kept), closing its link if one is
+    /// open, or lets it follow again: kept, whether Remote Control is on or not.
+    pub fn set_main_off(&mut self, off: bool) -> Result<(), String> {
+        if let Some(shared) = self.shared() {
+            return shared.set_main_off(off);
+        }
+        let store = self.store.as_ref().ok_or_else(|| t("remote.no_folder", "There is no data folder.").to_owned())?;
+        store.lock().map_err(|_| "Busy.".to_owned())?.set_main_off(off)
     }
 
     /// Forgets every device, as [`Remote::forget`] does one.
@@ -868,8 +1124,231 @@ impl Remote {
             if let Some(shared) = self.shared() {
                 shared.sign_out(&id);
             }
-            crate::applog::event("remote", &format!("Forgot the device {id}: not seen for half a year."));
+            crate::applog::event(
+                "remote",
+                &format!("Forgot the device {id}: not seen for half a year (the room phone: for twelve hours)."),
+            );
         }
+    }
+
+    /// `sp remote room open`: draws a new room code, in place of any before, and gives the
+    /// address a phone opens to join with it (the QR code's). Refused while Remote Control is
+    /// off, or listens on this computer only: no phone could reach it.
+    pub fn open_room(&self) -> Result<String, String> {
+        let Some(shared) = self.shared() else {
+            return Err(t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on.").to_owned());
+        };
+        if self.here_only {
+            return Err(t(
+                "remote.room.here_only",
+                "Remote Control listens on this computer only, so no phone could join: sp remote listen network.",
+            )
+            .to_owned());
+        }
+        shared.open_room()?;
+        let Some(url) = self.room_join_url() else {
+            shared.close_room();
+            return Err(t("remote.room.no_address", "This computer has no address on a network for a phone to open.")
+                .to_owned());
+        };
+        crate::applog::event("remote", "A room code was drawn at the computer.");
+        Ok(url)
+    }
+
+    /// The address a phone opens to join the room with the code drawn now (`sp remote room
+    /// open`), made from what the server listens on: its scheme, the computer's address on the
+    /// network and its port. `None` while no code is drawn (or one is being used this moment),
+    /// Remote Control is off, or it listens on this computer only. Asking draws no code: the same
+    /// code gives the same address until a phone joins with it, then the next one drawn does.
+    pub fn room_join_url(&self) -> Option<String> {
+        self.room_join_url_at(lan_address)
+    }
+
+    /// As [`Remote::room_join_url`], with the computer's address on the network asked of `lan`,
+    /// and only when it is needed: looking for it opens a socket.
+    fn room_join_url_at(&self, lan: impl FnOnce() -> Option<IpAddr>) -> Option<String> {
+        let running = self.running.as_ref().filter(|_| !self.here_only)?;
+        let code = running.shared.room_code()?;
+        // Listening on one address (a quiet copy's 127.0.0.1), that one; on every network, the
+        // computer's address there.
+        let bound = running.local.ip();
+        let ip = if bound.is_unspecified() { lan()? } else { bound };
+        // By the public name when it can be used, which phones open with no warning.
+        let host = self.public_name(ip).unwrap_or_else(|_| host_of(ip));
+        Some(join_url_at(running.scheme(), &host, running.local.port(), &code))
+    }
+
+    /// The public name, when the join address uses it for a phone reaching this computer at `ip`
+    /// (`name::usable_name`); otherwise why not. Reads only what is held: the lookup runs on a
+    /// thread of its own.
+    fn public_name(&self, ip: IpAddr) -> Result<String, name::Unused> {
+        let public = self.shared().and_then(|shared| shared.certs()).and_then(|certs| certs.public());
+        name::usable_name(public.as_deref(), self.lookup.looked().as_ref(), ip, auth::now_seconds())
+    }
+
+    /// Whether the room's join address uses the public name now (phones open it with no
+    /// warning), for a computer whose address on the network is `lan` (as `room_door` takes it):
+    /// what the waiting screen's line about the browser's warning can follow.
+    #[allow(dead_code, reason = "for the waiting screen's Ready line (room_screen.rs browser_warns), next")]
+    pub fn uses_public_name(&self, lan: Option<IpAddr>) -> bool {
+        let Some(running) = self.running.as_ref().filter(|_| !self.here_only) else { return false };
+        let bound = running.local.ip();
+        let ip = if bound.is_unspecified() { lan } else { Some(bound) };
+        ip.is_some_and(|ip| self.public_name(ip).is_ok())
+    }
+
+    /// The public name's line for `sp remote`, and the same as JSON: whether the join address
+    /// uses it, or why not, and when its certificate ends. `None` when none is kept.
+    fn name_said(&self) -> Option<(String, serde_json::Value)> {
+        let held = self.shared().and_then(|shared| shared.certs()).and_then(|certs| certs.public());
+        let public = match held {
+            Some(public) => public,
+            None => {
+                let folder = self.store.as_ref()?.lock().ok()?.folder().to_owned();
+                if let Some(problem) = &self.name_problem {
+                    let line = format!("Name: not used: the certificate kept can't be used: {problem}");
+                    return Some((line, serde_json::json!({"in_use": false, "reason": problem})));
+                }
+                // While off, what is kept (checked against the key kept).
+                let key = name::kept_key(&folder).ok()?;
+                Arc::new(name::load(&folder, &key).ok()??)
+            }
+        };
+        let ip = self.running.as_ref().map(|running| running.local.ip()).filter(|ip| !ip.is_unspecified());
+        let used = match ip.or_else(lan_address) {
+            _ if !self.is_on() => Err("Remote Control is off".to_owned()),
+            _ if self.here_only => Err("it listens on this computer only".to_owned()),
+            Some(ip) => self.public_name(ip).map_err(|why| why.said()),
+            None => Err("no address on a network".to_owned()),
+        };
+        let until = name::when(public.about.not_after);
+        let line = match &used {
+            Ok(_) => format!("Name: {} (in use), certificate until {until}", public.about.name),
+            Err(why) => format!("Name: {} (not used: {why}), certificate until {until}", public.about.name),
+        };
+        let json = serde_json::json!({
+            "host": public.about.name,
+            "in_use": used.is_ok(),
+            "reason": used.err(),
+            "until": public.about.not_after,
+        });
+        Some((line, json))
+    }
+
+    /// The Remote Control folder, where the key and certificates are kept.
+    fn kept_folder(&self) -> Result<PathBuf, String> {
+        self.store
+            .as_ref()
+            .and_then(|store| store.lock().ok().map(|store| store.folder().to_owned()))
+            .ok_or_else(|| t("remote.no_folder.short", "No data folder.").to_owned())
+    }
+
+    /// `sp remote name csr NAME`: a certificate signing request for NAME (PEM), made with this
+    /// computer's Remote Control key, which never leaves it.
+    pub fn name_request(&self, name: &str) -> Result<String, String> {
+        name::request(&self.kept_folder()?, name)
+    }
+
+    /// `sp remote name install FILE`: checks the chain (PEM) in FILE and keeps it; with Remote
+    /// Control on, it is presented for its name at once, with no restart, and the name looked up.
+    pub fn name_install(&mut self, file: &str) -> Result<name::About, String> {
+        let path = std::path::Path::new(file);
+        if !path.is_absolute() {
+            return Err("Give the chain file's full path: sp remote name install /path/to/chain.pem".to_owned());
+        }
+        let size = std::fs::metadata(path).map_err(|e| format!("Could not read {file}: {e}"))?.len();
+        if size > name::MOST_PEM_BYTES {
+            return Err(format!("{file} is too big to be a certificate chain."));
+        }
+        let pem = std::fs::read(path).map_err(|e| format!("Could not read {file}: {e}"))?;
+        let public = name::install(&self.kept_folder()?, &pem, auth::now_seconds())?;
+        let about = public.about.clone();
+        crate::applog::event("remote", &format!("Installed the public certificate for {}.", about.name));
+        self.name_problem = None;
+        if let Some(running) = self.running.as_ref()
+            && let Some(certs) = running.shared.certs()
+        {
+            self.lookup.start(about.name.clone(), running.local.port());
+            certs.set_public(Some(Arc::new(public)));
+        }
+        Ok(about)
+    }
+
+    /// `sp remote name release`: the public certificate removed, and no longer presented;
+    /// whether one was kept.
+    pub fn name_release(&mut self) -> Result<bool, String> {
+        let had = name::release(&self.kept_folder()?);
+        self.lookup.clear();
+        self.name_problem = None;
+        if let Some(certs) = self.shared().and_then(|shared| shared.certs()) {
+            certs.set_public(None);
+        }
+        if had {
+            crate::applog::event("remote", "Released the public certificate.");
+        }
+        Ok(had)
+    }
+
+    /// Where a phone joining the room stands, for the room's waiting screen ([`RoomDoor`]). No
+    /// address is looked at before whether a code is drawn: drawing one is refused without an
+    /// address, so "no code" alone would hide that the network is what is missing.
+    ///
+    /// `lan` is the computer's address on the network as the caller last found it
+    /// ([`lan_address`]): the waiting screen asks every second and looks for the address less
+    /// often, so nothing is opened here.
+    pub fn room_door(&self, lan: Option<IpAddr>) -> RoomDoor {
+        let Some(running) = self.running.as_ref() else { return RoomDoor::Off };
+        if self.here_only {
+            return RoomDoor::HereOnly;
+        }
+        if running.local.ip().is_unspecified() && lan.is_none() {
+            return RoomDoor::NoAddress;
+        }
+        if !running.shared.room_drawn() {
+            return RoomDoor::Closed;
+        }
+        self.room_join_url_at(|| lan).map_or(RoomDoor::InUse, RoomDoor::Open)
+    }
+
+    /// The room phone, if one is remembered, and whether a page of it is connected now.
+    pub fn room_phone(&self) -> Option<(auth::Device, bool)> {
+        let phone = self.store.as_ref()?.lock().ok()?.room_phone().cloned()?;
+        let connected = self.pages().iter().any(|page| page.device == phone.id);
+        Some((phone, connected))
+    }
+
+    /// Whether a phone holds the room now, and which: the room phone, while a page of it is
+    /// connected or it was last here less than [`ROOM_HELD_FOR`] ago (a locked phone lets its
+    /// connection go within seconds, and is still the one running the room). Never a phone not
+    /// heard from since this copy started: a box started overnight is nobody's.
+    pub fn room_hold(&self, now: Instant) -> Option<(auth::Device, RoomHold)> {
+        // The server's own reading of the hold, which its join answers by too.
+        let (phone, hold) = self.shared()?.room_phone_hold(now)?;
+        Some((phone, hold?))
+    }
+
+    /// Closes the room's code, if one is drawn.
+    pub fn close_room(&self) {
+        if let Some(shared) = self.shared() {
+            shared.close_room();
+        }
+    }
+
+    /// Whether a room code is drawn now, and not being used this moment.
+    pub fn room_open(&self) -> bool {
+        self.shared().is_some_and(|shared| shared.room_code().is_some())
+    }
+
+    /// `sp remote room release`: forgets the room phone, closing its pages with
+    /// [`server::close::RELEASED`] (its page says the room was let go); its id, if one was
+    /// remembered.
+    pub fn release_room(&mut self) -> Option<String> {
+        let id = self.store.as_ref()?.lock().ok()?.forget_room()?;
+        if let Some(shared) = self.shared() {
+            shared.release(&id);
+        }
+        crate::applog::event("remote", &format!("Released the room phone {id} at the computer."));
+        Some(id)
     }
 
     /// Closes one page's connection; its device stays remembered.
@@ -879,25 +1358,12 @@ impl Remote {
         }
     }
 
-    /// `sp remote pair` (the words after `pair`): opens a pairing for a program (a button
-    /// panel's module or plugin) to run the show, or with `--editing` to edit too, as a page
-    /// signed in with the password may, closing any open before; with `off`, closes the one
-    /// open. The code is said here once, with the key fingerprint the program is to pin, and is
-    /// never logged. Refused while Remote Control is off: nothing could pair.
-    pub fn pair(&self, words: &[String]) -> Result<Reply, String> {
-        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
-        let role = match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-            ["off"] => {
-                if let Some(shared) = self.shared() {
-                    shared.close_pairing();
-                    crate::applog::event("remote", "The pairing was closed at the computer.");
-                }
-                return Ok(Reply::done(t("remote.pair.ended", "Pairing is closed.")));
-            }
-            [] => Role::Buttons,
-            ["--editing"] => Role::Control,
-            _ => return Err(PAIR_USAGE.to_owned()),
-        };
+    /// `sp remote pair …`: opens a pairing for a program (a button panel's module or plugin) in
+    /// `role`: to run the show, to edit too, as a page signed in with the password may, or only
+    /// to read; closing any open before. The code is said here once, with the key fingerprint the
+    /// program is to pin, and is never logged. Refused while Remote Control is off: nothing could
+    /// pair.
+    pub(crate) fn pair_for(&self, role: Role) -> Result<Reply, String> {
         // The fingerprint said is the key of the server listening now; a new key switches it
         // off and on, which closes the pairing.
         let (Some(shared), Some(fingerprint)) = (self.shared(), self.fingerprint()) else {
@@ -905,7 +1371,27 @@ impl Remote {
         };
         let (code, left) = shared.open_pairing(role)?;
         crate::applog::event("remote", &format!("A pairing was opened at the computer: {}.", role.word()));
+        if role == Role::Main {
+            return Ok(attach_reply(&code, left, fingerprint));
+        }
         Ok(pair_reply(&code, left, role, fingerprint))
+    }
+
+    /// `sp remote pair off`: closes the pairing open.
+    pub(crate) fn pair_off(&self) -> Reply {
+        if let Some(shared) = self.shared() {
+            shared.close_pairing();
+            crate::applog::event("remote", "The pairing was closed at the computer.");
+        }
+        Reply::done(t("remote.pair.ended", "Pairing is closed."))
+    }
+
+    /// Refused while a program couldn't pair, as Remote Control is off ([`Remote::pair_for`]).
+    pub(crate) fn may_pair(&self) -> Result<(), String> {
+        match (self.shared(), self.fingerprint()) {
+            (Some(_), Some(_)) => Ok(()),
+            _ => Err(t("remote.pair.switch_on", "Switch Remote Control on first: sp remote on.").to_owned()),
+        }
     }
 
     /// The role of the pairing open and how long its code still works, while Remote Control
@@ -959,6 +1445,43 @@ impl Remote {
         }
         Ok(())
     }
+}
+
+/// What `sp remote pair` was asked to do.
+pub(crate) enum PairingAsked {
+    /// Open a pairing for a program in this role.
+    Open(Role),
+    /// Close the one open.
+    Close,
+    /// A role that isn't built yet, with its refusal.
+    NotBuilt(Box<Reply>),
+}
+
+/// The words after `remote pair` read, or how it is used.
+pub(crate) fn pairing_asked(words: &[String]) -> Result<PairingAsked, String> {
+    let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+    Ok(PairingAsked::Open(match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["off"] => return Ok(PairingAsked::Close),
+        [] => Role::Buttons,
+        ["--editing"] => Role::Control,
+        // A program that only reads: an overlay, a dashboard, a confidence screen.
+        ["--read"] => Role::Read,
+        // Attaching this box to a main desk: only here, at the box (`sp`), never from a page.
+        ["--main"] => Role::Main,
+        // A program on the network paired as an agent with Full control (a role of its own, its
+        // token as a bearer, 12 hours, revoked by `remote forget`) isn't built: refused, so
+        // nothing is paired as something else. An assistant on this computer has `sp mcp`.
+        ["--agent"] => {
+            return Ok(PairingAsked::NotBuilt(Box::new(Reply::refused(
+                crate::commands::codes::Code::Failed,
+                t(
+                    "remote.pair.agent_not_built",
+                    "Pairing a program as an agent isn't built yet. An AI assistant on this computer connects through sp mcp.",
+                ),
+            ))));
+        }
+        _ => return Err(PAIR_USAGE.to_owned()),
+    }))
 }
 
 /// The folders a path written in words starts in. Only these are recognised inside words, so a
@@ -1087,18 +1610,21 @@ fn check_expect_after_publish(publish: impl FnOnce(), check: impl FnOnce() -> hu
     match check() {
         hub::Expectation::Holds => None,
         hub::Expectation::Moved(parts) => {
-            let mut reply = Reply::failed(t(
-                "remote.refused.moved",
-                "That changed since this page last showed it. Look again, then try.",
-            ));
+            let mut reply = Reply::refused(
+                Code::Changed,
+                t("remote.refused.moved", "That changed since this page last showed it. Look again, then try."),
+            );
             reply.data = serde_json::json!({"moved": parts});
             Some(reply)
         }
-        hub::Expectation::UnknownPart(name) => Some(Reply::failed(tf(
-            "remote.refused.unknown_part",
-            "This page asked about a part SoftPresenter doesn't have: {part}.",
-            &[("part", &name)],
-        ))),
+        hub::Expectation::UnknownPart(name) => Some(Reply::refused(
+            Code::BadRequest,
+            tf(
+                "remote.refused.unknown_part",
+                "This page asked about a part SoftPresenter doesn't have: {part}.",
+                &[("part", &name)],
+            ),
+        )),
     }
 }
 
@@ -1125,7 +1651,7 @@ fn unreachable_bridge() -> Bridge {
 
 /// The server's way to the app through its event loop's waker: each request wakes the loop
 /// with it.
-fn bridge_through(waker: Option<winit::event_loop::EventLoopProxy<crate::AppEvent>>) -> Bridge {
+fn bridge_through(waker: Option<crate::host::LoopWaker>) -> Bridge {
     let proxy = waker.map(Mutex::new);
     Bridge::new(move |asked| {
         proxy
@@ -1136,7 +1662,7 @@ fn bridge_through(waker: Option<winit::event_loop::EventLoopProxy<crate::AppEven
 }
 
 /// The words `sp remote pair` takes.
-const PAIR_USAGE: &str = "remote pair [--editing] | remote pair off";
+const PAIR_USAGE: &str = "remote pair [--editing | --read | --main] | remote pair off";
 
 /// The words `sp remote listen` takes.
 const LISTEN_USAGE: &str = "remote listen this-computer | remote listen network";
@@ -1180,8 +1706,181 @@ fn role_sentence(role: Role) -> &'static str {
     match role {
         Role::Buttons => t("remote.pair.buttons", "It runs the show only."),
         Role::Control => t("remote.pair.editing", "It may also edit, as the phone remote does."),
+        // No pairing is opened as Room (a phone joins the room by its code), but it is said too.
+        Role::Room => t(
+            "remote.room.may",
+            "It runs the show and edits, but can't change settings, delete what is kept or quit the app.",
+        ),
+        Role::Main => t("remote.pair.main", "It drives this room's screens, and nothing else."),
+        Role::Read => t("remote.pair.read", "It only reads what is on the screens; it can't change anything."),
     }
 }
+
+/// The key check typed at a main desk as it attaches to this box: the first 16 hex figures of
+/// the key's fingerprint, in four groups (`3FA2-0B1C-9D4E-77AA`). 64 bits, so a key made to
+/// match it can't be searched for ahead of time (PROTOCOL.md 6.2, step 4).
+pub fn key_check(fingerprint: &str) -> String {
+    let figures: String = fingerprint.chars().filter(char::is_ascii_hexdigit).take(16).collect();
+    let figures = figures.to_ascii_uppercase();
+    figures.as_bytes().chunks(4).map(|group| String::from_utf8_lossy(group).into_owned()).collect::<Vec<_>>().join("-")
+}
+
+/// What `sp remote pair --main` says: how long the code works, the code and the key check to type
+/// at the main desk, and the same as JSON (`code`, `check`, `seconds_left`, `role`,
+/// `fingerprint`).
+fn attach_reply(code: &str, left: Duration, fingerprint: &str) -> Reply {
+    let seconds = whole_seconds(left);
+    let minutes = seconds.div_ceil(60);
+    let check = key_check(fingerprint);
+    let open = tn(
+        "remote.pair.main_open",
+        minutes,
+        "Attaching is open for {n} minute: at the main computer, type the code {code} and the key check {check}.",
+        "Attaching is open for {n} minutes: at the main computer, type the code {code} and the key check {check}.",
+        &[("code", code), ("check", &check)],
+    );
+    Reply::with(
+        format!("{open} {}", role_sentence(Role::Main)),
+        serde_json::json!({
+            "code": code,
+            "check": check,
+            "seconds_left": seconds,
+            "role": Role::Main.word(),
+            "fingerprint": fingerprint,
+        }),
+    )
+}
+
+/// How long the room phone holds the room after its last page went: a phone put down locked is
+/// still the one running the room, and the TV stays black for it, not back on the code to scan.
+pub const ROOM_HELD_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How a phone holds the room: a page of it is connected, or it has been away this long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomHold {
+    Connected,
+    Away(Duration),
+}
+
+/// Whether the room phone holds the room: `connected` (a page of it is), or last here (`last`)
+/// less than [`ROOM_HELD_FOR`] before `now`.
+fn room_hold(connected: bool, last: Option<Instant>, now: Instant) -> Option<RoomHold> {
+    if connected {
+        return Some(RoomHold::Connected);
+    }
+    let away = now.saturating_duration_since(last?);
+    (away < ROOM_HELD_FOR).then_some(RoomHold::Away(away))
+}
+
+/// Whether a phone can join the room now, and if not, why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomDoor {
+    /// Remote Control is off.
+    Off,
+    /// It listens on this computer only: no phone reaches it.
+    HereOnly,
+    /// It listens on the network, but the computer has no address there.
+    NoAddress,
+    /// No room code is drawn.
+    Closed,
+    /// A phone is joining with the code this moment: the next one isn't drawn yet.
+    InUse,
+    /// A phone joins by opening this address.
+    Open(String),
+}
+
+/// The address a phone opens to join the room: the server's scheme, an address of the computer
+/// (an IPv6 one in brackets, one mapped from IPv4 as its IPv4 figures), its port and the code.
+#[cfg(test)]
+fn join_url(scheme: &str, ip: IpAddr, port: u16, code: &str) -> String {
+    join_url_at(scheme, &host_of(ip), port, code)
+}
+
+/// The address a phone opens to join the room at `host` (an address as [`host_of`] writes it,
+/// or the public name): the port left out on 443.
+fn join_url_at(scheme: &str, host: &str, port: u16, code: &str) -> String {
+    format!("{scheme}://{host}{}/join/{code}", at_port(port))
+}
+
+/// An address as a URL holds it: IPv6 in brackets, one mapped from IPv4 as its IPv4 figures.
+fn host_of(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => format!("[{v6}]"),
+        },
+        IpAddr::V4(v4) => v4.to_string(),
+    }
+}
+
+/// What `sp remote room` (the words after `room`) says: a code drawn and the address to open
+/// with it (`open`), the room phone and whether it is connected (`status`, never its token nor
+/// the code), or the room phone forgotten (`release`); the same as JSON.
+fn room_status_reply(open: bool, phone: Option<(auth::Device, bool)>, held: Option<RoomHold>, now: u64) -> Reply {
+    let name = phone.as_ref().map_or("", |(device, _)| device.name.as_str());
+    let held_said = held.map(|hold| match hold {
+        RoomHold::Connected => tf("remote.room.held_connected", "Held by {name} (connected).", &[("name", name)]),
+        RoomHold::Away(away) => tn(
+            "remote.room.held_away",
+            away.as_secs() / 60,
+            "Held by {name}, away for {n} minute.",
+            "Held by {name}, away for {n} minutes.",
+            &[("name", name)],
+        ),
+    });
+    let code = if let Some(held) = &held_said {
+        held.as_str()
+    } else if open {
+        t("remote.room.open", "A room code is drawn: a phone may join while nothing is on the screens.")
+    } else {
+        t("remote.room.closed", "No room code is drawn: sp remote room open.")
+    };
+    let mut lines = vec![code.to_owned()];
+    match &phone {
+        None => lines.push(t("remote.room.no_phone", "No room phone is remembered.").to_owned()),
+        Some((device, true)) => lines.push(tf(
+            "remote.room.phone_connected",
+            "Room phone {id}: {name}, connected.",
+            &[("id", &device.id), ("name", &device.name)],
+        )),
+        Some((device, false)) => {
+            let minutes = now.saturating_sub(device.last_seen) / 60;
+            lines.push(tn(
+                "remote.room.phone_seen",
+                minutes,
+                "Room phone {id}: {name}, not connected; last seen {n} minute ago.",
+                "Room phone {id}: {name}, not connected; last seen {n} minutes ago.",
+                &[("id", &device.id), ("name", &device.name)],
+            ));
+        }
+    }
+    let phone = phone.map(|(device, connected)| {
+        serde_json::json!({
+            "id": device.id,
+            "name": device.name,
+            "connected": connected,
+            "last_seen": device.last_seen,
+            "ip": device.ip,
+        })
+    });
+    let held = held.map(|hold| match hold {
+        RoomHold::Connected => serde_json::json!({"connected": true}),
+        RoomHold::Away(away) => serde_json::json!({"connected": false, "away_seconds": away.as_secs()}),
+    });
+    let mut data = serde_json::json!({"open": open, "phone": phone});
+    // Said only of a room that is held (a copy with a window of its own never is).
+    if let Some(held) = held {
+        data["held"] = held;
+    }
+    Reply::with(lines.join("\n"), data)
+}
+
+/// How `sp remote room` is said.
+const ROOM_USAGE: &str = "remote room open | remote room status | remote room release";
+
+/// How `sp remote name` is said.
+const NAME_USAGE: &str =
+    "remote name [status] | remote name csr NAME | remote name install /full/path/chain.pem | remote name release";
 
 /// What `sp remote pair` says of the pairing it opened: how long its code works and the code,
 /// what a program that types it may do, and the key fingerprint the program is to pin; the same
@@ -1214,18 +1913,28 @@ fn pairing_line(role: Role, left: Duration) -> String {
 }
 
 /// The devices remembered as `sp remote` lists them, the pages signed in with the password
-/// first, then the programs paired: a line each, a program's name followed by what it may do
+/// first, then the programs paired, then the room phone: a line each, a program's name (and the
+/// room phone's) followed by what it may do
 /// (a page signed in with the password is Control too, so only the list it is in tells them
 /// apart), and the same as JSON, with each one's role and whether it paired. Never a token's
 /// hash.
 fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) {
-    let every =
-        saved.devices.iter().map(|device| (device, false)).chain(saved.paired.iter().map(|device| (device, true)));
+    let every = saved
+        .devices
+        .iter()
+        .map(|device| (device, false))
+        .chain(saved.paired.iter().map(|device| (device, true)))
+        .chain(saved.room.iter().map(|device| (device, false)))
+        .chain(saved.main.iter().map(|device| (device, true)))
+        .chain(saved.read.iter().map(|device| (device, true)));
     every
         .map(|(device, paired)| {
             let listed =
                 tf("remote.device.listed", "Device {id}: {name}", &[("id", &device.id), ("name", &device.name)]);
             let line = match (paired, device.role) {
+                (_, Role::Room) => format!("{listed} {}", t("remote.device.room", "(room phone)")),
+                (_, Role::Main) => format!("{listed} {}", t("remote.device.main", "(main computer)")),
+                (_, Role::Read) => format!("{listed} {}", t("remote.device.reads_only", "(only reads)")),
                 (false, _) => listed,
                 (true, Role::Buttons) => format!("{listed} {}", t("remote.device.runs_the_show", "(runs the show)")),
                 (true, Role::Control) => format!("{listed} {}", t("remote.device.may_edit", "(may edit)")),
@@ -1244,26 +1953,30 @@ fn listed_devices(saved: &auth::Saved) -> (Vec<String>, Vec<serde_json::Value>) 
         .unzip()
 }
 
+/// Refuses what is done at the computer only to whoever else asks for it.
+pub(crate) fn at_the_computer(asked: crate::outputs::Asked, what: policy::AtComputer) -> Result<(), String> {
+    use crate::outputs::Asked;
+    match asked {
+        Asked::Computer => Ok(()),
+        // The page's words name the page; an assistant is told plainly.
+        Asked::Page | Asked::Device => Err(what.words().to_owned()),
+        Asked::Assistant => Err("That is done at the computer, never by an AI assistant.".to_owned()),
+    }
+}
+
 impl crate::App {
     /// Refuses, while a remote page's command runs (or an AI assistant's, `mcp`), what would open
     /// a file or folder on the computer: called where each such command opens it, behind the
     /// policy's own refusal.
     pub(crate) fn only_at_the_computer(&self, what: policy::AtComputer) -> Result<(), String> {
-        if self.remote_call {
-            return Err(what.words().to_owned());
-        }
-        // The page's words name the page; an assistant is told plainly.
-        if self.mcp_call {
-            return Err("That is done at the computer, never by an AI assistant.".to_owned());
-        }
-        Ok(())
+        at_the_computer(self.asked_by(), what)
     }
 
-    /// `remote [status] | on | off | port N | listen this-computer|network | password | forget
-    /// ID|all | disconnect N | pair [--editing] | pair off`: Remote Control from the command line
-    /// (never from a remote page: see `policy`). The password comes on the standard input (`sp`
-    /// reads it, unshown at a terminal), never as an argument typed, and the log leaves it out;
-    /// so does a pairing's code, said only in the reply to `pair`.
+    /// `remote [status] | on | off | port N | listen this-computer|network | certificate new`, and
+    /// what is under `overlays`, `room` and `name`: Remote Control from the command line (never
+    /// from a remote page: see `policy`). `remote password | forget ID|all | disconnect N | pair
+    /// [--editing | --read | --main] | pair off` are carried out by plan and apply
+    /// (`commands::remote`).
     pub(crate) fn ctl_remote(&mut self, args: &[String]) -> Result<Reply, String> {
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         // `listen` says where it listens in its own first line, and the address to open after it.
@@ -1292,50 +2005,38 @@ impl crate::App {
                 told_where = true;
                 Some(said)
             }
-            "password" => {
-                let password = args.get(2).ok_or("Give the password on the standard input: sp remote password")?;
-                // Hashed here: a command typed once when setting up, not while running a service.
-                let hash = auth::hash_password(password.trim_end_matches(['\r', '\n']))?;
-                let store = self.remote.store.clone().ok_or("There is no data folder.")?;
-                store.lock().map_err(|_| "Busy.")?.set_password(hash)?;
-                if let Some(shared) = self.remote.shared() {
-                    shared.sign_out_all();
-                }
-                crate::applog::event("remote", "A new password was set; every device was forgotten.");
-                Some("The password is set; every device signs in again with it.".to_owned())
+            // Its own reply: the new key's fingerprint.
+            "certificate" if args.len() == 3 && args[2].eq_ignore_ascii_case("new") => {
+                return self.remote_certificate_new();
             }
-            "forget" => match args.get(2).map(String::as_str) {
-                Some("all") => {
-                    self.remote.forget_all().map_err(|problem| forgotten_unsaved(&problem))?;
-                    Some("Forgot every device.".to_owned())
-                }
-                Some(id) => {
-                    if !self.remote.forget(id).map_err(|problem| forgotten_unsaved(&problem))? {
-                        return Err(format!("No device {id} is remembered (sp remote lists them)."));
-                    }
-                    Some(format!("Forgot the device {id}."))
-                }
-                None => return Err("remote forget ID|all".to_owned()),
-            },
-            "disconnect" => {
-                let id = args
-                    .get(2)
-                    .and_then(|w| w.parse::<u64>().ok())
-                    .ok_or("remote disconnect N   (use the page number listed under Pages connected in sp remote)")?;
-                if !self.remote.pages().iter().any(|page| page.id == id) {
-                    return Err(format!("No page {id} is connected. See Pages connected in sp remote."));
-                }
-                self.remote.disconnect(id);
-                Some(format!("Disconnected page {id}."))
+            // Words no row of `remote pair` takes (`remote pair off now`, `--agent`).
+            "pair" => {
+                return match pairing_asked(&args[2..])? {
+                    PairingAsked::NotBuilt(refused) => Ok(*refused),
+                    _ => Err(PAIR_USAGE.to_owned()),
+                };
             }
-            // Its own reply: the code, and the fingerprint to pin.
-            "pair" => return self.remote.pair(&args[2..]),
+            // Its own reply: where the overlay pages are.
+            "overlays" => return self.remote_overlays(&args[2..]),
+            // Its own reply: the address with the room's code, or the room phone.
+            "room" => return self.remote_room(&args[2..]),
+            // Its own reply: a request, a certificate installed or released, or the name's line.
+            "name" => return self.remote_name(&args[2..]),
             _ => {
                 return Err("remote [status] | on | off | port N | listen this-computer|network | password | forget \
-                            ID|all | disconnect N | pair [--editing] | pair off"
+                            ID|all | disconnect N | certificate new | pair [--editing | --read] | pair off | \
+                            overlays [status|on|off|port N|pair [off]|logo FILE|off|custom [example]] | \
+                            room open|status|release | name [status] | name csr NAME | name install FILE | name release"
                     .to_owned());
             }
         };
+        Ok(self.remote_said(said, told_where))
+    }
+
+    /// Remote Control's status, after what a command did (`said`; it says where Remote Control
+    /// listens itself when `told_where`): whether it is on, its address, the pages connected and
+    /// the devices remembered.
+    pub(crate) fn remote_said(&self, said: Option<String>, told_where: bool) -> Reply {
         let (page_lines, pages): (Vec<_>, Vec<_>) = self
             .remote
             .pages()
@@ -1380,6 +2081,14 @@ impl crate::App {
         if let Some(fingerprint) = self.remote.fingerprint().filter(|_| self.remote.is_on()) {
             lines.push(format!("Key fingerprint (SHA-256): {fingerprint}"));
         }
+        if let Some(problem) = self.remote.port_problem.as_ref().filter(|_| self.remote.is_on()) {
+            lines
+                .push(format!("Port {ROOM_PORT} couldn't be used, so it listens on {}: {problem}", self.remote.port()));
+        }
+        let name = self.remote.name_said();
+        if let Some((line, _)) = &name {
+            lines.push(line.clone());
+        }
         if let Some((role, left)) = pairing {
             lines.push(pairing_line(role, left));
         }
@@ -1395,11 +2104,13 @@ impl crate::App {
         lines.push(format!("Pages connected: {}   Devices remembered: {}", pages.len(), devices.len()));
         lines.extend(page_lines);
         lines.extend(device_lines);
-        Ok(Reply::with(
+        Reply::with(
             lines.join("\n"),
             serde_json::json!({
                 "on": self.remote.is_on(),
-                "port": self.remote.port(),
+                "port": self.remote.running.as_ref().map_or(self.remote.port(), |running| running.local.port()),
+                "port_problem": self.remote.port_problem.as_ref().filter(|_| self.remote.is_on()),
+                "name": name.map(|(_, json)| json),
                 "listen": if listens_here { "this-computer" } else { "network" },
                 "address": address,
                 "address_by_ip": address_ip,
@@ -1412,7 +2123,86 @@ impl crate::App {
                     serde_json::json!({"role": role.word(), "seconds_left": whole_seconds(left)})
                 }),
             }),
-        ))
+        )
+    }
+
+    /// `sp remote room open|status|release` (the words after `room`): draws the room's code and
+    /// says the address a phone opens with it (said here only, never logged), says whether a room
+    /// phone is remembered and connected, or forgets it.
+    fn remote_room(&mut self, words: &[String]) -> Result<Reply, String> {
+        let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
+        match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+            ["open"] => {
+                let url = self.remote.open_room()?;
+                let said = tf(
+                    "remote.room.opened",
+                    "A phone joins the room by opening {url} while nothing is on the screens. The code works once; then a new one is drawn.",
+                    &[("url", &url)],
+                );
+                Ok(Reply::with(said, serde_json::json!({"url": url})))
+            }
+            ["status"] | [] => {
+                // Only a copy that runs its screens only is held by its phone.
+                let held = crate::screens_only::on().then(|| self.remote.room_hold(Instant::now())).flatten();
+                let held = held.map(|(_, hold)| hold);
+                Ok(room_status_reply(self.remote.room_open(), self.remote.room_phone(), held, auth::now_seconds()))
+            }
+            ["release"] => Ok(match self.remote.release_room() {
+                Some(id) => Reply::with(
+                    tf(
+                        "remote.room.released",
+                        "Room phone {id} is forgotten: it scans the room's code to join again.",
+                        &[("id", &id)],
+                    ),
+                    serde_json::json!({"released": true}),
+                ),
+                None => Reply::with(
+                    t("remote.room.no_phone", "No room phone is remembered.").to_owned(),
+                    serde_json::json!({"released": false}),
+                ),
+            }),
+            _ => Err(ROOM_USAGE.to_owned()),
+        }
+    }
+
+    /// `sp remote name [status] | csr NAME | install FILE | release` (the words after `name`):
+    /// the public name's line, a request for a certificate for NAME (PEM, said here), a chain
+    /// installed, or the certificate released.
+    fn remote_name(&mut self, words: &[String]) -> Result<Reply, String> {
+        let first = words.first().map(|word| word.to_lowercase()).unwrap_or_default();
+        match (first.as_str(), &words[words.len().min(1)..]) {
+            ("" | "status", []) => Ok(match self.remote.name_said() {
+                Some((line, json)) => Reply::with(line, json),
+                None => Reply::with("No public certificate is kept.".to_owned(), serde_json::Value::Null),
+            }),
+            ("csr", [name]) => {
+                let csr = self.remote.name_request(name)?;
+                Ok(Reply::with(csr.trim_end().to_owned(), serde_json::json!({"csr": csr})))
+            }
+            ("install", [file]) => {
+                let about = self.remote.name_install(file)?;
+                let said = format!(
+                    "Installed the certificate for {}, until {}. New connections to that name get it at once.",
+                    about.name,
+                    name::when(about.not_after)
+                );
+                Ok(Reply::with(said, serde_json::json!({"host": about.name, "until": about.not_after})))
+            }
+            ("release", []) => {
+                let had = self.remote.name_release()?;
+                let said = if had { "The public certificate is removed." } else { "No public certificate was kept." };
+                Ok(Reply::with(said.to_owned(), serde_json::json!({"released": had})))
+            }
+            _ => Err(NAME_USAGE.to_owned()),
+        }
+    }
+
+    /// Whether anything is on the audience screens now, as the window's layer keys show it (a
+    /// slide, media, props, a message or an announcement): a phone may join the room only while
+    /// nothing is. A screens-only copy has no window but keeps the same state, so it is told the
+    /// same way. Before the app has started, it can't be told, so it counts as in use.
+    pub(crate) fn audience_screens_in_use(&self) -> bool {
+        self.running.as_ref().is_none_or(|running| crate::studio::on_audience_screens(&self.show, &running.home_state))
     }
 
     /// The server's way to this app: each request wakes the event loop with it.
@@ -1446,6 +2236,13 @@ impl crate::App {
                 return None;
             }
             let texture = textures.get(front)?;
+            // A screen shown with no texture (on a display's planes) gives its picture as it
+            // was painted: made as small as the preview's textures here, when a page asks.
+            if let Some((pixels, w, h)) = read_from.pixels() {
+                let (width, height) = (texture.width(), texture.height());
+                let pixels = crate::output::scaled_down(pixels.bytes(), (w, h), (width, height))?;
+                return Some(server::Rgba { width, height, pixels });
+            }
             let pixels = sp_render::read_pixels_gently(&device, &queue, texture, PREVIEW_READ_WITHIN).ok()?;
             Some(server::Rgba { width: texture.width(), height: texture.height(), pixels })
         })));
@@ -1458,33 +2255,74 @@ impl crate::App {
     }
 
     /// Something the server asked of the main thread.
-    pub(crate) fn remote_event(&mut self, el: &winit::event_loop::ActiveEventLoop, asked: ToApp) {
+    pub(crate) fn remote_event(&mut self, el: &dyn crate::host::Host, asked: ToApp) {
         if asked.given_up() {
             crate::applog::event("remote", "a page's command waited too long for the app: not carried out");
             return;
         }
         match asked {
-            ToApp::Command { caller, mut args, expect, ask, reply } => {
+            ToApp::Command { caller, mut args, expect, if_rev, ask, dry_run, reply } => {
                 let now = Instant::now();
-                // Spend the token even if the command is later refused (for example by expect).
-                let confirmation =
-                    if caller.role == Role::Control { self.remote.asks.take(ask.as_deref(), now) } else { None };
+                // Spend the token even if the command is later refused (for example by expect);
+                // never on a dry run, which asks nothing and carries nothing out.
+                let confirmation = if asks::asked_of(caller.role) && !dry_run {
+                    self.remote.asks.take(ask.as_deref(), now)
+                } else {
+                    None
+                };
                 // The policy was checked by the server; checked again here, where it counts, and
                 // with what is on screen, which only the main thread knows.
                 let ndi_on_screen = self.live_ndi_item().is_some();
-                match policy::refusal(caller.role, &args)
-                    .or_else(|| policy::refusal_on_screen(caller.role, &args, ndi_on_screen))
+                // While the main desk drives this room, its phone, and any program paired with
+                // it, only watches; an admin acts.
+                let asker = crate::room::follow::Asker::of_device(caller.role, caller.via);
+                // Read once: what the command is let in for is what it is carried out by.
+                let main_connected = self.room_main_in_control();
+                let main_drives = crate::room::follow::refused_while_main_drives(asker, &args, main_connected);
+                match policy::refusal_by_coded(caller.role, caller.via, &args)
+                    .or_else(|| {
+                        policy::refusal_on_screen(caller.role, &args, ndi_on_screen)
+                            .map(|refused| (Code::RefusedRole, refused))
+                    })
+                    .or_else(|| self.refused_at_a_room_box(caller.role, caller.via, &args))
                 {
-                    Some(refused) => {
-                        let _ = reply.send(Reply::failed(refused));
+                    Some((code, refused)) if dry_run => {
+                        let _ = reply.send(reply_for_page(crate::control::dry::refused(code, refused)));
+                    }
+                    Some((code, refused)) => {
+                        let _ = reply.send(Reply::refused(code, refused));
+                    }
+                    None if main_drives && dry_run => {
+                        let refused = crate::room::follow::main_in_control().to_owned();
+                        let _ = reply.send(reply_for_page(crate::control::dry::refused(Code::RefusedRole, refused)));
+                    }
+                    // A dry run, allowed: a playlist change's plan, or for any other command what
+                    // needs no change looked at; nothing carried out.
+                    // What the window asks first is said, never asked (no token is made or spent).
+                    None if dry_run => {
+                        let asks_first = asks::asked_of(caller.role) && asks::window_asks(self, &args).is_some();
+                        let reader = Reader::Page { role: caller.role, via: caller.via };
+                        // A page's, while it is planned as while it is carried out: what is only
+                        // for the computer is refused in its plan.
+                        self.remote_call = true;
+                        self.remote_from = Some((caller.role, caller.via));
+                        self.remote.page_seen = caller.seen;
+                        let answer = self.dry_run(&args, if_rev.as_ref(), asks_first, reader);
+                        self.remote_call = false;
+                        self.remote_from = None;
+                        self.remote.page_seen = None;
+                        let _ = reply.send(reply_for_page(answer));
+                    }
+                    None if main_drives => {
+                        let _ = reply.send(crate::room::follow::refused_main_in_control());
                     }
                     None => {
                         if let Some(expect) = expect {
                             let Some(shared) = self.remote.shared().cloned() else {
-                                let _ = reply.send(Reply::failed(t(
-                                    "remote.error.signed_out",
-                                    "This device has been signed out.",
-                                )));
+                                let _ = reply.send(Reply::refused(
+                                    Code::SignedOut,
+                                    t("remote.error.signed_out", "This device has been signed out."),
+                                ));
                                 return;
                             };
                             if let Some(refused) = check_expect_after_publish(
@@ -1497,7 +2335,7 @@ impl crate::App {
                                 return;
                             }
                         }
-                        if caller.role == Role::Control
+                        if asks::asked_of(caller.role)
                             && let Some(ask) = asks::window_asks(self, &args)
                         {
                             if let Err(answer) =
@@ -1508,20 +2346,48 @@ impl crate::App {
                             }
                             // A window-only command has had its --yes removed. Check the final
                             // shape, including the rule that reload must name one song.
-                            if let Some(refused) = policy::refusal(caller.role, &args) {
-                                let _ = reply.send(Reply::failed(refused));
+                            if let Some((code, refused)) = policy::refusal_by_coded(caller.role, caller.via, &args) {
+                                let _ = reply.send(Reply::refused(code, refused));
                                 return;
                             }
+                        }
+                        // Done only if what it names is as the page read it (`if_rev`), and
+                        // named only if the page may read it.
+                        let reader = Reader::Page { role: caller.role, via: caller.via };
+                        if let Some(refused) = self.refused_by_if_rev(if_rev.as_ref(), reader) {
+                            let _ = reply.send(reply_for_page(refused));
+                            return;
                         }
                         let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
                         // Files and folders on the computer stay closed while it runs, at the
                         // places they would be opened, whatever words reached the handler.
                         self.remote_call = true;
                         self.remote.page_seen = caller.seen;
-                        self.run_control(el, &args, Some(&from), crate::By::Page(caller.name), true, move |answer| {
-                            let _ = reply.send(reply_for_page(answer));
-                        });
+                        // The admin's commands are a password sign-in's alone, here too
+                        // (`outputs::Asked`), and who is a Room box's admin (`App::room_asker`).
+                        self.remote_from = Some((caller.role, caller.via));
+                        self.remote_main_connected = Some(main_connected);
+                        self.acting_device = Some(caller.device.clone());
+                        // A change's reply says the state's version with it in, published first
+                        // (`run_control`), so the page can wait for its change to show.
+                        let engine = self.show_state.clone();
+                        let reads = crate::control::only_reads(&args) || crate::live_values::is_reading(&args);
+                        self.run_control(
+                            el,
+                            &args,
+                            Some(&from),
+                            crate::By::Page(caller.name),
+                            true,
+                            move |mut answer| {
+                                if answer.ok && !reads {
+                                    answer.put("state", Self::page_state(&engine));
+                                }
+                                let _ = reply.send(reply_for_page(answer));
+                            },
+                        );
                         self.remote_call = false;
+                        self.remote_from = None;
+                        self.remote_main_connected = None;
                         self.remote.page_seen = None;
                     }
                 }
@@ -1540,6 +2406,156 @@ impl crate::App {
             }
             // Seen by `tick_remote`, which runs once the event loop has nothing else to do.
             ToApp::Pages => {}
+            ToApp::ScreensInUse { reply } => {
+                // A box that still shows the picture of a main that has gone: a phone may join over
+                // it, whatever its own show has behind it, once the room isn't kept for the main.
+                let in_use = if self.room_following() {
+                    self.remote.main_holds(Instant::now())
+                } else {
+                    self.audience_screens_in_use()
+                };
+                let _ = reply.send(in_use);
+            }
+            ToApp::Room => {
+                // The gate shut or opened: the screens go by another audience switch now.
+                if self.room_followed() {
+                    self.sync_screens(el);
+                }
+            }
+            ToApp::Uploaded { caller, file, placed, reply } => {
+                let answer = self.media_sent(&caller, &file, placed);
+                // One whose picture is still being read may yet turn out not to be readable: the
+                // page is told once it is known (`upload_read`).
+                let reading = self
+                    .show
+                    .media()
+                    .iter()
+                    .find(|item| item.path == file)
+                    .map(|item| item.id)
+                    .filter(|id| answer.ok && self.added_by_hand.contains(id));
+                match reading {
+                    Some(id) => self.remote.uploads_reading.push(UploadReading { id, file, answer, reply }),
+                    None => {
+                        let _ = reply.send(reply_for_page(answer));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Refused at a Room box to a room phone, a paired program or a Stream Deck key, though
+    /// elsewhere its role may send it: what the box's admin keeps
+    /// (`commands::policy::refused_by_room_box`), and changing a theme one of the audience screens draws
+    /// with as its own, which is that screen's setup ([`App::edits_a_screens_own_theme`]; a room
+    /// phone's anywhere). With its reply's code; `None` when it may.
+    pub(crate) fn refused_at_a_room_box(
+        &self,
+        role: policy::Role,
+        via: policy::Via,
+        args: &[String],
+    ) -> Option<(Code, String)> {
+        let room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
+        if let Some(refused) = crate::commands::policy::refused_by_room_box(role, via, room_box, args) {
+            return Some((refused.code, refused.words()));
+        }
+        if role == Role::Room
+            && let Some(parsed) = crate::commands::resolve::resolve(args)
+        {
+            // What is on the screens isn't deleted from under them by a phone.
+            if parsed.spec.id == "media.delete"
+                && let Some(name) = self.media_on_the_screens(parsed.rest())
+            {
+                return Some((
+                    Code::RefusedRole,
+                    tf(
+                        "remote.media.on_screen",
+                        "{name} is on the screens now. Take it off first, then delete it.",
+                        &[("name", &crate::i18n::quoted(&name))],
+                    ),
+                ));
+            }
+        }
+        if role != Role::Room && (!room_box || via == policy::Via::Password) {
+            return None;
+        }
+        self.edits_a_screens_own_theme(args).then(|| policy::refused_as_a_screens_setup(role, args))
+    }
+
+    /// Of the media these words name (`media delete`'s), one that is on the screens now, behind the
+    /// words or as an announcement: its name.
+    fn media_on_the_screens(&self, named: &[String]) -> Option<String> {
+        let named: Vec<String> = named.iter().filter(|word| *word != "--yes").cloned().collect();
+        let bin = self.show.media();
+        let announced = self.running.as_ref().and_then(|running| match running.home_state.announcement_live {
+            Some((crate::announcements::Announce::Media(id), _)) => Some(id),
+            _ => None,
+        });
+        let places = crate::control::find_media_many(bin, &named).ok()?;
+        places
+            .into_iter()
+            .find(|at| self.show.live_media() == Some(*at) || announced == Some(bin[*at].id))
+            .map(|at| bin[at].name.clone())
+    }
+
+    /// Whether a page sent this item, and hasn't been told yet if it could be read.
+    pub(crate) fn upload_waits(&self, id: sp_model::Uuid) -> bool {
+        self.remote.uploads_reading.iter().any(|upload| upload.id == id)
+    }
+
+    /// An item just added was read, or not (`problem`): each page that sent it is answered.
+    pub(crate) fn upload_read(&mut self, id: sp_model::Uuid, problem: Option<&str>) {
+        let (read, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.remote.uploads_reading).into_iter().partition(|upload| upload.id == id);
+        self.remote.uploads_reading = waiting;
+        for UploadReading { file, answer, reply, .. } in read {
+            let answer = match problem {
+                None => answer,
+                Some(problem) => not_added(&file, problem),
+            };
+            let _ = reply.send(reply_for_page(answer));
+        }
+    }
+
+    /// A picture or video a page sent (`server::upload`), in the Media folder now: added to the
+    /// media bin as a file dropped on the window is, and said in the log with who sent it. One
+    /// that can't be added is taken away again, so nothing is left in the folder that the bin
+    /// doesn't show.
+    fn media_sent(&mut self, caller: &server::Caller, file: &Path, placed: bool) -> Reply {
+        let name = file.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let from = format!("{} ({}, {})", caller.name, caller.device, caller.ip);
+        // Checked by the server before any of it was kept, and again here, where it counts: the
+        // main computer may have come in while the file came.
+        let asker = crate::room::follow::Asker::of_device(caller.role, caller.via);
+        if crate::room::follow::upload_refused_while_main_drives(asker, self.room_main_in_control()) {
+            if placed {
+                let _ = std::fs::remove_file(file);
+            }
+            crate::applog::event("remote", &format!("{from} sent {name}: not kept, the main computer is in control"));
+            return crate::room::follow::refused_main_in_control();
+        }
+        // Never into the media playlist open in this computer's window, which may be playing: what
+        // a phone sends comes up only once somebody shows it.
+        match self.add_media_file_to(file, None) {
+            Ok(fresh) => {
+                let said = if fresh { "added to the media bin" } else { "in the media bin already" };
+                crate::applog::event("remote", &format!("{from} sent {name}: {said}"));
+                self.remote_bin_changed();
+                let item = self.show.media().iter().find(|item| item.path == file);
+                let data =
+                    serde_json::json!({"id": item.map(|item| item.id), "name": item.map(|item| item.name.clone())});
+                let text = if fresh {
+                    tf("remote.media.added", "Added {name} to the media bin.", &[("name", &name)])
+                } else {
+                    tf("remote.upload.already", "{name} is in the media bin already.", &[("name", &name)])
+                };
+                Reply::with(text, data)
+            }
+            Err(problem) => {
+                // (Kept while it waits for FFmpeg, to be added then.)
+                self.delete_sent_file(file);
+                crate::applog::problem("remote", &format!("{from} sent {name}, which couldn't be added: {problem}"));
+                not_added(file, &problem)
+            }
         }
     }
 
@@ -1555,6 +2571,7 @@ impl crate::App {
                 self.remote.problem = Some(problem.clone());
                 crate::applog::problem("remote", &format!("Could not switch Remote Control on: {problem}"));
             }
+            self.overlays_start_as_kept();
         }
         let asked = self.running.as_mut().and_then(|r| r.home_state.remote.request.take());
         if let Some(asked) = asked {
@@ -1583,6 +2600,7 @@ impl crate::App {
                     self.remote.disconnect(page);
                     Ok(None)
                 }
+                Request::Overlays(ask) => self.overlays_asked(ask),
                 Request::NewCertificate => {
                     let bridge = self.remote_bridge();
                     let made = self
@@ -1653,35 +2671,24 @@ impl crate::App {
             || self.running.as_ref().is_some_and(|r| r.home_state.remote.wrong != wrong)
         {
             self.remote_pages_seen = pages;
-            let (on, port, address, address_ip, fingerprint) = (
-                self.remote.is_on(),
-                self.remote.port(),
-                self.remote.address(),
-                self.remote.address_by_ip(),
-                self.remote.fingerprint().map(str::to_owned),
-            );
-            let (has_password, hashing, devices, pages) =
-                (self.remote.has_password(), self.remote.hashing(), self.remote.devices(), self.remote.pages());
-            let password_short = self.remote.password_short();
-            if let Some(running) = self.running.as_mut() {
-                let view = &mut running.home_state.remote;
-                let changed = view.on != on || view.pages != pages || view.devices != devices || view.wrong != wrong;
-                view.wrong = wrong;
-                view.on = on;
-                if view.port.is_empty() || changed {
-                    view.port = port.to_string();
-                }
-                view.address_ip = address_ip.filter(|ip| address.as_ref() != Some(ip));
-                view.address = address;
-                view.fingerprint = fingerprint;
-                view.has_password = has_password;
-                view.password_short = password_short;
-                view.hashing = hashing;
-                view.devices = devices;
-                view.pages = pages;
-                if changed {
-                    running.home_window.request_redraw();
-                }
+            let now = Now {
+                on: self.remote.is_on(),
+                port: self.remote.port(),
+                address: self.remote.address(),
+                address_ip: self.remote.address_by_ip(),
+                fingerprint: self.remote.fingerprint().map(str::to_owned),
+                has_password: self.remote.has_password(),
+                password_short: self.remote.password_short(),
+                hashing: self.remote.hashing(),
+                devices: self.remote.devices(),
+                pages: self.remote.pages(),
+                wrong,
+                overlays: self.remote.overlays_view(),
+            };
+            if let Some(running) = self.running.as_mut()
+                && running.home_state.remote.take_in(now)
+            {
+                running.home_window.request_redraw();
             }
         }
         // Devices not seen for half a year are forgotten, while on, every ten minutes too.
@@ -1707,6 +2714,8 @@ impl crate::App {
             running.home_state.notices.secure(crate::notices::Kind::Info, news);
             running.home_window.request_redraw();
         }
+        // The outputs saved start with the app: fed once they run.
+        self.sync_outputs_feed();
         let state_at = self.tick_remote_state(false);
         [state_at, view_at, forgotten_at].into_iter().flatten().min()
     }
@@ -1717,7 +2726,10 @@ impl crate::App {
 #[derive(Default)]
 pub struct View {
     pub on: bool,
+    /// The port as its field has it, somebody's typing and all.
     pub port: String,
+    /// The port last written into the field: written again only once it is another.
+    port_taken: Option<u16>,
     pub address: Option<String>,
     /// The address as figures, when the one above is by name.
     pub address_ip: Option<String>,
@@ -1737,6 +2749,63 @@ pub struct View {
     /// What to tell the operator: a problem, or how a change went.
     pub said: Option<(String, bool)>,
     pub request: Option<Request>,
+    /// The overlay pages, as their card shows them.
+    pub overlays: overlays::CardView,
+}
+
+/// What there is to show of Remote Control at one look ([`View::take_in`]).
+#[derive(Clone, Default)]
+struct Now {
+    on: bool,
+    port: u16,
+    address: Option<String>,
+    address_ip: Option<String>,
+    fingerprint: Option<String>,
+    has_password: bool,
+    password_short: bool,
+    hashing: bool,
+    devices: Vec<auth::Device>,
+    pages: Vec<server::Page>,
+    wrong: usize,
+    overlays: overlays::CardView,
+}
+
+impl View {
+    /// Takes in how Remote Control stands now; true when anything the page shows is different,
+    /// so the window is to be drawn again.
+    fn take_in(&mut self, now: Now) -> bool {
+        let address_ip = now.address_ip.filter(|ip| now.address.as_ref() != Some(ip));
+        // The port is a field somebody may be typing in, or has emptied to type in: written only
+        // when the port itself is another, never because something else on the page changed.
+        let other_port = self.port_taken.replace(now.port) != Some(now.port);
+        if other_port {
+            self.port = now.port.to_string();
+        }
+        let changed = other_port
+            || self.on != now.on
+            || self.pages != now.pages
+            || self.devices != now.devices
+            || self.wrong != now.wrong
+            || self.overlays != now.overlays
+            || self.address != now.address
+            || self.address_ip != address_ip
+            || self.fingerprint != now.fingerprint
+            || self.has_password != now.has_password
+            || self.password_short != now.password_short
+            || self.hashing != now.hashing;
+        self.on = now.on;
+        self.address = now.address;
+        self.address_ip = address_ip;
+        self.fingerprint = now.fingerprint;
+        self.has_password = now.has_password;
+        self.password_short = now.password_short;
+        self.hashing = now.hashing;
+        self.devices = now.devices;
+        self.pages = now.pages;
+        self.wrong = now.wrong;
+        self.overlays = now.overlays;
+        changed
+    }
 }
 
 /// What Settings › Remote Control asks of the app.
@@ -1749,11 +2818,128 @@ pub enum Request {
     ForgetAll,
     Disconnect(u64),
     NewCertificate,
+    /// What the Overlays card asked.
+    Overlays(overlays::Ask),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A port being typed stays as it is while phones come and go, wrong passwords are tried and
+    /// the overlay pages change, also with the field emptied; another port in use is written.
+    #[test]
+    fn a_port_being_typed_is_written_over_only_by_another_port() {
+        let mut view = View::default();
+        let mut now = Now { port: 4316, ..Now::default() };
+        assert!(view.take_in(now.clone()));
+        assert_eq!(view.port, "4316");
+        for typed in ["43", ""] {
+            view.port = typed.to_owned();
+            now.on = !now.on;
+            assert!(view.take_in(now.clone()), "switched");
+            now.wrong += 1;
+            assert!(view.take_in(now.clone()), "a wrong password");
+            now.overlays.local = !now.overlays.local;
+            assert!(view.take_in(now.clone()), "the overlay pages");
+            assert!(!view.take_in(now.clone()), "nothing new");
+            assert_eq!(view.port, typed);
+        }
+        now.port = 4320;
+        assert!(view.take_in(now.clone()), "another port");
+        assert_eq!(view.port, "4320");
+        assert!(!view.take_in(now), "once");
+    }
+
+    /// Settings › Remote Control is drawn again for each thing it shows that changes, once; an
+    /// address that changes leaves a port being typed alone.
+    #[test]
+    fn whatever_changes_on_remote_controls_page_has_it_drawn_again_once() {
+        let mut view = View::default();
+        let mut now = Now { on: true, port: 4316, ..Now::default() };
+        assert!(view.take_in(now.clone()), "switched on");
+        assert!(!view.take_in(now.clone()), "nothing new");
+        view.port = "43".to_owned();
+        type Change = (&'static str, fn(&mut Now));
+        let changes: [Change; 6] = [
+            ("the address", |now| now.address = Some("https://192.0.2.7:4316".to_owned())),
+            ("the address as figures", |now| now.address_ip = Some("https://192.0.2.8:4316".to_owned())),
+            ("the fingerprint", |now| now.fingerprint = Some("AB:CD".to_owned())),
+            ("a password", |now| now.has_password = true),
+            ("a short password", |now| now.password_short = true),
+            ("a password being set", |now| now.hashing = true),
+        ];
+        for (what, change) in changes {
+            change(&mut now);
+            assert!(view.take_in(now.clone()), "{what}");
+            assert!(!view.take_in(now.clone()), "{what}: once");
+        }
+        assert_eq!(view.port, "43", "the port being typed");
+        // The figures say nothing the address doesn't: not shown twice, and nothing new.
+        now.address_ip = now.address.clone();
+        assert!(view.take_in(now.clone()) && view.address_ip.is_none());
+        assert!(!view.take_in(now));
+    }
+
+    /// A page's `output add` naming this computer is refused before the app sees it, whatever
+    /// name it is given by; one naming another computer, and any other command, reaches the app.
+    #[test]
+    fn a_pages_output_to_a_name_that_is_this_computer_never_reaches_the_app() {
+        use server::Backend;
+        let reached = Arc::new(Mutex::new(Vec::new()));
+        let bridge = {
+            let reached = Arc::clone(&reached);
+            Bridge::new(move |asked| {
+                if let ToApp::Command { args, reply, .. } = asked {
+                    reached.lock().unwrap().push(args.join(" "));
+                    let _ = reply.send(Reply::with("done", serde_json::Value::Null));
+                }
+                true
+            })
+        };
+        let caller = |via| server::Caller {
+            client: 1,
+            device: "d".into(),
+            name: "Page".into(),
+            ip: std::net::Ipv4Addr::LOCALHOST.into(),
+            role: policy::Role::Control,
+            via,
+            seen: None,
+        };
+        let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        // A dry run is refused the same, and says that it was one.
+        for (dry_run, marked) in [(false, serde_json::Value::Null), (true, serde_json::json!("policy"))] {
+            let refused = bridge
+                .command(
+                    caller(policy::Via::Password),
+                    words("output add osc localhost:9000"),
+                    None,
+                    None,
+                    None,
+                    dry_run,
+                )
+                .blocking_recv()
+                .expect("an answer");
+            assert_eq!((refused.ok, refused.code.as_deref()), (false, Some("refused_here")), "{}", refused.text);
+            assert_eq!(refused.data["dry_run"], marked);
+        }
+        assert!(reached.lock().unwrap().is_empty(), "the app never saw it");
+        for line in ["output add osc 10.255.255.1:9000", "output list", "next"] {
+            let answer = bridge.command(caller(policy::Via::Password), words(line), None, None, None, false);
+            assert!(answer.blocking_recv().expect("an answer").ok, "{line}");
+        }
+        // A device paired is refused by the policy in the app: nothing is looked up for it.
+        let answer = bridge.command(
+            caller(policy::Via::Paired),
+            words("output add osc localhost:9000"),
+            None,
+            None,
+            None,
+            false,
+        );
+        assert!(answer.blocking_recv().expect("an answer").ok, "passed on as it came");
+        assert_eq!(reached.lock().unwrap().len(), 4);
+    }
 
     /// The page was told "did not answer in time" and may have pressed again: carried out after
     /// that, one press would move the show twice.
@@ -1765,11 +2951,12 @@ mod tests {
             name: "A phone".into(),
             ip: IpAddr::from([127, 0, 0, 1]),
             role: Role::Control,
+            via: policy::Via::Password,
             seen: None,
         };
         let (send, asked) = std::sync::mpsc::channel();
         let bridge = Bridge::new(move |to_app| send.send(to_app).is_ok());
-        let press = || server::Backend::command(&bridge, caller.clone(), vec!["next".into()], None, None);
+        let press = || server::Backend::command(&bridge, caller.clone(), vec!["next".into()], None, None, None, false);
         let answer = press();
         assert!(!asked.recv().expect("asked").given_up(), "its page still waits");
         drop(answer);
@@ -1888,7 +3075,7 @@ mod tests {
             let mut store = auth::Store::open(&folder);
             store.set_password(auth::hash_password(PASSWORD).expect("hashed")).expect("kept");
             store.saved.port = 0;
-            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))));
+            let mut remote = Remote::with_store(Some(Arc::new(Mutex::new(store))), crate::showstate::Engine::new());
             remote.quiet = true;
             Trial { remote, folder }
         }
@@ -1948,7 +3135,14 @@ mod tests {
         /// `sp remote pair` with these words after `pair`, in English.
         fn pair(&self, words: &[&str]) -> Result<Reply, String> {
             let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
-            with_language(Language::English, || self.remote.pair(&words))
+            with_language(Language::English, || match pairing_asked(&words)? {
+                PairingAsked::Open(role) => {
+                    self.remote.may_pair()?;
+                    self.remote.pair_for(role)
+                }
+                PairingAsked::Close => Ok(self.remote.pair_off()),
+                PairingAsked::NotBuilt(refused) => Ok(*refused),
+            })
         }
 
         fn store(&self) -> std::sync::MutexGuard<'_, auth::Store> {
@@ -2013,6 +3207,14 @@ mod tests {
         assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control));
         // The words are read as sp writes them: any case.
         assert_eq!(trial.pair(&["--EDITING"]).expect("opened").data["role"], "control");
+        // Pairing a program as an agent isn't built: said so, and nothing is opened for it.
+        let agent = trial.pair(&["--agent"]).expect("an answer");
+        assert!(!agent.ok && agent.code.as_deref() == Some("failed"), "{agent:?}");
+        assert!(agent.text.contains("isn't built yet") && agent.text.contains("sp mcp"), "{}", agent.text);
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control), "the one open stays");
+        let read = trial.pair(&["--read"]).expect("opened");
+        assert_eq!(read.data["role"], "read");
+        assert!(read.text.contains("It only reads what is on the screens"), "{}", read.text);
 
         // Closed: its code lets nobody in.
         let closed = trial.pair(&["off"]).expect("closed");
@@ -2020,7 +3222,10 @@ mod tests {
         assert_eq!(trial.remote.pairing_left(), None);
         // Anything else is how to say it.
         for words in [&["on"][..], &["--editing", "off"], &["off", "now"], &["--json"]] {
-            assert_eq!(trial.pair(words).expect_err("not a pair command"), "remote pair [--editing] | remote pair off");
+            assert_eq!(
+                trial.pair(words).expect_err("not a pair command"),
+                "remote pair [--editing | --read | --main] | remote pair off"
+            );
         }
         assert_eq!(trial.remote.pairing_left(), None, "nothing opened by those");
     }
@@ -2055,6 +3260,61 @@ mod tests {
         let last =
             with_language(Language::English, || pair_reply("012345", Duration::from_secs(5), Role::Buttons, "3F"));
         assert!(last.text.starts_with("Pairing is open for 1 minute: type 012345 into"), "{}", last.text);
+    }
+
+    /// What `remote …` with these words after `remote` would do, as a dry run finds it.
+    fn planned(trial: &Trial, words: &[&str]) -> Result<crate::commands::remote::Planned, Reply> {
+        let sent: Vec<String> = ["remote"].iter().chain(words).map(|word| (*word).to_owned()).collect();
+        let parsed = crate::commands::perform::planned(&sent).expect("a row on plan and apply");
+        let rooms = crate::room::link::Rooms::default();
+        with_language(Language::English, || crate::commands::remote::find(&trial.remote, &rooms, &parsed))
+            .map_err(|refused| refused.0)
+    }
+
+    /// A dry run of a pairing, a password, a device let go: nothing is made, used up or closed.
+    /// The pairing open keeps its code, which still lets its program in after; no words, data or
+    /// debugging of a plan hold a code, the key's fingerprint or a password.
+    #[test]
+    fn a_plan_of_remote_control_makes_and_reveals_no_secret() {
+        let mut trial = Trial::new("plans");
+        trial.on();
+        let device = trial.paired("Panel", Role::Buttons);
+        let opened = trial.pair(&["--editing"]).expect("a pairing opened");
+        let code = opened.data["code"].as_str().expect("the code").to_owned();
+        let fingerprint = trial.remote.fingerprint().expect("on").to_owned();
+        let kept = |trial: &Trial| serde_json::to_string(&trial.store().saved).expect("the store");
+        let before = kept(&trial);
+        for words in [
+            &["pair"][..],
+            &["pair", "--editing"],
+            &["pair", "--read"],
+            &["pair", "--main"],
+            &["pair", "off"],
+            &["overlays", "pair"],
+            &["overlays", "pair", "off"],
+            &["overlays", "logo", "off"],
+            &["password", "hidden password 1234"],
+            &["forget", "all"],
+            &["forget", &device],
+        ] {
+            let plan = planned(&trial, words).unwrap_or_else(|no| panic!("{words:?}: {}", no.text));
+            let said = format!("{} {} {plan:?}", plan.words(), plan.data());
+            assert!(!said.contains(&code) && !said.contains(&fingerprint), "{words:?}: {said}");
+            assert!(!said.contains("hidden"), "{words:?}: {said}");
+        }
+        for (words, refused) in [
+            (&["password", "short"][..], "at least 10"),
+            (&["forget", "nobody"], "No device nobody is remembered"),
+            (&["disconnect", "7"], "No page 7 is connected"),
+        ] {
+            let no = planned(&trial, words).expect_err("refused");
+            assert!(no.text.contains(refused), "{words:?}: {}", no.text);
+        }
+        assert_eq!(kept(&trial), before, "nothing remembered, forgotten or set");
+        assert_eq!(trial.remote.pairing_left().map(|(role, _)| role), Some(Role::Control), "still open");
+        let shared = trial.remote.shared().expect("on");
+        let tried = shared.try_pairing(&code, IpAddr::from([192, 168, 1, 30]), Instant::now());
+        assert!(matches!(tried, auth::PairTry::Right(_)), "the code still lets its program in");
     }
 
     #[test]
@@ -2276,7 +3536,10 @@ mod tests {
         if let Some(stopping) = trial.remote.stopping.take() {
             let _ = stopping.join();
         }
-        trial.remote = Remote::with_store(Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))));
+        trial.remote = Remote::with_store(
+            Some(Arc::new(Mutex::new(auth::Store::open(&trial.folder)))),
+            crate::showstate::Engine::new(),
+        );
         trial.remote.quiet = false;
         trial.on_here();
         here(&trial, "the app opened again");
@@ -2454,6 +3717,7 @@ mod tests {
                 device("deck1", "Companion on studio-pc", Role::Buttons),
                 device("deck2", "Stream Deck plugin on Windows", Role::Control),
             ],
+            room: vec![device("room1", "Safari on an iPhone", Role::Room)],
             ..auth::Saved::default()
         };
         let (lines, json) = with_language(Language::English, || listed_devices(&saved));
@@ -2465,13 +3729,22 @@ mod tests {
                 "Device page1: Safari on an iPad",
                 "Device deck1: Companion on studio-pc (runs the show)",
                 "Device deck2: Stream Deck plugin on Windows (may edit)",
+                "Device room1: Safari on an iPhone (room phone)",
             ]
         );
         let said: Vec<(&str, &str, bool)> = json
             .iter()
             .map(|d| (d["id"].as_str().unwrap_or(""), d["role"].as_str().unwrap_or(""), d["paired"] == true))
             .collect();
-        assert_eq!(said, [("page1", "control", false), ("deck1", "buttons", true), ("deck2", "control", true)]);
+        assert_eq!(
+            said,
+            [
+                ("page1", "control", false),
+                ("deck1", "buttons", true),
+                ("deck2", "control", true),
+                ("room1", "room", false)
+            ]
+        );
         assert_eq!(json[1]["name"], "Companion on studio-pc");
         assert_eq!(
             (json[1]["first_seen"].as_u64(), json[1]["last_seen"].as_u64()),
@@ -2485,6 +3758,217 @@ mod tests {
         assert_ne!(spanish, lines);
         let back: Vec<String> = spanish.iter().map(|line| english_of(line)).collect();
         assert_eq!(back, lines);
+    }
+
+    #[test]
+    fn the_join_address_is_made_from_where_the_server_listens() {
+        let code = "AbCdEfGhIjKlMnOpQrStUv";
+        let at = |ip: &str, port| join_url("https", ip.parse().expect("an address"), port, code);
+        assert_eq!(at("192.168.1.20", 4316), format!("https://192.168.1.20:4316/join/{code}"));
+        assert_eq!(at("fe80::1", 4316), format!("https://[fe80::1]:4316/join/{code}"));
+        assert_eq!(at("::ffff:10.0.0.5", 5000), format!("https://10.0.0.5:5000/join/{code}"));
+        assert_eq!(join_url("http", IpAddr::from([10, 0, 0, 2]), 80, code), format!("http://10.0.0.2:80/join/{code}"));
+    }
+
+    #[test]
+    fn the_room_phone_holds_the_room_while_connected_and_for_ten_minutes_after() {
+        let t0 = Instant::now();
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        // Never here since the start: nobody's, though a room phone is remembered.
+        assert_eq!(room_hold(false, None, t0), None);
+        assert_eq!(room_hold(true, None, t0), Some(RoomHold::Connected));
+        assert_eq!(room_hold(true, Some(t0), t0 + minutes(60)), Some(RoomHold::Connected));
+        // Away: held for ten minutes, then not.
+        assert_eq!(room_hold(false, Some(t0), t0 + minutes(4)), Some(RoomHold::Away(minutes(4))));
+        assert!(room_hold(false, Some(t0), t0 + ROOM_HELD_FOR - Duration::from_secs(1)).is_some());
+        assert_eq!(room_hold(false, Some(t0), t0 + ROOM_HELD_FOR), None);
+        // What `sp remote room` says of each.
+        let phone = || {
+            let device = auth::Device {
+                id: "room1".to_owned(),
+                name: "Safari on an iPhone".to_owned(),
+                token: "ab".repeat(32),
+                first_seen: 1_795_000_000,
+                last_seen: 1_795_000_100,
+                ip: "192.168.1.20".to_owned(),
+                role: Role::Room,
+            };
+            Some((device, false))
+        };
+        let said = |held| with_language(Language::English, || room_status_reply(false, phone(), held, 0)).text;
+        assert!(said(Some(RoomHold::Connected)).starts_with("Held by Safari on an iPhone (connected)."));
+        assert!(said(Some(RoomHold::Away(minutes(4)))).starts_with("Held by Safari on an iPhone, away for 4 minutes."));
+        assert!(said(None).starts_with("No room code is drawn"));
+    }
+
+    #[test]
+    fn remote_room_open_gives_the_address_to_join_and_asking_again_draws_nothing() {
+        let mut trial = Trial::new("room-open");
+        let off = with_language(Language::English, || trial.remote.open_room()).expect_err("off");
+        assert_eq!(off, "Switch Remote Control on first: sp remote on.");
+        assert_eq!(trial.remote.room_join_url(), None);
+        trial.on();
+        assert_eq!(trial.remote.room_join_url(), None, "no code drawn yet");
+        assert!(!trial.remote.room_open());
+        let url = trial.remote.open_room().expect("drawn");
+        let port = trial.local().port();
+        let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+        assert_eq!(code.len(), 9, "{url}");
+        assert!(trial.remote.room_open());
+        // Asked again (the QR code drawn again), the same address: no new code is drawn.
+        assert_eq!(trial.remote.room_join_url().as_deref(), Some(url.as_str()));
+        assert_eq!(trial.remote.room_join_url().as_deref(), Some(url.as_str()));
+        // Opened again at the computer: a new code, and the one before works no more.
+        let again = trial.remote.open_room().expect("drawn");
+        assert_ne!(again, url);
+        assert_eq!(trial.remote.shared().expect("on").room_code().as_deref(), again.rsplit('/').next());
+        // Listening on this computer only, no phone could join: it closes.
+        trial.listen(&["this-computer"]).expect("kept");
+        assert!(!trial.remote.room_open());
+        trial.listen(&["network"]).expect("kept");
+        assert!(!trial.remote.room_open(), "and stays closed when it listens on the network again");
+        trial.remote.open_room().expect("drawn");
+        // Switched off, it closes, and on again none is drawn.
+        trial.off();
+        assert_eq!(trial.remote.room_join_url(), None);
+        trial.on();
+        assert_eq!(trial.remote.room_join_url(), None);
+        assert!(!trial.remote.room_open());
+    }
+
+    #[test]
+    fn no_room_code_is_drawn_while_remote_control_listens_on_this_computer_only() {
+        let mut trial = Trial::unpinned("room-here");
+        trial.listen(&["this-computer"]).expect("kept");
+        trial.on_here();
+        let refused = with_language(Language::English, || trial.remote.open_room()).expect_err("here only");
+        assert_eq!(
+            refused,
+            "Remote Control listens on this computer only, so no phone could join: sp remote listen network."
+        );
+        assert!(!trial.remote.room_open());
+        assert_eq!(trial.remote.room_join_url(), None);
+    }
+
+    #[test]
+    fn the_rooms_code_works_on_across_a_restart_and_never_holds_up_a_certificate() {
+        let mut trial = Trial::new("room-renew");
+        trial.on();
+        let url = trial.remote.open_room().expect("drawn");
+        let code = url.rsplit('/').next().expect("the code").to_owned();
+        // The code in the address the QR code shows (a trial's port is a new one each time).
+        let shown =
+            |trial: &Trial| trial.remote.room_join_url().and_then(|url| url.rsplit('/').next().map(str::to_owned));
+        let before = trial.remote.shared().cloned().expect("on");
+        // Due to be made again, as when the computer's own name changes.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        // A room code drawn (on a QR code on the wall, maybe for weeks) doesn't hold it up, as an
+        // open pairing does.
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        let after = trial.remote.shared().cloned().expect("on again");
+        assert!(!Arc::ptr_eq(&before, &after), "listening again with the new one");
+        // The address the QR code shows works on: the same code, on the server started again.
+        assert_eq!(shown(&trial).as_deref(), Some(code.as_str()));
+        assert_eq!(before.room_code(), None, "the server switched off holds it no more");
+        // The same for a new certificate asked for.
+        trial.remote.new_certificate(unreachable_bridge).expect("a new certificate");
+        assert_eq!(shown(&trial).as_deref(), Some(code.as_str()));
+    }
+
+    /// A certificate is made again only while no page is connected: just when the room phone has
+    /// been put down locked. Its hold must go on across the restart, from when it was last here,
+    /// or a box shows its code over what is on the screens, and lets anyone take the room, at
+    /// once instead of ten minutes later.
+    #[test]
+    fn a_room_phone_put_down_a_few_minutes_ago_still_holds_the_room_across_a_restart() {
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        let mut trial = Trial::new("room-hold-restart");
+        trial.on();
+        let joined = {
+            let mut store = trial.store();
+            let mut code = auth::RoomCode::draw(store.wiped()).expect("drawn");
+            let typed = code.code().to_owned();
+            let pass = code.try_code(&typed).expect("right");
+            store.remember_room("Safari on an iPhone", pass, IpAddr::from([192, 168, 1, 40])).expect("kept")
+        };
+        let last_here = Instant::now();
+        trial.remote.shared().expect("on").room_present(&joined.id, last_here);
+        let four_minutes_on = last_here + minutes(4);
+        let held = |trial: &Trial| trial.remote.room_hold(four_minutes_on).map(|(phone, hold)| (phone.id, hold));
+        assert_eq!(held(&trial), Some((joined.id.clone(), RoomHold::Away(minutes(4)))));
+        // Due to be made again (as when the computer's own name changes), with no page connected.
+        std::fs::remove_file(trial.folder.join("cert.json")).expect("the certificate's note");
+        trial.remote.cert_checked = None;
+        assert_eq!(trial.remote.renew_certificate_when_due(0, unreachable_bridge), Ok(true));
+        // Still held on the server started again, as away for as long as before.
+        assert_eq!(held(&trial), Some((joined.id.clone(), RoomHold::Away(minutes(4)))));
+        // And it lapses when it would have: ten minutes after it was last here.
+        assert_eq!(trial.remote.room_hold(last_here + ROOM_HELD_FOR), None);
+        // Switched off for good and on again, nothing is kept: a phone not heard from since holds
+        // nothing.
+        trial.off();
+        trial.on();
+        assert_eq!(held(&trial), None);
+    }
+
+    #[test]
+    fn the_room_phone_is_listed_said_and_released_at_the_computer() {
+        let mut trial = Trial::new("room-release");
+        trial.on();
+        let now = auth::now_seconds();
+        let english = |open, phone| with_language(Language::English, || room_status_reply(open, phone, None, now));
+        // Nothing yet: no code, no phone.
+        let none = english(trial.remote.room_open(), trial.remote.room_phone());
+        assert_eq!(none.text, "No room code is drawn: sp remote room open.\nNo room phone is remembered.");
+        assert_eq!(none.data, serde_json::json!({"open": false, "phone": null}));
+        // A phone joined, as the server keeps it.
+        trial.remote.open_room().expect("drawn");
+        let joined = {
+            let mut store = trial.store();
+            let mut code = auth::RoomCode::draw(store.wiped()).expect("drawn");
+            let typed = code.code().to_owned();
+            let pass = code.try_code(&typed).expect("right");
+            store.remember_room("Safari on an iPhone", pass, IpAddr::from([192, 168, 1, 40])).expect("kept")
+        };
+        assert_eq!(
+            trial.remote.devices().last().map(|d| (d.id.clone(), d.role)),
+            Some((joined.id.clone(), Role::Room))
+        );
+        let (phone, connected) = trial.remote.room_phone().expect("a room phone");
+        assert_eq!((phone.id.as_str(), connected), (joined.id.as_str(), false));
+        let said = english(true, Some((phone.clone(), false)));
+        assert_eq!(
+            said.text,
+            format!(
+                "A room code is drawn: a phone may join while nothing is on the screens.\nRoom phone {}: Safari on an \
+                 iPhone, not connected; last seen 0 minutes ago.",
+                joined.id
+            )
+        );
+        assert_eq!(said.data["phone"]["connected"], false);
+        assert_eq!(said.data["phone"]["name"], "Safari on an iPhone");
+        // Never its token's hash, nor the code.
+        assert!(!said.data.to_string().contains(&phone.token));
+        let connected = english(true, Some((phone.clone(), true)));
+        assert!(connected.text.ends_with(&format!("Room phone {}: Safari on an iPhone, connected.", joined.id)));
+        // In each language, and in English again for sp.
+        let later = |language| {
+            with_language(language, || room_status_reply(true, Some((phone.clone(), false)), None, now + 300))
+        };
+        let in_english = later(Language::English);
+        assert!(in_english.text.ends_with("last seen 5 minutes ago."), "{}", in_english.text);
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            let said = later(language);
+            assert_ne!(said.text, in_english.text, "{language:?}");
+            let back: Vec<String> = said.text.lines().map(english_of).collect();
+            assert_eq!(back, in_english.text.lines().collect::<Vec<_>>(), "{language:?}");
+        }
+        // Released: forgotten, in the store and the file.
+        assert_eq!(trial.remote.release_room(), Some(joined.id.clone()));
+        assert!(trial.remote.room_phone().is_none());
+        assert!(auth::Store::open(&trial.folder).saved.room.is_empty());
+        assert_eq!(trial.remote.release_room(), None);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use super::view::{Request, RowState, ServiceRow};
 use super::wire::{Id, SongUse};
 use crate::catalog::{self, Verdict};
 use crate::i18n::{tf, tn};
+use crate::put_song::{Change, Kind, Who};
 use crate::service::{Service, ServiceOrigin};
 
 /// How soon what waits to be applied (something was on screen) is looked at again.
@@ -201,15 +202,18 @@ impl crate::App {
                         Verdict::Update => Some(catalog::refreshed_song(&old, made.song)),
                         other => catalog::marked(&old, other),
                     };
+                    if let Some(song) = song {
+                        if !self.replace_song_quietly(at, song) {
+                            complete = false;
+                            continue;
+                        }
+                        self.timelychurch.hold_song(key.clone());
+                        changed = true;
+                    }
                     match verdict {
                         Verdict::Update => done.updated += 1,
                         Verdict::Offer(_) => done.offered += 1,
                         _ => {}
-                    }
-                    if let Some(song) = song {
-                        self.replace_song_quietly(at, song);
-                        self.timelychurch.hold_song(key.clone());
-                        changed = true;
                     }
                 }
             }
@@ -232,7 +236,7 @@ impl crate::App {
                 .seen_song(song, arrangement.as_ref())
                 .map_or_else(|| super::song_key(&church, song, arrangement.as_ref()), |seen| seen.key.clone());
             if let Some(at) = copies.get(&key).copied() {
-                if !full {
+                if !full || self.running.as_ref().is_some_and(|r| r.home_state.update_waits(at)) {
                     complete = false;
                     continue;
                 }
@@ -240,7 +244,10 @@ impl crate::App {
                 if let Some(song) = marked.filter(|_| {
                     self.show.presentations().get(at).is_some_and(|old| old.catalog.as_ref().is_some_and(|m| !m.gone))
                 }) {
-                    self.replace_song_quietly(at, song);
+                    if !self.replace_song_quietly(at, song) {
+                        complete = false;
+                        continue;
+                    }
                     self.timelychurch.hold_song(key.clone());
                     changed = true;
                 }
@@ -702,24 +709,14 @@ impl crate::App {
             format!("{}: TimelyChurch's version isn't kept on this computer; check again first.", old.title)
         })?;
         let made = super::make_song(&church, &sent, sp_model::MOST_LINES, now());
-        self.change_song(at, catalog::refreshed_song(&old, made.song));
+        let song = catalog::refreshed_song(&old, made.song);
+        self.put_song(&Change::new(at, song, Kind::Slides), Who::Command)?;
         crate::applog::event("timelychurch", &format!("{} took the newer version from TimelyChurch", mark.key));
         Ok(format!("{} now has the newer version from TimelyChurch. Undo brings your version back.", old.title))
     }
 
-    /// "Keep mine": the church keeps its song, and the same newer version is not offered again.
-    pub(crate) fn timelychurch_keep_mine(&mut self, at: usize) -> Result<String, String> {
-        let old = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        if old.catalog.as_ref().is_none_or(|mark| mark.source != super::SOURCE) {
-            return Err(format!("{} isn't from TimelyChurch.", old.title));
-        }
-        let song = catalog::kept(&old).ok_or_else(|| format!("{} has no newer version waiting.", old.title))?;
-        self.change_song(at, song);
-        Ok(format!("{} stays as it is; the newer version won't be offered again.", old.title))
-    }
-
-    /// Puts TimelyChurch's version of a playlist the church changed in its place. The error is
-    /// a sentence.
+    /// Puts TimelyChurch's version of a playlist the church changed in its place, one step for Undo.
+    /// The error is a sentence.
     pub(crate) fn timelychurch_use_newer_playlist(&mut self, at: usize) -> Result<String, String> {
         let church = self.timelychurch.church();
         let list = self.timelychurch.list.clone();
@@ -747,15 +744,14 @@ impl crate::App {
         });
         let finder = crate::studio::SongFinder::new(&self.show, &running.home_state);
         made.refresh_song_titles(|key| finder.find(key).map(|at| self.show.presentations()[at].title.as_str()));
-        let name = playlist.name.clone();
+        let was = playlist.clone();
         save_baseline(&mut origin, playlist_fingerprint(&made));
-        replace_playlist(
-            &mut running.home_state,
-            at,
-            Service { origin: Some(origin), ..made },
-            showing.and_then(|showing| showing.item),
-        );
-        Ok(format!("{name} is now as TimelyChurch has it."))
+        let made = Service { origin: Some(origin), ..made };
+        let said = format!("{} is now as TimelyChurch has it. Undo brings your version back.", was.name);
+        let step = crate::removed::Removed::PlaylistReplaced { was: Box::new(was), now: Box::new(made.clone()) };
+        replace_playlist(&mut running.home_state, at, made, showing.and_then(|showing| showing.item));
+        running.home_state.removed.push(step);
+        Ok(said)
     }
 }
 
@@ -798,7 +794,7 @@ fn found_again(items: &[crate::service::Item], chosen: &crate::service::Item, wa
 
 /// Replaces a playlist. If it is in front, the live song is found again at the closest copy
 /// to the old live place and opened there.
-fn replace_playlist(state: &mut crate::home::HomeState, at: usize, made: Service, showing: Option<usize>) {
+pub(crate) fn replace_playlist(state: &mut crate::home::HomeState, at: usize, made: Service, showing: Option<usize>) {
     let services = &mut state.services;
     if at == services.front_at() {
         let again = showing.and_then(|was| {

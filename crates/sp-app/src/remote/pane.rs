@@ -11,10 +11,22 @@ use crate::i18n::{t, tf, tn};
 use crate::quick_help::Hint;
 use crate::studio::{CARE, Flat, TEXT_FAINT};
 
-/// How long ago a time in seconds since 1970 was, in words.
-fn ago(seconds: u64) -> String {
+/// How long the words for `gone` seconds ago stay right: until the next minute, hour or day.
+fn ago_lasts(gone: u64) -> std::time::Duration {
+    let step = match gone {
+        0..=3599 => 60,
+        3600..=86_399 => 3600,
+        _ => 86_400,
+    };
+    std::time::Duration::from_secs(step - gone % step)
+}
+
+/// How long ago a time in seconds since 1970 was, in words; the page is drawn again when they
+/// change.
+fn ago(ui: &egui::Ui, seconds: u64) -> String {
     let now = super::auth::now_seconds();
     let gone = now.saturating_sub(seconds);
+    ui.ctx().request_repaint_after(ago_lasts(gone));
     match gone {
         0..=59 => t("remote.ago.now", "just now").to_owned(),
         60..=3599 => tf("remote.ago.minutes", "{n} min ago", &[("n", &crate::i18n::count(gone / 60))]),
@@ -45,6 +57,7 @@ pub fn pane(ui: &mut egui::Ui, view: &mut View) {
     password_card(ui, view);
     connected_card(ui, view);
     devices_card(ui, view);
+    super::overlays::card(ui, view);
 }
 
 /// Remote Control: Turn on Remote Control (greyed, saying why, until a password is set); while
@@ -344,8 +357,11 @@ fn connected_card(ui: &mut egui::Ui, view: &mut View) {
         let disconnect = t("remote.page.disconnect", "Disconnect");
         for page in view.pages.clone() {
             let since = page.since.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            let note =
-                tf("remote.page.since", "{ip} · since {ago}", &[("ip", &page.ip.to_string()), ("ago", &ago(since))]);
+            let note = tf(
+                "remote.page.since",
+                "{ip} · since {ago}",
+                &[("ip", &page.ip.to_string()), ("ago", &ago(ui, since))],
+            );
             parts::row(ui, &page.name, &note, parts::key_size(ui, disconnect), |ui, place| {
                 if parts::key(ui, place, ui.scope_id().with(("remote disconnect", page.id)), disconnect, false)
                     .hint(t(
@@ -377,7 +393,7 @@ fn devices_card(ui: &mut egui::Ui, view: &mut View) {
             let note = tf(
                 "remote.device.seen",
                 "First seen {day} · last seen {ago} · {ip}",
-                &[("day", &day(device.first_seen)), ("ago", &ago(device.last_seen)), ("ip", &device.ip)],
+                &[("day", &day(device.first_seen)), ("ago", &ago(ui, device.last_seen)), ("ip", &device.ip)],
             );
             parts::row(ui, &device.name, &note, parts::key_size(ui, forget), |ui, place| {
                 if parts::key(ui, place, ui.scope_id().with(("remote forget", &device.id)), forget, false)
@@ -507,9 +523,67 @@ mod tests {
         assert!(!has(&words, "Open"), "no address while off");
         // The port and the certificate are folded away.
         assert!(has(&words, "Port and certificate") && !has(&words, "Port"));
-        // The key takes no clicks until there is a password, as before.
-        click(&ctx, &mut view, "Off");
+        // The key takes no clicks until there is a password, as before (the first Off: the
+        // Overlays card under it has one of its own).
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        let at = words.iter().find(|(said, _)| said == "Off").map(|(_, rect)| rect.center()).expect("Off");
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        drawn(&ctx, &mut view, 740.0, vec![egui::Event::PointerMoved(at), press(true)]);
+        drawn(&ctx, &mut view, 740.0, vec![press(false)]);
         assert_eq!(view.request, None);
+    }
+
+    #[test]
+    fn the_overlays_card_switches_the_pages_on_for_this_computer_and_pairs_a_browser_source() {
+        use super::super::overlays::{Ask, CardView};
+        let ctx = crate::studio::tests::styled();
+        // Off, with Remote Control off: its switch, and how another computer comes in.
+        let mut view = view();
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        for said in
+            ["Overlays", "On this computer", "For a browser source on another computer, turn on Remote Control above."]
+        {
+            assert!(has(&words, said), "{said}");
+        }
+        assert!(!has(&words, "Pair an Overlay") && !has(&words, "Open"));
+        click(&ctx, &mut view, "Off");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Local(true))));
+        // On, with Remote Control on: the address of the list with Copy, and the pairing.
+        let mut view = View {
+            overlays: CardView {
+                local: true,
+                address: Some("http://127.0.0.1:4317/overlay/".to_owned()),
+                remote: Some("https://church-mac.local:4316/overlay/".to_owned()),
+                pairing: None,
+            },
+            ..busy()
+        };
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        assert!(has(&words, "http://127.0.0.1:4317/overlay/") && has(&words, "On another computer"));
+        click(&ctx, &mut view, "Pair an Overlay");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Pair(true))));
+        // A pairing open: its code, said on the page, and Close.
+        view.overlays.pairing = Some(("482913".to_owned(), 97));
+        view.request = None;
+        let words = drawn(&ctx, &mut view, 740.0, vec![]);
+        assert!(has(&words, "Code 482913") && !has(&words, "Pair an Overlay"));
+        click(&ctx, &mut view, "Close");
+        assert_eq!(view.request, Some(Request::Overlays(Ask::Pair(false))));
+        // In every language it fits the narrowest page, the address whole.
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let drawn = drawn(&ctx, &mut view, 490.0, vec![]);
+                for (words, rect) in drawn.iter().filter(|(w, _)| !w.is_empty()) {
+                    assert!(rect.max.x <= 490.5, "{language:?}: \u{201c}{words}\u{201d} ends at {}", rect.max.x);
+                }
+                assert!(has(&drawn, "http://127.0.0.1:4317/overlay/"), "{language:?}");
+            });
+        }
     }
 
     #[test]
@@ -632,5 +706,14 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// The page is drawn again when the words for how long ago something was change, not before.
+    #[test]
+    fn how_long_ago_is_right_until_the_next_minute_hour_or_day() {
+        let lasts = |gone| ago_lasts(gone).as_secs();
+        assert_eq!([lasts(0), lasts(59), lasts(60), lasts(90)], [60, 1, 60, 30]);
+        assert_eq!([lasts(3599), lasts(3600), lasts(5400)], [1, 3600, 1800]);
+        assert_eq!([lasts(86_399), lasts(86_400), lasts(90_000)], [1, 86_400, 82_800]);
     }
 }

@@ -85,7 +85,7 @@ pub fn copyright_slide(line: &str) -> Slide {
 }
 
 /// The test patterns that can be put on the audience screens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TestPattern {
     ColorBars,
     Grid,

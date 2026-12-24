@@ -52,7 +52,7 @@ impl Message {
 }
 
 /// The name a new message for words shown once is given, in the language set.
-fn quick_message_name() -> &'static str {
+pub(crate) fn quick_message_name() -> &'static str {
     crate::i18n::tg("tools.message.quick.name", "Quick message")
 }
 
@@ -64,6 +64,18 @@ pub fn quick_message(messages: &mut Vec<Message>) -> usize {
     }
     messages.push(Message { quick: true, ..Message::new(quick_message_name().to_owned()) });
     messages.len() - 1
+}
+
+/// Words typed to show once, as the Messages tab's field shows them (and `message show --text`):
+/// kept in the message for them ([`quick_message`]), trimmed, in a band at the foot of the
+/// screens, staying until they are taken off. Returns that message's place.
+pub fn typed_message(messages: &mut Vec<Message>, words: &str) -> usize {
+    let at = quick_message(messages);
+    let message = &mut messages[at];
+    message.text = words.trim().to_owned();
+    message.look = Look::BottomBand;
+    message.dismiss_after = None;
+    at
 }
 
 /// The name every earlier version gave the message words shown once are kept as, which found it
@@ -109,6 +121,27 @@ impl Look {
             Look::LowerThird => t("dash.message.look.lower_third", "Lower third"),
             Look::Caption => t("dash.message.look.caption", "Caption"),
         }
+    }
+}
+
+/// A look by the word the command line gives it: the three the Messages tab offers.
+pub fn look_named(word: &str) -> Option<Look> {
+    match word.trim().to_lowercase().replace('-', "_").as_str() {
+        "band" | "bottom_band" => Some(Look::BottomBand),
+        "box" | "centre" | "center" => Some(Look::Centre),
+        "lower_third" => Some(Look::LowerThird),
+        _ => None,
+    }
+}
+
+/// The word the command line gives a look (`look_named` reads the first three back).
+pub fn look_word(look: Look) -> &'static str {
+    match look {
+        Look::BottomBand => "band",
+        Look::Centre => "box",
+        Look::LowerThird => "lower_third",
+        Look::TopBand => "top_band",
+        Look::Caption => "caption",
     }
 }
 
@@ -232,6 +265,20 @@ fn to_save_at(path: std::path::PathBuf, messages: &[Message]) -> crate::writer::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_words_show_in_the_band_and_stay_whatever_look_the_message_had() {
+        let mut messages = Vec::new();
+        let at = quick_message(&mut messages);
+        messages[at].look = Look::Centre;
+        messages[at].dismiss_after = Some(10);
+        assert_eq!(typed_message(&mut messages, "  Parents to the nursery, please  "), at);
+        let message = &messages[at];
+        assert_eq!(message.text, "Parents to the nursery, please");
+        assert_eq!(message.look, Look::BottomBand);
+        assert_eq!(message.dismiss_after, None, "it stays until taken off");
+        assert_eq!(messages.len(), 1, "the same message, not another");
+    }
 
     #[test]
     fn a_messages_file_that_cant_be_read_is_kept_aside_and_never_saved_over() {

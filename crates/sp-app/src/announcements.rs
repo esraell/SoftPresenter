@@ -25,21 +25,211 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
-use sp_video::Lend;
 
+use crate::followed::OnLayer;
 use crate::i18n::{t, tf};
+use crate::media::AfterItem;
 use crate::output::{Announcement, OutputMsg};
+use crate::video_sound::{self, Place};
+
+/// The wait for a player's first picture, asked for at `asked`: none when it is there already.
+fn first_picture_wait(player: &sp_video::Player, asked: Instant) -> Option<crate::video_wait::FirstPicture> {
+    (!player.ready()).then(|| crate::video_wait::FirstPicture::new(asked, crate::video_wait::limit()))
+}
 
 fn announcement_end_action(item: &MediaItem) -> VideoEnd {
     item.video.end_action.unwrap_or(VideoEnd::Loop)
 }
 
-fn announcement_video_player(item: &MediaItem, looping: bool, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
+fn announcement_video_player(item: &MediaItem, looping: bool, volume: f32) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
-    if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(&item.path, Lend::Planes, begin)
-    } else {
-        sp_video::Player::open(&item.path, Lend::Planes, begin)
+    video_sound::open(&item.path, crate::lend_announced(), begin, volume)
+}
+
+/// The layer's video opened a second time, to lend its pictures the other way
+/// (`App::tick_announcement_relend`): silent and paused at `at`, a place ahead of the one
+/// playing, which reaches it at `due`.
+pub struct Relend {
+    player: sp_video::Player,
+    lend: sp_video::Lend,
+    at: f64,
+    due: Instant,
+    opened: Instant,
+    /// It waits at the video's start for the playing one to reach its end (`relend_at`): the
+    /// end's place.
+    across: Option<f64>,
+    /// Where the playing one was when last looked at, and whether it has gone round its end
+    /// since the copy was opened.
+    seen: (f64, Instant),
+    gone_round: bool,
+}
+
+/// How far ahead of the playing video its second copy waits at first, in seconds; and at most.
+const RELEND_AHEAD: f64 = 2.0;
+const RELEND_AHEAD_MOST: f64 = 12.0;
+/// How long after the playing video has passed the place a second copy may still take over
+/// there (the picture then steps back by that much, once), in seconds.
+const RELEND_LATE: f64 = 0.25;
+/// How many times a second copy is opened for one video on the layer: one that keeps coming
+/// too late is given up, and the video goes on as it plays.
+const RELEND_TRIES: u8 = 3;
+
+/// Where a second copy of the layer's video waits: `ahead` seconds past `position`; at its
+/// `start`, for a video that loops and would be past its `end` by then, and how long until
+/// that end: the copy takes over as the playing one reaches its end, so the take-over is the
+/// going round itself. `None` for one that does not loop and ends before: it plays out as it
+/// is.
+///
+/// (A copy that waited some way past the start, for when the playing one would be there by
+/// the clock, took over while the playing one still stood at its end waiting to be started
+/// again, or was a second in: 5 of 24 take-overs on a Raspberry Pi 4 jumped so, after the
+/// picture had stood up to 2 s.)
+fn relend_at(position: f64, ahead: f64, start: f64, end: Option<f64>, looping: bool) -> Option<(f64, f64, bool)> {
+    let at = position + ahead;
+    match end {
+        Some(end) if at >= end - RELEND_LATE => {
+            (looping && end > start).then(|| (start, (end - position).max(0.0), true))
+        }
+        _ => Some((at, ahead, false)),
+    }
+}
+
+/// How long before the end of a video that plays to its end once and is then started again
+/// from its start (one that took over part way: FFmpeg takes only a run from the start round
+/// by itself) a second copy is opened at its start, to take over there as it ends, in
+/// seconds. Started again at its end, the picture stood there until the new start's first
+/// picture came: 2 to 2.5 s on a Raspberry Pi 4 with three videos open.
+const RELEND_ROUND_LEAD: f64 = 4.0;
+
+/// How far ahead of the place a second copy would wait at a key picture is looked for, in
+/// seconds. (Its first picture then comes as soon as FFmpeg has started: nothing before it
+/// is decoded.) And how long the answer is waited for: past it the copy waits at a place of
+/// its own.
+const RELEND_KEY_WITHIN: f64 = 8.0;
+const RELEND_KEYS_SAID_WITHIN: Duration = Duration::from_secs(3);
+
+/// A video's key pictures ahead, being asked of ffprobe on a thread of its own
+/// ([`RelendKeys::ask`]): asked on the app's own thread, the answer held it 2 s on a
+/// Raspberry Pi 4 with three videos open (0.2 s on a Pi 5 at rest).
+pub struct RelendKeys {
+    since: Instant,
+    said: std::sync::mpsc::Receiver<Vec<f64>>,
+}
+
+impl RelendKeys {
+    /// Asks for the key pictures of the video at `path` from `from` seconds in.
+    fn ask(path: &std::path::Path, from: f64) -> Option<RelendKeys> {
+        let (say, said) = std::sync::mpsc::channel();
+        let path = path.to_owned();
+        let asking = move || {
+            let _ = say.send(sp_video::key_pictures(&path, from, 2.0 * RELEND_KEY_WITHIN));
+        };
+        std::thread::Builder::new().name("key pictures".to_owned()).spawn(asking).ok()?;
+        Some(RelendKeys { since: Instant::now(), said })
+    }
+
+    /// The answer, once it is there or has been waited for long enough (then none).
+    fn answer(&self) -> Option<Vec<f64>> {
+        match self.said.try_recv() {
+            Ok(keys) => Some(keys),
+            Err(std::sync::mpsc::TryRecvError::Empty) if self.since.elapsed() < RELEND_KEYS_SAID_WITHIN => None,
+            Err(_) => Some(Vec::new()),
+        }
+    }
+}
+
+/// The key picture a second copy waits at: the first of `keys` (in order) at least `least`
+/// seconds past `position`, and before the video's `end`. `None` when there is none (the
+/// video goes round its end first, or nothing is known of its key pictures): the copy then
+/// waits at a place of its own ([`relend_at`]), decoded from the key picture before it.
+///
+/// A copy sought part way between two key pictures decodes everything from the one before:
+/// on a Raspberry Pi 4 with two more videos playing that took 5 to 10 s for a 1080p60 video,
+/// so it came too late three times over and never took over.
+///
+/// The place is the key picture's time rounded **up** to a thousandth of a second, as FFmpeg
+/// is told it: told 7.033 for a key picture at 7.033333, it starts from the key picture
+/// before (5.05) and decodes the two seconds between, 0.87 s against 0.26 s for one picture
+/// on a Raspberry Pi 5 at rest.
+fn relend_at_key(keys: &[f64], position: f64, least: f64, end: Option<f64>) -> Option<f64> {
+    let before_end = |key: f64| end.is_none_or(|end| key < end - RELEND_LATE);
+    let key = keys.iter().copied().find(|key| *key >= position + least && before_end(*key))?;
+    Some((key * 1000.0).ceil() / 1000.0)
+}
+
+/// How far ahead the next copy waits, after one whose first picture took `took` seconds to
+/// come, too late: a quarter longer than that and three quarters of a second. (A video's
+/// first picture part way in takes as long as decoding from the key picture before it: on a
+/// Raspberry Pi 4 with two more videos playing, 1 to 5 s for a 1080p60 one.)
+fn relend_ahead_after(took: f64) -> f64 {
+    (took * 1.25 + 0.75).clamp(RELEND_AHEAD, RELEND_AHEAD_MOST)
+}
+
+/// How long until the playing video reaches the place `at` where its copy waits, in seconds
+/// (negative once past): always by the video's own place `position`, which says where the
+/// video is even after a stall, never by the clock. For a copy that waits at the start for
+/// the playing one to go round (`across`: the end's place, and whether the playing one has
+/// gone round since), until the end; nothing once it stands there; and past by as far as the
+/// playing one is in again once it has gone round.
+fn relend_due_in(at: f64, position: f64, across: Option<(f64, bool)>) -> f64 {
+    match across {
+        Some((end, false)) => (end - position).max(0.0),
+        _ => at - position,
+    }
+}
+
+/// Whether the playing video's place moved as no playing does between two looks `apart`
+/// seconds from each other (`before`, `now`): back by half a second or more, or a second
+/// further on than the time between. It was sought, or went round its end.
+fn relend_place_jumped(before: f64, now: f64, apart: f64) -> bool {
+    now <= before - 0.5 || now > before + apart + 1.0
+}
+
+/// What is done about a second copy of the layer's video (`App::tick_announcement_relend`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RelendStep {
+    Nothing,
+    /// The screens would take the video's pictures another way than it lends them: open it again.
+    Open,
+    Wait,
+    /// The playing video is where the second copy waits with its picture: it takes over.
+    Swap,
+    /// No longer wanted: closed.
+    LetGo,
+    /// Its picture came after the playing video had passed its place: closed, and how long
+    /// the picture took says how far ahead the next one waits.
+    Late,
+}
+
+/// What [`relend_step`] goes by.
+#[derive(Clone, Copy)]
+struct RelendRoad {
+    /// The screens would take the pictures another way than the playing video lends them, and
+    /// some screen shows the layer.
+    other_wanted: bool,
+    /// The video plays (not paused, its first picture has come, no file is lined up after it).
+    playing: bool,
+    /// How many second copies were opened for it so far.
+    tries: u8,
+    /// A second copy is open: whether it lends as the screens want now, whether its picture
+    /// has come, how long until the playing video reaches its place (negative once past), and
+    /// how long it has been open.
+    copy: Option<(bool, bool, f64, f64)>,
+}
+
+/// A video is opened a second time only while it plays, and takes over only with its picture
+/// there and the playing one at its place: never earlier (the picture would jump ahead), and
+/// not more than [`RELEND_LATE`] after. One whose picture has not come by then is closed at
+/// once: waited for until it came (to learn how long a picture takes), it held two of a
+/// Raspberry Pi 4's four processors for 11 s each of three times, and still never took over.
+fn relend_step(road: RelendRoad) -> RelendStep {
+    match road.copy {
+        None if road.other_wanted && road.playing && road.tries < RELEND_TRIES => RelendStep::Open,
+        None => RelendStep::Nothing,
+        Some((wanted, ..)) if !wanted || !road.other_wanted || !road.playing => RelendStep::LetGo,
+        Some((.., due_in, _)) if due_in < -RELEND_LATE => RelendStep::Late,
+        Some((_, true, due_in, _)) if due_in <= 0.0 => RelendStep::Swap,
+        Some(_) => RelendStep::Wait,
     }
 }
 
@@ -69,6 +259,19 @@ pub struct Announcing {
     pub shown: Announcement,
     /// The video playing, when the item shown is one.
     pub video: Option<sp_video::Player>,
+    /// How that video lends its pictures (`crate::lend_announced` as it was opened).
+    pub lend: sp_video::Lend,
+    /// The same video opened again to lend them the other way, until it takes over; and how
+    /// many times one was opened (`App::tick_announcement_relend`).
+    pub relend: Option<Relend>,
+    /// The video's key pictures ahead, asked for before such a copy is opened.
+    pub relend_keys: Option<RelendKeys>,
+    pub relend_tries: u8,
+    /// The video playing took over part way in (a second copy did): it plays to its end once,
+    /// and a copy opened at its start takes over there (`RELEND_ROUND_LEAD`).
+    pub took_over: bool,
+    /// How far ahead of the playing video the next such copy waits, in seconds.
+    pub relend_ahead: f64,
     /// The wait for that video's first picture, while it is on (see `video_wait`): the layer
     /// shows the video's still meanwhile, and past the limit the operator is told.
     pub first_picture: Option<crate::video_wait::FirstPicture>,
@@ -240,8 +443,35 @@ fn media_theme() -> Arc<Theme> {
 pub fn media_slide(file: &str, name: &str, fit: sp_model::ImageFit) -> Slide {
     let mut object = sp_model::Object::image(file.to_owned(), name.to_owned(), 16, 9);
     object.frame = Some(sp_model::WHOLE_SLIDE);
-    object.kind = sp_model::ObjectKind::Image { file: file.to_owned(), file_name: None, fit };
+    object.kind = sp_model::ObjectKind::image(file.to_owned(), None, fit);
     Slide::new(vec![object])
+}
+
+/// How a slide that is [`media_slide`] of `file` fills the screen with it; `None` for any
+/// other slide. Such a slide shows the file alone, on the layer's black.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn whole_media(slide: &Slide, file: &str) -> Option<sp_model::ImageFit> {
+    let [object] = slide.objects.as_slice() else { return None };
+    match &object.kind {
+        sp_model::ObjectKind::Image { file: shown, fit, .. }
+            if shown == file && object.frame == Some(sp_model::WHOLE_SLIDE) =>
+        {
+            Some(*fit)
+        }
+        _ => None,
+    }
+}
+
+/// A [`media_slide`] with its file filling the screen as `fit` says; `None` when it does already.
+fn refitted(slide: &Slide, fit: sp_model::ImageFit) -> Option<Slide> {
+    let mut slide = slide.clone();
+    let mut changed = false;
+    for object in &mut slide.objects {
+        if let sp_model::ObjectKind::Image { fit: was, .. } = &mut object.kind {
+            changed |= std::mem::replace(was, fit) != fit;
+        }
+    }
+    changed.then_some(slide)
 }
 
 /// What is said of a media playlist started with nothing in it that can be shown.
@@ -295,7 +525,8 @@ impl crate::App {
     }
 
     pub(crate) fn announcement_playlist_media(&self, id: Uuid, all: bool) -> Vec<usize> {
-        let mut items = if all { self.playlist_media_all(id) } else { self.playlist_media(id) };
+        let layer = OnLayer::Announcements;
+        let mut items = if all { self.playlist_media_all_on(id, layer) } else { self.playlist_media_on(id, layer) };
         items.retain(|&at| self.show.media()[at].ndi.is_none());
         items
     }
@@ -307,10 +538,14 @@ impl crate::App {
 
     /// Plays on the layer what a click on a picture, video or media playlist that belongs to the
     /// announcements asked for (a media playlist from the item clicked, when one was), unless the
-    /// layer shows it already. Refused, it says why, and returns it.
+    /// layer shows it already (one that failed there is tried anew). Refused, it says why, and returns it.
     pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         let on = self.announcing.as_ref().map(|on| (on.what, on.item, on.on_slide_screens));
-        if shows_already(on, what, from) {
+        let failed = self.announcing.as_ref().is_some_and(|on| on.video.is_none())
+            && self
+                .shown_on(OnLayer::Announcements)
+                .is_some_and(|item| from == Some(item.id) && self.failed_to_play(&item.path));
+        if !failed && shows_already(on, what, from) {
             return Ok(());
         }
         self.start_announcement(what, from)
@@ -322,8 +557,16 @@ impl crate::App {
     fn start_announcement(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         match self.place_to_announce(what, from) {
             Ok((at, first)) => {
+                // Asked for, it is tried anew, though playing it had failed.
+                if !matches!(what, Announce::Song(_))
+                    && let Some(path) = self.show.media().get(first).map(|item| item.path.clone())
+                {
+                    self.let_failure_go(&path);
+                }
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
+                self.rounds_failed[OnLayer::Announcements as usize].start_over();
+                self.forget_failures_gone();
                 match what {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
                     Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, at, first),
@@ -331,7 +574,15 @@ impl crate::App {
                 Ok(())
             }
             Err(said) => {
+                let asked = match (what, from) {
+                    (Announce::Media(id), _) | (Announce::MediaPlaylist(_), Some(id)) => Some(id),
+                    _ => None,
+                };
+                let item = self.show.media().iter().find(|item| Some(item.id) == asked);
                 if let Some(running) = self.running.as_mut() {
+                    if let Some(item) = item {
+                        running.home_state.asked_for_refused(item);
+                    }
                     running.home_state.notices.refuse(said.clone());
                     running.home_window.request_redraw();
                 }
@@ -348,9 +599,9 @@ impl crate::App {
         {
             // One missing, or that can't be read, is refused: another of the playlist is not what
             // was asked for.
-            let unavailable = self.running.as_ref().and_then(|r| r.home_state.media_unavailable.get(&from));
-            if let Some(why) = unavailable {
-                return Err(why.refusal(&self.show.media()[index].name));
+            let item = &self.show.media()[index];
+            if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.announcement_refusal(item)) {
+                return Err(why);
             }
             let (items, all) =
                 (self.announcement_playlist_media(id, false), self.announcement_playlist_media(id, true));
@@ -376,15 +627,13 @@ impl crate::App {
                 Some(index) => {
                     let item = &self.show.media()[index];
                     // One missing, or that can't be read, isn't shown: said, as a click on it is.
-                    let unavailable =
-                        self.running.as_ref().and_then(|running| running.home_state.media_unavailable.get(&id));
-                    match unavailable {
-                        Some(why) => why.refusal(&item.name),
-                        None if item.ndi.is_some() => tf(
+                    match self.running.as_ref().and_then(|running| running.home_state.announcement_refusal(item)) {
+                        _ if item.ndi.is_some() => tf(
                             "tools.announce.input",
                             "{name} is a video input; it can\u{2019}t play on the Announcements layer.",
                             &[("name", &item.name)],
                         ),
+                        Some(why) => why,
                         None => return Ok(index),
                     }
                 }
@@ -433,6 +682,12 @@ impl crate::App {
             video: None,
             first_picture: None,
             on_slide_screens,
+            lend: crate::lend_announced(),
+            relend: None,
+            relend_keys: None,
+            relend_tries: 0,
+            took_over: false,
+            relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
         });
         self.refresh_preview(false);
@@ -452,7 +707,7 @@ impl crate::App {
             Announce::MediaPlaylist(id) => self.announcement_playlist_has_others(id, index),
             Announce::Song(_) | Announce::Media(_) => false,
         };
-        let mut video = None;
+        let (mut video, mut refused) = (None, None);
         let asked = Instant::now();
         if crate::media::is_video(&item.path) {
             // Its still stands in until the video's first picture comes. On a Mac, use black
@@ -472,19 +727,11 @@ impl crate::App {
             } else {
                 announcement_end_action(&item) == VideoEnd::Loop
             };
-            match self.open_announcement_video(&item, loops, false) {
+            match self.open_announcement_video(&item, loops) {
                 Ok(player) => video = Some(player),
                 Err(problem) => {
                     crate::applog::problem("announcements", &problem);
-                    // A file just taken out of a followed folder: the layer goes on to what is
-                    // left (see `followed`), with nothing to tell the operator.
-                    if !self.gone_from_followed_folder(&item.path) {
-                        // FFmpeg missing: fetched again where it can be, and said so.
-                        let problem = self.video_problem(&item.path, problem);
-                        if let Some(running) = self.running.as_mut() {
-                            running.home_state.notices.trouble(problem);
-                        }
-                    }
+                    refused = Some(problem);
                 }
             }
         } else {
@@ -503,13 +750,8 @@ impl crate::App {
             crate::applog::event("announcements", &format!("playing {title}"));
         }
         self.send_announcement(what, &shown, title);
-        // The wait for the video's first picture, counted from when it was asked for: on a
-        // Mac, where the system's player can be kept waiting on the file (elsewhere the layer
-        // shows its still until the first picture, with nothing said, as before).
-        let first_picture = video
-            .as_ref()
-            .filter(|player| cfg!(target_os = "macos") && !player.ready())
-            .map(|_| crate::video_wait::FirstPicture::new(asked, crate::video_wait::limit()));
+        // The wait for the video's first picture, counted from when it was asked for.
+        let first_picture = video.as_ref().and_then(|player| first_picture_wait(player, asked));
         self.announcing = Some(Announcing {
             what,
             at,
@@ -519,10 +761,54 @@ impl crate::App {
             video,
             first_picture,
             on_slide_screens,
+            lend: crate::lend_announced(),
+            relend: None,
+            relend_keys: None,
+            relend_tries: 0,
+            took_over: false,
+            relend_ahead: RELEND_AHEAD,
             video_time: crate::media::VideoTime::default(),
         });
+        // The one that was up is tried again at its next turn; this one's failure is kept while it is up.
+        self.forget_failures_gone();
+        if let Some(problem) = refused {
+            self.refuse_video(OnLayer::Announcements, &item.path, problem);
+        }
         self.refresh_preview(false);
         self.read_ahead_on_layer();
+    }
+
+    /// Opens the layer's video again once the failure to play its file has been let go of (it was asked
+    /// for, read anew or changed, or FFmpeg has come), as `sync_video` does the Media layer's. How long
+    /// the item has been up goes on as it was.
+    pub(crate) fn sync_announcement_video(&mut self) {
+        let Some(on) = self.announcing.as_ref().filter(|on| on.video.is_none()) else { return };
+        let (what, at, item, since) = (on.what, on.at, on.item, on.since);
+        let Some(index) = self.show.media().iter().position(|have| Some(have.id) == item) else { return };
+        let path = &self.show.media()[index].path;
+        if !crate::media::is_video(path) || self.failed_to_play(path) {
+            return;
+        }
+        self.show_media_announcement(what, at, index);
+        if let Some(on) = self.announcing.as_mut() {
+            on.since = since;
+        }
+    }
+
+    /// The scaling of a picture or video the layer may show was chosen, by a new video's shape
+    /// (`App::fit_new_video`) or a person (`App::choose_media_look`), or its video took over there from
+    /// another's (`App::followed_took_over`): the slide there follows. A video plays on, and its time
+    /// there is as it was.
+    pub(crate) fn refit_on_layer(&mut self, id: Uuid) {
+        let Some(fit) = self.show.media().iter().find(|item| item.id == id).map(|item| item.fit) else { return };
+        let Some(on) = self.announcing.as_mut().filter(|on| on.item == Some(id)) else { return };
+        let Some(slide) = refitted(&on.shown.slide, fit) else { return };
+        on.shown.slide = Arc::new(slide);
+        let shown = on.shown.clone();
+        if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
+            output.send(OutputMsg::Announcement(Some(shown)));
+        }
+        self.refresh_preview(false);
     }
 
     /// Whether what goes on round on the layer is still on the screens that show slides: a
@@ -585,16 +871,11 @@ impl crate::App {
         }
     }
 
-    /// Opens a video for the layer: playing, looping or not, silent on a quiet run (a test).
-    fn open_announcement_video(
-        &self,
-        item: &MediaItem,
-        looping: bool,
-        with_ffmpeg: bool,
-    ) -> Result<sp_video::Player, String> {
+    /// Opens a video for the layer: playing, looping or not.
+    fn open_announcement_video(&self, item: &MediaItem, looping: bool) -> Result<sp_video::Player, String> {
         let path = &item.path;
-        let mut player = announcement_video_player(item, looping, with_ffmpeg)?;
-        crate::set_video_volume(&mut player, self.video_level(), self.quiet());
+        let volume = self.video_volume(Place::Announcements(item.id));
+        let mut player = announcement_video_player(item, looping, volume)?;
         player.play();
         crate::applog::event(
             "announcements",
@@ -610,6 +891,13 @@ impl crate::App {
     /// Tells the screens what the layer shows, and the window what plays there.
     fn send_announcement(&mut self, what: Announce, shown: &Announcement, title: String) {
         if let Some(running) = self.running.as_mut() {
+            // Said as a step: the clock's, once the same announcement goes on by itself.
+            let data = serde_json::json!({"title": title});
+            if running.home_state.announcement_live.as_ref().is_some_and(|(was, _)| *was == what) {
+                crate::showstate::emit_by("announcements.step", data, &crate::showstate::Who::Clock);
+            } else {
+                crate::showstate::emit("announcements.step", data);
+            }
             if let Some(output) = &running.output {
                 output.send(OutputMsg::Announcement(Some(shown.clone())));
             }
@@ -670,10 +958,13 @@ impl crate::App {
             Announce::Media(id) => {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
-                // was found not to be there).
-                let unavailable =
-                    self.running.as_ref().is_some_and(|running| running.home_state.media_unavailable.contains_key(&id));
-                if unavailable || !self.show.media().iter().any(|have| have.id == id) {
+                // was found not to be there). A video on the screens plays on from the file it has open.
+                let shown = self.layer_shows_video(OnLayer::Announcements, id);
+                let there = self.running.as_ref().is_some_and(|running| {
+                    let item = self.show.media().iter().find(|have| have.id == id);
+                    item.is_some_and(|item| shown || running.home_state.files.unavailable(&item.path).is_none())
+                });
+                if !there {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);
                     return None;
                 }
@@ -721,15 +1012,38 @@ impl crate::App {
                     on.video_time.look(Instant::now(), is_video && plays && has_others)
                 });
                 let timed = crate::media::video_timed(played, video_seconds);
+                // One that won't play is gone on from once it has been up as long as a picture, and the
+                // playlist's files are looked at meanwhile: one put right is tried again.
+                let layer = OnLayer::Announcements;
+                let wont_play = is_video && item.is_some_and(|item| self.video_wont_play(layer, item));
+                // (All that are on in it, one that failed elsewhere too.)
+                let files = || {
+                    let playlists = self.running.as_ref().map(|running| &running.home_state.media_playlists);
+                    let playlist = playlists.and_then(|playlists| playlists.iter().find(|p| p.id == id));
+                    playlist.map(|playlist| playlist.files_on().cloned().collect::<Vec<_>>()).unwrap_or_default()
+                };
+                let looked = wont_play.then(|| self.rounds_failed[layer as usize].look(files));
+                let (look_due, changed) = looked.unzip();
+                if self.failed_files_changed(&changed.unwrap_or_default()) {
+                    return Some(Instant::now() + Duration::from_millis(50));
+                }
+                let dwell = Duration::from_secs(u64::from(crate::media::PICTURE_SECONDS));
+                let dwelt = since.elapsed() >= dwell;
                 // The item shown has gone from the playlist, or has had its time: the next one.
                 let done = match round {
                     // Taken out of the playlist (or gone missing) while it is up: at once.
                     Some(round) if !round.listed() => true,
-                    Some(round) if is_video => round.others() && (ended || timed),
+                    Some(round) if is_video => crate::media::video_done(round.others(), ended, timed, wont_play, dwelt),
                     Some(round) => round.picture_done(since.elapsed(), seconds),
                     None => true,
                 };
-                if done {
+                // A whole round of videos that wouldn't play: it stays on the last of them, and says so.
+                let counts = wont_play && round.is_some_and(|round| round.counts_toward_round());
+                let after = done.then(|| self.rounds_failed[layer as usize].done(counts, items.len()));
+                if after == Some(AfterItem::Stops) {
+                    self.say_none_would_play("announcements", id);
+                }
+                if after == Some(AfterItem::GoesOn) {
                     // After the one shown, wherever it is now (the playlist may have been
                     // reordered while it played); if it was switched off, the next that is on;
                     // if it was taken out, the one in its place.
@@ -740,14 +1054,18 @@ impl crate::App {
                 // A video loops while nothing else in the playlist is on, and plays to its end
                 // once something is (an item switched on again while it loops).
                 if is_video {
-                    self.loop_as_playlist_asks(crate::followed::OnLayer::Announcements);
+                    self.loop_as_playlist_asks(layer);
                 }
                 let video_due = self.tick_announcement_video();
                 let others = round.is_some_and(|round| round.others());
                 let picture_due = (!is_video && others).then(|| since + Duration::from_secs(u64::from(seconds)));
                 // A video with a time of its own is looked at often enough to count it.
                 let timed_due = video_seconds.filter(|_| others).map(|_| Instant::now() + Duration::from_millis(200));
-                [video_due, picture_due, timed_due].into_iter().flatten().min()
+                // One with no player is gone on from in its time, unless the playlist has stopped on it.
+                let no_player = self.announcing.as_ref().is_some_and(|on| on.video.is_none());
+                let waits = is_video && others && no_player && !self.rounds_failed[layer as usize].has_stopped();
+                let failed_due = waits.then(|| since + dwell);
+                [video_due, picture_due, timed_due, failed_due, look_due].into_iter().flatten().min()
             }
         }
     }
@@ -773,8 +1091,15 @@ impl crate::App {
         if let Some(note) = player.take_note() {
             crate::applog::event("announcements", &note);
         }
+        let behind = player.take_behind().map(|how| (player.path().to_owned(), how, player.easier_copy()));
+        if player.take_kept_up() {
+            self.media_check.played(player.path(), false);
+        }
         let handed = player.take_handed_over();
-        let problem = player.problem();
+        let problem = player.problem().map(crate::media::player_problem);
+        if let Some((path, how, easier)) = behind {
+            self.say_video_behind(&path, how, easier);
+        }
         match handed {
             Some(Ok(path)) => {
                 crate::applog::event(
@@ -785,7 +1110,7 @@ impl crate::App {
                 let item = item.and_then(|id| self.show.media().iter().find(|i| i.id == id));
                 if item.is_some_and(|item| item.path != path) {
                     // Another item, from a followed folder: it is the one on screen now.
-                    self.followed_took_over(crate::followed::OnLayer::Announcements, &path);
+                    self.followed_took_over(OnLayer::Announcements, &path);
                 } else if let Some(name) = item.map(|i| i.name.clone()) {
                     // The window names the new file (its media bin item has its name now).
                     let title = self.media_announcement_title(what, &name);
@@ -802,59 +1127,264 @@ impl crate::App {
         }
         let Some(problem) = problem else {
             let first_picture = self.look_at_announcement_first_picture();
-            return [Some(Instant::now() + wait), first_picture].into_iter().flatten().min();
+            let relend = self.tick_announcement_relend();
+            return [Some(Instant::now() + wait), first_picture, relend].into_iter().flatten().min();
         };
         let on = self.announcing.as_mut()?;
         let player = on.video.as_mut()?;
         crate::applog::problem("announcements", &problem);
-        let uses_ffmpeg = player.uses_ffmpeg();
-        let item = self
-            .announcing
-            .as_ref()
-            .and_then(|on| on.item)
-            .and_then(|id| self.show.media().iter().find(|item| item.id == id));
-        let fallback = match item {
-            Some(item) if !uses_ffmpeg => {
-                let looping = if matches!(what, Announce::MediaPlaylist(_)) {
-                    !self.announcement_has_others()
-                } else {
-                    announcement_end_action(item) == VideoEnd::Loop
-                };
-                self.open_announcement_video(item, looping, true).map(|mut player| {
-                    let muted = self
-                        .running
-                        .as_ref()
-                        .and_then(|r| r.home_state.announcement_media.as_ref())
-                        .and_then(|shown| shown.video.as_ref())
-                        .is_some_and(|live| live.muted);
-                    crate::set_video_volume(&mut player, self.video_level(), self.quiet() || muted);
-                    player
-                })
-            }
-            _ => Err(problem),
-        };
-        let on = self.announcing.as_mut()?;
-        match fallback {
-            Ok(player) => {
-                // The screens take the pictures from FFmpeg now; the same slide, so no dissolve.
-                if let Some((_, frames)) = on.shown.video.as_mut() {
-                    *frames = player.frames();
-                }
-                on.video = Some(player);
-                let shown = on.shown.clone();
-                if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
-                    output.send(OutputMsg::Announcement(Some(shown)));
-                }
+        let path = player.path().to_owned();
+        // The screens go on taking its pictures, FFmpeg's now.
+        let goes_on = if player.uses_ffmpeg() { Err(problem) } else { player.go_on_with_ffmpeg() };
+        match goes_on {
+            Ok(()) => {
+                crate::applog::event(
+                    "announcements",
+                    &format!("playing the video {} with FFmpeg instead", crate::file_name(player.path())),
+                );
+                // Its first picture is waited for anew, and a second copy of the player before is let go.
+                on.first_picture = first_picture_wait(player, Instant::now());
+                (on.relend, on.took_over) = (None, false);
                 Some(Instant::now() + Duration::from_millis(100))
             }
             Err(problem) => {
                 on.video = None;
                 // What was said of it not having started is over (`show_announcement_in_window`).
                 on.first_picture = None;
-                if let Some(running) = self.running.as_mut() {
-                    running.home_state.notices.trouble(problem);
+                self.refuse_video(OnLayer::Announcements, &path, problem);
+                // Its playlist goes on from it, or has its files looked at, from the next look.
+                Some(Instant::now() + Duration::from_millis(50))
+            }
+        }
+    }
+
+    /// Files of the layer's playlist have changed: those that had failed to play are tried again, at
+    /// once where one is up. True when there were any.
+    fn failed_files_changed(&mut self, changed: &[std::path::PathBuf]) -> bool {
+        let mut any = false;
+        for path in changed {
+            any |= self.let_failure_go(path);
+        }
+        if any {
+            self.refresh_output();
+        }
+        any
+    }
+
+    /// Opens the layer's video again when the screens would now take its pictures another way
+    /// than it lends them, and has the new copy take over without a stop. On a display's planes
+    /// a video alone on the layer is decoded into the display's memory and shown on the video
+    /// plane; with a screen that goes out over NDI or SDI it is asked as pixels and painted
+    /// (`crate::lend_announced`). When such an output is added or taken away while the video
+    /// plays, the pictures are in the wrong place for what the screens then do: painting every
+    /// picture for the output out of the display's memory held the screens' thread 1.2 s at
+    /// the change and over 0.1 s 38 times after, on a Raspberry Pi 4.
+    ///
+    /// The second copy is opened silent and paused at a place [`RELEND_AHEAD`] ahead. When its
+    /// picture is there and the playing copy reaches that place, it plays on from there with
+    /// the playing one's sound level, the screens are told its pictures, and the first copy is
+    /// closed: one video's sound is heard at any time, and the layer's own times (how long the
+    /// item has been up, the video's own time in a media playlist) go on as they were. Says
+    /// when to look again.
+    fn tick_announcement_relend(&mut self) -> Option<Instant> {
+        let again = self.step_announcement_relend();
+        // (While a copy is open or about to be: an output that began meanwhile waits for it.)
+        let relending = |on: &Announcing| on.relend.is_some() || on.relend_keys.is_some();
+        crate::say_relending(self.announcing.as_ref().is_some_and(relending));
+        again
+    }
+
+    fn step_announcement_relend(&mut self) -> Option<Instant> {
+        let wanted = crate::lend_announced();
+        let seen = crate::announced_seen();
+        let item = self.announcing.as_ref().and_then(|on| on.item)?;
+        let volume = self.video_volume(Place::Announcements(item));
+        let now = Instant::now();
+        let on = self.announcing.as_mut()?;
+        let player = on.video.as_mut()?;
+        let playing = player.playing() && player.ready() && player.next_file().is_none() && !player.ended();
+        let position = player.position();
+        // (One that took over part way plays to its end once: a copy at its start takes over
+        // there, lending as it does.)
+        let round = on.took_over && player.restarts_at_end();
+        // (Lent as the screens take them, nothing is owed: the next output that comes or goes
+        // has its own tries. Counted on, three copies let go as outputs went again left every
+        // later output with each picture copied out for as long as the video played.)
+        if wanted == on.lend && !round {
+            on.relend_tries = 0;
+        }
+        let other_wanted = (wanted != on.lend || round) && seen;
+        let mut sought = false;
+        if let Some(relend) = on.relend.as_mut() {
+            relend.player.tick();
+            let (before, looked) = relend.seen;
+            if relend_place_jumped(before, position, now.duration_since(looked).as_secs_f64()) {
+                // (Round its end, for a copy that waits at the start for that; anything else
+                // is a seek, and the copy waits at the wrong place.)
+                let round = relend.across.is_some() && position < before && position - relend.at < 1.0;
+                (relend.gone_round, sought) = (relend.gone_round || round, !round);
+            }
+            relend.seen = (position, now);
+        }
+        let soon = Some(now + Duration::from_millis(50));
+        let mut step = relend_step(RelendRoad {
+            other_wanted: other_wanted && !sought,
+            playing,
+            tries: on.relend_tries,
+            copy: on.relend.as_ref().map(|relend| {
+                let across = relend.across.map(|end| (end, relend.gone_round));
+                let open = now.duration_since(relend.opened).as_secs_f64();
+                (relend.lend == wanted, relend.player.ready(), relend_due_in(relend.at, position, across), open)
+            }),
+        });
+        if matches!(step, RelendStep::LetGo | RelendStep::Late) {
+            let took = on.relend.take().map_or(0.0, |relend| now.duration_since(relend.opened).as_secs_f64());
+            let words = if sought {
+                "the playing one was sought meanwhile".to_owned()
+            } else if step == RelendStep::Late {
+                on.relend_ahead = relend_ahead_after(took);
+                format!(
+                    "its picture was not there when the playing one passed its place, {took:.1} s after it was \
+                     opened; the next waits {:.1} s ahead",
+                    on.relend_ahead
+                )
+            } else {
+                "the screens take the pictures as the playing one lends them, or it does not play".to_owned()
+            };
+            crate::applog::event("announcements", &format!("the video opened a second time was closed: {words}"));
+            // (The next is opened at once: an output that waits for it goes on waiting.)
+            let road = RelendRoad { other_wanted, playing, tries: on.relend_tries, copy: None };
+            step = relend_step(road);
+        }
+        if step != RelendStep::Open {
+            on.relend_keys = None;
+        }
+        match step {
+            RelendStep::Nothing | RelendStep::LetGo | RelendStep::Late => None,
+            RelendStep::Wait => {
+                let due = on.relend.as_ref().map(|relend| relend.due)?;
+                Some(due.max(now + Duration::from_millis(5)).min(now + Duration::from_millis(50)))
+            }
+            RelendStep::Open => {
+                let item = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id))?;
+                let range = crate::video_range(item.video);
+                let (start, end) = range.bounds(player.duration());
+                let least = on.relend_ahead;
+                // Only for its going round: opened at its start a few seconds before its end.
+                let for_round = wanted == on.lend;
+                let left = end.map(|end| end - position);
+                if for_round && left.is_none_or(|left| left > RELEND_ROUND_LEAD) {
+                    on.relend_keys = None;
+                    let wait = left.map_or(1.0, |left| (left - RELEND_ROUND_LEAD).clamp(0.05, 1.0));
+                    return Some(now + Duration::from_secs_f64(wait));
                 }
-                None
+                // (At a key picture when one comes soon enough: where they are is asked first,
+                // and the copy is opened when that is known.)
+                let keys = if for_round {
+                    Vec::new()
+                } else {
+                    let asked = match on.relend_keys.take() {
+                        Some(asked) => asked,
+                        None => {
+                            on.relend_keys = RelendKeys::ask(&item.path, position + least);
+                            if on.relend_keys.is_some() {
+                                return soon;
+                            }
+                            RelendKeys { since: now, said: std::sync::mpsc::channel().1 }
+                        }
+                    };
+                    let Some(keys) = asked.answer() else {
+                        on.relend_keys = Some(asked);
+                        return soon;
+                    };
+                    keys
+                };
+                let at_key = relend_at_key(&keys, position, least, end).map(|key| (key, key - position, false));
+                let elsewhere = || {
+                    let ahead = if for_round { RELEND_ROUND_LEAD + RELEND_LATE } else { on.relend_ahead };
+                    relend_at(position, ahead, start, end, player.looping())
+                };
+                let Some((at, ahead, across)) = at_key.or_else(elsewhere).filter(|(.., across)| *across || !for_round)
+                else {
+                    // (It ends before a copy could take over: it plays out as it is.)
+                    on.relend_tries = RELEND_TRIES;
+                    return None;
+                };
+                // (With the item's own points, and sought to its place before it starts: one
+                // opened with other points is started again when it is given these.)
+                let begin = sp_video::Begin { looping: player.looping(), range };
+                on.relend_tries += 1;
+                match video_sound::open_beside(player, &item.path, wanted, begin) {
+                    Ok(mut copy) => {
+                        // (It goes round at its end by itself, where FFmpeg plays it.)
+                        copy.join_start();
+                        copy.seek(at);
+                        let due = now + Duration::from_secs_f64(ahead);
+                        let across = across.then_some(end).flatten();
+                        on.relend = Some(Relend {
+                            player: copy,
+                            lend: wanted,
+                            at,
+                            due,
+                            opened: now,
+                            across,
+                            seen: (position, now),
+                            gone_round: false,
+                        });
+                        let why = if for_round {
+                            "the video took over part way in and reaches its end"
+                        } else {
+                            "the screens take the video's pictures another way now"
+                        };
+                        let place = match (at_key.is_some(), across.is_some()) {
+                            (true, _) => "a key picture",
+                            (_, true) => "its start, for when the playing one reaches its end",
+                            _ => "between key pictures",
+                        };
+                        crate::applog::event(
+                            "announcements",
+                            &format!(
+                                "{why}: {} is opened a second time at {at:.2} s, {ahead:.1} s ahead ({place}), to \
+                                 take over there",
+                                crate::file_name(&item.path),
+                            ),
+                        );
+                        soon
+                    }
+                    Err(problem) => {
+                        crate::applog::problem(
+                            "announcements",
+                            &format!("the video could not be opened a second time: {problem}"),
+                        );
+                        None
+                    }
+                }
+            }
+            RelendStep::Swap => {
+                let Relend { player: mut copy, lend, at, opened, across, .. } = on.relend.take()?;
+                copy.set_volume(volume);
+                copy.play();
+                if let Some((_, frames)) = on.shown.video.as_mut() {
+                    *frames = copy.frames();
+                }
+                // (The copy that played is closed here, and its sound with it.)
+                on.video = Some(copy);
+                (on.lend, on.relend_tries, on.relend_ahead) = (lend, 0, RELEND_AHEAD);
+                // (From its start FFmpeg takes it round by itself.)
+                on.took_over = across.is_none();
+                crate::applog::event(
+                    "announcements",
+                    &format!(
+                        "the video opened a second time took over at {at:.2} s, {:.1} s after it was opened; the one \
+                         before was at {position:.2} s",
+                        now.duration_since(opened).as_secs_f64()
+                    ),
+                );
+                let shown = on.shown.clone();
+                if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
+                    output.send(OutputMsg::Announcement(Some(shown)));
+                }
+                soon
             }
         }
     }
@@ -863,17 +1393,31 @@ impl crate::App {
     /// `video_wait`). Nothing waits for it meanwhile: the layer shows its still. Past the limit
     /// with none, the log says so and the operator is told once, naming the file; the video
     /// goes on opening (a slow computer's FFmpeg has taken 15 s and more), and a picture that
-    /// comes after takes the notice back. Says when to look again.
+    /// comes after takes the notice back. A media playlist goes on from it instead, and the
+    /// operator is told that, as on the Media layer. Says when to look again.
     fn look_at_announcement_first_picture(&mut self) -> Option<Instant> {
         use crate::video_wait::Change;
+        let goes_on = self.playlist_goes_on_from_video(OnLayer::Announcements, false);
         let on = self.announcing.as_mut()?;
+        let (what, item) = (on.what, on.item);
         let player = on.video.as_ref()?;
         let wait = on.first_picture.as_mut()?;
         let now = Instant::now();
         let change = wait.look(player.ready(), now);
         let name = crate::file_name(player.path());
-        let waited = format!("{:.1} s", wait.waited(now).as_secs_f64());
+        let (waited_for, limit) = (wait.waited(now), wait.limit());
+        let waited = format!("{:.1} s", waited_for.as_secs_f64());
+        if let Some(item) = item.filter(|_| matches!(change, Change::Came | Change::CameLate)) {
+            let playlist = if let Announce::MediaPlaylist(playlist) = what { Some(playlist) } else { None };
+            self.video_starts_after_all("announcements", item, playlist, &name);
+        }
+        let wait = self.announcing.as_mut()?.first_picture.as_mut()?;
         match change {
+            Change::GaveUp if goes_on => {
+                if let (Announce::MediaPlaylist(playlist), Some(item)) = (what, item) {
+                    self.say_video_skipped("announcements", playlist, item, &name, (waited_for, limit));
+                }
+            }
             Change::GaveUp => {
                 crate::applog::event(
                     "announcements",
@@ -882,7 +1426,7 @@ impl crate::App {
                          layer goes on showing its still, and its pictures go on screen if they come"
                     ),
                 );
-                let text = crate::video_wait::not_started(&name, wait.limit());
+                let text = crate::video_wait::not_started(&name, limit);
                 wait.notice = Some(text.clone());
                 self.announcement_not_started = Some(text.clone());
                 if let Some(running) = self.running.as_mut() {
@@ -987,7 +1531,10 @@ impl crate::App {
             .filter(|shown| shown.item == id)
             .and_then(|shown| shown.video.as_mut());
         let (Some(player), Some(shown)) = (on.video.as_mut(), shown) else { return };
-        let settings = crate::ask_of_video(player, shown, request, (running.home_state.video_level, quiet));
+        let settings = crate::ask_of_video(player, shown, request);
+        if matches!(request, crate::home::VideoRequest::Muted(_)) {
+            player.set_volume(video_sound::volume(Some(&running.home_state), quiet, Place::Announcements(id)));
+        }
         running.home_window.request_redraw();
         crate::redraw_video_sound(running);
         // Started over in a media playlist going round: the time it has of its own starts again.
@@ -1002,18 +1549,12 @@ impl crate::App {
 
     pub(crate) fn sync_announcement_video_settings(&mut self) {
         let quiet = self.quiet();
-        let level = self.video_level();
         let has_others = self.announcement_has_others();
         let Some(on) = self.announcing.as_mut() else { return };
         let Some(item) = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id)) else { return };
         let Some(player) = on.video.as_mut() else { return };
-        let muted = self
-            .running
-            .as_ref()
-            .and_then(|r| r.home_state.announcement_media.as_ref())
-            .filter(|shown| shown.item == item.id)
-            .and_then(|shown| shown.video.as_ref())
-            .is_some_and(|live| live.muted);
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let volume = video_sound::volume(state, quiet, Place::Announcements(item.id));
         let loops = if matches!(on.what, Announce::MediaPlaylist(_)) {
             !has_others
         } else {
@@ -1021,7 +1562,7 @@ impl crate::App {
         };
         player.set_looping(loops);
         player.set_playback_range(crate::video_range(item.video));
-        crate::set_video_volume(player, level, quiet || muted);
+        player.set_volume(volume);
     }
 
     /// The video of a media bin item playing on the layer has a new file: it is opened now and
@@ -1092,6 +1633,95 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_video_opened_again_waits_ahead_of_the_playing_one_and_round_the_end_of_one_that_loops() {
+        assert_eq!(relend_at(3.0, 2.0, 0.0, Some(60.0), true), Some((5.0, 2.0, false)));
+        assert_eq!(relend_at(3.0, 4.5, 0.0, None, false), Some((7.5, 4.5, false)));
+        // Near the end of a video that loops: where the playing one will be after going round,
+        // also between its own points.
+        // (At its start, to take over as the playing one reaches its end: never some way in.)
+        assert_eq!(relend_at(59.5, 2.0, 0.0, Some(60.0), true), Some((0.0, 0.5, true)));
+        assert_eq!(relend_at(29.0, 2.0, 10.0, Some(30.0), true), Some((10.0, 1.0, true)));
+        assert_eq!(relend_at(20.0, 2.0, 0.0, Some(20.0), true), Some((0.0, 0.0, true)));
+        // One that does not loop plays out as it is.
+        assert_eq!(relend_at(59.5, 2.0, 0.0, Some(60.0), false), None);
+        assert_eq!(relend_at(57.9, 2.0, 0.0, Some(60.0), false), None);
+        assert_eq!(relend_at(50.0, 2.0, 0.0, Some(60.0), false), Some((52.0, 2.0, false)));
+    }
+
+    #[test]
+    fn the_next_copy_waits_further_ahead_than_the_last_ones_picture_took() {
+        // The key picture it waits at: the first far enough ahead, before the end.
+        let keys = [5.05, 7.03, 9.02, 11.0];
+        assert_eq!(relend_at_key(&keys, 4.5, 1.0, Some(20.0)), Some(7.03));
+        assert_eq!(relend_at_key(&keys, 4.0, 1.0, Some(20.0)), Some(5.05));
+        assert_eq!(relend_at_key(&keys, 4.0, 4.5, None), Some(9.02));
+        assert_eq!(relend_at_key(&keys, 9.5, 1.0, Some(11.1)), None, "too near its end");
+        assert_eq!(relend_at_key(&keys, 10.5, 1.0, Some(20.0)), None);
+        assert_eq!(relend_at_key(&[], 4.0, 1.0, None), None);
+        // Never told to FFmpeg as a time before the key picture's own.
+        assert_eq!(relend_at_key(&[7.033333], 4.0, 1.0, None), Some(7.034));
+        assert_eq!(relend_at_key(&[9.016667], 4.0, 1.0, None), Some(9.017));
+        assert_eq!(relend_ahead_after(0.4), RELEND_AHEAD);
+        assert_eq!(relend_ahead_after(3.0), 4.5);
+        assert_eq!(relend_ahead_after(60.0), RELEND_AHEAD_MOST);
+        // The playing video's own place says when it is there; the clock does for one that
+        // goes round its end on the way, whose place is far from the copy's until then.
+        assert_eq!(relend_due_in(12.0, 10.5, None), 1.5);
+        assert_eq!(relend_due_in(12.0, 12.25, None), -0.25);
+        // A stalled video is waited for where it is, however long the copy has been open.
+        assert_eq!(relend_due_in(12.0, 9.0, None), 3.0);
+        // A copy at the start waits for the playing one's end: due when it stands there (it
+        // is not taken over 2 s on by the clock, at some place past the start), and past by
+        // as far as the playing one is in again once it has gone round by itself.
+        assert_eq!(relend_due_in(0.0, 19.5, Some((20.0, false))), 0.5);
+        assert_eq!(relend_due_in(0.0, 20.0, Some((20.0, false))), 0.0);
+        assert_eq!(relend_due_in(0.0, 20.02, Some((20.0, false))), 0.0);
+        assert_eq!(relend_due_in(0.0, 0.1, Some((20.0, true))), -0.1);
+        assert_eq!(relend_due_in(10.0, 10.5, Some((30.0, true))), -0.5);
+        // Playing on moves the place a little forward between two looks; a seek or the end
+        // moves it back or far on.
+        assert!(!relend_place_jumped(4.0, 4.05, 0.05));
+        assert!(!relend_place_jumped(4.0, 4.0, 0.05));
+        assert!(!relend_place_jumped(4.0, 3.9, 0.05));
+        assert!(!relend_place_jumped(4.0, 6.4, 1.5), "the app looked late");
+        assert!(relend_place_jumped(19.98, 0.03, 0.05));
+        assert!(relend_place_jumped(4.0, 12.0, 0.05));
+        assert!(relend_place_jumped(4.0, 3.5, 0.05));
+    }
+
+    #[test]
+    fn a_video_opened_again_takes_over_only_with_its_picture_at_the_playing_ones_place() {
+        let road = RelendRoad { other_wanted: true, playing: true, tries: 0, copy: None };
+        assert_eq!(relend_step(road), RelendStep::Open);
+        // Nothing to change (or no screen shows the layer); a video that is paused, has ended
+        // or has given no picture yet; or one that was tried often enough.
+        assert_eq!(relend_step(RelendRoad { other_wanted: false, ..road }), RelendStep::Nothing);
+        assert_eq!(relend_step(RelendRoad { playing: false, ..road }), RelendStep::Nothing);
+        assert_eq!(relend_step(RelendRoad { tries: RELEND_TRIES, ..road }), RelendStep::Nothing);
+        let with = |wanted, ready, due_in: f64| RelendRoad {
+            copy: Some((wanted, ready, due_in, 2.0 - due_in)),
+            tries: 1,
+            ..road
+        };
+        // Its picture has not come, or the playing one is not there yet: it waits, silent.
+        assert_eq!(relend_step(with(true, false, 1.2)), RelendStep::Wait);
+        assert_eq!(relend_step(with(true, true, 0.4)), RelendStep::Wait);
+        // There, with its picture: it takes over, up to a quarter of a second after.
+        assert_eq!(relend_step(with(true, true, 0.0)), RelendStep::Swap);
+        assert_eq!(relend_step(with(true, true, -0.2)), RelendStep::Swap);
+        // Its picture comes too late, or is not there in time: closed, not shown from a place
+        // long past, and not waited for any longer.
+        assert_eq!(relend_step(with(true, true, -0.3)), RelendStep::Late);
+        assert_eq!(relend_step(with(true, false, -0.2)), RelendStep::Wait);
+        assert_eq!(relend_step(with(true, false, -0.3)), RelendStep::Late);
+        assert_eq!(relend_step(with(true, false, -9.0)), RelendStep::Late);
+        // The screens changed back meanwhile, or again; or the video was paused: closed.
+        assert_eq!(relend_step(RelendRoad { other_wanted: false, ..with(true, true, 0.0) }), RelendStep::LetGo);
+        assert_eq!(relend_step(with(false, true, 0.0)), RelendStep::LetGo);
+        assert_eq!(relend_step(RelendRoad { playing: false, ..with(true, true, 0.5) }), RelendStep::LetGo);
+    }
+
+    #[test]
     fn a_clear_takes_the_layer_off_whenever_the_screens_hold_it() {
         use sp_engine::{Command, Layer};
         let live = || Some((Announce::Song(0), "Notices".to_owned()));
@@ -1113,9 +1743,9 @@ mod tests {
 
     #[test]
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {
-        crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
+        crate::tests::assert_box_video_formats("announcements", |path| {
             let item = MediaItem::new("Notices".to_owned(), path.to_owned());
-            announcement_video_player(&item, true, with_ffmpeg)
+            announcement_video_player(&item, true, 0.0)
         });
     }
 
@@ -1139,6 +1769,22 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_of_one_file_filling_the_screen_is_known_as_that_and_no_other_slide_is() {
+        for fit in [sp_model::ImageFit::Fill, sp_model::ImageFit::Fit] {
+            let slide = media_slide("/media/welcome.mp4", "Welcome", fit);
+            assert_eq!(whole_media(&slide, "/media/welcome.mp4"), Some(fit));
+            // Another file's video, a box that is not the whole slide, a second object.
+            assert_eq!(whole_media(&slide, "/media/other.mp4"), None);
+            let mut smaller = slide.clone();
+            smaller.objects[0].frame = None;
+            assert_eq!(whole_media(&smaller, "/media/welcome.mp4"), None);
+            let mut two = slide.clone();
+            two.objects.push(two.objects[0].clone());
+            assert_eq!(whole_media(&two, "/media/welcome.mp4"), None);
+        }
+    }
+
+    #[test]
     fn a_picture_or_video_on_the_layer_is_one_box_filling_the_screen_as_its_item_is_set() {
         let slide = media_slide("/media/notices.mp4", "notices.mp4", sp_model::ImageFit::Fit);
         assert_eq!(slide.objects.len(), 1);
@@ -1150,6 +1796,16 @@ mod tests {
         ));
         assert!(object.fill.is_none() && object.stroke.is_none(), "nothing drawn around it");
         assert_eq!(media_theme().background, Some(sp_model::Rgba::BLACK), "black covers what is under the layer");
+    }
+
+    #[test]
+    fn a_video_on_the_layer_whose_scaling_is_chosen_later_keeps_its_slide_but_for_that() {
+        use sp_model::ImageFit::{Fill, Fit};
+        let filling = media_slide("/media/notices.mp4", "notices.mp4", Fill);
+        assert_eq!(refitted(&filling, Fill), None, "nothing to tell the screens");
+        let whole = refitted(&filling, Fit).expect("another scaling");
+        assert!(matches!(&whole.objects[0].kind, sp_model::ObjectKind::Image { fit: Fit, .. }));
+        assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
     }
 
     #[test]

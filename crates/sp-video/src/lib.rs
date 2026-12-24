@@ -37,6 +37,8 @@ pub mod web;
 pub use web::WebPage;
 pub mod web_proxy;
 
+pub mod check;
+
 mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;
@@ -45,8 +47,40 @@ pub use ffmpeg::{
     wait_for_players_let_go,
 };
 
+mod room;
+pub use room::{Lender, LentRoom, PictureSink, Refreshes, lend_planes_from, put_pictures_out_through};
+
+mod chip;
+pub use chip::{ChipDecoder, ChipDecoders, ChipPicture, decode_hevc_on_chip_with, decode_on_chip_with};
+
+mod flv;
+mod ts;
+
+mod live;
+pub use live::{LiveFrames, heard_after_due, put_out_late, set_shown_after, shown_after, shown_painted, stamp_instant};
+
+/// Whether the sync trace is on (`SOFTPRESENTER_TRACE_SYNC`, in any copy): once a second, how
+/// far the sound and the pictures have got, to check they keep in step.
+pub fn sync_tracing() -> bool {
+    ffmpeg::tracing()
+}
+
+/// Says a line of the sync trace on the standard error, without waiting for it to be written
+/// (see [`sync_tracing`]): for live sources, whose sound and pictures the app plays itself.
+pub fn trace_sync(line: String) {
+    if ffmpeg::tracing() {
+        ffmpeg::trace(line);
+    }
+}
+
+/// The largest picture FFmpeg is asked for: a larger video's pictures are made to fit within it.
+pub const LARGEST_PICTURE: (u32, u32) = (ffmpeg::MAX_W, ffmpeg::MAX_H);
+
+pub use ffmpeg::NO_AV1;
+
+mod behind;
 mod pace;
-pub use pace::{PaceMinute, fps_words, take_pace_totals};
+pub use pace::{Behind, PaceMinute, Taken, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
@@ -71,15 +105,15 @@ pub mod sound;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, on_main_queue,
-    pdf_draw, pdf_sizes, picture, reduce_motion, terminate_app,
+    DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, memory_in_all,
+    on_main_queue, pdf_draw, pdf_sizes, picture, picture_depth, picture_size, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
 mod other;
 
 #[cfg(not(target_os = "macos"))]
-pub use other::{display_names, home_folder, picture, reduce_motion};
+pub use other::{display_names, home_folder, picture, picture_depth, picture_size, reduce_motion};
 
 #[cfg(all(not(target_os = "macos"), not(windows)))]
 pub use other::{pdf_draw, pdf_sizes};
@@ -92,6 +126,7 @@ mod pdf_windows;
 pub use pdf_windows::{pdf_draw, pdf_sizes, powershell};
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -109,6 +144,46 @@ fn system_first(path: &Path) -> bool {
         && path.extension().is_some_and(|ext| SYSTEM_VIDEOS.contains(&ext.to_string_lossy().to_lowercase().as_str()))
 }
 
+/// Whether the system says its own player can play a video's pictures, on this computer; `None`
+/// where it isn't asked to (FFmpeg plays the file: everything but an MP4 or MOV on a Mac), or for a
+/// file with no pictures. It reads the file: never on a thread that draws.
+pub fn system_plays(path: &Path) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    if system_first(path) {
+        return mac::plays(path);
+    }
+    let _ = path;
+    None
+}
+
+/// The files the system's player played with no picture, though it said it could, by their path,
+/// length and time of change: FFmpeg plays them at once the next time.
+#[cfg(target_os = "macos")]
+static NO_PICTURES: Mutex<Vec<(PathBuf, u64, Option<std::time::SystemTime>)>> = Mutex::new(Vec::new());
+
+/// What [`NO_PICTURES`] knows a file by.
+#[cfg(target_os = "macos")]
+fn known_by(path: &Path) -> Option<(PathBuf, u64, Option<std::time::SystemTime>)> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((path.to_owned(), about.len(), about.modified().ok()))
+}
+
+/// Whether the system's player played that file with no picture before.
+#[cfg(target_os = "macos")]
+fn gave_none_before(path: &Path) -> bool {
+    let none = NO_PICTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    !none.is_empty() && known_by(path).is_some_and(|file| none.contains(&file))
+}
+
+/// Keeps that it did.
+#[cfg(target_os = "macos")]
+fn keep_gave_none(path: &Path) {
+    let mut none = NO_PICTURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(file) = known_by(path).filter(|file| !none.contains(file)) {
+        none.push(file);
+    }
+}
+
 /// True when FFmpeg is on this computer, for the videos the system's player can't play.
 pub fn ffmpeg_found() -> bool {
     ffmpeg::tool("ffmpeg").is_some()
@@ -118,6 +193,13 @@ pub fn ffmpeg_found() -> bool {
 /// separate program that receives phone screens, which is handed it to decode with.
 pub fn ffmpeg_program() -> Option<std::path::PathBuf> {
     ffmpeg::tool("ffmpeg")
+}
+
+/// Tells the video code the file in the app's own folder where it keeps which kinds of video
+/// this computer had to decode lighter for their pictures to keep up with their sound, and
+/// reads it: such a video then starts so from its first picture. The first one set stays.
+pub fn set_learned_decoding_file(file: PathBuf) {
+    ffmpeg::set_learned_file(file);
 }
 
 /// Where FFmpeg is looked for, in order (see `ffmpeg::places`), for the log to say when none is
@@ -151,6 +233,13 @@ pub fn ffmpeg_program_with_fetched(fetched: &Path) -> Option<PathBuf> {
     ffmpeg_places_with_fetched(fetched, true).into_iter().find(|place| place.is_file())
 }
 
+/// When a video's key pictures come, in seconds into it: those from `from` on, `span` seconds
+/// of them (FFmpeg gives a picture at once only from one of them). Runs a program and waits
+/// for it: never on a thread that draws. Empty when it could not be asked.
+pub fn key_pictures(path: &Path, from: f64, span: f64) -> Vec<f64> {
+    ffmpeg::key_pictures(path, from, span)
+}
+
 /// What FFmpeg's probe says a video is: its width, its height and its pictures a second. Runs a
 /// program and waits for it (unless the file was looked at before, unchanged): never on a
 /// thread that draws.
@@ -161,30 +250,44 @@ pub fn video_summary(path: &Path) -> Option<(u32, u32, f64)> {
 /// A still from a video, no larger than `max_side` on its longer side: from the system's player
 /// if it can read the video, otherwise from FFmpeg. Many videos open on black or fade in, so a
 /// dark picture half a second in is passed over for one a little later.
+///
+/// Where the system says that it can't play the pictures, it isn't asked for one: it can give a
+/// broken one all the same (as it plays them: H.264 in 10 bits on an Intel Mac comes out green).
 pub fn still(path: &Path, max_side: u32) -> Result<Frame, String> {
+    let _under_way = check::UnderWay::begins();
+    #[cfg(target_os = "macos")]
+    let system = |at| mac::still(path, max_side, at);
+    #[cfg(not(target_os = "macos"))]
+    let system = |_| Err(String::new());
+    still_by(system_plays(path), system_first(path), system, |at| ffmpeg::still(path, max_side, at))
+}
+
+/// [`still`], from the picture each of the two gives at a time. `plays` is what the system says of the
+/// video ([`system_plays`]), `first` whether its player is the one meant to play it.
+fn still_by(
+    plays: Option<bool>,
+    first: bool,
+    system: impl Fn(f64) -> Result<Frame, String>,
+    ffmpeg: impl Fn(f64) -> Result<Frame, String>,
+) -> Result<Frame, String> {
+    let one = |at| {
+        let system = if plays == Some(false) { Err(String::new()) } else { system(at) };
+        system.or_else(|system_error| {
+            ffmpeg(at).map_err(|ffmpeg_error| {
+                // A video the system read fine but FFmpeg can't is still the system's problem to report.
+                if first && !system_error.is_empty() { system_error } else { ffmpeg_error }
+            })
+        })
+    };
     let mut last = None;
     for at in [0.5, 2.0, 5.0] {
-        match still_at(path, max_side, at) {
+        match one(at) {
             Ok(frame) if !dark(&frame) => return Ok(frame),
             Ok(frame) => last = Some(frame),
             Err(problem) => return last.ok_or(problem),
         }
     }
     last.ok_or_else(|| "The video has no picture.".to_owned())
-}
-
-fn still_at(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
-    #[cfg(target_os = "macos")]
-    let system = mac::still(path, max_side, at);
-    #[cfg(not(target_os = "macos"))]
-    let system: Result<Frame, String> = Err(String::new());
-    match system {
-        Ok(frame) => Ok(frame),
-        Err(system_error) => ffmpeg::still(path, max_side, at).map_err(|ffmpeg_error| {
-            // A video the system read fine but FFmpeg can't is still the system's problem to report.
-            if system_first(path) && !system_error.is_empty() { system_error } else { ffmpeg_error }
-        }),
-    }
 }
 
 /// How long a video is, in seconds: as the system's player reads it if it can, otherwise as
@@ -196,6 +299,16 @@ pub fn length(path: &Path) -> Option<f64> {
         return Some(seconds);
     }
     ffmpeg::probe_remembered(path).ok()?.0.duration.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+}
+
+/// The size a video's pictures are stored in, before they are turned: as the system's player reads it if
+/// it can, otherwise as FFmpeg says. It reads the file, so it is for a thread that may wait.
+pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
+    #[cfg(target_os = "macos")]
+    if let Some(size) = mac::stored_size(path) {
+        return Some(size);
+    }
+    Some(ffmpeg::probe_remembered(path).ok()?.0.stored)
 }
 
 /// True for a picture that is nearly all black: a video's opening before its first scene.
@@ -214,6 +327,8 @@ fn dark(frame: &Frame) -> bool {
 pub enum Frames {
     Video(VideoFrames),
     Web(web::WebFrames),
+    /// A live source's pictures, handed in from outside (see the `live` module).
+    Live(LiveFrames),
 }
 
 /// Where a playing video's pictures are taken from: whichever engine plays it now, the same
@@ -236,8 +351,14 @@ impl Frames {
         match (self, other) {
             (Frames::Video(a), Frames::Video(b)) => Arc::ptr_eq(&a.0, &b.0),
             (Frames::Web(a), Frames::Web(b)) => a.same(b),
+            (Frames::Live(a), Frames::Live(b)) => a.same(b),
             _ => false,
         }
+    }
+
+    /// True for a live source's pictures ([`LiveFrames`]).
+    pub fn is_live(&self) -> bool {
+        matches!(self, Frames::Live(_))
     }
 
     /// The picture to show now, if there is a new one since the last was taken.
@@ -251,6 +372,7 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.next(),
             },
             Frames::Web(frames) => frames.next(),
+            Frames::Live(frames) => frames.next(),
         }
     }
 
@@ -267,7 +389,7 @@ impl Frames {
                 Source::Opening => GpuNext::Nothing,
                 Source::Ffmpeg(_) => GpuNext::Unavailable,
             },
-            Frames::Web(_) => GpuNext::Unavailable,
+            Frames::Web(_) | Frames::Live(_) => GpuNext::Unavailable,
         }
     }
 
@@ -286,7 +408,89 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.lend_again(),
             },
             Frames::Web(frames) => frames.lend_again(),
+            Frames::Live(frames) => frames.lend_again(),
         }
+    }
+
+    /// The live source these are the pictures of, where it said its name.
+    pub fn live_source(&self) -> Option<std::sync::Arc<str>> {
+        match self {
+            Frames::Live(frames) => frames.source(),
+            _ => None,
+        }
+    }
+
+    /// Whether FFmpeg's video has given a picture yet (one waits to be taken, or one was lent):
+    /// asked without taking it, by whoever shows something else until the first has come. True
+    /// for every other source, which is not waited for so.
+    pub fn has_picture(&self) -> bool {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.has_picture(),
+                #[cfg(target_os = "macos")]
+                _ => true,
+            },
+            Frames::Web(_) | Frames::Live(_) => true,
+        }
+    }
+
+    /// What the screens have done with a playing video's pictures so far. `None` for any other
+    /// source, and while the system's player is still opening the video.
+    pub fn taken_so_far(&self) -> Option<Taken> {
+        self.pace().map(|pace| pace.so_far())
+    }
+
+    /// When a playing video's next picture is due on the screens, by the last one taken and its
+    /// pictures a second. `None` while that isn't known, and for any other source.
+    pub fn next_due(&self) -> Option<std::time::Instant> {
+        self.pace()?.next_due()
+    }
+
+    /// How a playing video's pictures reach the screens; `None` as [`Frames::taken_so_far`] says.
+    fn pace(&self) -> Option<Arc<pace::Pace>> {
+        let Frames::Video(video) = self else { return None };
+        match video.now() {
+            #[cfg(target_os = "macos")]
+            Source::System(frames) => Some(frames.pace()),
+            #[cfg(target_os = "macos")]
+            Source::Opening => None,
+            Source::Ffmpeg(frames) => Some(frames.pace()),
+        }
+    }
+
+    /// When the picture last lent was due on the screens: a video's when its clock said it
+    /// was, a live source's when its sender stamped it (on this computer's clock). `None` where
+    /// that isn't known.
+    pub fn lent_due(&self) -> Option<Instant> {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.lent_due(),
+                #[cfg(target_os = "macos")]
+                _ => None,
+            },
+            Frames::Web(_) => None,
+            Frames::Live(frames) => frames.lent_stamped(),
+        }
+    }
+
+    /// The video's number, for a video whose pictures in lent rooms are also put out by
+    /// themselves ([`PictureSink::put_out`] names the same): FFmpeg's and the computer's own
+    /// decoder's. `None` for any other source.
+    pub fn feed(&self) -> Option<u64> {
+        match self {
+            Frames::Video(video) => match video.now() {
+                Source::Ffmpeg(frames) => frames.feed(),
+                #[cfg(target_os = "macos")]
+                _ => None,
+            },
+            Frames::Web(_) | Frames::Live(_) => None,
+        }
+    }
+
+    /// Whether the system's player plays it and its file says to turn its pictures (see [`Turn`]).
+    #[cfg(target_os = "macos")]
+    pub fn turned(&self) -> bool {
+        matches!(self, Frames::Video(video) if matches!(video.now(), Source::System(frames) if frames.turned()))
     }
 
     /// From now on this video's pictures are copied, as [`Frames::next_with`] does, and none goes
@@ -315,6 +519,7 @@ impl Frames {
                 Source::Ffmpeg(frames) => frames.next_with(show),
             },
             Frames::Web(frames) => frames.next_with(|lent| show(Lending::Rows(lent))),
+            Frames::Live(frames) => frames.next_with(show),
         }
     }
 }
@@ -336,6 +541,9 @@ pub enum Lending<'a> {
     Rows(&'a Lent<'a>),
     /// A video's planes, for the GPU to turn into colours.
     Planes(&'a Planes<'a>),
+    /// A video's picture in memory a display shows as it is, packed in a way only the
+    /// display reads (see [`Packed`]).
+    Packed(&'a Packed<'a>),
 }
 
 impl<'a> Lending<'a> {
@@ -344,8 +552,53 @@ impl<'a> Lending<'a> {
     pub fn rows(&self) -> Option<&'a Lent<'a>> {
         match self {
             Lending::Rows(lent) => Some(lent),
-            Lending::Planes(_) => None,
+            Lending::Planes(_) | Lending::Packed(_) => None,
         }
+    }
+
+    /// The picture for whoever reads its pixels: as it is lent, or a packed one as plain
+    /// planes, unpacked into `scratch` first ([`Packed::planes`]). `None` for a packed
+    /// picture that can't be unpacked.
+    pub fn read<R>(self, scratch: &mut Vec<u8>, with: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
+        match self {
+            Lending::Packed(packed) => packed.planes(scratch, |planes| with(Lending::Planes(planes))),
+            other => Some(with(other)),
+        }
+    }
+}
+
+/// A video's picture from a decoder of the computer's own, lent for the length of a call, in
+/// memory a display shows as it is ([`LentRoom::number`]) and packed the decoder's way (a
+/// Raspberry Pi's HEVC decoder writes columns 128 bytes wide). A display's plane shows it
+/// with nothing copied; nothing else reads it where it lies.
+pub struct Packed<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub colours: Colours,
+    /// Which lent room the picture is in.
+    pub room: usize,
+    pub(crate) unpack: &'a dyn Fn(&mut Vec<u8>) -> bool,
+    pub(crate) pixel: &'a dyn Fn(u32, u32) -> Option<[u8; 3]>,
+}
+
+impl Packed<'_> {
+    /// One pixel of the picture, as its brightness, Cb and Cr: for whoever needs a few of
+    /// them (a small still), without the whole picture unpacked. `None` outside the picture.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 3]> {
+        (self.pixel)(x, y)
+    }
+
+    /// The picture as plain planes for whoever reads its pixels, unpacked into `scratch` (a
+    /// copy of the whole picture: a 2160p one is 12 MB): lent to `with`, as in no room.
+    /// `None` when it can't be unpacked.
+    pub fn planes<R>(&self, scratch: &mut Vec<u8>, with: impl FnOnce(&Planes<'_>) -> R) -> Option<R> {
+        let luma = self.width as usize * self.height as usize;
+        if !(self.unpack)(scratch) || scratch.len() != Planes::bytes(self.width, self.height) {
+            return None;
+        }
+        let (luma, chroma) = scratch.split_at(luma);
+        let (width, height, colours) = (self.width, self.height, self.colours);
+        Some(with(&Planes { width, height, luma, chroma: Chroma::Interleaved(chroma), colours, room: None }))
     }
 }
 
@@ -361,6 +614,9 @@ pub struct Planes<'a> {
     /// [`Planes::chroma_row`] bytes a row, `ceil(height / 2)` rows.
     pub chroma: Chroma<'a>,
     pub colours: Colours,
+    /// Which lent room the picture is in ([`LentRoom::number`]), when planes are read into
+    /// lent rooms ([`lend_planes_from`]) and one was free for it.
+    pub room: Option<usize>,
 }
 
 /// How the Cb and Cr bytes are laid out.
@@ -399,7 +655,7 @@ pub struct Colours {
 }
 
 /// The standard a video's colours were written in: the ones FFmpeg's own converter has numbers
-/// for, any other (or none named) being taken as BT.601, as FFmpeg takes it.
+/// for. Where none is named, [`Matrix::unnamed`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Matrix {
     Bt601,
@@ -407,6 +663,14 @@ pub enum Matrix {
     Fcc,
     Smpte240,
     Bt2020,
+}
+
+impl Matrix {
+    /// The standard of pictures of `lines` lines that name none: BT.709 from 720 lines up,
+    /// BT.601 below. One rule for a video's file and a live source's pictures.
+    pub fn unnamed(lines: u32) -> Matrix {
+        if lines >= 720 { Matrix::Bt709 } else { Matrix::Bt601 }
+    }
 }
 
 /// The order of the four bytes of a lent picture's pixels.
@@ -485,19 +749,18 @@ macro_rules! either {
     };
 }
 
-/// How long the system's player may take to read a video's file before FFmpeg is asked to play
-/// it instead, in milliseconds (see [`set_open_limit`]).
+/// How long to wait before switching decoders, in milliseconds (see [`set_open_limit`]).
 static OPEN_LIMIT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(10_000);
 
-/// How long the system's player may take to read a video's file (on a Mac, on a thread of its
-/// own) before it is given up on and FFmpeg is asked to play the video instead: ten seconds
-/// unless the app says otherwise (the same limit the screens wait for a video's first picture).
+/// How long to wait for the Mac's player to open a file or for FFmpeg on Linux to return its
+/// first picture with DRM before trying another decoder. Defaults to ten seconds, the same
+/// limit the screens wait for a video's first picture.
 pub fn set_open_limit(limit: Duration) {
     let ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX).max(1);
     OPEN_LIMIT_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn open_limit() -> Duration {
     Duration::from_millis(OPEN_LIMIT_MS.load(std::sync::atomic::Ordering::Relaxed))
 }
@@ -543,6 +806,14 @@ impl SystemOpening {
 
     fn fps(&self) -> f64 {
         0.0
+    }
+
+    fn coded(&self) -> Option<(u32, u32, bool)> {
+        None
+    }
+
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        None
     }
 
     fn play(&mut self) {
@@ -630,7 +901,7 @@ impl Engine {
     fn open(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
         // Past a few files the system is still holding, another goes to FFmpeg.
         #[cfg(target_os = "macos")]
-        if system_first(path) && !mac::Opening::too_many_waiting() {
+        if system_first(path) && !mac::Opening::too_many_waiting() && !gave_none_before(path) {
             let mut opening = SystemOpening::new(mac::Opening::start(path)?, path);
             opening.set_looping(begin.engine_looping());
             opening.set_playback_range(begin.range);
@@ -641,12 +912,13 @@ impl Engine {
             }
             return Ok(Engine::SystemOpening(opening));
         }
-        Engine::open_with_ffmpeg(path, lend, pace, begin)
+        Engine::open_with_ffmpeg(path, lend, pace, begin, false)
     }
 
     /// The system's player, opening a video, takes its place once the file has been read: made
-    /// here, on the main thread, with what was asked of it meanwhile. If the file hasn't been read
-    /// within the limit ([`set_open_limit`]), FFmpeg takes its place instead, and an answer that
+    /// here, on the main thread, with what was asked of it meanwhile. If the system says it can't play
+    /// the file's pictures or sound ([`mac::Loaded::cant_play`]), or the file hasn't been read within the limit
+    /// ([`set_open_limit`]), FFmpeg takes its place instead, and an answer that
     /// comes after is let go on the thread that read it. Says what to put in the log once the
     /// engine has changed (or the video is known not to play); `None` otherwise.
     #[cfg(target_os = "macos")]
@@ -669,11 +941,11 @@ impl Engine {
             None => (opening.opening.answer(), None),
         };
         let (mut engine, note) = match answer {
-            Ok(Some(loaded)) if loaded.has_sound() && waited.is_none() => {
+            Ok(Some(loaded)) if loaded.cant_play().is_none() && loaded.has_sound() && waited.is_none() => {
                 opening.held = Some((loaded, mac::OutputWait::begin(), Duration::from_millis(5)));
                 return None;
             }
-            Ok(Some(loaded)) => {
+            Ok(Some(loaded)) if loaded.cant_play().is_none() => {
                 let took = loaded.took;
                 match mac::Player::finish(loaded, pace.clone()) {
                     Ok(mut player) => {
@@ -704,12 +976,17 @@ impl Engine {
             }
             Ok(None) if opening.since.elapsed() < open_limit() => return None,
             waited => {
+                let mut cant = false;
                 let why = match waited {
                     Err(()) => "reading its file ended with no answer".to_owned(),
-                    Ok(_) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
+                    Ok(Some(loaded)) => {
+                        cant = true;
+                        loaded.cant_play().unwrap_or("can't play it").to_owned()
+                    }
+                    Ok(None) => format!("hadn't read its file after {:?}", opening.since.elapsed()),
                 };
                 let begin = Begin { looping: opening.looping, range: opening.range };
-                match Engine::open_with_ffmpeg(&opening.path, lend, pace, begin) {
+                match Engine::open_with_ffmpeg(&opening.path, lend, pace, begin, false) {
                     Ok(engine) => {
                         // FFmpeg already starts at the range's start point.
                         if opening.seek == Some(begin.range.bounds(None).0) {
@@ -718,10 +995,14 @@ impl Engine {
                         (engine, format!("the system's player {why}: FFmpeg plays {name} instead"))
                     }
                     Err(problem) => {
-                        let said = format!(
-                            "{name} didn't open within {} seconds, and FFmpeg can't play it: {problem}",
-                            open_limit().as_secs_f64().round()
-                        );
+                        let said = if cant {
+                            problem.clone()
+                        } else {
+                            format!(
+                                "{name} didn't open within {} seconds, and FFmpeg can't play it: {problem}",
+                                open_limit().as_secs_f64().round()
+                            )
+                        };
                         opening.problem = Some(said.clone());
                         return Some(format!("the system's player {why}, and FFmpeg can't play {name}: {problem}"));
                     }
@@ -733,9 +1014,35 @@ impl Engine {
         Some(note)
     }
 
-    fn open_with_ffmpeg(path: &Path, lend: Lend, pace: &Arc<pace::Pace>, begin: Begin) -> Result<Engine, String> {
-        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin)
+    /// `played`: FFmpeg goes on with a video another player has given pictures of.
+    fn open_with_ffmpeg(
+        path: &Path,
+        lend: Lend,
+        pace: &Arc<pace::Pace>,
+        begin: Begin,
+        played: bool,
+    ) -> Result<Engine, String> {
+        ffmpeg::Player::open(path, lend == Lend::Planes, pace.clone(), begin, played)
             .map(|player| Engine::Ffmpeg(Box::new(player)))
+    }
+
+    /// Its pictures' width and height, and whether they are H.264; `None` until it is known.
+    fn coded(&self) -> Option<(u32, u32, bool)> {
+        either!(self, engine => engine.coded())
+    }
+
+    fn shown_size(&self) -> Option<(u32, u32)> {
+        either!(self, engine => engine.shown_size())
+    }
+
+    /// Whether its file is to be asked how many pictures it has, when few are shown: only the system's
+    /// player gives them as the file has them. FFmpeg is asked for them steadily.
+    fn gives_pictures_as_filed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        let as_filed = matches!(self, Engine::System(_));
+        #[cfg(not(target_os = "macos"))]
+        let as_filed = false;
+        as_filed
     }
 
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
@@ -755,6 +1062,20 @@ impl Engine {
             Engine::Ffmpeg(player) => player.ready(),
             #[cfg(test)]
             Engine::Waiting(engine) => engine.inner.ready(),
+        }
+    }
+
+    /// Whether its first picture has come. Unlike [`Engine::ready`], never for a video known not to
+    /// play, nor for the system's player before it has decoded anything.
+    fn gave_picture(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Engine::System(player) => player.gave_picture(),
+            #[cfg(target_os = "macos")]
+            Engine::SystemOpening(_) => false,
+            Engine::Ffmpeg(player) => player.gave_picture(),
+            #[cfg(test)]
+            Engine::Waiting(engine) => engine.inner.gave_picture(),
         }
     }
 
@@ -830,6 +1151,15 @@ impl Engine {
             #[cfg(test)]
             Engine::Waiting(engine) => engine.waiting,
         }
+    }
+
+    /// Whether the system's player played it for a while with no picture, and stopped it for that.
+    fn gave_none(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            return player.gave_none();
+        }
+        false
     }
 
     /// Whether its sound plays now through the system's player, so the sound's output runs.
@@ -933,6 +1263,29 @@ impl Begin {
     }
 }
 
+/// The copy of a video that a computer plays more easily.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Easier {
+    /// It is larger than 1080p: one at 1080p.
+    At1080p,
+    /// It isn't larger, and isn't H.264, which every computer's chip decodes: one in H.264.
+    AsH264,
+    /// It is H.264 no larger than 1080p already: only a smaller one.
+    Smaller,
+}
+
+impl Easier {
+    fn than(width: u32, height: u32, h264: bool) -> Easier {
+        if u64::from(width) * u64::from(height) > 1920 * 1088 {
+            Easier::At1080p
+        } else if h264 {
+            Easier::Smaller
+        } else {
+            Easier::AsH264
+        }
+    }
+}
+
 /// A video playing, with its sound: through the system's player, or through FFmpeg.
 ///
 /// Another file can be lined up to follow it ([`Player::play_next`]): it is opened at once, so
@@ -968,6 +1321,9 @@ pub struct Player {
     end_taken: bool,
     /// How far in it was when last looked at, to see a looping video go round between two looks.
     last_position: f64,
+    /// The place it has reached, while its engine plays it without a problem: `None` until it has
+    /// given a picture. FFmpeg goes on from there (see [`Player::go_on_with_ffmpeg`]).
+    reached: Option<f64>,
     /// A file that took over since this was last asked, or why one lined up couldn't.
     handed_over: Option<Result<PathBuf, String>>,
     /// How its pictures reach the screens (the next file's too, once it takes over).
@@ -975,6 +1331,8 @@ pub struct Player {
     /// The pictures a second the pace was last told: FFmpeg says them a moment after a video
     /// is opened.
     fps_told: f64,
+    /// Where the file's answer comes (see [`Player::tick_pace`]).
+    asked: Option<Receiver<Option<bool>>>,
     /// When the file playing was opened, or took over: how long its first picture has been
     /// waited for ([`look_again`]).
     opened: Instant,
@@ -1000,11 +1358,11 @@ impl Player {
         Engine::open(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
-    /// Opens a video with FFmpeg, for when the system's player has failed on it (an AV1 video
-    /// on a Mac without AV1 hardware, say).
+    /// Opens a video with FFmpeg, whatever it is.
     pub fn open_with_ffmpeg(path: &Path, lend: Lend, begin: Begin) -> Result<Player, String> {
         let pace = Arc::default();
-        Engine::open_with_ffmpeg(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
+        Engine::open_with_ffmpeg(path, lend, &pace, begin, false)
+            .map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
     fn with(engine: Engine, path: &Path, lend: Lend, pace: Arc<pace::Pace>, begin: Begin) -> Player {
@@ -1026,9 +1384,11 @@ impl Player {
             ended_at_point: false,
             end_taken: false,
             last_position: begin.range.bounds(None).0,
+            reached: None,
             handed_over: None,
             pace,
             fps_told,
+            asked: None,
             opened: Instant::now(),
         }
     }
@@ -1043,6 +1403,25 @@ impl Player {
     /// what was there. The system's player is ready once its file has been read.
     pub fn ready(&self) -> bool {
         self.engine.ready()
+    }
+
+    /// The size its pictures are shown in: turned as the file says, their pixels square. Known by the
+    /// time it is [`Player::ready`], unless it can't play; `None` until then. Nothing waits for it.
+    pub fn shown_size(&self) -> Option<(u32, u32)> {
+        self.engine.shown_size()
+    }
+
+    /// The size its pictures are stored in, before they are turned or their pixels made square, once
+    /// that is known (see [`stored_size`]).
+    pub fn stored_size(&self) -> Option<(u32, u32)> {
+        self.engine.coded().map(|(width, height, _)| (width, height))
+    }
+
+    /// Whether the video has given its first picture, whether or not a screen has taken it. The
+    /// system's player is [`Player::ready`] before it has, and may still say then that it can't
+    /// play the video.
+    pub fn gave_picture(&self) -> bool {
+        self.engine.gave_picture()
     }
 
     /// Whether its pictures are coming now, for the pace: playing, and past the wait for FFmpeg
@@ -1067,12 +1446,47 @@ impl Player {
         }
     }
 
+    /// Adds the time played. Where few pictures were shown the file is asked how many it has there, on a
+    /// thread of its own, as the drive can keep it waiting: a later call takes the answer.
+    fn tick_pace(&mut self, playing: bool) {
+        let answer = self.asked.as_ref().and_then(|asked| match asked.try_recv() {
+            Ok(too_few) => Some(too_few),
+            Err(TryRecvError::Disconnected) => Some(None),
+            Err(TryRecvError::Empty) => None,
+        });
+        if let Some(too_few) = answer {
+            self.asked = None;
+            self.pace.answered(too_few);
+        }
+        if let Some(runs) = self.pace.tick(playing, self.engine.gives_pictures_as_filed()) {
+            self.asked = Some(ask_about(self.path.clone(), runs));
+        }
+    }
+
     /// How its pictures have reached the screens: once a minute of counting has passed, or at
     /// once with `now_anyway` (as it stops), what was counted since the last time (see
     /// [`PaceMinute`]); `None` before then, or when it hasn't played.
     pub fn take_pace(&mut self, now_anyway: bool) -> Option<PaceMinute> {
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
         self.pace.take(now_anyway)
+    }
+
+    /// How it has steadily fallen behind on this computer (see [`Behind`]): said once each time it
+    /// does.
+    pub fn take_behind(&mut self) -> Option<Behind> {
+        self.pace.take_behind()
+    }
+
+    /// Whether the screens have steadily kept up with the video, for as long as [`Player::take_behind`]
+    /// waits before it says that they fell behind; said once each time.
+    pub fn take_kept_up(&mut self) -> bool {
+        self.pace.take_kept_up()
+    }
+
+    /// The copy of it this computer would play more easily. Asks the file nothing: what it is was
+    /// read as it opened.
+    pub fn easier_copy(&self) -> Easier {
+        self.engine.coded().map_or(Easier::Smaller, |(width, height, h264)| Easier::than(width, height, h264))
     }
 
     pub fn uses_ffmpeg(&self) -> bool {
@@ -1125,12 +1539,12 @@ impl Player {
         }
         self.engine.play();
         self.pace.break_run();
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
     }
 
     pub fn pause(&mut self) {
         self.engine.pause();
-        self.pace.tick(false);
+        self.tick_pace(false);
     }
 
     pub fn playing(&self) -> bool {
@@ -1143,6 +1557,7 @@ impl Player {
         self.ended_at_point = false;
         self.engine.seek(to);
         self.last_position = to;
+        self.reached = self.reached.map(|_| to);
         self.pace.break_run();
     }
 
@@ -1164,6 +1579,24 @@ impl Player {
         self.looping
     }
 
+    /// Whether, looping, it stands at its end for a moment each time before it starts again:
+    /// FFmpeg's run of it from part way in, which FFmpeg is started anew after.
+    pub fn restarts_at_end(&self) -> bool {
+        self.looping && matches!(&self.engine, Engine::Ffmpeg(player) if player.restarts_at_end())
+    }
+
+    /// For a video opened to take over from another that plays (always part way in): where
+    /// FFmpeg plays it, a looping run from part way in goes round at its end in place, with no
+    /// new start there. Asked before the seek that places it.
+    pub fn join_start(&mut self) {
+        match &mut self.engine {
+            Engine::Ffmpeg(engine) => engine.join_start(),
+            // The system's player (and what stands in for it in tests) loops as it always does.
+            #[cfg(any(target_os = "macos", test))]
+            _ => {}
+        }
+    }
+
     pub fn set_looping(&mut self, looping: bool) {
         self.looping = looping;
         self.engine.set_looping(looping && self.range == PlaybackRange::default());
@@ -1172,20 +1605,28 @@ impl Player {
         }
     }
 
-    /// Sets the points for this file. A new player seeks to the start before it plays.
+    /// Sets the points for this file. A new player seeks to the start before it plays. One that
+    /// has played to its end stays there: started again, it would end once more, and what is to
+    /// happen at its end would be done again.
     pub fn set_playback_range(&mut self, range: PlaybackRange) {
         if self.range == range {
             return;
         }
         let position = self.engine.position();
         let to = range.clamp(position, self.duration());
+        let stood = self.ended_at_point || self.engine.ended();
         self.range = range;
-        self.ended_at_point = false;
+        self.ended_at_point = stood;
         self.engine.set_playback_range(range);
         self.set_looping(self.looping);
-        if to != position {
+        if to != position && !stood {
             self.seek(to);
         }
+    }
+
+    /// How loud it plays, as last set.
+    pub fn volume(&self) -> f32 {
+        self.volume
     }
 
     /// From 0 (silent) to 1.
@@ -1305,8 +1746,11 @@ impl Player {
     pub fn tick(&mut self) -> Duration {
         #[cfg(target_os = "macos")]
         self.finish_opening();
+        if self.engine.gave_picture() && self.engine.problem().is_none() {
+            self.reached = Some(self.position());
+        }
         self.tell_fps();
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
         if self.next.is_some()
             && let Some(wait) = self.hand_over_when_due()
         {
@@ -1318,6 +1762,10 @@ impl Player {
 
     fn tick_pass(&mut self) -> Duration {
         let wait = self.engine.tick();
+        #[cfg(target_os = "macos")]
+        if self.engine.gave_none() {
+            keep_gave_none(&self.path);
+        }
         if self.range == PlaybackRange::default() || self.ended_at_point {
             return wait;
         }
@@ -1406,7 +1854,7 @@ impl Player {
         self.round_meanwhile = false;
         if let Some(problem) = next.problem() {
             let begin = Begin { looping: self.looping, range };
-            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace, begin) {
+            match Engine::open_with_ffmpeg(&path, self.lend, &self.pace, begin, false) {
                 Ok(mut ffmpeg) if !matches!(next, Engine::Ffmpeg(_)) => {
                     ffmpeg.set_volume(self.volume);
                     next = ffmpeg;
@@ -1423,19 +1871,67 @@ impl Player {
             next.output_seen_running();
         }
         next.play();
-        self.fps_told = next.fps();
-        self.pace.set_fps(self.fps_told);
-        self.pace.break_run();
-        let old = std::mem::replace(&mut self.engine, next);
-        *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
-        self.opened = Instant::now();
+        let old = self.change_engine(next);
         self.path = path.clone();
         self.range = range;
-        self.ended_at_point = false;
         self.last_position = range.bounds(self.duration()).0;
+        self.reached = None;
         self.handed_over = Some(Ok(path));
         drop(old);
     }
+
+    /// Another engine plays from now on, and the screens take its pictures. Gives the one before.
+    fn change_engine(&mut self, engine: Engine) -> Engine {
+        self.fps_told = engine.fps();
+        self.pace.takes_over(self.fps_told);
+        let old = std::mem::replace(&mut self.engine, engine);
+        *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
+        self.opened = Instant::now();
+        self.ended_at_point = false;
+        old
+    }
+
+    /// FFmpeg plays it from now on, in place of the system's player, which has failed on it: from
+    /// the place that one had reached (its start, if it never gave a picture), playing or paused as
+    /// it was, looping between the same points, as loud, and with the same file lined up. Its
+    /// [`Frames`] go on working. The error is a sentence for the operator, and changes nothing.
+    pub fn go_on_with_ffmpeg(&mut self) -> Result<(), String> {
+        // One stopped for giving no picture was playing.
+        let plays = self.engine.playing() || self.engine.gave_none();
+        let begin = Begin { looping: self.looping, range: self.range };
+        let mut ffmpeg = Engine::open_with_ffmpeg(&self.path, self.lend, &self.pace, begin, self.reached.is_some())?;
+        ffmpeg.set_volume(self.volume);
+        drop(self.change_engine(ffmpeg));
+        if let Some(reached) = self.reached {
+            self.seek(reached);
+        } else {
+            // The time the other's clock came to with no picture is no place of this one's: taken
+            // for it, the video seemed to have gone round, and the file lined up took over at once.
+            self.last_position = self.engine.position();
+        }
+        if plays {
+            self.engine.play();
+        }
+        Ok(())
+    }
+}
+
+/// Asks a file, on a thread of its own, whether the screens took too few of the pictures it has in these
+/// stretches: `None` when it can't say.
+fn ask_about(path: PathBuf, runs: pace::Runs) -> Receiver<Option<bool>> {
+    let (tell, told) = std::sync::mpsc::channel();
+    // With no thread the sender is let go, which is no answer.
+    let _ = std::thread::Builder::new().name("video-pictures".to_owned()).spawn(move || {
+        #[cfg(target_os = "macos")]
+        let there = mac::pictures_in(&path, &runs);
+        #[cfg(not(target_os = "macos"))]
+        let there = {
+            let _ = &path;
+            None
+        };
+        let _ = tell.send(there.map(|there| pace::took_too_few(&runs, there)));
+    });
+    told
 }
 
 /// A decoded picture: tightly packed RGBA rows, straight (not premultiplied) alpha.
@@ -1504,6 +2000,77 @@ fn halved_rows(bytes: &[u8], width: usize, height: usize, bytes_per_row: usize, 
     (out_w, out_h)
 }
 
+/// How a video's file says that its pictures are to be turned or mirrored to be shown (a phone's film
+/// held upright is filed lying down): a quarter turn at a time, either side out. The system's player
+/// hands its pictures over as they are filed; FFmpeg turns its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The shown picture's rows are the filed one's columns: its width and height change places.
+    pub swapped: bool,
+    /// The filed picture's columns are taken from its right.
+    pub from_right: bool,
+    /// The filed picture's rows are taken from its bottom.
+    pub from_bottom: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl Turn {
+    /// The turn a file's transform stands for: x goes to `a`x + `c`y, and y to `b`x + `d`y, downwards.
+    /// Only its directions count: some files carry the shift that brings the picture back into view,
+    /// some don't. `None` for a picture shown as it is filed, or a slant, which nothing here can draw.
+    fn of(a: f64, b: f64, c: f64, d: f64) -> Option<Turn> {
+        let (along, across) = (a.abs().min(d.abs()), b.abs().min(c.abs()));
+        let (most_along, most_across) = (a.abs().max(d.abs()), b.abs().max(c.abs()));
+        let turn = if along > 100.0 * most_across {
+            Turn { swapped: false, from_right: a < 0.0, from_bottom: d < 0.0 }
+        } else if across > 100.0 * most_along {
+            Turn { swapped: true, from_right: b < 0.0, from_bottom: c < 0.0 }
+        } else {
+            return None;
+        };
+        (turn.swapped || turn.from_right || turn.from_bottom).then_some(turn)
+    }
+
+    /// A filed picture's size as it is shown.
+    pub fn size<T>(self, (width, height): (T, T)) -> (T, T) {
+        if self.swapped { (height, width) } else { (width, height) }
+    }
+}
+
+/// Copies rows of four-byte pixels into `out` turned, tightly packed. Returns the size of the copy.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn turned_rows(
+    bytes: &[u8],
+    (width, height): (usize, usize),
+    bytes_per_row: usize,
+    turn: Turn,
+    out: &mut Vec<u8>,
+) -> (usize, usize) {
+    // A block at a time: read down a column, every pixel would come from another part of the memory.
+    const BLOCK: usize = 32;
+    let (out_w, out_h) = turn.size((width, height));
+    out.resize(out_w * out_h * 4, 0);
+    if out.is_empty() {
+        return (out_w, out_h);
+    }
+    let pixels = out.as_chunks_mut::<4>().0;
+    for top in (0..out_h).step_by(BLOCK) {
+        for left in (0..out_w).step_by(BLOCK) {
+            for y in top..(top + BLOCK).min(out_h) {
+                let right = (left + BLOCK).min(out_w);
+                for (x, pixel) in (left..right).zip(&mut pixels[y * out_w + left..y * out_w + right]) {
+                    let (column, row) = turn.size((x, y));
+                    let column = if turn.from_right { width - 1 - column } else { column };
+                    let row = if turn.from_bottom { height - 1 - row } else { row };
+                    let from = row * bytes_per_row + column * 4;
+                    pixel.copy_from_slice(&bytes[from..from + 4]);
+                }
+            }
+        }
+    }
+    (out_w, out_h)
+}
+
 /// A size divided by the smallest whole number that makes it no wider than `most`; `None` when
 /// it is no wider already, or isn't a size.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1515,6 +2082,21 @@ fn smaller_than_wide(width: f64, height: f64, most: f64) -> Option<(u32, u32)> {
     Some((((width / by).round() as u32).max(1), ((height / by).round() as u32).max(1)))
 }
 
+/// The size to ask a decoder for that gives pictures as they are `stored`, when the whole of them is
+/// `square` with its pixels made square (the same height, wider or narrower, as FFmpeg gives them too):
+/// that size, made to fit `most` wide. For pixels that are square, or as good as (less than a hundredth
+/// off), see [`smaller_than_wide`]: `None` leaves such pictures as they come.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn asked_size(stored: (f64, f64), square: (f64, f64), most: f64) -> Option<(u32, u32)> {
+    let shape = square.0 / stored.0;
+    // (A shape no camera or disc has is taken for a mistake in the file, as for FFmpeg's pictures.)
+    if !(0.1..=10.0).contains(&shape) || (shape - 1.0).abs() < 0.01 {
+        return smaller_than_wide(stored.0, stored.1, most);
+    }
+    let by = (square.0 / most).max(1.0);
+    Some((((square.0 / by).round() as u32).max(1), ((square.1 / by).round() as u32).max(1)))
+}
+
 /// A test that can't check something here (no FFmpeg, say) says so where it is seen, and on a
 /// Linux GitHub run, which installs FFmpeg, it fails instead: a job that lost its FFmpeg must
 /// not pass green having tested nothing. The line is written straight to the process's standard
@@ -1522,14 +2104,21 @@ fn smaller_than_wide(width: f64, height: f64, most: f64) -> Option<(u32, u32)> {
 /// on GitHub it is also a notice on the run.
 #[cfg(test)]
 pub(crate) fn skipped(what: &str) {
-    use std::io::Write;
     let on_github = std::env::var_os("GITHUB_ACTIONS").is_some();
     assert!(
         !(on_github && cfg!(target_os = "linux")),
         "{what}: the Linux job installs FFmpeg, so a test is not skipped there"
     );
+    skipped_in_part(what);
+}
+
+/// The same for a part of a test that the computer itself doesn't allow (its graphics chip, how busy
+/// it is), which is no failure anywhere.
+#[cfg(test)]
+pub(crate) fn skipped_in_part(what: &str) {
+    use std::io::Write;
     let _ = writeln!(std::io::stderr(), "sp-video: skipped: {what}");
-    if on_github {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
         let _ = writeln!(std::io::stdout(), "::notice title=Video test skipped::{what}");
     }
 }
@@ -1538,6 +2127,27 @@ pub(crate) fn skipped(what: &str) {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The bin's still of a video the system says it can't play is FFmpeg's, though the system would
+    /// give one: an Intel Mac's of H.264 in 10 bits is mostly green. Any other is the system's, and
+    /// FFmpeg's only where the system has none.
+    #[test]
+    fn a_still_of_a_video_the_system_cannot_play_comes_from_ffmpeg() {
+        let frame = |green: u8| Frame { width: 1, height: 1, rgba: vec![200, green, 200, 255] };
+        let (by_system, by_ffmpeg) = (1, 2);
+        let green = |frame: Result<Frame, String>| frame.map(|frame| frame.rgba[1]);
+        let from = |plays| green(still_by(plays, true, |_| Ok(frame(by_system)), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(from(Some(false)), Ok(by_ffmpeg));
+        assert_eq!(from(Some(true)), Ok(by_system));
+        assert_eq!(from(None), Ok(by_system), "the system doesn't say");
+        let no = |why: &str| Err::<Frame, String>(why.to_owned());
+        let failing = green(still_by(Some(true), true, |_| no("system"), |_| Ok(frame(by_ffmpeg))));
+        assert_eq!(failing, Ok(by_ffmpeg));
+        // Neither has one: the system's reason, where it was asked.
+        let neither = |plays| green(still_by(plays, true, |_| no("system"), |_| no("ffmpeg")));
+        assert_eq!(neither(Some(true)), Err("system".to_owned()));
+        assert_eq!(neither(Some(false)), Err("ffmpeg".to_owned()));
+    }
 
     /// Stands in for the system's player on a Mac, without one: FFmpeg plays its pictures, and
     /// asked to play, it decides with the same [`gate::Gate`] whether to wait for the sound's
@@ -1549,6 +2159,8 @@ mod tests {
         /// Asked to play, waiting for the output.
         pub(super) waiting: bool,
         output_runs: Arc<AtomicBool>,
+        /// Whether it has failed, as the system's player can in the middle.
+        failed: bool,
         /// How many times it began to wait.
         waits: Arc<AtomicUsize>,
     }
@@ -1558,12 +2170,13 @@ mod tests {
         /// while `output_runs` is on, counting its waits in `waits`.
         fn player(path: &Path, begin: Begin, output_runs: &Arc<AtomicBool>, waits: &Arc<AtomicUsize>) -> Player {
             let pace: Arc<pace::Pace> = Arc::default();
-            let inner = ffmpeg::Player::open(path, false, pace.clone(), begin).expect("FFmpeg opens the video");
+            let inner = ffmpeg::Player::open(path, false, pace.clone(), begin, false).expect("FFmpeg opens the video");
             let waiting = Waiting {
                 inner,
                 gate: gate::Gate::new(true),
                 waiting: false,
                 output_runs: output_runs.clone(),
+                failed: false,
                 waits: waits.clone(),
             };
             Player::with(Engine::Waiting(Box::new(waiting)), path, Lend::Rows, pace, begin)
@@ -1577,6 +2190,14 @@ mod tests {
 
         pub(super) fn fps(&self) -> f64 {
             self.inner.fps()
+        }
+
+        pub(super) fn coded(&self) -> Option<(u32, u32, bool)> {
+            self.inner.coded()
+        }
+
+        pub(super) fn shown_size(&self) -> Option<(u32, u32)> {
+            self.inner.shown_size()
         }
 
         pub(super) fn play(&mut self) {
@@ -1631,7 +2252,7 @@ mod tests {
         }
 
         pub(super) fn problem(&self) -> Option<String> {
-            self.inner.problem()
+            self.failed.then(|| "The video could not be played.".to_owned()).or_else(|| self.inner.problem())
         }
 
         pub(super) fn tick(&mut self) -> Duration {
@@ -1660,6 +2281,15 @@ mod tests {
             }
             std::thread::sleep(wait.min(Duration::from_millis(5)));
         }
+    }
+
+    #[test]
+    fn a_large_video_is_to_be_saved_at_1080p_and_another_as_h264_unless_it_is() {
+        assert_eq!(Easier::than(3840, 2160, true), Easier::At1080p);
+        assert_eq!(Easier::than(3840, 2160, false), Easier::At1080p);
+        assert_eq!(Easier::than(1920, 1080, false), Easier::AsH264);
+        assert_eq!(Easier::than(1080, 1920, true), Easier::Smaller, "1080p on its side");
+        assert_eq!(Easier::than(1280, 720, true), Easier::Smaller);
     }
 
     /// A video with sound played again after a pause waits for the sound's output, and is told
@@ -1706,6 +2336,104 @@ mod tests {
         assert!(furthest > 1.0, "it played on from 0.2 s once the output ran: furthest {furthest:.2} s");
         assert_eq!(handed, Some(Ok(blue.clone())), "the blue video took over at the end of the red one's pass");
         assert_eq!(player.path(), blue.as_path());
+    }
+
+    /// The system's player fails in the middle of a video, playing or paused, and FFmpeg goes on from
+    /// where it was, as it was. It played the video from its start, and played a paused one.
+    #[test]
+    fn ffmpeg_goes_on_where_the_systems_player_failed_playing_or_paused() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: going on after a failure wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-goes-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = dir.join("red.mkv");
+        marker_video_of(&ffmpeg, &red, true, 20);
+        let begin = Begin { looping: true, range: PlaybackRange { starts_at: Some(1.0), ends_at: Some(19.0) } };
+        // In the middle and playing, in the middle and paused, and before it gave any picture.
+        for (reached, paused) in [(Some(8.0), false), (Some(8.0), true), (None, false)] {
+            let mut player = Waiting::player(&red, begin, &Arc::new(AtomicBool::new(true)), &Arc::default());
+            player.set_volume(0.25);
+            player.play();
+            let (mut seen, mut handed) = (Vec::new(), None);
+            if let Some(reached) = reached {
+                let opened = Instant::now();
+                while !player.gave_picture() && opened.elapsed() < Duration::from_secs(10) {
+                    run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+                }
+                player.tick();
+                player.seek(reached);
+                run(&mut player, Duration::from_millis(300), &mut seen, &mut handed);
+            }
+            if paused {
+                player.pause();
+            }
+            let was = player.position();
+            let Engine::Waiting(engine) = &mut player.engine else { panic!("the stand-in") };
+            engine.failed = true;
+            player.tick();
+            assert!(player.problem().is_some());
+            if reached.is_none() {
+                player.last_position = 6.0;
+            }
+            player.go_on_with_ffmpeg().expect("FFmpeg opens it");
+            assert!(reached.is_some() || player.last_position <= 1.0, "it hasn't gone round");
+            assert!(player.uses_ffmpeg() && player.problem().is_none());
+            let now = player.position();
+            match reached {
+                Some(_) => assert!(now >= 8.0 && (now - was).abs() < 0.2, "it goes on at {now:.2} s, from {was:.2} s"),
+                None => assert_eq!(now, 1.0, "from its start point"),
+            }
+            assert_eq!((player.playing(), player.volume(), player.looping()), (!paused, 0.25, true));
+            let changed = Instant::now();
+            while !player.gave_picture() && changed.elapsed() < Duration::from_secs(10) {
+                run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+            }
+            assert!(player.gave_picture(), "FFmpeg gives its pictures");
+            seen.clear();
+            run(&mut player, Duration::from_millis(700), &mut seen, &mut handed);
+            let (first, last) = (seen[0], *seen.last().unwrap());
+            assert!(first >= now - 0.05 && first < now + 1.0, "from {first:.2} s, not {now:.2}");
+            assert_eq!(last - first > 0.4, !paused, "from {first:.2} to {last:.2} s, paused: {paused}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The system's player fails where a film is damaged to its end: with nothing more to give, FFmpeg
+    /// ends it, as it would have on its own. It was refused as one that can't be played, and taken off.
+    #[test]
+    fn a_film_that_failed_with_nothing_after_it_ends() {
+        if ffmpeg::tool("ffmpeg").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: ending after a failure wasn't checked");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("softpresenter-ends-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // On a slow disk its eight damaged seconds take longer to read than a film that never gave a
+        // picture is given.
+        for disk in ["on a fast disk", ffmpeg::tests::ON_A_SLOW_DISK] {
+            let film = dir.join(format!("Film {disk}.mkv"));
+            std::fs::write(&film, include_bytes!("../testdata/film-damaged-to-its-end.mkv")).unwrap();
+            let mut player =
+                Waiting::player(&film, Begin::default(), &Arc::new(AtomicBool::new(true)), &Arc::default());
+            player.play();
+            let (opened, mut seen, mut handed) = (Instant::now(), Vec::new(), None);
+            while !player.gave_picture() && opened.elapsed() < Duration::from_secs(10) {
+                run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+            }
+            player.tick();
+            player.seek(3.2);
+            let Engine::Waiting(engine) = &mut player.engine else { panic!("the stand-in") };
+            engine.failed = true;
+            player.go_on_with_ffmpeg().expect("FFmpeg opens it");
+            let changed = Instant::now();
+            while !player.ended() && player.problem().is_none() && changed.elapsed() < Duration::from_secs(25) {
+                std::thread::sleep(player.tick().min(Duration::from_millis(20)));
+            }
+            assert_eq!((player.problem(), player.ended()), (None, true), "{disk}, after {:?}", changed.elapsed());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A loop between points whose end is the file's end stops at each pass's end and is played
@@ -2034,6 +2762,54 @@ mod tests {
         assert!(after.len() > 60, "pictures kept coming: {}", after.len());
     }
 
+    /// The end point of a video that has played to its end, or to its end point, is moved, both
+    /// ways, and taken away: it stays at its end, which isn't said again. Played, it begins at its
+    /// start point and ends at its new end.
+    #[test]
+    fn a_video_at_its_end_stays_there_when_its_end_point_moves() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: moving the end of a video that has ended wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-end-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("red.mkv");
+        marker_video_of(&ffmpeg, &path, true, 3);
+        let mut player = Player::open(&path, Lend::Rows, Begin::default()).expect("FFmpeg opens the video");
+        player.set_volume(0.0);
+        let to_its_end = |player: &mut Player| {
+            let began = Instant::now();
+            while !player.take_ended() && began.elapsed() < Duration::from_secs(20) {
+                let wait = player.tick();
+                std::thread::sleep(wait.min(Duration::from_millis(5)));
+            }
+            assert!(player.ended(), "it played to its end: {:?}", player.problem());
+        };
+        player.play();
+        to_its_end(&mut player);
+        // First at the file's end, then at an end point, where it is only paused.
+        for _ in 0..2 {
+            for ends_at in [Some(1.0), Some(2.0), None] {
+                player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at });
+                let moved = Instant::now();
+                while moved.elapsed() < Duration::from_secs(1) {
+                    assert!(!player.take_ended(), "with its end at {ends_at:?} it ended again");
+                    assert!(player.ended() && !player.playing(), "with its end at {ends_at:?} it left its end");
+                    let wait = player.tick();
+                    std::thread::sleep(wait.min(Duration::from_millis(5)));
+                }
+            }
+            player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at: Some(1.5) });
+            player.play();
+            assert!((0.5..1.0).contains(&player.position()), "it begins at its start point: {}", player.position());
+            assert!(!player.take_ended(), "played again, it isn't at its end");
+            to_its_end(&mut player);
+            assert!((player.position() - 1.5).abs() < 0.1, "it ended at its new end: {}", player.position());
+        }
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The first picture of a video, lent as `lend` asks, in red, green and blue: as FFmpeg
     /// converted it, or for planes, as the GPU sums them (`sp_render::YuvColours`, which
     /// sp-render's golden test checks the GPU against), with the colours they came with.
@@ -2081,6 +2857,7 @@ mod tests {
                         .collect();
                     (planes.width, planes.height, rgb, Some(planes.colours))
                 }
+                Lending::Packed(_) => panic!("FFmpeg's pictures are never packed"),
             });
             if let Some(taken) = taken {
                 return taken;
@@ -2093,7 +2870,8 @@ mod tests {
     /// The video behind the slide comes from FFmpeg as planes, and the colours the GPU makes of
     /// them are the ones FFmpeg itself made of the same video as RGBA, as it was asked before
     /// (so nothing shifts colour): for video named BT.709 or BT.601, video naming nothing (taken
-    /// as BT.601 and limited range, at HD size too), and full range; and for an H.264 video
+    /// as limited range, BT.709 from 720 lines up and BT.601 below, [`Matrix::unnamed`]), and
+    /// full range; and for an H.264 video
     /// (where FFmpeg has an H.264 encoder to make one), which the graphics chip decodes, so
     /// that FFmpeg's RGBA is made from the chip's planes rather than its own decoder's. Two videos FFmpeg must
     /// scale for RGBA (an odd size, which planes keep, and one larger than the screens, which
@@ -2110,7 +2888,7 @@ mod tests {
         let limited = |matrix| Colours { matrix, full_range: false };
         let lossless: &[&str] = &["-c:v", "ffv1"];
         let h264: &[&str] = &["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12"];
-        let clips: [(&str, &str, &[&str], Colours); 7] = [
+        let clips: [(&str, &str, &[&str], Colours); 8] = [
             ("bt709", "testsrc2=s=1280x720", &["-colorspace", "bt709", "-color_range", "tv"], limited(Matrix::Bt709)),
             (
                 "bt601",
@@ -2118,7 +2896,8 @@ mod tests {
                 &["-colorspace", "smpte170m", "-color_range", "tv"],
                 limited(Matrix::Bt601),
             ),
-            ("named-nothing", "testsrc2=s=1280x720", &[], limited(Matrix::Bt601)),
+            ("named-nothing", "testsrc2=s=1280x720", &[], limited(Matrix::Bt709)),
+            ("named-nothing-sd", "testsrc2=s=720x480", &[], limited(Matrix::Bt601)),
             (
                 "full",
                 "testsrc2=s=640x360",
@@ -2189,6 +2968,28 @@ mod tests {
         assert_eq!(smaller_than_wide(3840.0, 0.0, 2048.0), None);
     }
 
+    /// A video whose pixels aren't square is asked for in the shape it is shown in, never wider than the
+    /// screens need; one whose pixels are square is asked for as it always was.
+    #[test]
+    fn a_video_whose_pixels_arent_square_is_asked_for_in_the_shape_it_is_shown_in() {
+        let asked = |stored, square| asked_size(stored, square, 2048.0);
+        assert_eq!(asked((180.0, 240.0), (360.0, 240.0)), Some((360, 240)));
+        assert_eq!(asked((720.0, 576.0), (1024.0, 576.0)), Some((1024, 576)), "a wide disc");
+        assert_eq!(asked((720.0, 480.0), (654.545, 480.0)), Some((655, 480)), "narrow pixels");
+        assert_eq!(asked((1440.0, 1080.0), (1920.0, 1080.0)), Some((1920, 1080)), "a camera's");
+        assert_eq!(asked((1920.0, 1080.0), (3840.0, 1080.0)), Some((2048, 576)), "too wide once it is square");
+        assert_eq!(asked((2880.0, 2160.0), (3840.0, 2160.0)), Some((2048, 1152)), "too wide before too");
+        // Square pixels, or as good as, or a shape that can't be: as before.
+        assert_eq!(asked((1920.0, 1080.0), (1920.0, 1080.0)), None);
+        assert_eq!(asked((641.0, 480.0), (641.0, 480.0)), None);
+        assert_eq!(asked((640.0, 480.0), (639.36, 480.0)), None);
+        assert_eq!(asked((3840.0, 2160.0), (3840.0, 2160.0)), Some((1920, 1080)));
+        for wrong in [0.0, -720.0, 720_000.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(asked((720.0, 480.0), (wrong, 480.0)), None, "{wrong}");
+        }
+        assert_eq!(asked((0.0, 0.0), (0.0, 0.0)), None);
+    }
+
     #[test]
     fn halved_rows_keep_every_second_pixel_in_the_order_it_came() {
         // Four pixels a row, two rows, three bytes of padding after each row; the buffer starts
@@ -2203,6 +3004,56 @@ mod tests {
         assert_eq!(out, [0, 1, 2, 3]);
         assert_eq!(halved_rows(&rows, 1, 1, 19, &mut out), (0, 0));
         assert!(out.is_empty());
+    }
+
+    /// Each turn and mirroring a file can ask for, by its transform as the system reads it, with the
+    /// four corners the system's own still of such a file shows (looked at on a Mac).
+    #[test]
+    fn a_turned_files_corners_are_where_the_system_shows_them() {
+        let corners = |turn: Option<Turn>| {
+            // Red and green over blue and yellow, wider than high and wider than a block, with padding.
+            let (width, height, row) = (80, 42, 80 * 4 + 12);
+            let mut filed = vec![b'x'; row * height];
+            for (y, line) in filed.chunks_exact_mut(row).enumerate() {
+                for (x, pixel) in line.as_chunks_mut::<4>().0[..width].iter_mut().enumerate() {
+                    let corner = usize::from(y >= height / 2) * 2 + usize::from(x >= width / 2);
+                    *pixel = [b"RGBY"[corner], x as u8, y as u8, 0];
+                }
+            }
+            let Some(turn) = turn else { return "RGBY".to_owned() };
+            let mut out = vec![7; 5];
+            let (w, h) = turned_rows(&filed, (width, height), row, turn, &mut out);
+            assert_eq!((w, h), if turn.swapped { (42, 80) } else { (80, 42) });
+            assert_eq!(out.len(), w * h * 4);
+            // Every pixel of the file is there once.
+            let mut all: Vec<[u8; 2]> = out.as_chunks::<4>().0.iter().map(|pixel| [pixel[2], pixel[1]]).collect();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all.len(), w * h);
+            [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)].map(|(x, y)| out[(y * w + x) * 4] as char).iter().collect()
+        };
+        for (what, [a, b, c, d], shown) in [
+            ("as filed", [1.0, 0.0, 0.0, 1.0], "RGBY"),
+            ("90", [0.0, -1.0, 1.0, 0.0], "GYRB"),
+            ("-90", [0.0, 1.0, -1.0, 0.0], "BRYG"),
+            ("180", [-1.0, 0.0, 0.0, -1.0], "YBGR"),
+            ("mirrored", [-1.0, 0.0, 0.0, 1.0], "GRYB"),
+            ("upside down, mirrored", [1.0, 0.0, 0.0, -1.0], "BYRG"),
+            ("90, mirrored", [0.0, -1.0, -1.0, 0.0], "YGBR"),
+            ("-90, mirrored", [0.0, 1.0, 1.0, 0.0], "RBGY"),
+        ] {
+            assert_eq!(corners(Turn::of(a, b, c, d)), shown, "{what}");
+            // The same to twice the size, and a hair off the angle, as a file rounds it.
+            assert_eq!(Turn::of(a * 2.0, b * 2.0, c * 2.0, d * 2.0), Turn::of(a, b, c, d), "{what}");
+            assert_eq!(Turn::of(a + 1e-5, b + 1e-5, c - 1e-5, d - 1e-5), Turn::of(a, b, c, d), "{what}");
+        }
+        // A slant, and a transform of nothing or of no numbers, are left as they are.
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        assert_eq!(Turn::of(half, half, -half, half), None);
+        assert_eq!(Turn::of(0.0, 0.0, 0.0, 0.0), None);
+        assert_eq!(Turn::of(f64::NAN, 0.0, 0.0, f64::NAN), None);
+        let on_its_side = Turn::of(0.0, 1.0, -1.0, 0.0).expect("a turn");
+        assert_eq!(turned_rows(&[], (0, 0), 0, on_its_side, &mut vec![1, 2]), (0, 0));
     }
 
     #[test]

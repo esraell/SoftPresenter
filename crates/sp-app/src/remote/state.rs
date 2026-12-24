@@ -6,22 +6,87 @@
 //! video or a track would have been at its start, when the slide on screen goes on by itself.
 //! Nothing that ticks is ever sent: the page works the time shown out for itself.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
-use sp_model::{Slide, Theme, Uuid};
+use sp_model::{MediaItem, Slide, Theme, Uuid};
 
 use super::server::{Drawn, Rgba, Thumbed};
 use crate::i18n::Language;
 use crate::service::Services;
 
-/// The state is published at most this often while pages are connected.
+/// The state is published at most this often while anything reads it.
 pub const PUBLISH_EVERY: Duration = Duration::from_millis(50);
 /// The parts that change seldom (the library, the playlists, the media bin, the theme
 /// versions) at most this often.
 pub const SLOW_EVERY: Duration = Duration::from_secs(1);
+
+/// Those parts, by name. The library and the bin grow with what a church has, so each is made only
+/// for something that reads it, and only when something it is made of has changed since
+/// ([`LibraryFrom`], [`BinFrom`]). The other two are a few lines, and are made each time they are
+/// due.
+pub const SLOW_PARTS: [&str; 4] = ["playlists", "library", "bin", "versions"];
+
+/// The seldom-changing parts to make for a publish on this `pass` when they are due (`slow`): those
+/// something reads (`reads`), or, asked for now ([`Pass::Connected`]), all of them.
+fn slow_parts(slow: bool, pass: Pass, reads: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    SLOW_PARTS.into_iter().filter(|part| slow && (pass == Pass::Connected || reads(part))).collect()
+}
+
+/// Everything the `library` part is made of: while it is the same, so is the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibraryFrom<'a> {
+    /// The songs ([`sp_engine::Show::version`]).
+    songs: u64,
+    /// The places that hold no song of the library, and the songs deleted.
+    hidden: [usize; 7],
+    removed: Cow<'a, [usize]>,
+    /// What the libraries know the songs by.
+    keys: Cow<'a, [String]>,
+    libraries: Cow<'a, [crate::libraries::Library]>,
+}
+
+impl LibraryFrom<'_> {
+    fn kept(self) -> LibraryFrom<'static> {
+        LibraryFrom {
+            songs: self.songs,
+            hidden: self.hidden,
+            removed: Cow::Owned(self.removed.into_owned()),
+            keys: Cow::Owned(self.keys.into_owned()),
+            libraries: Cow::Owned(self.libraries.into_owned()),
+        }
+    }
+}
+
+/// Everything the `bin` part is made of: while it is the same, so is the part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BinFrom<'a> {
+    /// The items ([`sp_engine::Show::media_version`]).
+    items: u64,
+    /// Which of them have a small copy ([`crate::bin_pictures::BinPictures::small_changes`]).
+    pictures: u64,
+    /// What stands in the way of showing the files ([`crate::file_facts::FileFacts::changes`]), and
+    /// the language it is said in.
+    files: u64,
+    language: Language,
+    playlists: Cow<'a, [crate::media::Playlist]>,
+}
+
+impl BinFrom<'_> {
+    fn kept(self) -> BinFrom<'static> {
+        BinFrom {
+            items: self.items,
+            pictures: self.pictures,
+            files: self.files,
+            language: self.language,
+            playlists: Cow::Owned(self.playlists.into_owned()),
+        }
+    }
+}
 
 /// The app's own part: the language its words are in now (the one chosen, or the computer's
 /// when the setting follows it: never "auto"), and how that language writes numbers and
@@ -115,10 +180,61 @@ pub fn put_main_theme(theme: Option<&Theme>, live: &mut Map<String, Value>) {
     }
 }
 
-/// The `bin` part: the media bin's items and the media playlists. `by_id` says that `media show`,
-/// `media delete`, `media move` and the other commands that name a bin item take its `id` (a
-/// page should send that, not the number, which changes when the bin is put in another order).
-fn bin_part(items: Vec<Value>, playlists: Vec<Value>) -> Value {
+/// A media bin item's picture's look: its id, how it fills, and whether it has been read.
+fn media_look(item: &MediaItem, read: bool) -> String {
+    format!("{:016x}", hash_of(&format!("media|{}|{:?}|{read}", item.id, item.fit)))
+}
+
+/// The `bin` part: the media bin's items, each with its poster's address, and the media playlists.
+/// `by_id` says that `media show`, `media delete`, `media move` and the other commands that name a
+/// bin item take its `id` (a page should send that, not the number, which changes when the bin is
+/// put in another order). A video input (an NDI source, or a camera or capture card on this
+/// computer) has `input` (its page id, short name and computer) and no poster: it has no picture
+/// of its own to draw.
+///
+/// `read` says whether an item's picture has been read, and `refused` why it can't be shown now, as
+/// a tap on it is told (an input says how it stands itself). The items are gone through once,
+/// however many there are.
+fn bin_part<'a>(
+    media: impl IntoIterator<Item = &'a MediaItem>,
+    read: impl Fn(&MediaItem) -> bool,
+    refused: impl Fn(&MediaItem) -> Option<String>,
+    uploads: Option<&Path>,
+    playlists: &[crate::media::Playlist],
+) -> Value {
+    let mut ids: HashMap<&Path, Uuid> = HashMap::new();
+    let mut items = Vec::new();
+    for item in media {
+        ids.entry(&item.path).or_insert(item.id);
+        let id = item.id;
+        let source = item.ndi_source();
+        let poster = source.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", media_look(item, read(item))));
+        let input = source.map(|source| {
+            json!({"id": crate::ndi_in::page_id(source), "name": sp_model::ndi_short_name(source),
+                   "computer": sp_model::ndi_computer(source)})
+        });
+        // A picture or video sent from a page is deleted with its item: the page says so first.
+        let sent = uploads.is_some_and(|folder| crate::media::is_sent(&item.path, folder));
+        items.push(json!({"number": items.len() + 1, "id": id, "name": item.name,
+                   "kind": if crate::media::is_video(&item.path) { "video" } else { "picture" },
+                   "fit": format!("{:?}", item.fit).to_lowercase(), "loop": item.looping, "poster": poster,
+                   "input": input, "sent": sent, "refused": refused(item)}));
+    }
+    // Membership comes from files. The per-file settings only hold exceptions, such as items
+    // switched off or given a time of their own.
+    let id_of = |file: &Path| ids.get(file).copied();
+    let playlist = |p: &crate::media::Playlist| {
+        let items: Vec<Uuid> = p.files.iter().filter_map(|file| id_of(file)).collect();
+        let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
+        let times: Map<String, Value> = p
+            .own
+            .iter()
+            .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
+            .collect();
+        json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
+               "items": items, "off": off, "times": times})
+    };
+    let playlists: Vec<Value> = playlists.iter().map(playlist).collect();
     json!({"items": items, "playlists": playlists, "by_id": true})
 }
 
@@ -188,8 +304,8 @@ impl Cadence {
     /// What happened is published as soon as the loop has done it, at most every
     /// [`PUBLISH_EVERY`]: something that comes sooner is published when that time comes. A
     /// command's change goes at once, whatever the pace ([`Pass::Command`]). The
-    /// seldom-changing parts go with any publish from a little before their time, so the drawing
-    /// of the window each second for its clock carries them, with no wake of their own. When
+    /// seldom-changing parts go with any publish from a little before their time, so whatever
+    /// happens then (a running timer's second, say) carries them, with no wake of their own. When
     /// nothing happens, the loop wakes for the state only a little after their time, a backstop
     /// for anything changed without stirring the loop, never at the rate of [`PUBLISH_EVERY`]: a
     /// loop that woke for nothing once kept publishing twenty times a second, and woke more than
@@ -292,12 +408,6 @@ impl crate::App {
         format!("/thumb/{}/{version}/{look}.jpg", slide.id)
     }
 
-    /// A media bin item's picture's look: its id, how it fills, and whether it has been read.
-    fn media_look(&self, id: Uuid) -> String {
-        let fit = self.show.media().iter().find(|item| item.id == id).map(|item| format!("{:?}", item.fit));
-        format!("{:016x}", hash_of(&format!("media|{id}|{fit:?}|{}", self.bin_pictures.small(id).is_some())))
-    }
-
     /// Draws a slide (or a media bin item's picture), by id, as the window's thumbnails are drawn,
     /// with the window's own painter, into a texture of its own; how to read it back goes to the
     /// server, which does so on its own thread. Only when `asked` is the look it has now: any
@@ -309,8 +419,10 @@ impl crate::App {
         });
         let look = match &found {
             Some((at, slide)) => self.slide_look(*at, slide, version),
-            None if self.show.media().iter().any(|item| item.id == id) => self.media_look(id),
-            None => return Ok(Thumbed::Missing),
+            None => match self.show.media().iter().find(|item| item.id == id) {
+                Some(item) => media_look(item, self.bin_pictures.small(id).is_some()),
+                None => return Ok(Thumbed::Missing),
+            },
         };
         if look != asked {
             return Ok(Thumbed::Moved(look));
@@ -357,6 +469,7 @@ impl crate::App {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());
@@ -369,10 +482,10 @@ impl crate::App {
     }
 
     /// The state as pages are sent it, part by part, each written as JSON once.
-    /// With `slow`, the parts that change seldom and cost the most in a large library too (the
-    /// library, the playlists, the media bin, the theme versions), which are published at most
-    /// every [`SLOW_EVERY`].
-    pub(crate) fn remote_parts(&mut self, slow: bool) -> Vec<(&'static str, String)> {
+    /// With those named in `slow` too ([`slow_parts`]), of the parts that change seldom, which are
+    /// published at most every [`SLOW_EVERY`]; but the library and the media bin are left out
+    /// while nothing they are made of has changed since they were last published.
+    fn remote_parts(&mut self, slow: &[&'static str]) -> Vec<(&'static str, String)> {
         let live_item = self.item_live_number();
         let mut parts = vec![
             ("app", app_part(crate::i18n::current())),
@@ -381,20 +494,31 @@ impl crate::App {
             ("media", self.remote_media()),
             ("audio", self.remote_audio()),
             ("timers", self.remote_timers()),
+            ("values", self.remote_values()),
             ("messages", self.ctl_messages().data),
             ("props", self.ctl_props().data),
             ("macros", self.ctl_macros().data),
             ("screens", self.remote_screens()),
+            ("outputs", self.remote_outputs()),
+            ("integrations", self.remote_integrations()),
             ("notices", self.remote_notices()),
             ("undo", undo_part(&self.history, self.pending_removed(), self.song_editing())),
+            // The sound desk and the video switcher (`gear`): small, and whole each time.
+            ("mixer", self.gear.mixer_part()),
+            ("atem", self.gear.atem_part()),
+            ("inputs", self.media_inputs()),
         ];
-        if slow {
-            parts.extend([
-                ("playlists", self.remote_playlists()),
-                ("library", self.remote_library()),
-                ("bin", self.remote_bin()),
-                ("versions", self.remote_versions()),
-            ]);
+        // The flat set for overlays and button labels, from the parts just made.
+        let now = self.now_part(&parts);
+        parts.push(("now", now));
+        for name in slow {
+            let part = match *name {
+                "library" => self.remote_library(),
+                "bin" => self.remote_bin(),
+                "versions" => Some(self.remote_versions()),
+                _ => Some(self.remote_playlists()),
+            };
+            parts.extend(part.map(|part| (*name, part)));
         }
         // The computer's folders stay on it: any path in the state is cut to its file name.
         parts
@@ -406,12 +530,167 @@ impl crate::App {
             .collect()
     }
 
+    /// The `now` part: what is on screen and around it, flat, every key always there (`null` when
+    /// it has nothing), values plain words and numbers, for overlays and button labels that
+    /// read one field each. Made from the other parts as they are published (`parts`), plus the
+    /// few things no part says (the slide's group, label and text boxes; what Next shows), so it
+    /// never says other than they do. Like them it never ticks: a time running is when it
+    /// started (`…_started_at`, milliseconds since 1970), and what it had counted before.
+    ///
+    /// Keys: `song`, `song_id`, `song_credits` (who wrote it and who holds it, as one line), `item` (its number in the playlist in front), `item_uid`,
+    /// `slide`, `slides`, `group`, `label`, `words` (as the screens show them), `lines` (each text
+    /// box's words, its lines kept), `words_hidden`; `next_kind` (`slide`, `item`,
+    /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
+    /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
+    /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
+    /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
+    /// `overrun`, `held_seconds`, `local_offset_seconds` as the `timers` part has them), `values`
+    /// (by name: the words the screens show), `value_numbers` (by name: a number's own value)
+    /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
+    fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
+        let part = |name: &str| parts.iter().find(|(have, _)| *have == name).map_or(&Value::Null, |(_, value)| value);
+        let (live, media, audio, timers, values, playlist) =
+            (part("live"), part("media"), part("audio"), part("timers"), part("values"), part("playlist"));
+        let on = &live["live"];
+        let item = on["item"].as_u64();
+        let item_uid = item.and_then(|item| {
+            let items = playlist["items"].as_array()?;
+            let at = usize::try_from(item).ok()?.checked_sub(1)?;
+            (playlist["live_item"].as_u64() == Some(item)).then(|| items.get(at).map(|entry| entry["uid"].clone()))?
+        });
+        // The slide's own group, label and text boxes.
+        let slide = self.show.live().zip(self.show.live_slide()).and_then(|(at, (song, _))| song.slide(at.slide));
+        let group = slide.map(|(group, _)| group.name.trim()).filter(|name| !name.is_empty());
+        let label = slide.and_then(|(_, slide)| slide.label.as_deref());
+        let lines: Option<Vec<String>> =
+            slide.map(|(_, slide)| slide.texts().into_iter().map(|(_, text)| text).collect());
+        let words = if on["shown_words"].is_string() { &on["shown_words"] } else { &on["words"] };
+        // What Next would put on screen, as the line under the preview says it.
+        let (next_kind, next_song, next_slide, next_group, next_words) = match self.next_up() {
+            crate::running::NextUp::Slide { name, number } => {
+                let at = self.show.next_on_screen().filter(|at| at.slide + 1 == number);
+                let song = at.and_then(|at| self.show.presentations().get(at.presentation));
+                let words = at.zip(song).and_then(|(at, song)| song.slide(at.slide)).map(|(_, slide)| {
+                    slide.texts().into_iter().map(|(_, text)| text.replace('\n', " / ")).collect::<Vec<_>>().join(" / ")
+                });
+                (json!("slide"), json!(song.map(|song| &song.title)), json!(number), json!(name), json!(words))
+            }
+            crate::running::NextUp::Item { title, slides } => {
+                (json!("item"), json!(title), json!(slides.then_some(1)), Value::Null, Value::Null)
+            }
+            crate::running::NextUp::PlaylistEnd => {
+                (json!("playlist_end"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::ContinuousOff => {
+                (json!("continuous_off"), Value::Null, Value::Null, Value::Null, Value::Null)
+            }
+            crate::running::NextUp::Nothing => (Value::Null, Value::Null, Value::Null, Value::Null, Value::Null),
+        };
+        let video = &media["video"];
+        let timers: Map<String, Value> = timers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|timer| {
+                let kind = &timer["kind"];
+                let total_ms = match kind["type"].as_str() {
+                    Some("countdown") => kind["seconds"].as_u64().map(|seconds| seconds * 1000),
+                    Some("elapsed") => kind["end"].as_u64().map(|end| end * 1000),
+                    _ => None,
+                };
+                let entry = json!({
+                    "name": timer["name"],
+                    "started_at": timer["started_at"],
+                    "counted_ms": timer["counted_ms"],
+                    "total_ms": total_ms,
+                    "kind": kind,
+                    "overrun": timer["overrun"],
+                    "held_seconds": timer["held_seconds"],
+                    "local_offset_seconds": timer["local_offset_seconds"],
+                });
+                Some((timer["id"].as_str()?.to_owned(), entry))
+            })
+            .collect();
+        // A value that is a number, as the number itself, beside the words the screens show for it.
+        let value_numbers: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|value| value["value"].is_number() && !value["shown"].is_null())
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
+            .collect();
+        // What each value holds, as JSON: a record's fields, a list's current item.
+        let value_data: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|value| !value["value"].is_null())
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["value"].clone())))
+            .collect();
+        let values: Map<String, Value> = values
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| Some((value["name"].as_str()?.to_owned(), value["shown"].clone())))
+            .collect();
+        let song_credits = self.show.live_slide().and_then(|(song, _)| super::overlays::song_credits(&song.copyright));
+        let message_text = self
+            .running
+            .as_ref()
+            .and_then(|running| running.home_state.message_live.as_ref())
+            .map(|(message, _)| message.text.as_str());
+        let stage = &live["stage_message"];
+        json!({
+            "song": on["song"],
+            "song_id": on["id"],
+            "song_credits": song_credits,
+            "item": item,
+            "item_uid": item_uid,
+            "slide": on["slide"],
+            "slides": on["slides"],
+            "group": group,
+            "label": label,
+            "words": words,
+            "lines": lines,
+            "words_hidden": self.show.words_hidden(),
+            "next_kind": next_kind,
+            "next_song": next_song,
+            "next_slide": next_slide,
+            "next_group": next_group,
+            "next_words": next_words,
+            "media": live["media"],
+            "media_started_at": video["started_at"],
+            "media_duration_ms": video["duration_ms"],
+            "audio": audio["track"],
+            "audio_started_at": audio["started_at"],
+            "message": live["message"],
+            "message_text": message_text,
+            "props": live["props"],
+            "stage_message": if stage["on"] == true { stage["text"].clone() } else { Value::Null },
+            "audience_on": live["audience_on"],
+            "stage_on": live["stage_on"],
+            "timers": timers,
+            "values": values,
+            "value_numbers": value_numbers,
+            "value_data": value_data,
+        })
+    }
+
+    fn remote_values(&self) -> Value {
+        let now = crate::live_values::now_ms();
+        let language = crate::i18n::current();
+        let entries = self.running.as_ref().map_or(&[][..], |r| r.home_state.live_values.entries.as_slice());
+        Value::Array(entries.iter().map(|entry| entry.status(now, language, false)).collect())
+    }
+
     /// What is on screen, and the switches beside it: `sp status` less what ticks, and more.
     fn remote_live(&mut self, live_item: Option<usize>) -> Value {
         let mut live = self.status_reply(false).data;
         if let Some(said) = live.as_object_mut() {
             said.remove("timers");
             said.remove("audio");
+            // The page has them as a part of their own (`remote_values`).
+            said.remove("values");
         }
         let clock = self.remote.clock;
         let on_screen = self.show.live();
@@ -424,10 +703,9 @@ impl crate::App {
             Some((at, slide)) => (Some(slide.id), Some(self.thumb_address(at, &slide, version_on))),
             None => (None, None),
         };
-        let advance_at = self.live_since.and_then(|(_, since)| {
-            let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
-            Some(clock.ms(since + Duration::from_secs_f32(seconds)))
-        });
+        // No countdown for a slide that won't go on by itself now (`App::advance_due`): one whose
+        // Go to Next was cancelled under a main computer's picture showed one that never came.
+        let advance_at = self.advance_due().map(|due| clock.ms(due));
         let next = self.page_next(live_item).json();
         let last_item = self.item_last_up().map(|at| at + 1);
         let next_item = self.item_next_starts_from().map(|at| at + 1);
@@ -500,14 +778,29 @@ impl crate::App {
     }
 
     /// The library in short: how many songs, and a rev that changes with them. The songs come on
-    /// demand (`songs`, as `sp` has them).
-    fn remote_library(&self) -> Value {
-        let state = self.running.as_ref().map(|r| &r.home_state);
-        json!({
-            "songs": self.listed_songs().len(),
-            "rev": format!("{}-{}", self.show.version(), state.map_or(0, |s| s.removed_songs.len())),
+    /// demand (`songs`, as `sp` has them). `None` when it is as it was when last made.
+    fn remote_library(&mut self) -> Option<Value> {
+        let state = self.running.as_ref().map(|r| &r.home_state)?;
+        let from = LibraryFrom {
+            songs: self.show.version(),
+            hidden: state.hidden_slots(),
+            removed: Cow::Borrowed(&state.removed_songs),
+            keys: Cow::Borrowed(&state.song_keys),
+            libraries: Cow::Borrowed(&state.libraries),
+        };
+        if self.remote.library_from.as_ref() == Some(&from) {
+            return None;
+        }
+        let from = from.kept();
+        let removed: HashSet<usize> = state.removed_songs.iter().copied().collect();
+        let listed = |at: &usize| !self.app_made(*at) && !removed.contains(at);
+        let part = json!({
+            "songs": (0..self.show.presentations().len()).filter(listed).count(),
+            "rev": format!("{}-{}", self.show.version(), state.removed_songs.len()),
             "libraries": self.ctl_libraries().data,
-        })
+        });
+        self.remote.library_from = Some(from);
+        Some(part)
     }
 
     /// The media bin was put in another order, or an item left it: the `bin` part goes out with
@@ -518,44 +811,31 @@ impl crate::App {
         self.remote.published = None;
     }
 
-    /// The media bin, each item with its poster's address, and the media playlists.
-    fn remote_bin(&mut self) -> Value {
-        let items: Vec<(Uuid, String, sp_model::ImageFit, bool, bool)> = self
-            .show
-            .media()
-            .iter()
-            .map(|item| (item.id, item.name.clone(), item.fit, item.looping, crate::media::is_video(&item.path)))
-            .collect();
-        let entries: Vec<Value> = items
-            .into_iter()
-            .enumerate()
-            .map(|(at, (id, name, fit, looping, video))| {
-                let poster = format!("/thumb/{id}/usual/{}.jpg", self.media_look(id));
-                json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
-                       "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster})
-            })
-            .collect();
-        // Membership comes from files. The per-file settings only hold exceptions, such as
-        // items switched off or given a time of their own.
-        let bin = self.show.media();
-        let id_of = |file: &std::path::Path| bin.iter().find(|item| item.path == file).map(|item| item.id);
-        let playlist = |p: &crate::media::Playlist| {
-            let items: Vec<Uuid> = p.files.iter().filter_map(|file| id_of(file)).collect();
-            let off: Vec<Uuid> = p.own.iter().filter(|own| own.off).filter_map(|own| id_of(&own.file)).collect();
-            let times: Map<String, Value> = p
-                .own
-                .iter()
-                .filter_map(|own| Some((id_of(&own.file)?.to_string(), json!(p.own_seconds(&own.file)?))))
-                .collect();
-            json!({"id": p.id, "name": p.name, "seconds": p.seconds.unwrap_or(crate::media::PICTURE_SECONDS),
-                   "items": items, "off": off, "times": times})
+    /// The media bin and the media playlists ([`bin_part`]); `None` when they are as they were when
+    /// last made.
+    fn remote_bin(&mut self) -> Option<Value> {
+        let state = self.running.as_ref().map(|r| &r.home_state)?;
+        let media = self.show.media();
+        let from = BinFrom {
+            items: self.show.media_version(),
+            pictures: self.bin_pictures.small_changes(),
+            files: state.files.changes(),
+            language: crate::i18n::current(),
+            playlists: Cow::Borrowed(&state.media_playlists),
         };
-        let playlists: Vec<Value> = self
-            .running
-            .as_ref()
-            .map(|r| r.home_state.media_playlists.iter().map(playlist).collect())
-            .unwrap_or_default();
-        bin_part(entries, playlists)
+        if self.remote.bin_from.as_ref() == Some(&from) {
+            return None;
+        }
+        let from = from.kept();
+        let part = bin_part(
+            media,
+            |item| self.bin_pictures.small(item.id).is_some(),
+            |item| state.media_refusal(item).filter(|_| item.ndi.is_none()),
+            crate::media::uploads_folder().as_deref(),
+            &state.media_playlists,
+        );
+        self.remote.bin_from = Some(from);
+        Some(part)
     }
 
     /// What plays on the media layer: the video (when it would have been at its start, or where it
@@ -566,6 +846,7 @@ impl crate::App {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let showing =
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
+        let coming = self.media_coming().map(|item| json!({"id": item.id, "name": item.name}));
         let level = state.map_or(100, |s| s.video_level);
         let video = state.and_then(|s| s.video_live.clone());
         let set_to_go_on =
@@ -602,6 +883,7 @@ impl crate::App {
         });
         json!({
             "showing": showing.map(|(id, name)| json!({"id": id, "name": name})),
+            "coming": coming,
             "video": video,
             "ndi_muted": self.live_ndi_item().and_then(|item| item.ndi.as_ref()).map(|ndi| ndi.muted),
             "media_playlist": media_playlist,
@@ -695,6 +977,72 @@ impl crate::App {
         })
     }
 
+    /// Each screen's output, by id, for a program watching the outputs: its `name`, `kind`
+    /// (`audience`, `stage`), `output` (`type`: `automatic`, `display`, `window`, `ndi`,
+    /// `decklink` or `none`, and `target`: the display's, NDI's or DeckLink output's name, else
+    /// `null`), `on` (its own switch) and `health` (`state`: `good`, `starting`, `off` or
+    /// `trouble`, and `reason`, a code: `screens::health`). How many watch an NDI output is never
+    /// in it.
+    fn remote_outputs(&self) -> Value {
+        use crate::screens::Output;
+        let Some(state) = self.running.as_ref().map(|r| &r.home_state) else { return json!([]) };
+        let list: Vec<Value> = state
+            .screens
+            .iter()
+            .map(|screen| {
+                let (kind, target) = match &screen.output {
+                    Output::Automatic => ("automatic", None),
+                    Output::Display(name) => ("display", Some(name.as_str())),
+                    Output::Window => ("window", None),
+                    Output::Ndi(name) => ("ndi", Some(name.trim())),
+                    Output::DeckLink(out) => ("decklink", Some(out.device.as_str())),
+                    Output::Off => ("none", None),
+                };
+                let health =
+                    self.screen_health.iter().find(|(id, _)| *id == screen.id).map(|(_, health)| health.json());
+                json!({
+                    "id": screen.id,
+                    "name": screen.name,
+                    "kind": if screen.kind == crate::screens::Kind::Audience { "audience" } else { "stage" },
+                    "output": {"type": kind, "target": target},
+                    "on": screen.on,
+                    // Not yet worked out (the screens haven't started): starting.
+                    "health": health.unwrap_or_else(|| json!({"state": "starting", "reason": null})),
+                })
+            })
+            .collect();
+        Value::Array(list)
+    }
+
+    /// The services SoftPresenter connects to, each `connected` and `syncing`: VoxLive (syncing
+    /// while its captions are on screen), TimelyChurch (while a check is under way; `checked_at`
+    /// is when it last answered one, milliseconds since 1970) and Canva (while designs are being
+    /// exported or brought in).
+    fn remote_integrations(&self) -> Value {
+        let captions = self.show.live().is_some_and(|at| at.presentation == self.voxlive_slot);
+        let canva_syncing = matches!(
+            self.canva.phase,
+            crate::canva::Phase::Starting
+                | crate::canva::Phase::Exporting { .. }
+                | crate::canva::Phase::Downloading { .. }
+        );
+        json!({
+            "voxlive": {
+                "connected": self.voxlive.status == crate::voxlive::Status::Connected,
+                "syncing": captions,
+            },
+            "timelychurch": {
+                "connected": self.timelychurch.connected(),
+                "syncing": self.timelychurch.checking(),
+                "checked_at": self.timelychurch.settings.last_checked.map(|seconds| seconds.saturating_mul(1000)),
+            },
+            "canva": {
+                "connected": self.canva.status == crate::canva::Status::Connected,
+                "syncing": canva_syncing,
+            },
+        })
+    }
+
     /// The app's notices as its status button lists them (`notices.rs`): each with its id, kind
     /// (`info`, `trouble`, `ask`), text, time (seconds since 1970), whether it has been seen, and
     /// a question's answers (`["notices", "answer", ID, ACTION]` gives one).
@@ -750,47 +1098,58 @@ impl crate::App {
     /// playlist on screen by now (a reading, a library's song): a page that knows of it sends a
     /// bare Next, and at that slide's end the aim would start the item it had left. So it is with a
     /// picture, video or media playlist that has just come off: it isn't put on again. With nothing
-    /// else on screen the press goes on from it, as the page still said it would (`just_left`).
-    pub(crate) fn aim_as_seen(&mut self, item: usize) -> Option<usize> {
-        self.remote.just_left = None;
-        let Some(seen) = self.remote.page_seen else { return Some(item) };
-        let Some(next_version) = self.remote.shared().and_then(|shared| shared.version()).map(|at| at + 1) else {
-            return Some(item);
-        };
-        let now = self.item_up();
-        // It may have gone up since the state was last published: no page has seen it then.
-        self.remote.items_up.note(next_version, now.map(|(_, uid)| uid));
+    /// else on screen the press goes on from it, as the page still said it would: true beside the
+    /// item then (`App::decide_step`'s `left`). Nothing is changed: what is up now is noted as the
+    /// press is carried out ([`Self::note_page_step`]).
+    pub(crate) fn aim_as_seen(&self, item: usize) -> (Option<usize>, bool) {
+        let Some(seen) = self.remote.page_seen else { return (Some(item), false) };
+        let now = self.item_up().map(|(at, _)| at);
         let media = crate::media_up(&self.show, self.media_cycle.as_ref());
-        self.remote.media_up.note(next_version, media);
-        let now = now.map(|(at, _)| at);
         let left = self
             .media_item_id(item)
             .is_some_and(|aimed| media != Some(aimed) && self.remote.media_up.since(seen, aimed));
         if left && !self.item_is_up(item, &self.playlist_stops().0) {
-            crate::applog::event(
-                "remote",
-                "a page pressed Next or Previous before it had that a picture or video is off: not put on again",
-            );
             if self.show.live().is_some() {
-                return now;
+                return (now, false);
             }
             // Another put on in its place is where the show is now.
             let up = self.item_last_up().filter(|at| self.item_is_up(*at, &self.playlist_stops().0));
-            self.remote.just_left = up.is_none().then_some(item);
-            return up.or(Some(item));
+            return (up.or(Some(item)), up.is_none());
         }
         let aimed = self.running.as_ref().and_then(|r| r.home_state.services.front().uids().get(item).copied());
         if now == Some(item)
             || (now.is_none() && self.show.live().is_none())
             || !aimed.is_some_and(|aimed| self.remote.items_up.since(seen, aimed))
         {
-            return Some(item);
+            return (Some(item), false);
         }
-        crate::applog::event(
-            "remote",
-            "a page pressed Next or Previous before it had what is on screen now: on from that",
-        );
-        now
+        (now, false)
+    }
+
+    /// As a page's Next or Previous is carried out: notes the item on screen before it, and says
+    /// in the log when the press goes on from that one, not the one it was aimed at, or when the
+    /// one it was aimed at has just come off (`left`; both from [`Self::aim_as_seen`]).
+    pub(crate) fn note_page_step(&mut self, on_from_now: bool, left: bool) {
+        if self.remote.page_seen.is_none() {
+            return;
+        }
+        // It may have gone up since the state was last published: no page has seen it then.
+        let up = self.item_up().map(|(_, uid)| uid);
+        self.remote.items_up.note(self.show_state.version() + 1, up);
+        let media = crate::media_up(&self.show, self.media_cycle.as_ref());
+        self.remote.media_up.note(self.show_state.version() + 1, media);
+        if on_from_now {
+            crate::applog::event(
+                "remote",
+                "a page pressed Next or Previous before it had what is on screen now: on from that",
+            );
+        }
+        if left {
+            crate::applog::event(
+                "remote",
+                "a page pressed Next or Previous before it had that a picture or video is off: not put on again",
+            );
+        }
     }
 
     /// Publishes the state for pages, if any are connected and something happened since it was
@@ -798,7 +1157,14 @@ impl crate::App {
     /// [`Cadence::next`]). Draws a few slides pages asked for, too, after the state: a slide can
     /// take a while to draw, and what happened shouldn't wait for it.
     pub(crate) fn tick_remote_state(&mut self, force: bool) -> Option<Instant> {
-        let state_at = self.publish_remote_state(if force { Pass::Connected } else { Pass::Loop });
+        // The timers' moments (`timer.zero`, `timer.overrun`) are said as they come; the loop is
+        // woken for the next only while something reads them.
+        let timers_at = self.running.as_ref().and_then(|running| {
+            let now = Instant::now();
+            self.timer_watch.look(&running.home_state.timers, now, crate::timers::seconds_into_day())
+        });
+        let timers_at = timers_at.filter(|_| self.show_state.subscribers() > 0);
+        let state_at = self.publish_state(if force { Pass::Connected } else { Pass::Loop });
         // Slides waiting to be drawn: a few each time round, so the window never waits long.
         for _ in 0..super::DRAW_AT_ONCE {
             let Some(request) = self.remote.thumbs_waiting.pop_front() else { break };
@@ -813,26 +1179,55 @@ impl crate::App {
             }
         }
         let thumbs_at = (!self.remote.thumbs_waiting.is_empty()).then(|| Instant::now() + Duration::from_millis(5));
-        [state_at, thumbs_at].into_iter().flatten().min()
+        [state_at, thumbs_at, timers_at].into_iter().flatten().min()
     }
 
     /// Right after a command that may have changed something (from `sp`, a page, an AI
     /// assistant): its change goes to the pages now, not once the windows it asked to be drawn
     /// have been ([`Pass::Command`]).
     pub(crate) fn publish_remote_after_command(&mut self) {
-        self.publish_remote_state(Pass::Command);
+        self.publish_state(Pass::Command);
     }
 
-    /// Publishes the state for pages on this `pass`, if any are connected and [`Cadence::next`]
-    /// says so; says when to look again.
-    fn publish_remote_state(&mut self, pass: Pass) -> Option<Instant> {
+    /// Right after a page's command, before its reply is sent: its change goes to the pages now,
+    /// so the version the reply carries (`data.state.version`) has it. When it changed something
+    /// kept (`kept`: a playlist, a song, a theme), every part goes, the seldom-changing ones too
+    /// (the playlists, the library), which a command's publish otherwise leaves for their time;
+    /// what follows from the change is still the loop's to publish.
+    pub(crate) fn publish_remote_before_reply(&mut self, kept: bool) {
+        if kept && self.show_state.subscribers() > 0 {
+            self.publish_state(Pass::Connected);
+            self.remote.stir();
+        } else {
+            self.publish_state(Pass::Command);
+        }
+    }
+
+    /// The state as a page's reply gives it (`data.state`): `version`, the version of the parts
+    /// as published (the `version` snapshots and changes carry: a page that has been sent that
+    /// version or a later one has the change), and `seq`, the last event's.
+    pub(crate) fn page_state(engine: &crate::showstate::Engine) -> Value {
+        json!({"version": engine.hub().version(), "seq": engine.seq()})
+    }
+
+    /// Publishes the show's state (`crate::showstate`) on this `pass`, if anything reads it (a
+    /// page connected, an output) and [`Cadence::next`] says so; says when to look again. It runs
+    /// whether Remote Control is on or not: an output may read it with Remote Control off.
+    fn publish_state(&mut self, pass: Pass) -> Option<Instant> {
         let now = Instant::now();
-        let shared = self.remote.shared().cloned()?;
-        // What the server says (the sign-in page, refusals) follows the app's language, signed
-        // in or not.
         let language = crate::i18n::current();
-        shared.set_language(language);
-        if shared.page_count() == 0 && pass != Pass::Connected {
+        let shared = self.remote.shared().cloned();
+        if let Some(shared) = &shared {
+            // What the server says (the sign-in page, refusals) follows the app's language,
+            // signed in or not.
+            shared.set_language(language);
+            // The room's name, which the join page shows to anyone and a room phone's page is told.
+            if let Some(running) = self.running.as_ref() {
+                shared.set_room_name(&running.home_state.room_name);
+            }
+        }
+        let engine = self.show_state.clone();
+        if engine.subscribers() == 0 && pass != Pass::Connected {
             return None;
         }
         let language_changed = self.remote.published_language != Some(language);
@@ -846,12 +1241,16 @@ impl crate::App {
             Publish::At(at) => return Some(at),
         };
         self.refresh_playlist_song_titles();
-        let parts = self.remote_parts(slow);
-        if let Some(version) = shared.publish(parts) {
+        let seldom = slow_parts(slow, pass, |part| engine.reads(part));
+        let parts = self.remote_parts(&seldom);
+        if let Some(version) = engine.publish(parts) {
             let up = self.item_up().map(|(_, uid)| uid);
             self.remote.items_up.note(version, up);
             let media = crate::media_up(&self.show, self.media_cycle.as_ref());
             self.remote.media_up.note(version, media);
+        }
+        if self.running.is_some() {
+            engine.went_through(&seldom);
         }
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);
@@ -861,7 +1260,7 @@ impl crate::App {
         if slow {
             self.remote.published_slow = Some(now);
             // The versions a picture may be asked for in (any other is drawn as usual).
-            if let Some(state) = self.running.as_ref().map(|r| &r.home_state) {
+            if let (Some(shared), Some(state)) = (&shared, self.running.as_ref().map(|r| &r.home_state)) {
                 shared.set_versions(state.versions.iter().map(|version| version.id));
             }
         }
@@ -969,7 +1368,7 @@ mod tests {
 
     #[test]
     fn parked_remote_thumbnails_rejoin_the_queue_after_their_last_picture() {
-        let mut remote = super::super::Remote::default();
+        let mut remote = super::super::Remote::open(crate::showstate::Engine::new());
         let request = || {
             let (reply, receive) = tokio::sync::oneshot::channel();
             let slide = Uuid::new_v4();
@@ -1167,13 +1566,114 @@ mod tests {
         let forgotten: Option<Instant> = None;
         assert!(slow_now(false, forgotten.map_or(now, |at| at + SLOW_EVERY), now, false));
         // The bin part tells a page it may name items by their ids.
-        assert_eq!(bin_part(Vec::new(), Vec::new())["by_id"], true);
+        assert_eq!(bin_part(&[], |_| false, |_| None, None, &[])["by_id"], true);
         // Back in English, the labels go again, together.
         assert!(hub.publish(parts(Language::English)));
         let back: Value =
             serde_json::from_str(&super::super::hub::parts_object(&hub.since("e", english + 1).unwrap())).unwrap();
         assert!(back["live"].get("main_theme_label").is_none() && back["playlists"][0].get("label").is_none());
         assert_eq!(back["app"]["language"], "en");
+    }
+
+    /// Every item is gone through once for itself and the media playlists together: 5,000 looked
+    /// through for each of 5,000 were some 12 million looks, once a second.
+    #[test]
+    fn the_bin_is_gone_through_once_however_many_items_it_holds() {
+        let items: Vec<MediaItem> =
+            (0..5_000).map(|n| MediaItem::new(format!("Picture {n}"), format!("/bin/{n}.png").into())).collect();
+        let mut round = crate::media::Playlist::new("Round".to_owned());
+        round.files = items.iter().rev().map(|item| item.path.clone()).chain(["/gone.png".into()]).collect();
+        let counted = || std::cell::Cell::new(0);
+        let (seen, read, refused) = (counted(), counted(), counted());
+        let add = |to: &std::cell::Cell<usize>| to.set(to.get() + 1);
+        let part = bin_part(
+            items.iter().inspect(|_| add(&seen)),
+            |item| {
+                add(&read);
+                item.id == items[7].id
+            },
+            |item| {
+                add(&refused);
+                (item.id == items[9].id).then(|| "Missing".to_owned())
+            },
+            Some(Path::new("/bin")),
+            std::slice::from_ref(&round),
+        );
+        assert_eq!((seen.get(), read.get(), refused.get()), (5_000, 5_000, 5_000));
+        assert_eq!(part["items"][7]["number"], 8);
+        assert_eq!(part["items"][7]["id"], json!(items[7].id));
+        assert_eq!(part["items"][7]["sent"], true);
+        assert_eq!((&part["items"][8]["refused"], &part["items"][9]["refused"]), (&Value::Null, &json!("Missing")));
+        // The address a page asks for is the one `remote_draw` takes for the look now.
+        let poster =
+            |at: usize, read| json!(format!("/thumb/{}/usual/{}.jpg", items[at].id, media_look(&items[at], read)));
+        assert_eq!((&part["items"][7]["poster"], &part["items"][8]["poster"]), (&poster(7, true), &poster(8, false)));
+        let listed = part["playlists"][0]["items"].as_array().expect("its items");
+        assert_eq!(
+            (listed.len(), &listed[0]),
+            (5_000, &json!(items[4_999].id)),
+            "one that isn't in the bin is left out"
+        );
+    }
+
+    /// The parts that grow with the library are made for a reader that reads them, and for one
+    /// asking now; an output or an overlay page, which read `now` alone, have none made.
+    #[test]
+    fn the_seldom_changing_parts_are_made_only_for_what_reads_them() {
+        let engine = crate::showstate::Engine::with_epoch("e".to_owned());
+        let made = |slow, pass| slow_parts(slow, pass, |part| engine.reads(part));
+        let output = engine.listen(&["now"], &["*"]);
+        for pass in [Pass::Loop, Pass::Command] {
+            assert!(made(true, pass).is_empty(), "{pass:?}");
+        }
+        assert_eq!(made(true, Pass::Connected), SLOW_PARTS, "a page saying hello, a program asking once");
+        let page = engine.subscribe();
+        assert_eq!(made(true, Pass::Loop), SLOW_PARTS);
+        assert!(made(false, Pass::Loop).is_empty(), "not due");
+        page.read_only(Some(&["live".to_owned(), "bin".to_owned()]));
+        assert_eq!(made(true, Pass::Loop), ["bin"]);
+        drop((page, output));
+        assert!(made(true, Pass::Loop).is_empty());
+    }
+
+    /// The library and the bin are made again when any one thing they are made of changes. (Each
+    /// field is named here: one more in either has to be added.)
+    #[test]
+    fn a_change_in_anything_a_part_is_made_of_has_it_made_again() {
+        let keys = ["a".to_owned()];
+        let library = LibraryFrom {
+            songs: 1,
+            hidden: [9; 7],
+            removed: Cow::Borrowed(&[]),
+            keys: Cow::Borrowed(&keys),
+            libraries: Cow::Borrowed(&[]),
+        };
+        let kept = library.clone().kept();
+        assert!(kept == library, "nothing changed: it isn't made");
+        let more = vec![crate::libraries::Library::new("Youth".to_owned())];
+        for other in [
+            LibraryFrom { songs: 2, ..library.clone() },
+            LibraryFrom { hidden: [8; 7], ..library.clone() },
+            LibraryFrom { removed: Cow::Owned(vec![0]), ..library.clone() },
+            LibraryFrom { keys: Cow::Owned(vec!["b".to_owned()]), ..library.clone() },
+            LibraryFrom { libraries: Cow::Owned(more), ..library.clone() },
+        ] {
+            assert!(kept != other, "{other:?}");
+        }
+        let bin =
+            BinFrom { items: 1, pictures: 1, files: 1, language: Language::English, playlists: Cow::Borrowed(&[]) };
+        let kept = bin.clone().kept();
+        assert!(kept == bin, "nothing changed: it isn't made");
+        let more = vec![crate::media::Playlist::new("Round".to_owned())];
+        for other in [
+            BinFrom { items: 2, ..bin.clone() },
+            BinFrom { pictures: 2, ..bin.clone() },
+            BinFrom { files: 2, ..bin.clone() },
+            BinFrom { language: Language::Spanish, ..bin.clone() },
+            BinFrom { playlists: Cow::Owned(more), ..bin.clone() },
+        ] {
+            assert!(kept != other, "{other:?}");
+        }
     }
 
     #[test]
@@ -1212,7 +1712,7 @@ mod tests {
         let mut ahead: std::collections::VecDeque<(Duration, Came)> =
             came.iter().map(|(ms, came)| (Duration::from_millis(*ms), *came)).collect();
         let mut asked: Option<Duration> = None;
-        // The state looked at on a pass, as `App::publish_remote_state` does: when to look again.
+        // The state looked at on a pass, as `App::publish_state` does: when to look again.
         let mut look = |cadence: &mut Cadence, at: Duration, pass: Pass| {
             let now = start + at;
             match cadence.next(now, pass, false) {
@@ -1383,11 +1883,20 @@ mod tests {
             assert!(body.contains(also), "{signature} no longer has {also}");
         };
         // A clock's time (and the loop's first pass), an event, and a window's event.
-        stirs("fn new_events(", "StartCause::ResumeTimeReached");
-        stirs("fn user_event(", "event.name()");
-        stirs("fn window_event(", "reports::ui::window_event");
+        stirs("fn woke(", "StartCause::ResumeTimeReached");
+        stirs("fn event(", "event.name()");
+        stirs("fn window_told(", "reports::ui::window_event");
         // A request to redraw the window, seen by the pass that follows.
-        stirs("fn about_to_wait(", "repaints::redraw_asked()");
+        stirs("fn pass(", "repaints::redraw_asked()");
+        // The window library's loop still hands each of those on (`host`).
+        for (handler, hands_on) in [
+            ("fn new_events(", "self.woke(cause)"),
+            ("fn user_event(", "self.event(el, event)"),
+            ("fn window_event(", "self.window_told(el, id, event)"),
+            ("fn about_to_wait(", "self.pass(el)"),
+        ] {
+            assert!(body_of(main, handler).contains(hands_on), "{handler} no longer calls {hands_on}");
+        }
         for signature in ["pub fn request_redraw(&self)", "pub fn request_redraw_for("] {
             let body = body_of(repaints, signature);
             assert!(body.contains("REDRAW_ASKED.store(true"), "{signature} no longer notes the request");

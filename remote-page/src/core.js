@@ -55,6 +55,19 @@ let toastTimer;
 const NOTES = []; let noteSeq = 0;      // the list, newest first
 function toast(text, o = {}) { NOTES.unshift({ id: ++noteSeq, kind: o.kind || 'info', text, time: new Date(), seen: false, action: o.action || null }); if (NOTES.length > 40) NOTES.length = 40; renderNote(); }
 const trouble = (text, o = {}) => toast(text, { ...o, kind: 'trouble' });
+// Saved sign-ins macOS kept from the app (a Mac only; drawn for dev.37, not approved). The owner, 15 December: "One notice,
+// send to design". After an update macOS asks once for each saved sign-in whether SoftPresenter may read it; a Cancel there is
+// a Deny. One amber notice names every one that was kept back, with one key. It is one entry that is rewritten in place: when
+// some come back it names the ones left, and when none are left it goes, with nothing said. Two whole sentences, one for a
+// single name and one for several, so each translates as one string; the names are brands and are never translated.
+const KEYCHAIN_HOW = 'Nothing is lost. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password.';
+const keychainWords = names => names.length === 1 ? `macOS kept SoftPresenter from reading the saved sign-in for ${names[0]}. ${KEYCHAIN_HOW}`
+  : `macOS kept SoftPresenter from reading these saved sign-ins: ${names.join(', ')}. ${KEYCHAIN_HOW} It asks once for each.`;
+function keychainNote(names) { const i = NOTES.findIndex(n => n.key === 'keychain'); state.keychain = names;
+  if (!names.length) { if (i >= 0) NOTES.splice(i, 1); }
+  else if (i >= 0) NOTES[i].text = keychainWords(names);
+  else NOTES.unshift({ id: ++noteSeq, key: 'keychain', kind: 'warn', text: keychainWords(names), time: new Date(), seen: false, action: ['Try Again', 'keychainRetry'] });
+  renderNote(); }
 // A refusal (why nothing happened): a brief cue under what was clicked, or under the preview's readout when it was a key
 let lastAct = { rect: null, at: 0 };
 function refuse(text) {

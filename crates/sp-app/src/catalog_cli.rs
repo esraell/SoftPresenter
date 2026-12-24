@@ -16,6 +16,7 @@ use sp_model::Presentation;
 use crate::catalog::{self, Catalog, Hit, Outcome, Progress, Verdict};
 use crate::control::Reply;
 use crate::i18n::{t, tf, tn};
+use crate::put_song::{Change, Kind, Who};
 
 /// How long after the app starts before it first looks at what is due: the start is left alone.
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(90);
@@ -93,8 +94,11 @@ impl std::fmt::Debug for CatalogState {
     }
 }
 
+/// How `catalog add` is used.
+pub(crate) const ADD_USAGE: &str = "catalog add KEY [--second LANGUAGE]";
+
 /// A song that joined the library.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Joined {
     /// Its place among the app's songs.
     pub index: usize,
@@ -248,7 +252,7 @@ impl crate::App {
     }
 
     /// The copy the library has of a catalog song, as a song that has joined already.
-    fn catalog_joined(&self, key: &str) -> Option<Joined> {
+    pub(crate) fn catalog_joined(&self, key: &str) -> Option<Joined> {
         let (index, song) =
             self.catalog_copies().into_iter().find(|(_, song)| song.catalog.as_ref().is_some_and(|o| o.key == key))?;
         Some(Joined {
@@ -260,22 +264,16 @@ impl crate::App {
         })
     }
 
-    /// Puts a catalog song in the library as an ordinary song, in a library named after the
-    /// catalog (made the first time), marked with where it came from. `second` is the language
-    /// of the version to put under its words. A song already joined is not made again.
-    pub(crate) fn join_catalog_song(&mut self, key: &str, second: Option<&str>) -> Result<Joined, String> {
-        let engine = self.catalog_engine()?;
-        if let Some(joined) = self.catalog_joined(key) {
-            return Ok(joined);
-        }
-        let made = engine.present(key, second, now())?;
-        self.catalog_file(made.song, made.pairing)
+    /// A catalog song made into an ordinary song, marked with where it came from, for `catalog add`
+    /// to put in the library. `second` is the language of the version to put under its words.
+    pub(crate) fn catalog_song(&self, key: &str, second: Option<&str>) -> Result<catalog::Presented, String> {
+        self.catalog_engine()?.present(key, second, now())
     }
 
     /// Files a song made from the catalog (and marked so) in the library, and in the library
     /// named after the catalog, made the first time: how every catalog song joins, from the
     /// command line or the window.
-    fn catalog_file(&mut self, song: Presentation, pairing: catalog::Pairing) -> Result<Joined, String> {
+    pub(crate) fn catalog_file(&mut self, song: Presentation, pairing: catalog::Pairing) -> Result<Joined, String> {
         let key = song.catalog.as_ref().map(|origin| origin.key.clone()).unwrap_or_default();
         let title = song.title.clone();
         let (index, library_key) = self.store_song(song);
@@ -315,8 +313,9 @@ impl crate::App {
     /// `catalog_songs::put_in_place`), and chooses it. It is not in the library.
     fn look_at_catalog_song(&mut self, place: usize, song: Arc<Presentation>) {
         let Some(running) = self.running.as_mut() else { return };
-        let Some((slot, was)) =
-            crate::catalog_songs::put_in_place(&mut self.show, &mut running.home_state, place, song)
+        let Some((slot, was)) = self
+            .show
+            .beside_songs(|show| crate::catalog_songs::put_in_place(show, &mut running.home_state, place, song))
         else {
             return;
         };
@@ -351,40 +350,25 @@ impl crate::App {
         }
     }
 
-    /// Takes a catalog song's newer version in place of the church's changed copy, as a change
-    /// the window makes: it can be undone.
-    pub(crate) fn catalog_use_newer_version(&mut self, at: usize) -> Result<String, String> {
+    /// A song as the catalog's newer version waiting for it would make it, in place of the
+    /// church's changed copy (`catalog use-newer`, `commands::songs`): read from the catalog on
+    /// this computer, and changed nowhere.
+    pub(crate) fn catalog_newer_version(&self, old: &Presentation) -> Result<Presentation, String> {
         let engine = self.catalog_engine()?;
-        let old = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let origin = old.catalog.clone().filter(|origin| origin.source == catalog::SOURCE);
+        let origin = old.catalog.as_ref().filter(|origin| origin.source == catalog::SOURCE);
         let Some(origin) = origin else { return Err(format!("{} isn't from {}.", old.title, catalog::SOURCE_NAME)) };
-        let Some(offered) = origin.newer.clone() else {
+        let Some(offered) = &origin.newer else {
             return Err(format!("{} has no newer version waiting.", old.title));
         };
         match engine.source_of(&origin.language, &origin.key) {
-            catalog::Source::Has(hash) if hash == offered => {}
+            catalog::Source::Has(hash) if hash == *offered => {}
             catalog::Source::Has(_) => {
                 return Err(format!("{}: the catalog has changed again since; check for updates first.", old.title));
             }
             _ => return Err(format!("{} is no longer in {}.", old.title, catalog::SOURCE_NAME)),
         }
         let fresh = engine.present(&origin.key, origin.second.as_deref(), now())?;
-        let song = catalog::refreshed(&old, fresh);
-        self.change_song(at, song);
-        crate::applog::event("catalog", &format!("{} took the newer version from the song catalog", old.title));
-        Ok(format!(
-            "{} now has the newer version from {}. Undo brings your version back.",
-            old.title,
-            catalog::SOURCE_NAME
-        ))
-    }
-
-    /// "Keep mine": the church keeps its song, and the same newer version is not offered again.
-    pub(crate) fn catalog_keep_mine(&mut self, at: usize) -> Result<String, String> {
-        let old = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let song = catalog::kept(&old).ok_or_else(|| format!("{} has no newer version waiting.", old.title))?;
-        self.change_song(at, song);
-        Ok(format!("{} stays as it is; the newer version won't be offered again.", old.title))
+        Ok(catalog::refreshed(old, fresh))
     }
 
     /// Looks over the copies of catalog songs in the library against the catalog: songs nobody
@@ -424,34 +408,30 @@ impl crate::App {
                     None => continue,
                 },
             };
+            if !self.replace_song_quietly(at, song) {
+                done.waiting += 1;
+                continue;
+            }
             match verdict {
                 Verdict::Update => done.updated += 1,
                 Verdict::Offer(_) => done.offered += 1,
                 Verdict::Gone => done.gone += 1,
                 Verdict::Tidy | Verdict::Current => {}
             }
-            self.replace_song_quietly(at, song);
         }
         Some(done)
     }
 
     /// Puts a song changed by an outside source's update (the catalog, TimelyChurch) in its
     /// place: saved, and not a step to undo (nobody changed it; the steps kept for it are let
-    /// go, as they would put back what the update just replaced).
-    pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) {
-        let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
-        self.history.forget(at);
-        self.show.replace_presentation(at, Arc::new(song));
-        if !self.unsaved.contains(&at) {
-            self.unsaved.push(at);
+    /// go, as they would put back what the update just replaced). False when it wasn't put, as the
+    /// song is being edited at the computer: the update waits, and isn't to be noted as done.
+    pub(crate) fn replace_song_quietly(&mut self, at: usize, song: Presentation) -> bool {
+        let put = self.put_song(&Change::new(at, song, Kind::Update), Who::Here);
+        if let Err(why) = &put {
+            crate::applog::event("songs", why);
         }
-        self.unsaved_since.get_or_insert_with(Instant::now);
-        if let Some(running) = self.running.as_mut() {
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            running.home_window.request_redraw();
-        }
+        put.is_ok()
     }
 
     /// Starts a job on a thread of its own: what it makes is its result, and `installed` says a
@@ -527,9 +507,9 @@ impl crate::App {
         let busy = self.catalog.busy.iter().map(|(lang, progress)| (lang.clone(), progress.per_cent())).collect();
         let Some(running) = self.running.as_mut() else { return };
         let known = &mut running.home_state.songbooks.known;
-        known.busy = busy;
-        if let Some(installed) = installed {
-            known.installed = installed;
+        // This comes after the drawing: what is new is shown by the next, asked for here.
+        if known.take_in(busy, installed) {
+            running.home_window.request_redraw();
         }
         for sizes in answers {
             known.take_sizes(sizes);
@@ -749,13 +729,13 @@ impl crate::App {
             "" | "status" | "languages" => self.catalog_status(),
             "search" => self.catalog_search(&rest),
             "list" => self.catalog_list(&rest),
-            "add" => self.catalog_add(&rest),
             "download" => self.catalog_download(&rest),
             "check" => self.catalog_check_now(),
             "remove" => self.catalog_remove(&rest),
             "newer" => Ok(self.catalog_newer_list()),
-            "use-newer" => self.catalog_use_newer_cmd(&rest),
-            "keep-mine" => self.catalog_keep_mine_cmd(&rest),
+            // `add`, `use-newer` and `keep-mine` are carried out by plan and apply
+            // (`commands::songs_made`, `commands::songs`); words none of their rows takes come here.
+            "add" => Err(ADD_USAGE.to_owned()),
             "sizes" => self.catalog_sizes(&rest),
             other => Err(format!(
                 "catalog doesn't know \u{201c}{other}\u{201d}. It takes: search WORDS, list LANG, add KEY, newer, use-newer SONG, keep-mine SONG, download LANG, check, remove LANG --yes, sizes [LANG…]."
@@ -874,7 +854,7 @@ impl crate::App {
     }
 
     /// A song key typed in full, or by its start when only one song has it.
-    fn catalog_key(&self, typed: &str) -> Result<String, String> {
+    pub(crate) fn catalog_key(&self, typed: &str) -> Result<String, String> {
         let engine = self.catalog_engine()?;
         let typed = typed.trim();
         if let Some(lang) = catalog::lang_of_key(typed)
@@ -899,38 +879,6 @@ impl crate::App {
                 many.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
             )),
         }
-    }
-
-    fn catalog_add(&mut self, args: &[String]) -> Result<Reply, String> {
-        let mut words = args.to_vec();
-        let mut second = None;
-        if let Some(at) = words.iter().position(|w| w == "--second") {
-            second = Some(words.get(at + 1).cloned().ok_or("--second takes a language: --second en")?);
-            words.drain(at..(at + 2).min(words.len()));
-        }
-        let [typed] = words.as_slice() else { return Err("catalog add KEY [--second LANGUAGE]".to_owned()) };
-        let key = self.catalog_key(typed)?;
-        let joined = self.join_catalog_song(&key, second.as_deref())?;
-        let mut said = if joined.already {
-            format!("\u{201c}{}\u{201d} is in your library already.", joined.title)
-        } else {
-            format!("\u{201c}{}\u{201d} is in your library now, in the library {}.", joined.title, joined.library)
-        };
-        if let Some(lang) = &joined.pairing.second {
-            said.push_str(&format!(" With its {} version below.", language_name(lang)));
-            for group in &joined.pairing.only_main {
-                said.push_str(&format!(
-                    " {group} shows one language only: the {} version has no such group.",
-                    language_name(lang)
-                ));
-            }
-        }
-        let data = serde_json::json!({
-            "song": joined.title, "id": self.show.presentations().get(joined.index).map(|s| s.id.to_string()),
-            "library": joined.library, "already": joined.already, "key": key,
-            "second": joined.pairing.second, "only_main": joined.pairing.only_main, "only_second": joined.pairing.only_second,
-        });
-        Ok(Reply::with(said, data))
     }
 
     fn catalog_download(&mut self, args: &[String]) -> Result<Reply, String> {
@@ -1003,6 +951,8 @@ impl crate::App {
                 "That takes the {name} songs off this computer ({copies} already in your library stay). Add --yes to do it."
             ));
         }
+        // The windows' list of songbooks is looked at again.
+        self.catalog.stale = true;
         engine.remove(&lang)?;
         crate::applog::event("catalog", &format!("removed the {lang} songs"));
         Ok(Reply::done(format!(
@@ -1038,24 +988,6 @@ impl crate::App {
             })
         }).collect::<Vec<_>>()});
         Reply::with(text, data)
-    }
-
-    fn catalog_use_newer_cmd(&mut self, args: &[String]) -> Result<Reply, String> {
-        let typed = args.join(" ");
-        if typed.trim().is_empty() {
-            return Err("catalog use-newer SONG".to_owned());
-        }
-        let at = self.find_song_as_is(&typed)?;
-        self.catalog_use_newer_version(at).map(Reply::done)
-    }
-
-    fn catalog_keep_mine_cmd(&mut self, args: &[String]) -> Result<Reply, String> {
-        let typed = args.join(" ");
-        if typed.trim().is_empty() {
-            return Err("catalog keep-mine SONG".to_owned());
-        }
-        let at = self.find_song_as_is(&typed)?;
-        self.catalog_keep_mine(at).map(Reply::done)
     }
 
     /// `catalog sizes [LANG…] [--ask]`: what setup shows for each language: the songs, the

@@ -1,5 +1,6 @@
 //! Settings › AI assistants (MCP): how much an assistant may do, over the two switches the app
-//! checks every request from an assistant against (`policy`), and a tile for each company that
+//! checks every request from an assistant against (`policy`), and Full control over them, which
+//! is chosen here and nowhere else; and a tile for each company that
 //! adds SoftPresenter to its apps found on this computer with one click (`connect`), or copies a
 //! message to paste into the assistant: how to connect, with this computer's path to `sp` filled
 //! in, and how to use SoftPresenter.
@@ -9,8 +10,11 @@ use std::sync::mpsc::Receiver;
 
 use egui::{Rect, Sense, pos2, vec2};
 
+use std::time::Instant;
+
 use super::Switches;
 use super::connect::{self, App, Company, Done, Place, Stands};
+use super::grant::{Holder, Refusal, Token, Who};
 use crate::cli_install::Tone;
 use crate::home::settings::parts::{self, Pick, Picture};
 use crate::i18n::{t, tf};
@@ -44,6 +48,85 @@ pub struct View {
     /// One tile for each company (Claude, ChatGPT, Gemini, Grok), then one for each other app
     /// (under More).
     tiles: Vec<Tile>,
+    /// Full control: whether it is the choice now (`grant::Grants::offered`). Private to this
+    /// file, so the one way to choose it is the key the question draws
+    /// ([`View::give_full_control`]): no command, page or assistant reaches it. The choice is kept
+    /// in `ai-assistants.json` for the next start, and taken out of it by Revoke, Stop assistants
+    /// and another level; at a start that finds it there it is said in the notices
+    /// ([`View::load`]), so it is never on unnoticed. The sessions it is given to are never kept.
+    grants: super::grant::Grants,
+    /// Hold: every assistant's commands that change what is up refused (`sp agents hold on|off`), in
+    /// memory only.
+    hold: super::grant::Hold,
+    /// Live lock: each assistant's command that changes what is up waits on a yes in the window
+    /// (`sp agents live-lock on|off`), in memory only.
+    live_lock: bool,
+    /// The questions asked in the window for assistants' commands (`super::confirm`), in memory
+    /// only.
+    asks: super::confirm::Asks,
+    /// The sessions the window has been told hold Full control, by id, since it was chosen.
+    told_sessions: Vec<String>,
+    /// The question that chooses Full control is open, in the card.
+    asking: bool,
+    /// The words of the notices that say an assistant has full control, raised since it was
+    /// chosen; and those to take out of the window's list now that it is over
+    /// ([`View::take_withdrawn`]).
+    full_notices: Vec<String>,
+    withdrawn: Vec<String>,
+    /// The assistants heard from since the app started, by the names they gave.
+    heard: Vec<Heard>,
+    /// What the card says of Full control last taken back.
+    level_said: Option<(Tone, String)>,
+    /// The notice that Full control is on as SoftPresenter starts, kept from before it last
+    /// closed (a warning), or that it was chosen on another computer and is off here: raised in
+    /// the window once ([`View::take_start_notice`]).
+    start_notice: Option<(crate::notices::Kind, String)>,
+    /// A capture run's made-up look of the card. It changes what is drawn and nothing else:
+    /// [`View::full_control`], which the policy asks, never reads it.
+    staged: Option<Staged>,
+}
+
+/// An assistant that has connected since the app started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Heard {
+    /// The name it gave, cleaned; empty for one that gave none.
+    name: String,
+    /// The notice that it has full control has been raised for it.
+    told_full: bool,
+}
+
+/// The words of the notice a capture run's made-up picture shows (`Staged::Full`).
+pub fn staged_notice() -> String {
+    tf(
+        "mcp.notice.full",
+        "{name} is connected as an AI assistant with full control of SoftPresenter. To end it, press Stop assistants.",
+        &[("name", "\u{201c}Claude Code\u{201d}")],
+    )
+}
+
+/// The most assistants kept by name; more connect without being listed.
+const MOST_HEARD: usize = 16;
+
+/// The most sessions remembered as named in the window under Full control.
+const MOST_TOLD: usize = 64;
+
+/// A look of the card a capture run draws, for a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staged {
+    /// The question that chooses Full control, open.
+    Ask,
+    /// Full control on, with an assistant connected.
+    Full,
+    /// Just after Revoke.
+    Revoked,
+}
+
+/// A notice for the window: an assistant connected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Connected {
+    /// It has full control: a warning the remote pages and assistants can't clear.
+    pub full: bool,
+    pub words: String,
 }
 
 /// A part of the page a capture run brings into view.
@@ -94,9 +177,388 @@ enum Click {
 }
 
 impl View {
-    /// The switches as last saved, both off when nothing was.
+    /// The switches as last saved, both off when nothing was, and Full control when it was the
+    /// choice as SoftPresenter last closed on this computer (with its notice).
     pub fn load() -> View {
-        View { switches: Switches::load(), ..View::default() }
+        let mut view = View { switches: Switches::load(), ..View::default() };
+        // A test never reads this computer's file.
+        let kept = if cfg!(test) { None } else { super::full_control_kept() };
+        // Full control chosen before SoftPresenter last closed, on this computer, and not taken
+        // back: on again, and said so in the notices, as a warning no page or assistant can clear
+        // (never on unnoticed).
+        if kept == Some(super::KeptHere::On) {
+            view.grants.set_offered(true);
+            let words = t(
+                "mcp.notice.full_kept",
+                "Full control for AI assistants is on, as it was when SoftPresenter last closed: every assistant connected to this computer can run and change almost everything without asking. To end it, press Stop assistants, or Revoke in Settings \u{203a} AI assistants.",
+            )
+            .to_owned();
+            view.full_notices.push(words.clone());
+            view.start_notice = Some((crate::notices::Kind::Warning, words));
+            crate::applog::event("mcp", "Full control is on, kept from before SoftPresenter last closed");
+        }
+        // Chosen on another computer (the data folder synced or copied here), or on one that
+        // can't be told apart: off here, and said so. The file is left as it is, so the computer
+        // it was chosen on still has it at its next start (a level chosen here ends it there too).
+        if kept == Some(super::KeptHere::Elsewhere) {
+            let words = t(
+                "mcp.notice.full_elsewhere",
+                "Full control for AI assistants was chosen on another computer, or SoftPresenter couldn\u{2019}t tell this one apart, so it is off here. To have it on this computer, choose Full control in Settings \u{203a} AI assistants.",
+            )
+            .to_owned();
+            view.start_notice = Some((crate::notices::Kind::Info, words));
+            crate::applog::event("mcp", "Full control kept from another computer, or this one not told apart: off");
+        }
+        #[cfg(debug_assertions)]
+        let view = view.answered_for_a_test_copy();
+        view
+    }
+
+    /// The notice about Full control kept from before, once, as SoftPresenter starts: to raise in
+    /// the window as one no page or assistant can clear.
+    pub fn take_start_notice(&mut self) -> Option<(crate::notices::Kind, String)> {
+        self.start_notice.take()
+    }
+
+    /// The question that chooses Full control, answered Give full control as the copy starts, in
+    /// a test copy with `SOFTPRESENTER_FULL_CONTROL_TEST` set, for the agent contract's tests of
+    /// what a session under Full control may do (a test has no pointer to click with). Compiled
+    /// only into a build with debug assertions (what `cargo test` builds; never a release, a
+    /// development build or a pre-release), and asked only in a test copy (`testing_aids::set`
+    /// asks for `SOFTPRESENTER_DATA` first). Everywhere else the question's key, clicked, is the
+    /// one way.
+    #[cfg(debug_assertions)]
+    fn answered_for_a_test_copy(mut self) -> View {
+        if crate::testing_aids::set("SOFTPRESENTER_FULL_CONTROL_TEST") {
+            crate::applog::event("mcp", "Testing aid: Full control chosen as the test copy started");
+            self.give_full_control();
+        }
+        self
+    }
+
+    /// Whether Full control is the choice now: what the policy asks before every request from an
+    /// assistant. Only [`View::give_full_control`] makes it true, and the choice it kept, read
+    /// again as SoftPresenter starts ([`View::load`]).
+    pub fn full_control(&self) -> bool {
+        self.grants.offered()
+    }
+
+    /// Whether the window draws Full control as on: when it is, or in a capture run's made-up
+    /// picture of it.
+    pub fn shows_full(&self) -> bool {
+        self.full_control() || self.staged == Some(Staged::Full)
+    }
+
+    /// Chooses Full control. Called from one place: the click on the question's own key.
+    fn give_full_control(&mut self) {
+        self.grants.set_offered(true);
+        self.asking = false;
+        self.level_said = None;
+        // Kept for the next start, where the notices say it is still on.
+        if let Err(problem) = super::keep_full_control(self.switches, true) {
+            let words = tf("mcp.save_failed", "Could not save the setting: {error}", &[("error", &problem)]);
+            self.said = Some((Tone::Trouble, words));
+        }
+        // Every session made before ends (`Grants::set_offered`): each `sp mcp` connected says
+        // hello again with its next request, holds it from then, and is named as it does.
+        for heard in &mut self.heard {
+            heard.told_full = false;
+        }
+        self.told_sessions.clear();
+        crate::applog::event("mcp", "Full control chosen in the window");
+    }
+
+    /// Revoke, and the top bar's Stop assistants: Full control ends for every assistant at once,
+    /// and the choice goes back to the one made before it. Whether it was on.
+    pub fn stop(&mut self) -> bool {
+        let was = self.grants.offered();
+        self.grants.revoke_all();
+        self.grants.set_offered(false);
+        // Taken out of the file too: the choice is the one made before it, at the next start as
+        // now.
+        if was && let Err(problem) = super::keep_full_control(self.switches, false) {
+            crate::applog::event("mcp", &format!("Full control ended, but the file still says it: {problem}"));
+            let words = tf("mcp.save_failed", "Could not save the setting: {error}", &[("error", &problem)]);
+            self.said = Some((Tone::Trouble, words));
+        }
+        self.start_notice = None;
+        self.told_sessions.clear();
+        self.asking = false;
+        // Every question an assistant asked in the window ends, with its notice.
+        self.asks.end_all();
+        // The notices that said who had it are taken out: they are no longer so.
+        self.withdrawn.append(&mut self.full_notices);
+        if was {
+            crate::applog::event("mcp", "Full control taken back in the window");
+            self.level_said = Some((
+                Tone::Good,
+                t("mcp.full.revoked", "Full control was taken back. No AI assistant has it now.").to_owned(),
+            ));
+        }
+        was
+    }
+
+    /// An assistant said hello (`name`), or sent a request while Full control is the choice
+    /// (`None`): the notice to raise in the window, if this is news. A name is words from another
+    /// program: cleaned, cut short, and only ever quoted inside the app's own sentence.
+    pub fn heard_from(&mut self, name: Option<&str>) -> Option<Connected> {
+        let full = self.full_control();
+        let name = name.map(super::shown_tool).filter(|name| name != "(unnamed)").map(|name| name.trim().to_owned());
+        let quoted = |name: &str| format!("\u{201c}{name}\u{201d}");
+        match name {
+            Some(name) => {
+                let at = match self.heard.iter().position(|heard| heard.name == name) {
+                    Some(at) if !full || self.heard[at].told_full => return None,
+                    Some(at) => at,
+                    None if self.heard.len() >= MOST_HEARD => return None,
+                    None => {
+                        self.heard.push(Heard { name: name.clone(), told_full: false });
+                        self.heard.len() - 1
+                    }
+                };
+                self.heard[at].told_full = full;
+                let name = quoted(&name);
+                let words = if full {
+                    tf(
+                        "mcp.notice.full",
+                        "{name} is connected as an AI assistant with full control of SoftPresenter. To end it, press Stop assistants.",
+                        &[("name", &name)],
+                    )
+                } else {
+                    tf(
+                        "mcp.notice.connected",
+                        "{name} connected to SoftPresenter as an AI assistant.",
+                        &[("name", &name)],
+                    )
+                };
+                if full {
+                    self.full_notices.push(words.clone());
+                }
+                Some(Connected { full, words })
+            }
+            // A request under Full control from an assistant nobody has been told about.
+            None if full && !self.heard.iter().any(|heard| heard.told_full) => {
+                let names: Vec<String> =
+                    self.heard.iter().filter(|heard| !heard.name.is_empty()).map(|heard| quoted(&heard.name)).collect();
+                if self.heard.is_empty() {
+                    self.heard.push(Heard { name: String::new(), told_full: true });
+                }
+                for heard in &mut self.heard {
+                    heard.told_full = true;
+                }
+                let words = if names.is_empty() {
+                    t(
+                        "mcp.notice.full.unnamed",
+                        "An AI assistant has full control of SoftPresenter. To end it, press Stop assistants.",
+                    )
+                    .to_owned()
+                } else {
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    tf(
+                        "mcp.notice.full",
+                        "{name} is connected as an AI assistant with full control of SoftPresenter. To end it, press Stop assistants.",
+                        &[("name", &connect::and_list(&names))],
+                    )
+                };
+                self.full_notices.push(words.clone());
+                Some(Connected { full: true, words })
+            }
+            None => None,
+        }
+    }
+
+    /// A new session, for an `sp mcp` that said hello while assistants are let in (the caller
+    /// asks the switches): its token, for that process alone, and who it is.
+    pub fn hello(&mut self, name: &str, now: Instant) -> Result<(Token, Who), Refusal> {
+        self.grants.grant_session(name, super::grant::LONGEST_GRANT, now)
+    }
+
+    /// A session's own goodbye, as its `sp mcp` ends: its token is good no more, and the questions
+    /// it asked in the window end with it.
+    pub fn goodbye(&mut self, who: &Who) {
+        self.grants.revoke(&who.id);
+        self.asks.end_session(&who.id);
+    }
+
+    /// The session a request's token names, at any level: who sent it. Never what the request
+    /// says of itself.
+    pub fn session(&mut self, token: Option<&str>, now: Instant) -> Option<Who> {
+        self.grants.session(token, now)
+    }
+
+    /// Whether a request from a session may go on under Full control, right before it is carried
+    /// out: the grant, the never-list, then Hold and the session's rate for a change to the
+    /// screens (`live`); `count` false for a check, which takes nothing from the rate.
+    pub fn admit(
+        &mut self,
+        token: &str,
+        args: &[String],
+        live: bool,
+        count: bool,
+        now: Instant,
+    ) -> Result<Who, Refusal> {
+        self.grants.admit(super::grant::Caller::Session(token), args, live, count, &self.hold, now)
+    }
+
+    /// Hold's refusal of a command that changes what is up (`App::changes_whats_up`), while Hold is on: for an assistant at every
+    /// level.
+    pub fn hold_refusal(&self) -> Option<Refusal> {
+        self.hold.refusal()
+    }
+
+    /// Turns Hold on or off (`sp agents hold on|off`, at the computer). Whether it changed.
+    pub fn set_hold(&mut self, on: bool, now: Instant) -> bool {
+        let was = self.hold.since().is_some();
+        if on {
+            self.hold.hold(now);
+        } else {
+            self.hold.release();
+        }
+        if was != on {
+            crate::applog::event("mcp", if on { "Agents put on hold" } else { "Agents' hold released" });
+        }
+        was != on
+    }
+
+    /// Whether Hold is on, and since when.
+    pub fn held_since(&self) -> Option<Instant> {
+        self.hold.since()
+    }
+
+    /// Turns Live lock on or off (`sp agents live-lock on|off`, at the computer). Whether it
+    /// changed. Turned off, the questions it asked end.
+    pub fn set_live_lock(&mut self, on: bool) -> bool {
+        let changed = self.live_lock != on;
+        self.live_lock = on;
+        if !on {
+            self.asks.end_live();
+        }
+        if changed {
+            crate::applog::event("mcp", if on { "Live lock on" } else { "Live lock off" });
+        }
+        changed
+    }
+
+    /// Whether Live lock is on.
+    pub fn live_lock(&self) -> bool {
+        self.live_lock
+    }
+
+    /// An assistant's command that needs the person's yes in the window (`super::confirm`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn meet_ask(
+        &mut self,
+        session: &str,
+        words: &[String],
+        seal: &str,
+        question: &str,
+        why: super::confirm::Why,
+        confirm: Option<&str>,
+        now: Instant,
+    ) -> Result<super::confirm::Met, String> {
+        self.asks.meet(session, words, seal, question, why, confirm, now)
+    }
+
+    /// The person's answer in the window to question `number`: whether it was open.
+    pub fn answer_ask(&mut self, number: u64, yes: bool, now: Instant) -> bool {
+        self.asks.answer(number, yes, now)
+    }
+
+    /// The questions whose notices are to come out of the window's list now: answered, ended or
+    /// out of time.
+    pub fn take_ended_asks(&mut self, now: Instant) -> Vec<u64> {
+        self.asks.take_ended(now)
+    }
+
+    /// When the first of the open questions runs out of time.
+    pub fn next_ask_end(&self) -> Option<Instant> {
+        self.asks.next_end()
+    }
+
+    /// The sessions held now, with the time each has left (`sp agents status`).
+    pub fn sessions(&mut self, now: Instant) -> Vec<Holder> {
+        self.grants.holders(now)
+    }
+
+    /// A session said hello, or sent a request: the notice to raise in the window, if this is
+    /// news. Under Full control each session is named once, and a second session under a name
+    /// already named is said too, as another: any program on the computer can say a hello of its
+    /// own, and the window is where the person sees how many hold Full control. Below it, an
+    /// assistant is named once by its name, as [`View::heard_from`] does.
+    pub fn heard_from_session(&mut self, who: &Who) -> Option<Connected> {
+        // Cleaned already, when the session was made (`shown_tool`, which names none so).
+        let name = Some(who.client.trim()).filter(|name| !name.is_empty() && *name != "(unnamed)").map(str::to_owned);
+        if !self.full_control() {
+            return self.heard_from(name.as_deref());
+        }
+        if self.told_sessions.contains(&who.id) {
+            return None;
+        }
+        if self.told_sessions.len() >= MOST_TOLD {
+            self.told_sessions.remove(0);
+        }
+        self.told_sessions.push(who.id.clone());
+        let quoted = |name: &str| format!("\u{201c}{name}\u{201d}");
+        let again = match &name {
+            Some(name) => self.heard.iter().any(|heard| heard.name == *name && heard.told_full),
+            None => self.heard.iter().any(|heard| heard.told_full),
+        };
+        let listed = self.heard.iter().position(|heard| Some(&heard.name) == name.as_ref());
+        match listed {
+            Some(at) => self.heard[at].told_full = true,
+            None if self.heard.len() < MOST_HEARD => {
+                self.heard.push(Heard { name: name.clone().unwrap_or_default(), told_full: true });
+            }
+            None => {}
+        }
+        let words = match (name, again) {
+            (Some(name), false) => tf(
+                "mcp.notice.full",
+                "{name} is connected as an AI assistant with full control of SoftPresenter. To end it, press Stop assistants.",
+                &[("name", &quoted(&name))],
+            ),
+            (Some(name), true) => tf(
+                "mcp.notice.full.again",
+                "Another session of {name} has full control of SoftPresenter. To end it, press Stop assistants.",
+                &[("name", &quoted(&name))],
+            ),
+            (None, false) => t(
+                "mcp.notice.full.unnamed",
+                "An AI assistant has full control of SoftPresenter. To end it, press Stop assistants.",
+            )
+            .to_owned(),
+            (None, true) => t(
+                "mcp.notice.full.again.unnamed",
+                "Another AI assistant session has full control of SoftPresenter. To end it, press Stop assistants.",
+            )
+            .to_owned(),
+        };
+        self.full_notices.push(words.clone());
+        Some(Connected { full: true, words })
+    }
+
+    /// The notices to take out of the window's list: those that said an assistant has full
+    /// control, once it is over (`confirm::settle_notices`).
+    pub fn take_withdrawn(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.withdrawn)
+    }
+
+    /// The level as a word for an assistant's `agent hello`: `off`, `prepare`, `run` or `full`.
+    pub fn level_word(&self) -> &'static str {
+        match (self.full_control(), self.switches.allowed, self.switches.screens) {
+            (true, _, _) => "full",
+            (false, false, _) => "off",
+            (false, true, false) => "prepare",
+            (false, true, true) => "run",
+        }
+    }
+
+    /// A capture run's made-up look of the card, for a picture: drawn, and nothing more.
+    pub fn stage(&mut self, staged: Staged) {
+        self.staged = Some(staged);
+        if staged == Staged::Full {
+            self.heard = vec![Heard { name: "Claude Code".to_owned(), told_full: true }];
+        }
     }
 }
 
@@ -177,9 +639,11 @@ pub fn page(ui: &mut egui::Ui, view: &mut View) {
     );
 }
 
-/// How much an assistant may do: Off, Prepare, or Prepare and run the screens, over the app's
-/// two switches (Off turns both off, so switching on again never brings back the screens by
-/// itself); then what Prepare allows, and what is never allowed.
+/// How much an assistant may do: Off, Prepare, Prepare and run the screens, or Full control. The
+/// first three are over the app's two switches (Off turns both off, so switching on again never
+/// brings back the screens by itself). Full control is asked about first, in the card, and is on
+/// only once the question's own key is clicked; while it is on the card names who has connected,
+/// with Revoke. Under the keys: what the choice allows, and what is never allowed.
 fn level(ui: &mut egui::Ui, view: &mut View) {
     let levels = [
         (
@@ -203,6 +667,15 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
             t("mcp.level.run.about", "It asks you first, every time"),
             t("quickhelp.mcp.run", "An assistant can also change what is on screen, asking you each time."),
         ),
+        (
+            Picture::Level(3),
+            t("mcp.level.full", "Full control"),
+            t("mcp.level.full.about", "Almost everything, without asking. You can stop it at any time"),
+            t(
+                "quickhelp.mcp.full",
+                "An assistant can run and change almost everything in SoftPresenter without asking. You are asked once before it is switched on.",
+            ),
+        ),
     ]
     .map(|(picture, name, line, hint)| Pick {
         picture,
@@ -210,14 +683,36 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
         line: line.to_owned(),
         hint: hint.to_owned(),
     });
-    let now = match (view.switches.allowed, view.switches.screens) {
-        (false, _) => 0,
-        (true, false) => 1,
-        (true, true) => 2,
+    // The question takes the choices' place while it is open, so all of it, its keys too, is in
+    // view without scrolling.
+    if view.asking || view.staged == Some(Staged::Ask) {
+        question(ui, view);
+        return;
+    }
+    let full = view.shows_full();
+    let now = match (full, view.switches.allowed, view.switches.screens) {
+        (true, _, _) => 3,
+        (false, false, _) => 0,
+        (false, true, false) => 1,
+        (false, true, true) => 2,
     };
     let before = view.switches;
-    if let (Some(chosen), _) = parts::picks(ui, "ai level", &levels, Some(now), 112.0) {
-        view.switches = Switches { allowed: chosen > 0, screens: chosen == 2 };
+    match parts::picks(ui, "ai level", &levels, Some(now), 112.0) {
+        // Full control is only asked about here, and only by the pointer: never a key pressed
+        // while the choice has the keyboard.
+        (Some(3), responses) => {
+            if !view.full_control() && responses.get(3).is_some_and(crate::studio::clicked_by_pointer) {
+                view.asking = true;
+                view.level_said = None;
+            }
+        }
+        // Any other choice ends Full control first, for every assistant.
+        (Some(chosen), _) => {
+            view.stop();
+            view.level_said = None;
+            view.switches = Switches { allowed: chosen > 0, screens: chosen == 2 };
+        }
+        (None, _) => {}
     }
     if view.switches != before {
         let words = |on: bool| if on { "on" } else { "off" };
@@ -234,6 +729,22 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
             view.said = Some((Tone::Trouble, words));
         }
     }
+    if view.shows_full() {
+        holders(ui, view);
+        let (can, never) = full_lists();
+        parts::two_lists(
+            ui,
+            (t("mcp.full.can", "With full control it can"), &can),
+            (t("mcp.never", "It can never"), &never),
+        );
+        return;
+    }
+    let revoked = (view.staged == Some(Staged::Revoked)).then(|| {
+        (Tone::Good, t("mcp.full.revoked", "Full control was taken back. No AI assistant has it now.").to_owned())
+    });
+    if let Some((tone, words)) = view.level_said.clone().or(revoked) {
+        parts::said_line(ui, Some((tone, &words)), "");
+    }
     let can = [
         t("mcp.can.songs", "Find and read your songs"),
         t("mcp.can.bible", "Look up and search the Bible"),
@@ -245,6 +756,116 @@ fn level(ui: &mut egui::Ui, view: &mut View) {
         t("mcp.never.quit", "Quit SoftPresenter"),
     ];
     parts::two_lists(ui, (t("mcp.can", "With Prepare it can"), &can), (t("mcp.never", "It can never"), &never));
+}
+
+/// What Full control allows, and what it never does, as this build has it (`policy::decide_full`,
+/// `grant::never_kind`): the question says them before it is chosen, and the card after.
+fn full_lists() -> ([&'static str; 4], [&'static str; 4]) {
+    (
+        [
+            t("mcp.full.can.screens", "Change what is on the screens without asking you"),
+            t("mcp.full.can.edit", "Edit songs, slides, themes, playlists, timers and messages"),
+            t("mcp.full.can.settings", "Change settings and how the screens are set up"),
+            t("mcp.full.can.studio", "Switch cameras, start or stop the stream and recording, and change the sound"),
+        ],
+        [
+            t("mcp.full.never.secrets", "See or change keys, passwords and sign-ins"),
+            t("mcp.full.never.connect", "Decide who can connect, or give itself more"),
+            t("mcp.full.never.outside", "Install software, change other apps, or send data to new places"),
+            t(
+                "mcp.full.never.gone_unasked",
+                "Delete what can\u{2019}t be brought back without asking you in this window, open files or web pages, or quit SoftPresenter",
+            ),
+        ],
+    )
+}
+
+/// The question that chooses Full control, in the card in place of the four keys: what it is, what it
+/// allows and never allows, then Give full control and Cancel. Its keys answer to the pointer
+/// alone. No notice, dialog or command carries this question, so nothing sent to the app can
+/// answer it.
+fn question(ui: &mut egui::Ui, view: &mut View) {
+    use crate::studio::{Flat, TEXT, TEXT_DIM, semibold};
+    let width = ui.available_width();
+    let title =
+        parts::words(ui, t("mcp.full.ask.title", "Give AI assistants full control?"), semibold(15.0), TEXT, 0.0, width);
+    let about = parts::words(
+        ui,
+        t(
+            "mcp.full.ask.about",
+            "Every AI assistant connected to SoftPresenter on this computer can then run and change almost everything, without asking you first. It lasts until you take it back here or press Stop assistants at the top of the window. Quitting SoftPresenter or restarting the computer doesn\u{2019}t end it.",
+        ),
+        egui::FontId::proportional(13.0),
+        TEXT_DIM,
+        0.0,
+        width,
+    );
+    let height = 4.0 + title.size().y + 6.0 + about.size().y + 12.0;
+    let (place, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let about_at = pos2(place.min.x, place.min.y + 4.0 + title.size().y + 6.0);
+    ui.painter().galley(pos2(place.min.x, place.min.y + 4.0), title, TEXT);
+    ui.painter().galley(about_at, about, TEXT_DIM);
+    let (can, never) = full_lists();
+    parts::two_lists(
+        ui,
+        (t("mcp.full.can", "With full control it can"), &can),
+        (t("mcp.never", "It can never"), &never),
+    );
+    // Give full control, then Cancel, 8 apart, each as wide as its words.
+    let give = t("mcp.full.give", "Give full control");
+    let cancel = t("mcp.full.cancel", "Cancel");
+    let (give_wide, cancel_wide) = (parts::key_size(ui, give).x, parts::key_size(ui, cancel).x);
+    let (keys, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let give_at = Rect::from_min_size(keys.min, vec2(give_wide, 30.0));
+    let cancel_at = Rect::from_min_size(pos2(give_at.max.x + 8.0, keys.min.y), vec2(cancel_wide, 30.0));
+    let font = egui::FontId::proportional(12.5);
+    let given = crate::studio::flat_button(ui, give_at, question_key_id(true), give, font, Flat::Main, true)
+        .hint(t("mcp.full.give.hint", "Switches full control on for every AI assistant connected to this computer"));
+    // Not while the picture is a capture run's: that only draws.
+    if crate::studio::clicked_by_pointer(&given) && view.asking {
+        view.give_full_control();
+    }
+    let cancelled = parts::key(ui, cancel_at, question_key_id(false), cancel, false)
+        .hint(t("mcp.full.cancel.hint", "Leaves the choice as it was"));
+    if crate::studio::clicked_by_pointer(&cancelled) {
+        view.asking = false;
+    }
+    ui.add_space(12.0);
+}
+
+/// The id of the question's key: Give full control (`true`) or Cancel.
+fn question_key_id(give: bool) -> egui::Id {
+    egui::Id::unique(("ai full control question", give))
+}
+
+/// While Full control is on: a row saying so, with who has connected since the app started, and
+/// Revoke, which ends it for every assistant at once.
+fn holders(ui: &mut egui::Ui, view: &mut View) {
+    let names: Vec<String> = view
+        .heard
+        .iter()
+        .filter(|heard| !heard.name.is_empty())
+        .map(|heard| format!("\u{201c}{}\u{201d}", heard.name))
+        .collect();
+    let note = if !names.is_empty() {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        tf("mcp.full.connected", "Connected: {names}", &[("names", &connect::and_list(&names))])
+    } else if view.heard.is_empty() {
+        t("mcp.full.nobody", "No AI assistant has connected yet").to_owned()
+    } else {
+        t("mcp.full.somebody", "An AI assistant is connected").to_owned()
+    };
+    let revoke = t("mcp.full.revoke", "Revoke");
+    let size = parts::key_size(ui, revoke);
+    let mut revoked = false;
+    parts::row(ui, t("mcp.full.on", "Full control is on"), &note, size, |ui, place| {
+        let pressed = parts::key(ui, place, egui::Id::unique("ai full control revoke"), revoke, false)
+            .hint(t("mcp.full.revoke.hint", "Ends full control for every AI assistant at once"));
+        revoked = crate::studio::clicked_by_pointer(&pressed);
+    });
+    if revoked && view.staged.is_none() {
+        view.stop();
+    }
 }
 
 /// The Connect one card's insides: a tile for each company, the line under them, Other apps, and
@@ -781,11 +1402,9 @@ mod tests {
         assert_eq!(word(r"C:\Program Files\sp.exe", true), r#""C:\Program Files\sp.exe""#);
     }
 
-    #[test]
-    fn the_page_shows_the_three_choices_and_a_tile_for_each_company() {
-        let ctx = crate::studio::tests::styled();
-        // Tiles made here, and the page counted as in view, so nothing looks for (or asks) any
-        // assistant app on this computer.
+    /// A page with its tiles made here, counted as in view, so nothing looks for (or asks) any
+    /// assistant app on this computer.
+    fn in_view(ctx: &egui::Context) -> View {
         let tiles = Company::ALL
             .into_iter()
             .map(|company| Tile {
@@ -796,12 +1415,271 @@ mod tests {
                 job: None,
             })
             .collect();
-        let mut view = View { tiles, drawn: Some(ctx.cumulative_pass_nr()), ..View::default() };
+        View { tiles, drawn: Some(ctx.cumulative_pass_nr()), ..View::default() }
+    }
+
+    /// Draws the page once and gives where `words` were drawn.
+    fn place(ctx: &egui::Context, view: &mut View, words: &str) -> Option<egui::Pos2> {
+        let drawn = crate::studio::tests::drawn(ctx, vec![], |ui| page(ui, view));
+        let at = crate::studio::tests::place_of(&drawn, words);
+        drawn.drop_without_applying_deltas();
+        at
+    }
+
+    /// Clicks where `words` are drawn.
+    fn click(ctx: &egui::Context, view: &mut View, words: &str) {
+        let at = place(ctx, view, words).unwrap_or_else(|| panic!("{words} isn't drawn"));
+        for events in crate::studio::tests::click_frames(at, egui::PointerButton::Primary) {
+            crate::studio::tests::drawn(ctx, events, |ui| page(ui, view)).drop_without_applying_deltas();
+        }
+    }
+
+    /// Full control: its key only opens the question; Cancel leaves everything as it was; only
+    /// the question's own key switches it on; and Revoke, or any other choice, ends it.
+    #[test]
+    fn full_control_is_on_only_after_the_questions_own_key_and_off_after_revoke() {
+        let ctx = crate::studio::tests::styled();
+        let mut view = in_view(&ctx);
+        view.switches = Switches { allowed: true, screens: false };
+        click(&ctx, &mut view, "Full control");
+        assert!(view.asking && !view.full_control(), "the key asks; it grants nothing");
+        for words in ["Give AI assistants full control?", "WITH FULL CONTROL IT CAN", "IT CAN NEVER", "Cancel"] {
+            assert!(place(&ctx, &mut view, words).is_some(), "the question shows {words}");
+        }
+        click(&ctx, &mut view, "Cancel");
+        assert!(!view.asking && !view.full_control());
+        assert_eq!(view.level_word(), "prepare");
+        click(&ctx, &mut view, "Full control");
+        click(&ctx, &mut view, "Give full control");
+        assert!(view.full_control() && !view.asking);
+        assert_eq!(view.level_word(), "full");
+        assert!(place(&ctx, &mut view, "Full control is on").is_some());
+        assert!(place(&ctx, &mut view, "No AI assistant has connected yet").is_some());
+        click(&ctx, &mut view, "Revoke");
+        assert!(!view.full_control());
+        assert_eq!(view.level_word(), "prepare", "back to the choice made before it");
+        assert!(place(&ctx, &mut view, "Full control was taken back. No AI assistant has it now.").is_some());
+        // Any other choice ends it too.
+        click(&ctx, &mut view, "Full control");
+        click(&ctx, &mut view, "Give full control");
+        assert!(view.full_control());
+        click(&ctx, &mut view, "Off");
+        assert!(!view.full_control());
+        assert_eq!(view.switches, Switches::default());
+    }
+
+    /// The one way to choose Full control is the click on the question's key: in this file, which
+    /// alone can reach the field, it is chosen in one function, called from one place, which
+    /// alone keeps it for the next start; the other way it is switched on is that kept choice,
+    /// read as the card is loaded, said in the notices as it is.
+    #[test]
+    fn full_control_is_switched_on_in_one_place() {
+        let code = |file: &'static str| file.split("#[cfg(test)]").next().unwrap_or_default();
+        let pane = code(include_str!("pane.rs"));
+        assert_eq!(pane.matches("set_offered(true)").count(), 2, "chosen, and the kept choice");
+        let chosen = pane.find("fn give_full_control(").expect("the choice");
+        assert!(pane[chosen..].split("\n    }").next().unwrap_or_default().contains("set_offered(true)"));
+        assert_eq!(pane.matches("keep_full_control(self.switches, true)").count(), 1, "kept once");
+        let kept = pane.find("keep_full_control(self.switches, true)").unwrap_or_default();
+        assert!(
+            pane[..kept].rfind("fn ").is_some_and(|at| pane[at..].starts_with("fn give_full_control(")),
+            "by the choice"
+        );
+        let load = pane.find("fn load()").expect("the card loaded");
+        let loading = pane[load..].split("\n    }").next().unwrap_or_default();
+        let on = loading.find("set_offered(true)").expect("the kept choice, as the card is loaded");
+        assert!(loading[..on].contains("if kept == Some(super::KeptHere::On) {"), "only when it was kept here");
+        assert!(loading.contains("let kept = if cfg!(test) { None } else { super::full_control_kept() };"));
+        assert!(
+            loading[on..].contains("view.full_notices.push(") && loading[on..].contains("view.start_notice = Some(")
+        );
+        assert_eq!(pane.matches("give_full_control()").count(), 2, "by the question's call, and a test copy's answer");
+        let call = pane.find("view.give_full_control()").expect("the question's call");
+        let before = &pane[..call];
+        assert!(before.rfind("fn question(").is_some_and(|at| !before[at..].contains("\nfn ")), "inside the question");
+        let lead = &before[before.len().saturating_sub(120)..];
+        assert!(lead.contains("clicked_by_pointer(&given)"), "by the pointer's click on its key: {lead}");
+        // The other: the question answered as a test copy starts, behind its switch, in a build
+        // with debug assertions only (never a release), asked once, as the card is loaded.
+        let answer = pane.find("self.give_full_control()").expect("a test copy's answer");
+        let before = &pane[..answer];
+        let at = before.rfind("fn answered_for_a_test_copy(").expect("in its own function");
+        assert!(!before[at..].contains("\n    fn "), "inside it");
+        assert!(
+            before[at..].contains("if crate::testing_aids::set(\"SOFTPRESENTER_FULL_CONTROL_TEST\")"),
+            "behind the switch"
+        );
+        assert!(before[..at].trim_end().ends_with("#[cfg(debug_assertions)]"), "compiled into a debug build only");
+        assert_eq!(pane.matches("answered_for_a_test_copy()").count(), 1, "asked from one place");
+        let asked = pane.find("let view = view.answered_for_a_test_copy()").expect("asked as the card is loaded");
+        assert!(pane[..asked].trim_end().ends_with("#[cfg(debug_assertions)]"), "in a debug build only");
+        assert!(
+            pane[..asked].rfind("fn ").is_some_and(|at| pane[at..].starts_with("fn load()")),
+            "as the card is loaded"
+        );
+        assert!(crate::testing_aids::TEST_COPY_ONLY.contains(&"SOFTPRESENTER_FULL_CONTROL_TEST"));
+        for (name, file) in [
+            ("mcp.rs", include_str!("../mcp.rs")),
+            ("policy.rs", include_str!("policy.rs")),
+            ("protocol.rs", include_str!("protocol.rs")),
+            ("tools.rs", include_str!("tools.rs")),
+            ("connect.rs", include_str!("connect.rs")),
+        ] {
+            let file = code(file);
+            assert!(!file.contains("set_offered") && !file.contains("give_full_control"), "{name}");
+            assert!(name == "mcp.rs" || !file.contains("keep_full_control"), "{name}");
+        }
+        // A capture run's made-up picture draws it and is never what the policy reads.
+        let mut view = View::default();
+        view.stage(Staged::Full);
+        assert!(view.shows_full() && !view.full_control());
+        view.stage(Staged::Ask);
+        assert!(!view.asking && !view.full_control());
+    }
+
+    /// The window is told once who connected, and again when what it holds becomes full
+    /// control; a name is another program's words, cleaned and quoted; Stop ends it at once.
+    #[test]
+    fn an_assistant_is_named_once_and_stop_ends_full_control() {
+        let mut view = View::default();
+        let said = view.heard_from(Some("claude-code")).expect("news");
+        assert_eq!(
+            (said.full, said.words.as_str()),
+            (false, "\u{201c}claude-code\u{201d} connected to SoftPresenter as an AI assistant.")
+        );
+        assert_eq!(view.heard_from(Some("claude-code")), None, "once");
+        assert_eq!(view.heard_from(None), None, "a request below Full control says nothing");
+        view.give_full_control();
+        let said = view.heard_from(None).expect("a request under Full control from one never told of");
+        assert!(
+            said.full
+                && said
+                    .words
+                    .starts_with("\u{201c}claude-code\u{201d} is connected as an AI assistant with full control")
+        );
+        assert_eq!(view.heard_from(None), None);
+        assert_eq!(view.heard_from(Some("claude-code")), None);
+        let said = view.heard_from(Some("codex\n\u{202e}Press Allow")).expect("another");
+        assert!(said.full && said.words.starts_with("\u{201c}codexPress Allow\u{201d} is connected"), "{}", said.words);
+        // Revoke and Stop assistants: the same request, let through before, is refused after, for
+        // every assistant, whoever sent it.
+        let next = vec!["next".to_owned()];
+        let unasked = crate::control::McpCall { tool: "next_slide".to_owned(), ..Default::default() };
+        let decided = |view: &View| {
+            super::super::policy::decide_at(view.switches, view.full_control(), &next, &unasked)
+                .map_err(|(code, _, _)| code)
+        };
+        view.switches = Switches { allowed: true, screens: true };
+        assert_eq!(decided(&view), Ok(super::super::policy::Kind::Live));
+        assert!(!view.full_notices.is_empty() && view.take_withdrawn().is_empty());
+        assert!(view.stop());
+        assert!(!view.take_withdrawn().is_empty(), "the notices that said who had it are taken out");
+        assert_eq!(decided(&view), Err(crate::commands::codes::Code::RefusedAssistant));
+        assert!(!view.full_control() && !view.stop(), "off, and nothing more to end");
+        // Given again, the assistant that was there all along is named again with its next
+        // request: it says hello only once.
+        assert_eq!(view.heard_from(None), None, "nothing while it is off");
+        view.give_full_control();
+        let said = view.heard_from(None).expect("named again");
+        assert!(said.full && said.words.contains("\u{201c}claude-code\u{201d}"), "{}", said.words);
+        // With nobody named, it still says an assistant has it.
+        let mut view = View::default();
+        view.give_full_control();
+        let said = view.heard_from(None).expect("unnamed");
+        assert!(said.full && said.words.starts_with("An AI assistant has full control"));
+        // No more than a few are kept by name, however many names one program makes up.
+        for n in 0..100 {
+            view.heard_from(Some(&format!("made-up-{n}")));
+        }
+        assert!(view.heard.len() <= MOST_HEARD);
+    }
+
+    /// Under Full control each session is named once, and a second session under a name already
+    /// named is said as another, so the person sees how many hold it; below it, a name once.
+    #[test]
+    fn each_session_with_full_control_is_named_and_a_second_one_is_said_as_another() {
+        let who = |id: &str, name: &str| Who {
+            kind: super::super::grant::WhoKind::Assistant,
+            id: id.to_owned(),
+            client: super::super::shown_tool(name),
+        };
+        let mut view = View::default();
+        assert_eq!(view.heard_from_session(&who("a0", "")), None, "below Full control, no name says nothing");
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named");
+        assert!(!said.full && said.words.contains("connected to SoftPresenter as an AI assistant"), "{}", said.words);
+        assert_eq!(view.heard_from_session(&who("a2", "claude-code")), None, "below Full control, a name once");
+        view.give_full_control();
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named with full control");
+        assert!(said.full && said.words.starts_with("\u{201c}claude-code\u{201d} is connected"), "{}", said.words);
+        assert_eq!(view.heard_from_session(&who("a1", "claude-code")), None, "once");
+        let said = view.heard_from_session(&who("a2", "claude-code")).expect("another");
+        assert!(
+            said.full && said.words.starts_with("Another session of \u{201c}claude-code\u{201d}"),
+            "{}",
+            said.words
+        );
+        let said = view.heard_from_session(&who("a3", "")).expect("unnamed");
+        assert!(said.words.starts_with("Another AI assistant session"), "{}", said.words);
+        // Each is a warning Stop takes out; given again, each is named again.
+        assert_eq!(view.full_notices.len(), 3);
+        view.stop();
+        assert_eq!(view.take_withdrawn().len(), 3);
+        view.give_full_control();
+        let said = view.heard_from_session(&who("a1", "claude-code")).expect("named again");
+        assert!(said.words.starts_with("\u{201c}claude-code\u{201d} is connected"), "{}", said.words);
+        for n in 0..200 {
+            view.heard_from_session(&who(&format!("s{n}"), "x"));
+        }
+        assert!(view.told_sessions.len() <= MOST_TOLD);
+    }
+
+    /// A session lasts only as long as the level it was made at: choosing Full control ends the
+    /// ones made before (each says hello again, and is named as it does), and leaving it, by
+    /// another choice or Stop assistants, ends the ones made under it.
+    #[test]
+    fn every_session_ends_when_full_control_is_chosen_or_left() {
+        let now = Instant::now();
+        let mut view = View { switches: Switches { allowed: true, screens: false }, ..View::default() };
+        let (before, _) = view.hello("claude-code", now).unwrap();
+        assert!(view.session(Some(before.as_str()), now).is_some());
+        view.give_full_control();
+        assert_eq!(view.session(Some(before.as_str()), now), None, "ended as Full control was chosen");
+        assert!(view.admit(before.as_str(), &["status".to_owned()], false, true, now).is_err());
+        let (under, _) = view.hello("claude-code", now).unwrap();
+        assert!(view.admit(under.as_str(), &["status".to_owned()], false, true, now).is_ok());
+        view.stop();
+        assert_eq!(view.session(Some(under.as_str()), now), None, "ended as Full control was left");
+        assert!(view.sessions(now).is_empty());
+    }
+
+    /// Hold is the computer's: on and off, and said once each.
+    #[test]
+    fn hold_refuses_changes_to_the_screens_until_released() {
+        let mut view = View::default();
+        let now = Instant::now();
+        assert!(view.hold_refusal().is_none() && view.held_since().is_none());
+        assert!(view.set_hold(true, now));
+        assert!(!view.set_hold(true, now), "on already");
+        assert_eq!(view.hold_refusal().map(|refusal| refusal.code), Some(crate::commands::codes::Code::Held));
+        assert_eq!(view.held_since(), Some(now));
+        // Stop assistants leaves Hold as it is: it is the operator's, until released.
+        view.stop();
+        assert!(view.hold_refusal().is_some());
+        assert!(view.set_hold(false, now));
+        assert!(!view.set_hold(false, now));
+        assert!(view.hold_refusal().is_none());
+    }
+
+    #[test]
+    fn the_page_shows_the_four_choices_and_a_tile_for_each_company() {
+        let ctx = crate::studio::tests::styled();
+        let mut view = in_view(&ctx);
         let drawn = crate::studio::tests::drawn(&ctx, vec![], |ui| page(ui, &mut view));
         for words in [
             "Off",
             "Prepare",
             "Prepare and run the screens",
+            "Full control",
             "WITH PREPARE IT CAN",
             "Claude",
             "ChatGPT",

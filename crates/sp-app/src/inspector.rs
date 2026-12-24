@@ -170,6 +170,7 @@ pub fn link_name(link: sp_model::TextLink) -> &'static str {
         TextLink::Clock { .. } => t("inspector.link.clock", "Clock"),
         TextLink::Date => t("inspector.link.date", "Date"),
         TextLink::Timer { .. } => t("inspector.link.timer_kind", "Timer"),
+        TextLink::Fields => t("live_values.link", "Live values"),
         TextLink::SongTitle => t("inspector.link.song_title", "Song Title"),
         TextLink::Group => t("inspector.link.group", "Group"),
         TextLink::SlideLabel => t("inspector.link.slide_label", "Slide Label"),
@@ -220,13 +221,40 @@ fn link_chosen(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> 
 
 /// The link a box takes when `option` is chosen in a menu: the same kind as it has keeps its
 /// settings (a clock its form, a timer its format, the notes their lines…).
-fn link_taken(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> sp_model::TextLink {
+pub(crate) fn link_taken(link: Option<sp_model::TextLink>, option: sp_model::TextLink) -> sp_model::TextLink {
     use sp_model::TextLink::Timer;
     match (link, option) {
         (Some(Timer { format, .. }), Timer { id, .. }) => Timer { id, format },
         (Some(link), option) if link.same_kind(option) => link,
         (_, option) => option,
     }
+}
+
+/// A text box given another link (or none) from its Shows row, in every editor and from the
+/// command line: its own words say what it is linked to before the value is filled in, a stage
+/// item (`item`) keeps the words it stands in with, and unlinked, the words the link put there
+/// go too and it says the sample words again; words of its own were never replaced, so they stay.
+pub(crate) fn relink(
+    text: &mut String,
+    spans: &mut Vec<sp_model::TextSpan>,
+    linked: &mut Option<sp_model::TextLink>,
+    link: Option<sp_model::TextLink>,
+    item: bool,
+) {
+    let placeholder =
+        text.is_empty() || crate::editor::is_sample_words(text) || (text.starts_with('[') && text.ends_with(']'));
+    match link {
+        Some(_) if item => {}
+        Some(chosen) if placeholder => {
+            sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
+        }
+        None if placeholder => sp_model::edit_text(text, spans, 0, usize::MAX, crate::editor::sample_words()),
+        _ => {}
+    }
+    if link.is_some() {
+        spans.clear();
+    }
+    *linked = link;
 }
 
 /// The marks before each line of a box, in the language set.
@@ -2401,7 +2429,7 @@ fn kind_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme, media: &[Me
     let column = match &mut object.kind {
         ObjectKind::Text { .. } | ObjectKind::Shape { .. } | ObjectKind::Screen { .. } => return,
         // A picture: how it sits in its place.
-        ObjectKind::Image { file, file_name, fit } => {
+        ObjectKind::Image { file, file_name, fit, .. } => {
             let captions =
                 [&[t("inspector.row.file", "File"), t("inspector.row.fits", "Fits")][..], &also[..]].concat();
             let column = caption_column(ui, &captions);
@@ -3275,26 +3303,7 @@ fn text_tab(ui: &mut egui::Ui, state: &mut HomeState, theme: &Theme) {
             None => shows_menu(ui, room, &mut link, &timers),
         });
         if link != object.link {
-            // The box's own words say what it is linked to before the value is filled in.
-            let placeholder = text.is_empty()
-                || crate::editor::is_sample_words(text)
-                || (text.starts_with('[') && text.ends_with(']'));
-            match link {
-                // A stage item keeps the words it stands in with.
-                Some(_) if item.is_some() => {}
-                Some(chosen) if placeholder => {
-                    sp_model::edit_text(text, spans, 0, usize::MAX, &crate::links::placeholder(chosen));
-                }
-                // Unlinked: the words the link put there go too, and the box says the sample
-                // words again ("Text", in the language set), as a new one does. Words of its own
-                // were never replaced, so they stay.
-                None if placeholder => sp_model::edit_text(text, spans, 0, usize::MAX, crate::editor::sample_words()),
-                _ => {}
-            }
-            if link.is_some() {
-                spans.clear();
-            }
-            object.link = link;
+            relink(text, spans, &mut object.link, link, item.is_some());
             // A new link is an undo step of its own, as a new look is.
             inspector.new_step = true;
         }
@@ -5760,11 +5769,11 @@ mod tests {
         let mut state = editing_text(InspectorTab::Own, false, false);
         if let Some(draft) = state.editing.as_mut() {
             let mut object = sp_model::Object::shape(sp_model::Shape::Rectangle);
-            object.kind = ObjectKind::Image {
-                file: file.to_owned(),
-                file_name: crate::images::source_file_name(std::path::Path::new(file)),
-                fit: sp_model::ImageFit::Fit,
-            };
+            object.kind = ObjectKind::image(
+                file.to_owned(),
+                crate::images::source_file_name(std::path::Path::new(file)),
+                sp_model::ImageFit::Fit,
+            );
             object.gradient = gradient.flatten();
             let id = object.id;
             draft.add(object);
@@ -5805,7 +5814,7 @@ mod tests {
                     "id": sp_model::Uuid::nil(), "name": "Renamed object", "kind": "image", "file": file
                 }))
                 .unwrap();
-                let ObjectKind::Image { file, file_name, fit } = object.kind else { panic!("a picture or video") };
+                let ObjectKind::Image { file, file_name, fit, .. } = object.kind else { panic!("a picture or video") };
                 assert!(file_name.is_none());
                 assert_eq!(fit, sp_model::ImageFit::Fit);
                 assert_eq!(shown_file_name(&file, file_name.as_deref(), &[]), fallback);

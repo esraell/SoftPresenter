@@ -1,7 +1,7 @@
 # Patches for the Windows FFmpeg
 
 `scripts/build-ffmpeg.sh windows` applies every `*.patch` here, in filename order, to FFmpeg 9.0.2's
-source before building. The Mac and Linux builds are unchanged.
+source before building. The Mac and Linux builds are unchanged, and so is dav1d in every build.
 
 - **`scale_d3d11-single-textures.patch`** fixes FFmpeg's Direct3D 11 scaler (`scale_d3d11`), which fails
   on Intel UHD 770 graphics ("Failed to configure output pad", then "Failed to create input view"). With

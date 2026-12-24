@@ -4,8 +4,6 @@ window.SP_REMOTE = true;
 
 /* ═════════ dom.js ═════════ */
 'use strict';
-// The phone view: a narrow window, or a touch phone held sideways. It is said once, at the top of styles.css; bundle.py puts it here.
-const PH_QUERY = '(max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px)';
 // The page's one way to draw.
 //
 // html`…` keeps the page's own markup (the fixed text of the template, written here) apart from every value put
@@ -488,6 +486,19 @@ let toastTimer;
 const NOTES = []; let noteSeq = 0;      // the list, newest first
 function toast(text, o = {}) { NOTES.unshift({ id: ++noteSeq, kind: o.kind || 'info', text, time: new Date(), seen: false, action: o.action || null }); if (NOTES.length > 40) NOTES.length = 40; renderNote(); }
 const trouble = (text, o = {}) => toast(text, { ...o, kind: 'trouble' });
+// Saved sign-ins macOS kept from the app (a Mac only; drawn for dev.37, not approved). The owner, 15 December: "One notice,
+// send to design". After an update macOS asks once for each saved sign-in whether SoftPresenter may read it; a Cancel there is
+// a Deny. One amber notice names every one that was kept back, with one key. It is one entry that is rewritten in place: when
+// some come back it names the ones left, and when none are left it goes, with nothing said. Two whole sentences, one for a
+// single name and one for several, so each translates as one string; the names are brands and are never translated.
+const KEYCHAIN_HOW = 'Nothing is lost. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password.';
+const keychainWords = names => names.length === 1 ? `macOS kept SoftPresenter from reading the saved sign-in for ${names[0]}. ${KEYCHAIN_HOW}`
+  : `macOS kept SoftPresenter from reading these saved sign-ins: ${names.join(', ')}. ${KEYCHAIN_HOW} It asks once for each.`;
+function keychainNote(names) { const i = NOTES.findIndex(n => n.key === 'keychain'); state.keychain = names;
+  if (!names.length) { if (i >= 0) NOTES.splice(i, 1); }
+  else if (i >= 0) NOTES[i].text = keychainWords(names);
+  else NOTES.unshift({ id: ++noteSeq, key: 'keychain', kind: 'warn', text: keychainWords(names), time: new Date(), seen: false, action: ['Try Again', 'keychainRetry'] });
+  renderNote(); }
 // A refusal (why nothing happened): a brief cue under what was clicked, or under the preview's readout when it was a key
 let lastAct = { rect: null, at: 0 };
 function refuse(text) {
@@ -1031,7 +1042,7 @@ A.goLiveSlide = () => { const l = state.live; if (!l) return; if (state.mode !==
 function followLive(sel = '.live') {
   const el = document.querySelector(`#slides ${sel}[data-a^="go"]`) || document.querySelector(`${sel}[data-a^="go"]`), how = 'auto';      // at once: an animated scroll can be cut short by the next key press and leave the slide out of view
   if (el && el.closest('#slides')) {
-    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
+    const box = $('slides'), r = el.getBoundingClientRect(), b = box.getBoundingClientRect(), top = 60, phone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches, bottom = phone ? Math.min(r.height + 56, (b.height - r.height) / 2) : 44;      // on a phone the slide after it shows too
     if (r.top < b.top + top) box.scrollTo({ top: box.scrollTop + r.top - b.top - top, behavior: how });
     else if (r.bottom > b.bottom - bottom) box.scrollTo({ top: box.scrollTop + r.bottom - b.bottom + bottom, behavior: how });
   } else if (el) el.scrollIntoView({ block: 'nearest', behavior: how });
@@ -1373,13 +1384,13 @@ function renderShowLeft() {
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   // One row of the chooser: a mark for what kind of thing it is, its name, what is in it, and a tick on the one that is open
   const src = (type, id, name, sub, menu = '') => { const on = state.src.type === type && state.src.id === id;
-    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span><span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
+    return html`<div class="sh-src ${type} ${on ? 'on' : ''}"><button class="rowbtn" data-a="src:${type},${id}"><span class="sh-mark">${type === 'pl' ? I.playlist : type === 'cat' ? I.catalog : I.library}</span><span class="t ${type === 'lib' && id === 'all' ? 'sh-allnm' : ''}">${name}</span>${sub && html`<span class="meta mono" title="${sub}">${sub.split(' ')[0]}</span>`}${on ? html`<span class="sh-open">${I.check}</span>` : ''}</button>${menu}</div>`; };
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
     <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
     ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
-    ${DOC.libraries.map(l => src('lib', l.id, l.name, plural(l.songs.length, 'song'), dots('lib', l.id)))}
+    ${DOC.libraries.map(l => src('lib', l.id, l.name, l.count === null ? '' : plural(Number.isInteger(l.count) ? l.count : l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
     ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
     <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
@@ -1527,7 +1538,7 @@ const addItem = it => mutate(() => { const items = playlist().items, at = items.
 M.addItem = () => [
   { t: 'A song…', f: () => pickSong('Add a song', id => addItem({ kind: 'song', song: id })) },
   /* not on the phone: it leads to the Bible page, which the phone does not have yet */
-  document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
+  document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches ? null : { t: 'A Bible passage…', f: () => { state.mode = 'bible'; render(); refuse('Look a passage up, then Add to playlist'); } },
   { t: 'A header…', f: () => ask('New header', 'Name', '', v => addItem({ kind: 'header', name: v }), { placeholder: 'Worship' }) },
   { t: 'A placeholder…', f: () => ask('New placeholder', 'What it keeps a place for', '', v => addItem({ kind: 'placeholder', name: v, song: null }), { placeholder: 'Sermon slides' }) },
   { t: 'A picture or video', sub: DOC.media.map(m => ({ t: m.name + (playlist().items.some(x => x.media === m.id) ? ' · in this playlist' : ''), f: () => addItem({ kind: 'media', media: m.id }) })) },
@@ -1868,15 +1879,19 @@ function renderShowCentre() {
   renderMediaStrip();
 }
 // The media strip under the slides, and under the Bible page (which draws it too, so its Hide and Show work there).
+// The two Add tiles after the last item: Add Media opens the file picker at once, Add Video Input the window that chooses one. A
+// phone on the real page has them too (the owner, 16 December: "shouldnt i be able to add media and add ndi inputs to display via phone?").
+const binAddTiles = () => [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
+      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''];
 function renderMediaStrip() {
-  const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks();
+  const st = DOC.settings, tr = st.transition, mv = state.mediaView && byId(DOC.mediaPlaylists, state.mediaView), ds = decks(), ups = remoteUploadTiles();      /* files being sent from this device (the real page) */
   const list = (mv ? mv.items.map(mediaById).filter(Boolean) : DOC.media).filter(m => !m.deck), mt = DOC.mediaTransition;
   put('media', html`${mediaRowsOn() && !mediaHid() ? html`<div class="media-grip" data-grip="media" title="Drag to give the media more rows, or fewer" aria-label="Drag to give the media more rows, or fewer"></div>` : ''}${state.mediaLook ? mediaHead(mv, mt) : html`<div class="media-h"><span class="cap">Media</span><kbd class="kh">${keyText('⇧⌘M')} then 1–9</kbd><button class="pill" data-a="menu:mediaSrc">${keepWidthOf(mv ? mv.name : 'All Media', ['All Media', ...DOC.mediaPlaylists.map(p => p.name)], 'capped')} ▾</button>
       ${mv ? html`<button class="btn sm" data-a="playMp:${mv.id}">${I.play} Play this playlist</button>${mv.follow ? html`<span class="pill">Follows ${mv.follow}</span>` : ''}` : ''}
       <span class="sp"></span><button class="pill" data-a="menu:mediaTr">${keepWidthOf(mt.kind === 'Cut' ? 'Cut' : `${mt.kind} ${mt.time}s`, M.mediaTr().map(x => x.t))} ▾</button><button class="iconbtn" data-a="addMedia" title="Add pictures or videos">${I.plus}</button><button class="iconbtn sh-mhide ${mediaHid() ? 'up' : ''}" data-a="mediaHide" title="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}" aria-label="${mediaHid() ? 'Show the media strip' : 'Hide the media strip'}">${I.chev}</button></div>`}
-    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
-      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(!mv || state.mediaLook === 3 ? [html`<button class="clip sh-addtile" data-a="addMedia" title="Add pictures or videos from this computer" aria-label="Add pictures or videos"><div class="pic"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 3v12M3 9h12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></div><div class="nm">${state.ndiMedia ? 'Add Media' : 'Add'}</div></button>`,
-      state.ndiMedia ? html`<button class="clip sh-addtile" data-a="addInput" aria-haspopup="menu" title="Add a live video input: a camera or computer sending over NDI" aria-label="Add a video input"><div class="pic"><svg width="22" height="18" viewBox="0 0 22 18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="12" height="10" rx="2.2"/><path d="M14 8.1l5-2.700v7.200l-5-2.700"/></svg></div><div class="nm">Add Video Input</div></button>` : ''] : [])      /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? html`<p class="ph-empty">${mv ? 'This media playlist is empty' : 'No pictures or videos yet'}</p>`      /* a phone on the real page: it says so, and offers no Add */
+    <div class="bin ${mediaRowsOn() ? 'rows' : ''}" ${{ hidden: !!mediaHid(), style: mediaRowsOn() ? `--rows:${mediaRows()}` : null }}>${brokenFile('bin') ? brokenCard('The media bin couldn’t be read', 'Its file', 'Until SoftPresenter starts again, pictures and videos can’t be added to it, removed or changed.') : list.length || ups.length ? list.map(m => { const mi = inputOf(m); return html`<button class="clip ${state.mediaOn === m.id ? 'on' : ''} ${state.mediaPick.includes(m.id) ? 'pickd' : ''} ${mi && !mi.live ? 'ndi-off' : ''}" ${mi ? { title: mi.live ? `${mi.plug}: ${mi.from}` : mi.gone ? `${mi.name}: ${mi.gone}. It shows as soon as it is back` : `${mi.from} has no signal now. It shows as soon as it has one` } : m.refused ? { title: m.refused } : null} data-a="media:${m.id}" data-m="media:${m.id}" draggable="true" data-drag="media:${m.id}">
+      <div class="pic ${mi && mi.live ? 'ndi-mov ndi-mov' + mi.look % 3 : ''}" style="background:${m.bg}">${mi && mi.live ? html`<i class="ndi-fig"></i>` : ''}${m.poster ? html`<img class="sl-img" src="${m.poster}" alt="" draggable="false">` : ''}${bdIs(m) ? html`<span class="vlen bd-tag" title="The screens show this picture where they would be black">Backdrop</span>` : ''}${m.video ? state.mediaLook ? html`<span class="vlen mh-v" title="A video${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? ' that plays again from its start' : ''}"><svg width="7" height="8" viewBox="0 0 7 8"><path d="M0 0v8l7-4z" fill="currentColor"/></svg>${m.length ? lenText(m.length) : ''}${(m.end || (m.loop ? 'loop' : '')) === 'loop' ? I.loop : ''}</span>` : html`<span class="vlen">${m.length ? lenText(m.length) : ''}</span>` : ''}${(m.starts || []).length + (m.ends || []).length ? html`<span class="sh-clipacts" aria-label="Does things when it starts or ends">${(m.starts || []).length + (m.ends || []).length}</span>` : ''}${mi ? html`<span class="vlen ndi-b">${mi.live ? html`<i></i>${mi.plug}${m.mute ? ' · muted' : ''}` : mi.gone ? (mi.kind === 'card' ? 'Not connected' : ndiState() === 'none' ? 'NDI not installed' : 'Not sending') : 'No signal'}</span>` : ''}<span class="sh-clipmore" data-a="menu:media,${m.id}" title="More">${I.more}</span></div><div class="nm" title="${m.name}">${mediaLabel(m)}</div></button>`; }).concat(ups, !mv || state.mediaLook === 3 ? binAddTiles() : [])
+           /* the Add tile, as the app has it: after the last item of All Media, a picture's size; drawn quietly here, a thin plus in an empty frame with Add where a name goes */ : typeof phApp === 'function' && phApp() ? (mv && state.mediaLook !== 3 ? html`<p class="ph-empty">This media playlist is empty</p>` : binAddTiles())      /* a phone on the real page: the two Add tiles, as the desktop page draws them */
       : html`<button class="sh-binempty" data-a="addMedia">${I.plus} ${mv ? 'This media playlist is empty. Add pictures or videos' : 'Add pictures or videos to show behind the words'}</button>${!mv && samplesMissing().length ? html`<button class="sh-binempty sh-binsample" data-a="sampleBackgrounds">Or use the sample backgrounds</button>` : ''}`}</div>`);
 }
 A.trans = ([kind]) => mutate(() => { DOC.settings.transition = { kind, time: kind === 'Cut' ? 0 : .5, dir: 'Left' }; });
@@ -1905,7 +1920,7 @@ const NDI_BG = ['linear-gradient(160deg,#2b3a4a,#11161c 70%)', 'linear-gradient(
 const ndiFound = () => ndiState() === 'found' && !state.ndiEmpty ? NDI_SOURCES.filter(n => !n.own && !(state.ndiLost || []).includes(n.id)) : [];
 const cardInputs = () => state.noCards ? [] : CARD_INPUTS;
 /* every input there is now, in one shape: { id, kind: 'ndi' | 'card', name, from, plug, fmt, live, look } */
-const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true })), ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
+const videoInputs = () => [...ndiFound().map(n => ({ id: n.id, kind: 'ndi', name: n.name, from: n.host, plug: 'NDI', fmt: typeof REMOTE !== 'undefined' && REMOTE.on ? '' : ['1080p59.94', '1080p29.97', '720p60'][NDI_SOURCES.indexOf(n) % 3], live: true }))      /* the real page has no format: the app sends names only */, ...cardInputs()].map(x => ({ ...x, look: inputLook(x.id) }));
 const inputLook = id => { const n = [...NDI_SOURCES.map(x => x.id), ...CARD_INPUTS.map(x => x.id)].indexOf(id); return Math.max(0, n) % NDI_BG.length; };
 /* a media item's input as it is now; an NDI one that left the network, or a card pulled out, is still named, with gone: why */
 const inputOf = m => { if (!m || !m.input) return null; const x = videoInputs().find(v => v.id === m.input); if (x) return x; const nd = !m.input.startsWith('card:'), was = nd ? ndiSource(m.input) : CARD_INPUTS.find(c => c.id === m.input);
@@ -1931,7 +1946,7 @@ const inputSheet = id => { const m = id && mediaById(id), now = inputOf(m), st =
       <span class="ndi-nm"><i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i><b>${x.name}</b></span><span class="ndi-sub">${x.plug} · ${x.from.replace(' · ', ', ')}</span></button>`; };
   openSheet({ key: 'inputPick', wide: true, cls: 'ndi-sheet', inputFor: id || null, title: m ? `Choose the input for “${m.name}”` : 'Add a video input',
     body: html`${now && now.gone ? html`<div class="ndi-lost"><i class="nk ask">!</i><span><b>${now.name}</b>: ${now.gone.charAt(0).toLowerCase() + now.gone.slice(1)}. The tile shows it again as soon as it is back; or choose another.</span></div>` : ''}
-      ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.</span></div>`}
+      ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>${typeof REMOTE !== 'undefined' && REMOTE.on ? 'A camera or computer sending over NDI shows here as soon as it is there.' : 'A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.'}</span></div>`}
       ${st === 'none' ? html`<div class="ndi-line"><span>NDI isn’t installed, so cameras and computers on the network don’t show here.</span><button class="btn sm" data-a="ndiIn:open">Install NDI…</button></div>` : ''}`,
     note: all.length ? (st === 'looking' ? 'Still looking on the network…' : 'New inputs show here by themselves') : '', buttons: [{ t: 'Cancel' }] }); };
 A.addInput = () => inputSheet(null);
@@ -1993,7 +2008,7 @@ M.media = ([id]) => { const m = mediaById(id), d = decks().find(x => x.key === s
   { t: 'Media Playlists', sub: DOC.mediaPlaylists.map(p => ({ t: p.name, on: p.items.includes(id), f: () => mutate(() => { p.items.includes(id) ? p.items.splice(p.items.indexOf(id), 1) : p.items.push(id); }) })) },
   // by keyboard or menu, the same move as a drag: one place at a time, greyed at either end
   ...(L => { const i = L.indexOf(id); return [{ sep: true }, { t: mediaRowsOn() ? 'Move Earlier' : 'Move Left', dim: i <= 0, f: () => mutate(() => mediaMove(id, L[i - 1], false)) }, { t: mediaRowsOn() ? 'Move Later' : 'Move Right', dim: i < 0 || i >= L.length - 1, f: () => mutate(() => mediaMove(id, L[i + 1], true)) }]; })(mediaShown()),
-  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', f: () => confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
+  { sep: true }, state.mediaView ? (() => { const mp = byId(DOC.mediaPlaylists, state.mediaView), all = state.mediaPick.includes(id) ? state.mediaPick : [id]; return mp.follow ? { t: `Remove from “${mp.name}”`, dim: true, f: () => refuse('It follows a folder: what is in the folder is in it, by name') } : { t: all.length > 1 ? `Remove ${all.length} Items from “${mp.name}”` : `Remove from “${mp.name}”`, f: () => mutate(() => { mp.items = mp.items.filter(x => !all.includes(x)); state.mediaPick = []; }) }; })() : { t: 'Delete…', f: () => typeof REMOTE === 'object' && REMOTE.on ? remoteDeleteMedia(m) : confirmDo(`Delete “${m.name}” from the media bin?`, 'The file stays where it is on the computer. This can’t be undone.', 'Delete', () => mutate(() => { DOC.media.splice(DOC.media.indexOf(m), 1); DOC.mediaPlaylists.forEach(p => { p.items = p.items.filter(x => x !== id); }); if (state.mediaOn === id) state.mediaOn = null; })) }]; };
 // When it starts / When it ends (automation slice 1, 26 November): a picture's or video's own lists of steps, run wherever it
 // plays (Media or Announcements layer) as the operator puts it live; "ends" is any way it leaves the screen. One sheet, opened
 // from the tile's ⋯ menu, two lists in the macro editor's rows, each with Add an Action (the same grouped menu).
@@ -6287,14 +6302,53 @@ const REMOTE_WORDS = {
    "Open it in Service": "Im Ablauf öffnen",
    "Next item": "Nächster Eintrag",
    "Looking…": "Suche …",
-   "Open Again": "Wieder öffnen",
-   "Back": "Zurück",
-   "Next goes on through the chapter:": "„Weiter“ geht im Kapitel weiter:",
-   "Next:": "Weiter:",
-   "This is the end: Next changes nothing.": "Das ist das Ende: „Weiter“ ändert nichts.",
    "Previous Track": "Vorheriger Track",
    "Next Track": "Nächster Track",
    "Announcements": "Ankündigungen",
+   "Type the Room’s Code": "Gib den Code des Raums ein",
+   "Sign In with the Password": "Mit dem Passwort anmelden",
+   "Try Again": "Erneut versuchen",
+   "Another phone is running this room now": "Ein anderes Handy steuert diesen Raum gerade",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Als es beigetreten ist, wurde dieses Handy abgemeldet. Um den Raum wieder zu steuern, bitte die andere Person zuerst, ihn zu verlassen: Der Code des Raums erscheint wieder auf dem Bildschirm, sobald niemand ihn steuert.",
+   "This phone was signed out of the room": "Dieses Handy wurde vom Raum abgemeldet",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Der Administrator hat den Raum freigegeben. Der Code steht wieder auf dem Bildschirm des Raums.",
+   "The room was let go": "Der Raum wurde freigegeben",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Dieses Handy war mehr als 10 Minuten weg, also konnte ein anderes Handy mit dem Code des Raums beitreten.",
+   "You left the room": "Du hast den Raum verlassen",
+   "To come back, use the code on the room’s screen.": "Um zurückzukommen, nutze den Code auf dem Bildschirm des Raums.",
+   "This phone isn’t running the room any more": "Dieses Handy steuert den Raum nicht mehr",
+   "To run it again, use the code on the room’s screen.": "Um ihn wieder zu steuern, nutze den Code auf dem Bildschirm des Raums.",
+   "The main desk has this room": "Der Hauptcomputer steuert diesen Raum",
+   "You can watch. The keys come back when the desk lets go.": "Du kannst zusehen. Die Tasten kommen zurück, wenn der Hauptcomputer den Raum freigibt.",
+   "Room": "Raum",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Dieses Gerät steuert die Bildschirme dieses Raums. Für Einstellungen und zum Löschen von Gespeichertem auf dem Raumgerät braucht man das Passwort.",
+   "Leave This Room": "Diesen Raum verlassen",
+   "This device stops running the room, and the room’s code comes back on its screen": "Dieses Gerät steuert den Raum nicht mehr, und der Code des Raums erscheint wieder auf dem Bildschirm",
+   "For the room’s admin: everything, with settings": "Für den Administrator des Raums: alles, mit den Einstellungen",
+   "Something is on the screen": "Etwas ist auf dem Bildschirm",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Niemand kann diesem Raum beitreten, solange etwas zu sehen ist. Wenn du jetzt gehst, bleibt der Bildschirm, wie er ist, bis ein Administrator alles ausblendet.",
+   "Clear All and Leave": "Alles ausblenden und verlassen",
+   "This phone couldn’t leave the room. Try again.": "Dieses Handy konnte den Raum nicht verlassen. Versuch es noch einmal.",
+   "SoftPresenter said no.": "SoftPresenter hat abgelehnt.",
+   "Back to Settings": "Zurück zu Einstellungen",
+   "Canva Sync": "Canva Sync",
+   "The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.": "Der Hauptcomputer behält die Bildschirme. Um den Raum wieder zu steuern, benutze den Code des Raums, sobald er wieder auf dem Bildschirm steht.",
+   "The file sent to this computer is deleted too. This can’t be undone.": "Die an diesen Computer gesendete Datei wird mitgelöscht. Das lässt sich nicht rückgängig machen.",
+   "The file stays where it is on the computer. This can’t be undone.": "Die Datei bleibt auf dem Computer, wo sie ist. Das lässt sich nicht rückgängig machen.",
+   "A camera or computer sending over NDI shows here as soon as it is there.": "Eine Kamera oder ein Computer, der über NDI sendet, erscheint hier, sobald er da ist.",
+   "NDI isn’t installed, so cameras and computers on the network don’t show here.": "NDI ist nicht installiert, daher erscheinen Kameras und Computer im Netzwerk hier nicht.",
+   "Not sending": "Sendet nicht",
+   "No signal": "Kein Signal",
+   "NDI not installed": "NDI fehlt",
+   "Looking for video inputs…": "Suche nach Videoeingängen …",
+   "No video inputs yet": "Noch keine Videoeingänge",
+   "Still looking on the network…": "Suche im Netzwerk läuft noch …",
+   "New inputs show here by themselves": "Neue Eingänge erscheinen hier von selbst",
+   "Install NDI…": "NDI installieren…",
+   "Already in the strip": "Schon in der Leiste",
+   "It has a picture now": "Hat gerade ein Bild",
+   "No picture now": "Hat gerade kein Bild",
+   "The main computer is in control of this room.": "Der Hauptcomputer steuert diesen Raum.",
    "AT THE END": "AM ENDE",
    "STARTS AT": "BEGINNT BEI",
    "ENDS AT": "ENDET BEI",
@@ -6312,6 +6366,16 @@ const REMOTE_WORDS = {
    "Words once…": "Schnellnachricht…"
   },
   "patterns": [
+   {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS hat SoftPresenter diese gespeicherten Anmeldungen nicht lesen lassen: {1}. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben. Es fragt für jede einmal.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS hat SoftPresenter die gespeicherte Anmeldung für {1} nicht lesen lassen. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben.",
+    "key": "notices.keychain.denied_one"
+   },
    {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "Zu „{1}“ wurde nichts gefunden. Gib Buch, Kapitel und Vers ein.",
@@ -6351,6 +6415,11 @@ const REMOTE_WORDS = {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
     "to": "{1} lang · Schleife",
     "key": "page.media.long_loops"
+   },
+   {
+    "re": "^Delete (.+?) from the media bin\\?$",
+    "to": "{1} aus der Mediathek löschen?",
+    "key": "dialogs.delete_media"
    },
    {
     "re": "^Running SoftPresenter as (.+)$",
@@ -7068,14 +7137,53 @@ const REMOTE_WORDS = {
    "Open it in Service": "Abrir en Culto",
    "Next item": "Siguiente elemento",
    "Looking…": "Buscando…",
-   "Open Again": "Abrir de nuevo",
-   "Back": "Atrás",
-   "Next goes on through the chapter:": "«Siguiente» sigue por el capítulo:",
-   "Next:": "Siguiente:",
-   "This is the end: Next changes nothing.": "Este es el final: «Siguiente» no cambia nada.",
    "Previous Track": "Pista anterior",
    "Next Track": "Pista siguiente",
    "Announcements": "Anuncios",
+   "Type the Room’s Code": "Escribe el código de la sala",
+   "Sign In with the Password": "Iniciar sesión con la contraseña",
+   "Try Again": "Reintentar",
+   "Another phone is running this room now": "Otro móvil está llevando esta sala ahora",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Al unirse el otro, se cerró la sesión de este móvil. Para volver a llevar la sala, pide primero a esa persona que salga: el código de la sala vuelve a la pantalla cuando nadie la lleva.",
+   "This phone was signed out of the room": "Se cerró la sesión de este móvil en la sala",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "El administrador de la sala la dejó libre. Su código está otra vez en la pantalla de la sala.",
+   "The room was let go": "La sala quedó libre",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Este móvil estuvo ausente más de 10 minutos, así que otro móvil podía unirse con el código de la sala.",
+   "You left the room": "Has salido de la sala",
+   "To come back, use the code on the room’s screen.": "Para volver, usa el código de la pantalla de la sala.",
+   "This phone isn’t running the room any more": "Este móvil ya no lleva la sala",
+   "To run it again, use the code on the room’s screen.": "Para volver a llevarla, usa el código de la pantalla de la sala.",
+   "The main desk has this room": "El ordenador principal lleva esta sala",
+   "You can watch. The keys come back when the desk lets go.": "Puedes mirar. Los botones vuelven cuando el ordenador principal la deje libre.",
+   "Room": "Sala",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Este dispositivo lleva las pantallas de esta sala. Para los ajustes y para borrar lo guardado en el equipo de la sala hace falta la contraseña.",
+   "Leave This Room": "Salir de esta sala",
+   "This device stops running the room, and the room’s code comes back on its screen": "Este dispositivo deja de llevar la sala y su código vuelve a la pantalla",
+   "For the room’s admin: everything, with settings": "Para el administrador de la sala: todo, con los ajustes",
+   "Something is on the screen": "Hay algo en la pantalla",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Nadie puede unirse a esta sala mientras se muestre algo. Si sales ahora, la pantalla se queda como está hasta que un administrador la borre.",
+   "Clear All and Leave": "Borrar todo y salir",
+   "This phone couldn’t leave the room. Try again.": "Este móvil no pudo salir de la sala. Inténtalo de nuevo.",
+   "SoftPresenter said no.": "SoftPresenter no lo aceptó.",
+   "Back to Settings": "Volver a Ajustes",
+   "Canva Sync": "Canva Sync",
+   "The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.": "Las pantallas siguen a cargo del ordenador principal. Para volver a llevar la sala, usa el código de la sala cuando vuelva a la pantalla.",
+   "The file sent to this computer is deleted too. This can’t be undone.": "El archivo enviado a este ordenador también se elimina. No se puede deshacer.",
+   "The file stays where it is on the computer. This can’t be undone.": "El archivo se queda donde está en el ordenador. No se puede deshacer.",
+   "A camera or computer sending over NDI shows here as soon as it is there.": "Una cámara o un ordenador que envíe por NDI aparece aquí en cuanto esté disponible.",
+   "NDI isn’t installed, so cameras and computers on the network don’t show here.": "NDI no está instalado, así que las cámaras y los ordenadores de la red no aparecen aquí.",
+   "Not sending": "Sin emisión",
+   "No signal": "Sin señal",
+   "NDI not installed": "NDI sin instalar",
+   "Looking for video inputs…": "Buscando entradas de vídeo…",
+   "No video inputs yet": "Aún no hay entradas de vídeo",
+   "Still looking on the network…": "La búsqueda en la red sigue en curso…",
+   "New inputs show here by themselves": "Las entradas nuevas aparecen aquí automáticamente",
+   "Install NDI…": "Instalar NDI…",
+   "Already in the strip": "Ya está en la tira",
+   "It has a picture now": "Ahora tiene imagen",
+   "No picture now": "Ahora no tiene imagen",
+   "The main computer is in control of this room.": "La computadora principal controla esta sala.",
    "AT THE END": "AL FINAL",
    "STARTS AT": "EMPIEZA EN",
    "ENDS AT": "TERMINA EN",
@@ -7093,6 +7201,16 @@ const REMOTE_WORDS = {
    "Words once…": "Texto una vez…"
   },
   "patterns": [
+   {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS no dejó que SoftPresenter leyera el inicio de sesión guardado de {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac.",
+    "key": "notices.keychain.denied_one"
+   },
    {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "No se encontró nada para “{1}”. Escribe un libro, un capítulo y un versículo.",
@@ -7132,6 +7250,11 @@ const REMOTE_WORDS = {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
     "to": "{1} de duración · en bucle",
     "key": "page.media.long_loops"
+   },
+   {
+    "re": "^Delete (.+?) from the media bin\\?$",
+    "to": "¿Eliminar {1} de la mediateca?",
+    "key": "dialogs.delete_media"
    },
    {
     "re": "^Running SoftPresenter as (.+)$",
@@ -7849,14 +7972,53 @@ const REMOTE_WORDS = {
    "Open it in Service": "Открыть в Служении",
    "Next item": "Следующий пункт",
    "Looking…": "Поиск…",
-   "Open Again": "Открыть снова",
-   "Back": "Назад",
-   "Next goes on through the chapter:": "«Далее» ведёт дальше по главе:",
-   "Next:": "Далее:",
-   "This is the end: Next changes nothing.": "Это конец: «Далее» ничего не меняет.",
    "Previous Track": "Предыдущий трек",
    "Next Track": "Следующий трек",
    "Announcements": "Объявления",
+   "Type the Room’s Code": "Введите код зала",
+   "Sign In with the Password": "Войти с паролем",
+   "Try Again": "Повторить",
+   "Another phone is running this room now": "Сейчас этим залом управляет другой телефон",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Когда он подключился, этот телефон был отключён. Чтобы снова управлять залом, сначала попросите того человека выйти: код зала вернётся на экран, когда залом никто не управляет.",
+   "This phone was signed out of the room": "Этот телефон отключён от зала",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Администратор освободил зал. Код снова на экране зала.",
+   "The room was let go": "Зал освобождён",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Этого телефона не было на связи больше 10 минут, поэтому другой телефон мог подключиться по коду зала.",
+   "You left the room": "Вы вышли из зала",
+   "To come back, use the code on the room’s screen.": "Чтобы вернуться, используйте код на экране зала.",
+   "This phone isn’t running the room any more": "Этот телефон больше не управляет залом",
+   "To run it again, use the code on the room’s screen.": "Чтобы снова управлять им, используйте код на экране зала.",
+   "The main desk has this room": "Этим залом управляет главный компьютер",
+   "You can watch. The keys come back when the desk lets go.": "Вы можете смотреть. Кнопки вернутся, когда главный компьютер освободит зал.",
+   "Room": "Зал",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Это устройство управляет экранами этого зала. Для настроек и удаления того, что хранится на устройстве зала, нужен пароль.",
+   "Leave This Room": "Выйти из этого зала",
+   "This device stops running the room, and the room’s code comes back on its screen": "Это устройство перестанет управлять залом, и код зала вернётся на экран",
+   "For the room’s admin: everything, with settings": "Для администратора зала: всё, включая настройки",
+   "Something is on the screen": "На экране что-то показывается",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Никто не может подключиться к этому залу, пока на экране что-то есть. Если выйти сейчас, экран останется как есть, пока администратор его не очистит.",
+   "Clear All and Leave": "Очистить всё и выйти",
+   "This phone couldn’t leave the room. Try again.": "Телефону не удалось выйти из зала. Попробуйте ещё раз.",
+   "SoftPresenter said no.": "SoftPresenter отклонил это.",
+   "Back to Settings": "Назад к настройкам",
+   "Canva Sync": "Canva Sync",
+   "The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.": "Экранами управляет главный компьютер. Чтобы снова управлять залом, используйте код зала, когда он вернётся на экран.",
+   "The file sent to this computer is deleted too. This can’t be undone.": "Файл, отправленный на этот компьютер, тоже удаляется. Это нельзя отменить.",
+   "The file stays where it is on the computer. This can’t be undone.": "Файл останется на компьютере там, где лежит. Это нельзя отменить.",
+   "A camera or computer sending over NDI shows here as soon as it is there.": "Камера или компьютер, передающий по NDI, появится здесь, как только станет доступен.",
+   "NDI isn’t installed, so cameras and computers on the network don’t show here.": "NDI не установлен, поэтому камеры и компьютеры в сети здесь не показываются.",
+   "Not sending": "Нет передачи",
+   "No signal": "Нет сигнала",
+   "NDI not installed": "NDI не установлен",
+   "Looking for video inputs…": "Поиск видеовходов…",
+   "No video inputs yet": "Видеовходов пока нет",
+   "Still looking on the network…": "Поиск в сети ещё идёт…",
+   "New inputs show here by themselves": "Новые входы появляются здесь сами",
+   "Install NDI…": "Установить NDI…",
+   "Already in the strip": "Уже в ленте медиа",
+   "It has a picture now": "Сейчас изображение есть",
+   "No picture now": "Сейчас изображения нет",
+   "The main computer is in control of this room.": "Этим залом управляет главный компьютер.",
    "AT THE END": "В КОНЦЕ",
    "STARTS AT": "НАЧАЛО",
    "ENDS AT": "КОНЕЦ",
@@ -7874,6 +8036,16 @@ const REMOTE_WORDS = {
    "Words once…": "Слова один раз…"
   },
   "patterns": [
+   {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS не дала SoftPresenter прочитать сохранённые входы: {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac. Она спросит по одному разу для каждого.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS не дала SoftPresenter прочитать сохранённый вход для {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac.",
+    "key": "notices.keychain.denied_one"
+   },
    {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "По запросу «{1}» ничего не найдено. Введите книгу, главу и стих.",
@@ -7913,6 +8085,11 @@ const REMOTE_WORDS = {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
     "to": "{1} · по кругу",
     "key": "page.media.long_loops"
+   },
+   {
+    "re": "^Delete (.+?) from the media bin\\?$",
+    "to": "Удалить {1} из медиатеки?",
+    "key": "dialogs.delete_media"
    },
    {
     "re": "^Running SoftPresenter as (.+)$",
@@ -8630,14 +8807,53 @@ const REMOTE_WORDS = {
    "Open it in Service": "Відкрити в Служінні",
    "Next item": "Наступний пункт",
    "Looking…": "Пошук…",
-   "Open Again": "Відкрити знову",
-   "Back": "Назад",
-   "Next goes on through the chapter:": "«Далі» веде далі по розділу:",
-   "Next:": "Далі:",
-   "This is the end: Next changes nothing.": "Це кінець: «Далі» нічого не змінює.",
    "Previous Track": "Попередній трек",
    "Next Track": "Наступний трек",
    "Announcements": "Оголошення",
+   "Type the Room’s Code": "Введіть код зали",
+   "Sign In with the Password": "Увійти з паролем",
+   "Try Again": "Повторити",
+   "Another phone is running this room now": "Зараз цією залою керує інший телефон",
+   "This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.": "Коли він приєднався, цей телефон було відключено. Щоб знову керувати залою, спершу попросіть ту людину вийти: код зали повернеться на екран, коли залою ніхто не керує.",
+   "This phone was signed out of the room": "Цей телефон відключено від зали",
+   "The room’s admin let the room go. Its code is on the room’s screen again.": "Адміністратор звільнив залу. Код знову на екрані зали.",
+   "The room was let go": "Залу звільнено",
+   "This phone was away for more than 10 minutes, so another phone could join with the room’s code.": "Цього телефона не було на звʼязку понад 10 хвилин, тому інший телефон міг приєднатися за кодом зали.",
+   "You left the room": "Ви вийшли із зали",
+   "To come back, use the code on the room’s screen.": "Щоб повернутися, скористайтеся кодом на екрані зали.",
+   "This phone isn’t running the room any more": "Цей телефон більше не керує залою",
+   "To run it again, use the code on the room’s screen.": "Щоб знову керувати нею, скористайтеся кодом на екрані зали.",
+   "The main desk has this room": "Цією залою керує головний компʼютер",
+   "You can watch. The keys come back when the desk lets go.": "Ви можете дивитися. Кнопки повернуться, коли головний компʼютер звільнить залу.",
+   "Room": "Зала",
+   "This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.": "Цей пристрій керує екранами цієї зали. Для налаштувань і видалення того, що зберігається на пристрої зали, потрібен пароль.",
+   "Leave This Room": "Вийти з цієї зали",
+   "This device stops running the room, and the room’s code comes back on its screen": "Цей пристрій перестане керувати залою, і код зали повернеться на екран",
+   "For the room’s admin: everything, with settings": "Для адміністратора зали: усе, разом із налаштуваннями",
+   "Something is on the screen": "На екрані щось показується",
+   "Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.": "Ніхто не може приєднатися до цієї зали, поки на екрані щось є. Якщо вийти зараз, екран залишиться як є, доки адміністратор його не очистить.",
+   "Clear All and Leave": "Очистити все й вийти",
+   "This phone couldn’t leave the room. Try again.": "Телефону не вдалося вийти із зали. Спробуйте ще раз.",
+   "SoftPresenter said no.": "SoftPresenter відхилив це.",
+   "Back to Settings": "Назад до налаштувань",
+   "Canva Sync": "Canva Sync",
+   "The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.": "Екранами керує головний комп’ютер. Щоб знову керувати залою, скористайтеся кодом зали, коли він повернеться на екран.",
+   "The file sent to this computer is deleted too. This can’t be undone.": "Файл, надісланий на цей комп’ютер, теж видаляється. Це не можна скасувати.",
+   "The file stays where it is on the computer. This can’t be undone.": "Файл залишиться на комп’ютері там, де лежить. Це не можна скасувати.",
+   "A camera or computer sending over NDI shows here as soon as it is there.": "Камера або комп’ютер, що передає через NDI, з’явиться тут, щойно стане доступним.",
+   "NDI isn’t installed, so cameras and computers on the network don’t show here.": "NDI не встановлено, тому камери й комп’ютери в мережі тут не показуються.",
+   "Not sending": "Немає передачі",
+   "No signal": "Немає сигналу",
+   "NDI not installed": "NDI не встановлено",
+   "Looking for video inputs…": "Пошук відеовходів…",
+   "No video inputs yet": "Відеовходів ще немає",
+   "Still looking on the network…": "Пошук у мережі ще триває…",
+   "New inputs show here by themselves": "Нові входи зʼявляються тут самі",
+   "Install NDI…": "Встановити NDI…",
+   "Already in the strip": "Уже у стрічці медіа",
+   "It has a picture now": "Зараз зображення є",
+   "No picture now": "Зараз зображення немає",
+   "The main computer is in control of this room.": "Цією залою керує головний комп’ютер.",
    "AT THE END": "НАПРИКІНЦІ",
    "STARTS AT": "ПОЧАТОК",
    "ENDS AT": "КІНЕЦЬ",
@@ -8655,6 +8871,16 @@ const REMOTE_WORDS = {
    "Words once…": "Швидкий текст…"
   },
   "patterns": [
+   {
+    "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
+    "to": "macOS не дала SoftPresenter прочитати збережені входи: {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac. Вона запитає по одному разу для кожного.",
+    "key": "notices.keychain.denied_many"
+   },
+   {
+    "re": "^macOS kept SoftPresenter from reading the saved sign-in for (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\.$",
+    "to": "macOS не дала SoftPresenter прочитати збережений вхід для {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac.",
+    "key": "notices.keychain.denied_one"
+   },
    {
     "re": "^Nothing was found for “(.+)”\\. Type a book, a chapter and a verse\\.$",
     "to": "За запитом «{1}» нічого не знайдено. Введіть книгу, розділ і вірш.",
@@ -8694,6 +8920,11 @@ const REMOTE_WORDS = {
     "re": "^(\\d+:\\d\\d(?::\\d\\d)?) long · loops$",
     "to": "{1} · по колу",
     "key": "page.media.long_loops"
+   },
+   {
+    "re": "^Delete (.+?) from the media bin\\?$",
+    "to": "Видалити {1} з медіатеки?",
+    "key": "dialogs.delete_media"
    },
    {
     "re": "^Running SoftPresenter as (.+)$",
@@ -8956,7 +9187,7 @@ UI.set(window.SP_LANGUAGE || new URLSearchParams(location.search).get('uilang') 
 // doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
-const REMOTE = { queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
+const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
   preview: null, lastBeat: 0, watch: 0, status: 'off', sent: [], slides: new Map(), loading: new Set(), lists: {}, library: null, refusedEdit: false };
 // A press the app hasn't answered for NO_ANSWER ms: the page says so and takes no more presses until it is answered, except what
 // takes something off the screens (takesOff). It is longer than
@@ -9002,7 +9233,7 @@ function remoteConnect() {
   REMOTE.page ||= [...crypto.getRandomValues(new Uint32Array(4))].map(n => n.toString(36)).join('');
   ws.addEventListener('open', () => {
     if (REMOTE.socket !== ws) return ws.close();
-    REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
+    ws.opened = true; REMOTE.retry = 500; REMOTE.lastBeat = REMOTE.since = Date.now();
     const hello = { type: 'hello', preview: true, page: REMOTE.page };      // the same name when it connects again by itself: disconnected at the computer while the network was silent, it is told then
     if (REMOTE.epoch) hello.resume = { epoch: REMOTE.epoch, version: REMOTE.version };
     ws.send(JSON.stringify(hello));
@@ -9016,7 +9247,7 @@ function remoteConnect() {
   ws.addEventListener('close', e => {
     // Disconnected or signed out at the computer while the network was silent: it is said on the connection this page let go of,
     // maybe once it has connected again. It counts all the same, or Disconnect would last until the Wi-Fi is back.
-    if (ws.letGo && REMOTE.socket !== ws && (e.code === 4000 || e.code === 4401)) { const since = REMOTE.socket; REMOTE.socket = ws; if (since) since.close(); }
+    if (ws.letGo && REMOTE.socket !== ws && [4000, 4401, 4409, 4410].includes(e.code)) { const since = REMOTE.socket; REMOTE.socket = ws; if (since) since.close(); }
     remoteGone(ws, e.code);
   });
 }
@@ -9024,18 +9255,67 @@ function remoteGone(ws, code) {
   if (REMOTE.socket !== ws) return;
   for (const [, done] of REMOTE.waiting) done({ ok: false, text: 'Not connected to SoftPresenter.' });      // not that they didn't get there: one may have, with only its answer lost
   REMOTE.waiting.clear(); REMOTE.overdue.clear(); REMOTE.stepAgain = 0; REMOTE.socket = null; REMOTE.left = remoteItemUp();
-  if (code === 4401) { REMOTE.status = 'off'; return location.replace('/login'); }      // signed out: the device was forgotten, or the password changed
+  if (REMOTE.out) return;      // this page is signed out of the room already: nothing to reconnect
+  // The room phone's own codes: another phone joined (4409), the room was let go at the computer (4410). Only a room phone is sent them.
+  if (code === 4409 || code === 4410) return remoteRoomOut(code === 4409 ? 'taken' : 'released');
+  if (code === 4401) {      // signed out: the device was forgotten, or the password changed
+    if (remoteRoomPage()) return remoteRoomOut(REMOTE.leaving || 'out');      // a room phone is told so on its card, not sent to the password; one leaving, as its leave said ('left' or 'kept')
+    REMOTE.status = 'off'; return location.replace('/login'); }
   if (code === 4000) { REMOTE.status = 'stopped'; renderTop(); return trouble('Disconnected at the computer. Click Connect in the top bar to connect again.'); }
   REMOTE.status = 'lost'; renderTop();
   if (REMOTE.hold) return;      // ?away=lost: the look of a lost connection, held to be looked at
-  setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped') remoteConnect(); }, REMOTE.retry);
-  REMOTE.retry = Math.min(REMOTE.retry * 2, 8000);
+  const again = () => { setTimeout(() => { if (REMOTE.on && !REMOTE.socket && REMOTE.status !== 'stopped' && !REMOTE.out) remoteConnect(); }, REMOTE.retry);
+    REMOTE.retry = Math.min(REMOTE.retry * 2, 8000); };
+  // A room phone coming back whose connection never opened: the app may have forgotten it while it was away (its WebSocket is
+  // refused before it opens, so no code says why). The page's own address tells: a browser the app no longer knows is sent on
+  // elsewhere, one it knows is given the page. Not reached at all (let go of as nothing was heard, too), or known: try again as usual.
+  if (!ws.opened && !ws.letGo && REMOTE_MODE === 'app' && remoteRoomPage()) return remoteRoomRefused().then(out => out ? remoteRoomOut(out) : again());
+  again();
+}
+/* ───────── the room phone ───────── */
+// How long the app keeps the room for a phone that went (the app's ROOM_HELD_FOR): back within it, a phone is let in again.
+const ROOM_HELD_MS = 10 * 60 * 1000;
+const remoteRoomPage = () => typeof isRoom === 'function' && isRoom();
+// Refused on a return: away longer than the app holds the room ('away', another phone could join meanwhile), or not ('out').
+// Measured from the last word this page had from the app, which a locked phone's frozen page can't move on.
+function remoteRoomRefused() {
+  return fetch('/', { redirect: 'manual', cache: 'no-store', credentials: 'same-origin' })
+    .then(r => r.type === 'opaqueredirect' ? (Date.now() - REMOTE.lastBeat > ROOM_HELD_MS ? 'away' : 'out') : null, () => null);
+}
+// This phone runs the room no more: the whole page gives way to one card saying why (main.js, phRoomDraw), and nothing reconnects.
+// Only a room phone is sent 4409 and 4410, so a page closed with them is a room page even if its snapshot hadn't come.
+function remoteRoomOut(why) {
+  REMOTE.out = true; REMOTE.status = 'off'; clearInterval(REMOTE.watch);
+  if (!remoteRoomPage()) REMOTE.you = { ...(REMOTE.you || {}), role: 'room' };
+  if (state.sheet) closeSheet();
+  state.roomState = why; phRoomDraw(); renderTop();
+}
+// Leave This Room: said at once, then the app forgets this phone (POST /api/logout), which closes this page with 4401 and lets the
+// room go (its code is on its screen again within a second). If the app can't be told, this phone still runs the room: the card
+// goes and the page says so. With `kept`, the main computer has the room: its screens stay the main's, with no code drawn over
+// them while it holds the room, and the card says so.
+function remoteRoomLeave(kept) {
+  if (REMOTE.leaving) return;
+  const said = kept ? 'kept' : 'left';
+  REMOTE.leaving = said; state.roomState = said; phRoomDraw();
+  fetch('/api/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' }).then(r => {
+    if (!r.ok) throw new Error('not signed out');
+    remoteRoomOut(said); const ws = REMOTE.socket; REMOTE.socket = null; if (ws) ws.close();
+  }).catch(() => { if (REMOTE.out) return; REMOTE.leaving = false; state.roomState = ''; phRoomDraw(); refuse('This phone couldn’t leave the room. Try again.'); });
+}
+// What the app counts as on the audience screens as a phone joins the room (Remote::audience_screens_in_use): a slide, media,
+// props, a message or announcements, but not sound. Read from the app's own word for its layers, not from this page's copy of them,
+// which leaves out a message or a prop it couldn't match by name; so a phone never leaves unasked over something showing.
+function remoteOnAudience() {
+  const L = REMOTE.parts.live || {}, y = L.layers;
+  if (y && typeof y === 'object') return !!(y.slides || y.media || y.props || y.messages || y.announcements);
+  return !!L.live || !!(REMOTE.parts.media || {}).showing || (Array.isArray(L.props) && L.props.length > 0) || !!L.message || !!L.announcements;
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
   if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
-  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
+  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); if (m.parts && m.parts.live) remoteBand(); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
@@ -9065,9 +9345,13 @@ function remotePicture(blob) {
   });
 }
 // A command, as `sp` would type it. A refusal comes back in the app's own words, shown as the cue under what was clicked.
-// An ok reply shows nothing, an end reached (`"at_end": true`) among them: the owner wants nothing said there.
+// An ok reply shows nothing, an end reached (`"at_end": true`) among them: the owner wants nothing said there; but one
+// that went through with something to see to (its `warnings`: a change made but not saved over a song file changed
+// outside SoftPresenter) shows each warning's words there, as a refusal's.
+const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
+  : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
-function remoteSend(args, quiet, at = Date.now()) {
+function remoteSend(args, quiet, at = Date.now(), ask) {
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
@@ -9078,8 +9362,8 @@ function remoteSend(args, quiet, at = Date.now()) {
     if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
-  }).then(r => { if (!r.ok && !quiet) refuse(r.text || 'SoftPresenter said no.'); return r; });
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
+  }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
 /* ───────── the app's state, as this page's ───────── */
@@ -9097,6 +9381,27 @@ function songObject(key, title, more) {
   return { id: key, title, info: { artist: '', author: '', publisher: '', year: '', ccli: '' }, notes: '', theme: null, transition: null, loop: false, arrangements: [], arrangement: null,
     slides: cached ? cached.slides : [], loaded: !!cached, ...more };
 }
+// The video inputs the app finds (parts.inputs, 16 December): its NDI sources, by name only (no picture of each comes to the
+// page), each with the app's page id for it, which is all a page sends back. The sample's sources and capture cards go; a tile's
+// source the app doesn't find now is still named, from the bin. A camera or capture card on the app's computer isn't offered.
+function remoteInputs() {
+  const X = REMOTE.parts.inputs || {}, found = (Array.isArray(X.sources) ? X.sources : []).filter(x => x && okId(x.id));
+  NDI_SOURCES.length = 0; CARD_INPUTS.length = 0;
+  for (const x of found) NDI_SOURCES.push({ id: x.id, name: String(x.name || x.source || ''), host: String(x.computer || '') });
+  for (const m of DOC.media) if (m.input && !NDI_SOURCES.some(n => n.id === m.input)) NDI_SOURCES.push({ id: m.input, name: m.inputName, host: m.inputFrom });
+  state.ndi = X.ndi === 'none' ? 'none' : X.ndi === 'found' ? 'found' : 'looking';
+  state.ndiEmpty = false; state.noCards = true;
+  state.ndiLost = state.ndi === 'found' ? DOC.media.filter(m => m.input && !found.some(x => x.id === m.input)).map(m => m.input) : [];
+  if (state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);
+}
+// The window that chooses a video input asks the app to look (`inputs`), and again every few seconds while it is
+// open: the app looks for a while each time it is asked, and what it finds comes in parts.inputs, with an id for each.
+let remoteInputsT = 0;
+function remoteLookForInputs() {
+  clearTimeout(remoteInputsT);
+  remoteSend(['inputs'], true);
+  remoteInputsT = setTimeout(() => { if (state.sheet && state.sheet.key === 'inputPick') remoteLookForInputs(); }, 5000);
+}
 function remoteApply(all, changed = []) {
   if (all && DOC.voxlive) { DOC.voxlive.connected = false; DOC.voxlive.screens = []; }      // the sample's VoxLive is not the app's: no Translation tab until the app sends its own
   const P = REMOTE.parts, has = k => all || changed.includes(k);
@@ -9104,9 +9409,13 @@ function remoteApply(all, changed = []) {
   if (has('app') && P.app && typeof UI === 'object') UI.set(P.app.language, P.app.format);
   if (has('bin')) {
     REMOTE.mediaById = !!(P.bin || {}).by_id;
-    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill' }));
+    DOC.media = ((P.bin || {}).items || []).filter(b => okId(b.id)).map(b => ({ id: b.id, num: b.number, name: b.name, bg: '#151515', poster: b.poster || null, video: b.kind === 'video', length: 0, loop: !!b.loop, scaling: b.fit === 'fit' ? 'Scale to Fit' : 'Scale to Fill',
+      refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
+      sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
+      ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
     DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
   }
+  if (has('inputs') || has('bin')) remoteInputs();
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
     return { id: t.id, name: t.name, kind: k.type === 'countdown' ? 'down' : k.type === 'countdown_to' ? 'to' : 'up', start: k.type === 'countdown' ? k.seconds || 0 : k.type === 'elapsed' ? k.start || 0 : 0,
       at: k.type === 'countdown_to' ? `${two(k.hour)}:${two(k.minute)}` : '10:30', left: 0, run: !!t.running, description: t.description, app: t }; });
@@ -9158,7 +9467,9 @@ function remotePlaylists() {
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
   DOC.songs = [...songs.values(), ...libSongs];
-  DOC.libraries = ((P.library || {}).libraries || []).map(l => ({ id: nameId('rl', l.name), name: l.name, songs: REMOTE.libs[l.name] ? REMOTE.libs[l.name].songs.map(x => libKey(x.id)) : [] }));
+  // A library's songs are read when it is opened; its count comes before, with those that can't be found among them (null: not known).
+  DOC.libraries = ((P.library || {}).libraries || []).map(l => { const read = REMOTE.libs[l.name], songs = read ? read.songs.map(x => libKey(x.id)) : [];
+    return { id: nameId('rl', l.name), name: l.name, songs, count: Number.isInteger(l.songs) ? Math.max(0, l.songs - (Number.isInteger(l.missing) ? l.missing : 0)) : read ? songs.length : null }; });
   const f = DOC.playlists.find(p => p.front) || DOC.playlists[0];
   if (was && was.rev !== front.rev) {      // reordered, added to or taken from elsewhere: the open item is found again by what it is
     const same = it => { const so = it.song && songs.get(it.song); return it.kind === was.kind && (so ? (was.appId ? so.appId === was.appId : so.title === was.title) : (it.name || '') === was.title); };
@@ -9460,7 +9771,22 @@ remoteWrapA('vidMark', (orig, [w]) => w === 'in' ? remoteSend(['video', 'starts-
 // The Messages plate's own message: for the stage (the app's `stage message`), or typed for the screens (its quick message)
 remoteWrapA('stageMsg', (orig, [what]) => { const f = $('stageMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.stageDraft = ''; return remoteSend(['stage', 'message', 'clear']); } if (!text) return refuse('Type the message first.'); remoteSend(['stage', 'message', text]); });
 remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = f ? f.value.trim() : ''; if (what !== 'show') { state.quickDraft = ''; return remoteSend(['message', 'hide']); } if (!text) return refuse('Type the message first.'); state.quickDraft = text; remoteSend(['message', 'show', '--text', text]); });      // the words stay in the field until the app says they are up
-remoteWrapA('addInput', () => refuse('Video inputs are added at the computer for now.'));
+// Video inputs (16 December): Add Video Input opens the window with the app's own sources, and a click adds one, as the window's
+// chooser does (`media input add ID`). A tile's input is changed at the computer (that is a change, refused as one), and NDI is
+// installed there.
+remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
+// A media tile's Delete… (16 December): the app takes the item out of the bin, and a file sent from a page with it; the
+// owner: "yes it should be able to remove and add media", the room's phone too. The app asks first, once, in its own words: what
+// still uses it, and whether its file goes too (23 December). It refuses what is on the screens, without a question.
+async function remoteDeleteMedia(m) {
+  const args = ['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name], said = r => { if (r.ok) { if (r.text) toast(r.text); } else refuse(r.text || 'SoftPresenter said no.'); };
+  const r = await remoteSend(args, true), ask = !r.ok && r.data && r.data.ask;
+  if (!ask) return said(r);
+  const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
+  remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'Delete'), () => remoteSend(args, true, undefined, ask.token).then(said));
+}
+remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
+remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
 for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
@@ -9469,7 +9795,39 @@ remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at
 // Nothing is imported from here yet, and no file chooser opens to say otherwise (the app's test, 14 December: Song Files… said a song came in)
 for (const name of ['importDo', 'importPres', 'npFiles']) remoteWrapA(name, (orig, [what]) => { closeSheet(); refuse(what === 'folder' ? 'Importing a folder of songs is done at the computer for now.' : REASON.edit); });
 remoteWrapA('freeSongbooks', () => refuse('Free songbooks are added at the computer for now.'));
-remoteWrapA('addMedia', () => refuse('Adding pictures and videos from here comes with the next step. Add them at the computer for now.'));
+// Pictures and videos from this device (16 December): Add Media opens its own picker (a phone's photos and files). Each file
+// chosen is asked about first (its name, size and first bytes, POST /api/media/upload?check), so a refusal is said in the app's
+// words before a large file is sent; then it is sent as it is, one file after another (the next goes while the app still reads
+// the one before: 409 says the app is only now putting that one away), with a tile in the strip saying how much has gone, until the app's own tile comes in its place. The app checks everything again as the file comes.
+remoteWrapA('addMedia', () => pickFiles('image/*,video/*', remoteUpload));
+let uploadSeq = 0;
+function remoteUploadTiles() { return typeof REMOTE === 'object' && REMOTE.on ? REMOTE.uploads.map(u => html`<button class="clip" disabled title="${u.name}" aria-label="${u.name} ${u.pct}%"><div class="pic" style="background:#151515"><span class="vlen">${u.pct}%</span></div><div class="nm">${u.name}</div></button>`) : []; }
+async function remoteUpload(files) {
+  const wait = ms => new Promise(go => setTimeout(() => go(true), ms));
+  for (const f of files) {
+    let head;
+    try { head = new Uint8Array(await f.slice(0, 64).arrayBuffer()); } catch { refuse('SoftPresenter said no.'); continue; }
+    while (REMOTE.uploads.length > 2) await wait(200);      // three on their way at most, so the page's other requests have connections left
+    let asked;
+    do { asked = await remoteUploadPost('/api/media/upload?check', f, head, { 'X-SP-Size': String(f.size) }); } while (asked.status === 409 && REMOTE.uploads.length && await wait(300));
+    if (!asked.ok) { refuse(asked.text || 'SoftPresenter said no.'); continue; }
+    await new Promise(gone => remoteUploadPost('/api/media/upload', f, f, {}, gone).then(sent => { gone(); if (sent.ok) toast(sent.text); else refuse(sent.text || 'SoftPresenter said no.'); }));
+  }
+}
+// One POST, as XMLHttpRequest sends it (it says how much of a file has gone, and `gone` is called once all of it has); the app's JSON answer, or why there is none.
+function remoteUploadPost(path, f, body, more = {}, gone) {
+  return new Promise(resolve => {
+    const whole = body === f, u = whole ? { id: ++uploadSeq, name: f.name, pct: 0 } : null;
+    const done = r => { if (u) { REMOTE.uploads.splice(REMOTE.uploads.indexOf(u), 1); render(); } resolve(r); };
+    const x = new XMLHttpRequest(); x.open('POST', path);
+    x.setRequestHeader('Content-Type', 'application/octet-stream'); x.setRequestHeader('X-SP-Name', encodeURIComponent(f.name));
+    for (const [k, v] of Object.entries(more)) x.setRequestHeader(k, v);
+    if (u) { REMOTE.uploads.push(u); render(); x.upload.onprogress = e => { const pct = Math.min(99, Math.floor(100 * e.loaded / Math.max(1, e.total || f.size))); if (pct !== u.pct) { u.pct = pct; render(); } }; if (gone) x.upload.onload = () => gone(); }
+    x.onload = () => { let r = null; try { r = JSON.parse(x.responseText); } catch { r = null; } done(r && typeof r === 'object' ? { ...r, status: x.status } : { ok: false, text: 'SoftPresenter said no.' }); };
+    x.onerror = x.onabort = x.ontimeout = () => done({ ok: false, text: 'Not connected to SoftPresenter.' });
+    x.send(body);
+  });
+}
 remoteWrapA('sampleBackgrounds', () => refuse('The sample backgrounds are added at the computer for now: the media bin’s list, Add the Sample Backgrounds.'));
 // A message shown once: the app keeps it as "Quick message"
 remoteWrapA('continuous', () => remoteSend(['continuous', DOC.settings.continuous ? 'off' : 'on']));
@@ -9491,17 +9849,22 @@ remoteWrap('render', orig => {
   orig(); remoteLoadVisible();
 });
 // Each mode not yet open to a page says why, where it is chosen.
+function remoteBand() {
+  // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
+  // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
+  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
+  if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
+  // A room phone whose room the main computer has taken only watches: said while it is so, in the words its presses are refused in
+  const led = REMOTE.status === 'on' && !REMOTE.leaving && remoteRoomPage() && !!((REMOTE.parts.live || {}).room || {}).connected;
+  document.body.classList.toggle('rm-away', away); band.hidden = !away && !led; band.lastChild.hidden = REMOTE.status !== 'stopped';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? (away ? NO_ANSWER_SAID : 'The main computer is in control of this room.') : 'Not connected to SoftPresenter. Trying again…';
+}
 remoteWrap('renderTop', orig => {
   orig();
   const why = { bible: REASON.bible, edit: REASON.edit };
   for (const b of document.querySelectorAll('#modes [data-a^="mode:"]')) { const m = b.dataset.a.slice(5); if (why[m]) { b.classList.add('rm-not'); b.title = why[m]; } }
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
-  // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
-  // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
-  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
-  if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
-  document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
-  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? NO_ANSWER_SAID : 'Not connected to SoftPresenter. Trying again…';
+  remoteBand();
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';
@@ -9626,56 +9989,95 @@ A.nav = () => document.body.classList.toggle('nav-open');
 // Remote is the clicker: what is on screen, what Next shows, and Next under the thumb. Service is everything that can go on
 // (the items, an item's slides, the media, Find, and adding to it). Screen is what is on now and the extras. ?phonenav=four is the four places before.
 // a phone on the remote page: what the app cannot take from a page is not offered at all (body.ph-app; the app session's test, 15 December)
-const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches;
+const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches;
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
-// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
-// room's code: songs and Bible passages already there, Next, Back, Clear). The sample takes the role from ?role=room|buttons;
-// the real page must be told it by the app. A role only ever hides: what a role may not send is not on its page.
-const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
-const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
-const PH_TABS = ROOM ? [['remote', 'Remote'], ['playlist', 'Songs'], ['bible', 'Bible']] : PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
-const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : ROOM && t === 'bible' ? 'bible' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
+// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that typed or
+// scanned a room's code). Room was narrow at first; the owner widened it the same day: "i think it should be able to display
+// media and so on, only i think it shouldnt be able to edit the settings but everything else people need for presentation i
+// think it should be avalible". So a room phone has Control's page, less Settings; deleting what is kept on the box needs the
+// password too. A role only hides. Served by the app, the page is told its role and the room's name by the snapshot (you.role,
+// you.room); the sample takes them from ?role=room|buttons and ?room=. Both are read at each drawing, so the page follows the
+// app's word when it comes.
+const pageRole = () => REMOTE_MODE === 'app' ? (REMOTE.you && /^(room|buttons)$/.test(REMOTE.you.role) ? REMOTE.you.role : 'control')
+  : (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control';
+const isRoom = () => pageRole() === 'room';
+const roomName = () => REMOTE_MODE === 'app' ? (REMOTE.you && typeof REMOTE.you.room === 'string' ? REMOTE.you.room.trim() : '')
+  : decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+// Where the room's two ways lead: the app's own addresses, or the sample's pages.
+const roomJoinAt = () => REMOTE_MODE === 'app' ? '/join' : 'join.html?room=' + encodeURIComponent(roomName());
+const roomLoginAt = () => REMOTE_MODE === 'app' ? '/login' : 'login.html';
+const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
+const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
 const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (ROOM && (t === 'live' || t === 'media')) return; if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
 const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
-// The Room phone. Its top row names the room where the screen switches are for the others (it may not switch screens); the
-// name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
-// hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
-//   ?role=room&roomstate=taken|desk shows each.
+// The Room phone (PROPOSED, 15 December, second drawing; not approved). It is Control's page with two differences. On Screen,
+// where Control has Settings and This Device, it has one row with the room's name: Leave This Room, and the way to the password
+// for whoever needs settings. And when this phone stops being the room's phone, the page says so on one plain card and offers
+// the one way back, the room's code. Why it stopped is said as the app tells it (remote.js, remoteRoomOut); in the sample:
+//   ?role=room&roomstate=taken     another phone joined (the app closes the connection with 4409)
+//   ?role=room&roomstate=released  the room's admin let the room go (4410)
+//   ?role=room&roomstate=away      the app refused this phone on its return, after more than ten minutes away
+//   ?role=room&roomstate=left      this phone left (it asked, and the app closed it with 4401)
+//   ?role=room&roomstate=kept      this phone left while the main computer had the room: the screens stay the main's
+//   ?role=room&roomstate=out       the app said only that this phone is signed out (4401, or refused on a return within ten minutes)
+//   ?role=room&roomstate=desk      the main desk has the room (not built in the app yet): the keys rest under a band
+const ROOM_OUT = {
+  taken: ['Another phone is running this room now', 'This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.'],
+  released: ['This phone was signed out of the room', 'The room’s admin let the room go. Its code is on the room’s screen again.'],
+  away: ['The room was let go', 'This phone was away for more than 10 minutes, so another phone could join with the room’s code.'],
+  left: ['You left the room', 'To come back, use the code on the room’s screen.'],
+  kept: ['You left the room', 'The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.'],
+  out: ['This phone isn’t running the room any more', 'To run it again, use the code on the room’s screen.'] };
 function phRoomDraw() {
-  if (!ROOM) return; document.body.classList.add('role-room');
-  let k = $('phRoomKey'); if (!k) { k = document.createElement('button'); k.id = 'phRoomKey'; k.className = 'ph-roomkey'; k.dataset.a = 'phRoom'; document.querySelector('.top-right').append(k); }
-  put(k, html`<span class="rm-content">${ROOM_NAME}</span><i>Room</i>`);
-  const st = state.roomState || (/[?&]roomstate=(taken|desk|left)/.exec(location.search) || [])[1] || ''; document.body.dataset.room = st;
+  const room = isRoom(), name = roomName(); document.body.classList.toggle('role-room', room);
+  if (!room) { for (const id of ['phRoomOut', 'roomKeyWide']) { const e = $(id); if (e) e.remove(); } return; }
+  const st = state.roomState || (REMOTE_MODE === 'app' ? '' : (/[?&]roomstate=(taken|released|away|left|kept|out|desk)/.exec(location.search) || [])[1] || ''); document.body.dataset.room = st;
   let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
-  put(band, st === 'taken' ? html`<b>Another phone has this room now</b><span>To take it back, scan the code on the room’s screen when nothing is showing, or ask for a hand-over.</span>`
-    : st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>`
-    : st === 'left' ? html`<b>You left this room</b><span>To come back, scan the code on the room’s screen when nothing is showing.</span>` : '');
+  put(band, st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>` : '');
+  // at a laptop's width the room's name is a key in the top bar, where Settings is for Control; it opens the same sheet
+  { let k = $('roomKeyWide'); const home = document.querySelector('.top-right'); if (!k && home) { k = document.createElement('button'); k.id = 'roomKeyWide'; k.className = 'nbtn nkey room-key'; k.dataset.a = 'phRoom'; home.append(k); } if (k) put(k, html`<span class="rm-content">${name}</span><b class="mono">Room</b>`); }
+  let out = $('phRoomOut'); const said = ROOM_OUT[st];
+  if (!said) { if (out) out.remove(); return; }
+  if (!out) { out = document.createElement('div'); out.id = 'phRoomOut'; out.className = 'ph-roomout'; out.setAttribute('role', 'alertdialog'); out.setAttribute('aria-labelledby', 'phRoomOutT'); document.body.append(out); }
+  put(out, html`<main class="lg-card"><div class="lg-brand"><span class="mark"></span><b>SoftPresenter</b></div><p class="lg-what"><span class="rm-content">${name}</span></p>
+    <h1 id="phRoomOutT" class="lg-h">${said[0]}</h1><p class="lg-p">${said[1]}</p>
+    <a class="btn primary lg-go" href="${roomJoinAt()}">Type the Room’s Code</a></main>`);
 }
-A.phRoom = () => openSheet({ title: ROOM_NAME, body: html`<div class="ui-cards ph-room-cards">
-    <button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>Shows a code for the next phone to scan. Yours stops when theirs starts</span></button>
-    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This phone forgets the room. What is on the screen stays</span></button></div>`, buttons: [{ t: 'Close' }] });
-// a stand-in for the code: the app draws the real one (a one-time join code, dead once it is used)
-const phRoomCode = () => { let seed = 7; const bit = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0x10000; const n = 21, eye = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex && x < ex + 7 && y >= ey && y < ey + 7 && (x === ex || x === ex + 6 || y === ey || y === ey + 6 || (x > ex + 1 && x < ex + 5 && y > ey + 1 && y < ey + 5)));
-  const near = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex - 1 && x < ex + 8 && y >= ey - 1 && y < ey + 8);
-  return html`<svg class="ph-qr" viewBox="0 0 ${n} ${n}" role="img" aria-label="A code to scan (a sample)"><rect width="${n}" height="${n}" fill="#fff"/>${Array.from({ length: n * n }, (_, i) => { const x = i % n, y = (i / n) | 0, on = near(x, y) ? eye(x, y) : !!bit(); return on ? html`<rect x="${x}" y="${y}" width="1" height="1" fill="#000"/>` : ''; })}</svg>`; };
-A.phRoomHand = () => openSheet({ title: 'Hand Over', body: html`<div class="ph-hand">${phRoomCode()}<p class="ui-p">The next phone scans this with its camera. The code works once. Your phone keeps the room until theirs has it.</p></div>`, buttons: [{ t: 'Cancel' }] });
-// Leaving with something showing would lock the room: its code shows only on a clear screen. So the phone clears first, or hands over.
-const phRoomShowing = () => anythingOn();
-A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(); };
-  if (!phRoomShowing()) { closeSheet(); return go(); }
-  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">The room’s code shows only when the screen is clear. If you leave now, nobody can take the room until someone clears it.</p>
-    <div class="ui-cards ph-room-cards"><button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>What is on the screen stays</span></button></div>`,
-    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => { A.clear(['all']); go(); } }] }); };
+A.phRoom = () => openSheet({ title: roomName(), body: html`<p class="ui-p">This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.</p><div class="ui-cards ph-room-cards">
+    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This device stops running the room, and the room’s code comes back on its screen</span></button>
+    <a class="ui-card" href="${roomLoginAt()}"><b>Sign In with the Password</b><span>For the room’s admin: everything, with settings</span></a></div>`, buttons: [{ t: 'Close' }] });
+// Leaving with something showing would lock the room: the app lets a phone join only while nothing is on the screens, so nobody
+// could take the room until an admin clears it (or the phone has been gone ten minutes). So the phone asks, and can clear first.
+// What counts is what the app counts as it lets a phone join (remote.js, remoteOnAudience); the sample counts its own layers.
+const phRoomShowing = () => REMOTE_MODE === 'app' ? remoteOnAudience() : anythingOn();
+// While the main computer has the room (`status`'s room part: connected), its screens are the main's: this phone leaves without
+// clearing, and without the question, since the app refuses a room phone's changes then and nothing of this phone's is on them.
+// The card says the main keeps the screens (the owner, 16 December: "Clear All and Leave" is how hands change). The sample: ?roomstate=desk.
+// Asked with a short wait: an app that doesn't answer within it counts as not driven by a main, and the usual question follows.
+const phRoomMainHas = () => REMOTE_MODE === 'app'
+  ? Promise.race([remoteSend(['status'], true).then(r => !!(r.ok && r.data && r.data.room && r.data.room.connected)), new Promise(done => setTimeout(() => done(false), 1500))])
+  : Promise.resolve(document.body.dataset.room === 'desk');
+A.phRoomLeave = () => { const go = kept => { closeSheet(); if (REMOTE_MODE === 'app') return remoteRoomLeave(kept); state.roomState = kept ? 'kept' : 'left'; phRoomDraw(); };
+  if (state.roomAsking) return; state.roomAsking = true;      // a second tap while the app is asked does nothing
+  phRoomMainHas().then(kept => { state.roomAsking = false;
+  if (kept) return go(true);
+  if (!phRoomShowing()) return go(false);
+  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.</p>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => {
+      if (REMOTE_MODE !== 'app') { A.clear(['all']); go(false); return; }
+      // the page's usual Clear All, and its answer waited for: a phone leaves only once the screens are clear, or at once when the
+      // main computer took the room meanwhile (the refusal says so in its data), leaving the screens to it
+      remoteSend(['clear', 'all'], true).then(r => { if (r.ok) return go(false); if (r.data && r.data.main_in_control) return go(true); refuse(r.text || 'SoftPresenter said no.'); }); } }] }); }); };
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
-  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? (ROOM ? 'Songs' : 'Service') : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
+  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? 'Service' : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
 function phSetLeave() { document.body.classList.remove('ph-set'); if (state.mode === 'settings') { state.mode = 'show'; render(); } phSetBackKey(); }
 A.phSettings = () => { if (phAtComputer()) return; state.mode = 'settings'; document.body.classList.add('ph-set'); render(); phGo('playlist'); phSetBackKey(); };
 // Only what a phone can sensibly set is listed there. The rest is the computer's business (its keyboard, its terminal, its
@@ -9701,7 +10103,7 @@ A.phRemove = ([id]) => { removeItems([id]); state.itemPick = []; state.phEditUnd
 A.phEditUndo = () => { if (!state.phEditUndo) return; A.undo(); state.phEditUndo--; render(); phEditDraw(); };
 // Edit on the slides page: while it is on, tapping a slide opens its words to change and nothing goes on screen.
 A.phWords = () => { if (!state.phWords && phAtComputer()) return; state.phWords = !state.phWords; document.body.classList.toggle('ph-words-edit', !!state.phWords); const k = document.querySelector('.ph-edkey'); if (k) { k.classList.toggle('on', !!state.phWords); k.setAttribute('aria-pressed', String(!!state.phWords)); k.textContent = state.phWords ? 'Done' : 'Edit'; } };
-const phWordsOn = () => !!state.phWords && matchMedia(PH_QUERY).matches;
+const phWordsOn = () => !!state.phWords && matchMedia('(max-width: 720px)').matches;
 { const go0 = A.go; A.go = (args, el, ev) => phWordsOn() ? A.phSlideEdit(args) : go0(args, el, ev); }
 // On the phone a tap on Audience or Stage asks before it switches those screens off: one tap there switched every audience (or
 // stage) screen, and the two keys sit at the top beside the find box, where a thumb lands by mistake. Switching them on again is
@@ -9725,87 +10127,7 @@ A.phSlideEdit = ([key, n]) => { const d = deckByKey(key), sl = d && d.slides[+n]
 // The Bible on the phone: type a reference or pick a book and a chapter, then tap a verse to put it on screen. Next and Prev
 // read on through the chapter, as at the computer. A passage goes into the service from the same page.
 const phB = () => state.phB || (state.phB = { step: 'verses', test: 'nt' });
-A.phBible = () => { phGo('bible'); phBibleDraw(); };
-// PROPOSED, 21 December (the owner: "Yes, please build this ... Put it inside Service, as a key with the word Bible"): the Bible
-// on the remote page. A reference typed in any of the app's languages (John 3:16, Johannes 3,16, Иоанна 3:16) is looked up with
-// bible text alone, which leaves the Bible page at the computer as it is; its verses are listed in the translations the computer
-// has chosen, and nothing reaches the screens until Show (bible … --show, sent from that key only). Show sends back the mark that
-// came with the passage (--expect): what the same words name can change at the computer meanwhile, and the app then puts nothing up.
-// The translations are not listed apart: bible rows is refused to a phone, and the reply names the ones it used.
-const phBRemote = () => typeof REMOTE !== 'undefined' && REMOTE.on;
-// found: the passage open here. want: the one being looked up, until its answer comes or NO_ANSWER has passed. wire: a look-up
-// the app hasn't answered. Only one is ever sent at a time, or look-ups given up on would take the places Next needs (remoteSend).
-// hold: a passage this page looked up again by itself has just come, and may be another: Show waits PH_B_HOLD, so that the second
-// tap of a double tap on the Show before it can't put it up unread.
-const phBR = () => state.phBR || (state.phBR = { recent: [], found: null, want: null, wire: false, hold: false, why: '' }), PH_B_HOLD = 1000;
-const phBTyped = () => (($('phBRef') || {}).value || '').trim();
-// Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
-const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
-const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
-// again: why the page looks it up by itself, said beside what comes
-function phBAsk(ref, again = '') {
-  const m = phBR(), f = $('phBRef'), w = m.want = { ref, again }; m.why = ''; f.value = ref; f.blur(); phBibleDraw();
-  setTimeout(() => { if (m.want !== w) return; m.want = null; phBSay(m, NO_ANSWER_SAID); phBibleDraw(); }, NO_ANSWER);
-  phBSend(m);
-}
-function phBSend(m) {
-  const w = m.want; if (!w || m.wire) return; m.wire = true;
-  remoteSend(['bible', 'text', w.ref], true).then(r => { m.wire = false;
-    if (!m.want) return;      // given up on
-    if (m.want.ref !== w.ref) return phBSend(m);      // another was asked for meanwhile: its turn
-    m.want = null; const d = r.ok && r.data;
-    if (d && Array.isArray(d.slides) && d.slides.length) { const passage = d.passage || w.ref;
-      if (phBTyped() === w.ref) $('phBRef').value = passage;      // unless something else is being typed
-      m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
-      if (w.again) { m.why = w.again; m.hold = true; setTimeout(() => { m.hold = false; phBibleDraw(); }, PH_B_HOLD); } }
-    else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
-    phBibleDraw(); $('phBible').scrollTop = 0; });
-}
-A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (ref) phBAsk(ref); };
-// The one key that sends --show. As with a slide tapped (go, in remote.js), a Next pressed before the app answers already means the
-// passage, and is aimed as before if it wasn't put up.
-A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBibleDraw(); state.cue = null; remoteOpen('shown');
-  return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
-    if (r.data && r.data.changed && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
-A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
-A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
-// What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
-// passage goes on through its whole chapter (the app names it so, "John 3:1-36"), but not when it is made as one slide or runs over
-// two chapters. An item lined up here is what Next starts, after the verses of a passage from outside the playlist.
-function phBNext() {
-  const L = REMOTE.parts.live || {}, on = L.live, nx = L.next, outside = !Number.isInteger(L.live_item); if (!on || on.kind !== 'passage') return null;
-  if (nx && nx.kind === 'slide' && nx.title === on.song && (outside || !REMOTE.lined)) return { chapter: outside && /\s\d+[:,]1-\d+$/.test(on.song), name: nx.group || on.song, words: nx.words || '' };
-  if (REMOTE.lined) { const d = decks().find(x => x.key === state.openItem); return d && d.title ? { name: d.title } : null; }
-  return !nx ? null : nx.kind === 'end' ? { end: true } : nx.kind === 'slide' ? { name: [nx.title, nx.group].filter(Boolean).join(' · '), words: nx.words || '' } : null;
-}
-// "От Иоанна 3:16" → 16, "John 3:16-18 (KJV)" → 16-18, "John 3:36-4:2" → 36-4:2; a name with no such end is shown whole
-const phBVerseOf = group => { const s = String(group || '').replace(/\s*\([^()]*\)$/, ''), m = /\d[:,](\d+(?:-\d+(?:[:,]\d+)?)?)$/.exec(s); return m ? m[1] : s; };
-// A slide's words end with its references ("John 3:16", or two side by side), after every translation's words
-const phBIsRef = line => line.split('  ·  ').every(x => /^\S.{0,40} \d+[:,]\d+(-\d+([:,]\d+)?)?( \([^()]*\))?$/.test(x));
-// Each part is drawn again only when what it says has changed: a change from the app never replaces a key under a finger.
-function phBPart(id, says, draw) { const el = $(id), sig = JSON.stringify(says); if (el.said === sig) return; el.said = sig; put(el, draw()); }
-function phBibleRemoteDraw() {
-  const box = $('phBible'), m = phBR(), f = m.found;
-  if (!$('phBMid')) { box.classList.add('ph-b-rm');
-    put(box, html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="search" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBLook"></button></div>
-      <div id="phBHead"></div><div id="phBMid"></div><div id="phBFoot"><div id="phBNext"></div><div id="phBShow"></div></div>`);
-    $('phBRef').addEventListener('input', phBibleDraw); }
-  if (m.off && REMOTE.status === 'on') { m.off = false; m.why = ''; }
-  const key = box.querySelector('[data-a="phBLook"]'), looking = !!m.want, says = looking ? 'Looking…' : 'Look Up';
-  key.disabled = looking && phBTyped() === m.want.ref; if (key.said !== says) { key.said = says; key.textContent = says; }
-  const other = !!f && phBTyped() !== f.passage;
-  phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
-    f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
-      : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Back</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
-  const on = (REMOTE.parts.live || {}).live, up = on && on.kind === 'passage' ? on.words : null;
-  phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
-    ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`
-    : html`<p class="ph-b-note">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-      ${m.recent.length ? html`<div class="ph-b-recent"><span class="cap">Looked up</span>${m.recent.map((r, n) => html`<button class="ph-row-key" data-a="phBLook:${n}"><span class="rm-content">${r.passage}</span>${I.next}</button>`)}</div>` : ''}`);
-  const nx = phBNext(), ready = phBReady();
-  phBPart('phBNext', nx, () => nx ? html`<p class="ph-b-next">${nx.end ? html`<span>This is the end: Next changes nothing.</span>` : html`<span>${nx.chapter ? 'Next goes on through the chapter:' : 'Next:'}</span> <b class="rm-content">${nx.name}</b>${nx.words ? html`<em class="rm-content">${nx.words}</em>` : ''}`}</p>` : '');
-  phBPart('phBShow', ready && f.passage, () => ready ? html`<button class="ph-b-show" data-a="phBShow"><b>Show</b><span class="rm-content">${f.passage}</span></button>` : '');
-}
+A.phBible = () => { if (phAtComputer('Looking up the Bible comes to the remote page with the next step. Use the Bible page at the computer for now.')) return; phGo('bible'); phBibleDraw(); };
 A.phBStep = ([st, t]) => { Object.assign(phB(), { step: st }, t ? { test: t } : {}); phBibleDraw(); };
 const phBLook = r => { if (!r || r.missing) return refuse(`This sample only has ${BIBLE_SAMPLE}`); lookUp(r, true); phB().step = 'verses'; phBibleDraw(); const b = $('phBible'); if (b) b.scrollTop = 0; };
 A.phBRef = () => { const v = ($('phBRef') || {}).value || ''; if (!v.trim()) return; const r = parseRef(v); if (!r) return refuse('Type a book, a chapter and a verse, like John 3:16'); phBLook(r); if (r && !r.missing && /[:.,]\s*\d|\d\s+\d/.test(v)) { const e = document.querySelector(`.ph-b-v[data-a="phBVerse:${r.from}"]`); if (e) e.scrollIntoView({ block: 'center' }); } };
@@ -9819,8 +10141,7 @@ A.phBAdd = () => { const r = B().ref, vs = chapterVerses(r.book, r.chapter), opt
       if (pl.items.some(it => it.kind === 'passage' && samePassage(it.passage, p))) return refuse(`${refTitle(p)} is already in ${pl.name}`), false;
       mutate(() => { pl.items.push({ id: newId('it'), kind: 'passage', passage: p }); }); toast(`${refTitle(p)} added to ${pl.name}`); } }] }); };
 function phBibleDraw() {
-  let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); if (phBRemote()) A.phBLook([]); else A.phBRef(); } }); }
-  if (phBRemote()) return phBibleRemoteDraw();
+  let box = $('phBible'); if (!box) { box = document.createElement('div'); box.id = 'phBible'; box.className = 'ph-bible'; document.querySelector('.main').append(box); box.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'phBRef') { e.preventDefault(); A.phBRef(); } }); }
   const m = phB(), r = B().ref, bk = x => ({ code: x.code || x[0], name: x.name || x[1], n: x.chapters || x[2] });
   const find = html`<div class="ph-b-find"><input class="field" id="phBRef" placeholder="John 3:16" autocomplete="off" autocapitalize="words" enterkeyhint="go" aria-label="A book, chapter and verse"><button class="btn primary" data-a="phBRef">Go</button></div>`;
   if (m.step === 'books') { const all = BOOKS.map(bk), ot = all.slice(0, 39), nt = all.slice(39), list = m.test === 'ot' ? ot : nt;
@@ -9909,10 +10230,10 @@ function phFree() { const first = [document.querySelector('.top-mid .findwrap'),
 addEventListener('resize', phFree);
 function phRemoteDraw() {
   phFree();
-  phRoomDraw(); document.body.classList.toggle('role-buttons', ROLE === 'buttons');
+  phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
   if (document.body.classList.contains('ph-set')) phSetMark();
-  if (state.phTab === 'bible' && $('phBible') && (phBRemote() || !$('phBible').contains(document.activeElement))) phBibleDraw();
+  if (state.phTab === 'bible' && $('phBible') && !$('phBible').contains(document.activeElement)) phBibleDraw();
   if (!PH3 || !document.body.classList.contains('ph2')) return;
   let box = $('phRemote'); if (!box) { box = document.createElement('div'); box.id = 'phRemote'; box.className = 'ph-remote'; document.querySelector('.main').append(box);
     const back = document.createElement('div'); back.className = 'ph-back ph-back-svc'; { const k = document.createElement('button'); k.dataset.a = 'phTab:playlist'; k.setAttribute('aria-label', 'Back to Service'); back.append(k); } document.body.append(back);
@@ -9920,7 +10241,7 @@ function phRemoteDraw() {
   if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
   put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
   phEditDraw();
-  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>${ROOM ? 'Songs' : 'Service'}</b>`); if (ROOM) b.setAttribute('aria-label', 'Back to Songs'); } }
+  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>Service</b>`); } }
   // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
   const on = state.on, nx = nextPeek();
   const line = ((document.querySelector('#pgFoot .readout .l1') || {}).textContent || '').trim(), other = !on && line && !/^(Nothing|Backdrop)/.test(line) && (state.mediaOn || state.ann) ? line : '';
@@ -9953,14 +10274,15 @@ function phLiveDraw() {
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; a tap
-  // clears it; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
+  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
+  // the key clears, as the rows under them open on a tap; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
   // list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span><span class="ph-act">Clear</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
-    html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
-    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
+    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+    isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
+    : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
+    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);
 }
 A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
 A.phBack = () => { state.phSec = null; renderRight(); };
@@ -9974,12 +10296,12 @@ A.phView = ([v]) => phView(v);
 { let due = false, seen = null; const mark = () => { due = false; if (!document.body.classList.contains('ph2')) return; const all = [...document.querySelectorAll('#slides .slide[data-a^="go"]')], at = all.findIndex(e => e.classList.contains('live')), next = at >= 0 ? all[at + 1] : null;
     try { phRemoteDraw(); } catch (e) { console.error(e); }
     for (const e of document.querySelectorAll('#slides .ph-next')) if (e !== next) e.classList.remove('ph-next'); if (next && !next.classList.contains('ph-next')) next.classList.add('ph-next');
-    if (next && matchMedia(PH_QUERY).matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
+    if (next && matchMedia('(max-width: 720px)').matches && at >= 0 && all[at] !== seen) { seen = all[at];      // once for each slide that goes on screen: bring the one after it into view too, as far as the one on screen stays in view
       const box = $('slides'), b = box.getBoundingClientRect(), n = next.getBoundingClientRect(), l = all[at].getBoundingClientRect(), by = Math.min(n.bottom - b.bottom + 12, l.top - b.top - 60);
       if (l.top >= b.top && l.bottom <= b.bottom && by > 0) box.scrollTop += by; } };
   addEventListener('DOMContentLoaded', () => { new MutationObserver(() => { if (!due) { due = true; requestAnimationFrame(mark); } }).observe($('slides'), { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] }); mark(); }); if (document.readyState !== 'loading') dispatchEvent(new Event('DOMContentLoaded')); }
 // A tap on the phone's small picture of what is on screen makes it wide.
-const PH_NARROW = matchMedia(PH_QUERY);
+const PH_NARROW = matchMedia('(max-width: 720px)');
 { let from = null;      // a press and a release in one spot, not a click: a phone sends no click for a picture
   document.addEventListener('pointerdown', e => { from = PH_NARROW.matches && document.body.classList.contains('ph2') && e.target.closest('#program .monitor') ? [e.clientX, e.clientY] : null; });
   document.addEventListener('pointerup', e => { if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) < 12 && e.target.closest('#program .monitor')) document.body.classList.toggle('ph-wide'); from = null; }); }
@@ -10082,7 +10404,7 @@ document.addEventListener('keydown', e => {
     if (typedKey(k, e, el)) return;
     if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
     if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
-    if (k === 'Enter') { const r = !phApp() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
+    if (k === 'Enter') { const r = parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = document.querySelector('#found [data-a]'); if (first) first.click(); }
     return;
   }
   if (el.id === 'bRef') {
@@ -10369,11 +10691,6 @@ A.keysSheet = () => {
 };
 
 /* ───────── find: songs, lines and verses from one box ───────── */
-// On the remote page's phone a reference typed in the search box opens the Bible page and is looked up there. The app judges it: this
-// only tells what looks like one, a book's name and a chapter (in any language), and after them perhaps a verse or more ([1]). A bare
-// number is a song's.
-const FIND_REF = /^\s*(?:[1-5]\s*\.?\s*)?\p{L}[\p{L}\p{M}\s.’'-]*\d+(?:(\s*[:.,]\s*|\s+)\d+[\d\s:.,;–-]*)?\s*$/u;
-A.phBFind = () => { const f = $('find'), ref = f.value.trim(); f.value = ''; renderFind(); f.blur(); if (!ref) return; A.phBible(); phBAsk(ref); };
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
   box.hidden = !want; if (!want) return;
@@ -10381,16 +10698,13 @@ function renderFind() {
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
   const lang = readLang(text), bib = bibleIn(lang) || 'kjv', short = BIBLE_DATA.bibles[bib].short;      // Bible rows in the language being read
-  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the sample's verses are not the app's: a phone asks the app (phBFind), and the wide page cannot yet
-  const asks = noBible && phApp() && FIND_REF.exec(text), askRow = asks && html`<button class="fd-row bible" data-a="phBFind"><i class="fd-ico">${I.book}</i><b>${text.trim()}</b><span class="mono">Bible</span><em data-say>Look Up</em></button>`;
+  const noBible = typeof REMOTE === 'object' && REMOTE.on;      // the page cannot look the Bible up in the app yet, and the sample's verses are not the app's
   const rows = !ref || noBible ? [] : ref.missing ? [html`<div class="none">This sample only has ${BIBLE_SAMPLE}</div>`] : [row(`bibleOpen:${ref.book},${ref.chapter},${ref.from},${ref.to}`, refTitle(ref, bib), `Bible · ${short}`, bibleText(bib, ref.book, ref.chapter, ref.from))];
-  if (askRow && asks[1]) rows.push(askRow);      // with a verse it can hardly be a song: first, so Enter takes it. A chapter alone ("Psalm 23") may be, and comes after them
   let n = 0;
   for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
-  if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
+  rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
-  if (askRow && !asks[1]) rows.push(askRow);
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
   // the show (Space, the arrows, Return and letters run the slides), so the list says so and steps back: its rows dim, the
   // box's words dim, and / shows in the box again. The rows still drag, for the next song. (SoftPresenter2's ask, 27 November.)
@@ -10419,7 +10733,7 @@ function findAdd() {
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter
   $('find').value = ''; $('found').hidden = true; $('find').blur(); state.mode = 'show'; deckCache = null;
-  const onPhone = document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
+  const onPhone = document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && typeof phGo === 'function';      // on the phone the song found opens, with the slide marked
   let d = decks().find(x => x.song && x.song.id === id);
   if (!d) { state.src = { type: 'lib', id: 'all' }; state.openSong = id; deckCache = null; d = decks()[0]; } else if (state.src.type === 'lib') state.openSong = id; else state.openItem = d.key;
   setCue(d.key, null, +k); render();
@@ -10568,7 +10882,7 @@ if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = '
   if (q.get('media') !== 'old') { state.mediaLook = 3; document.body.classList.add('md1', 'md2', 'md3'); }
   if (q.get('list') !== 'old') { state.listLook = 'i'; document.body.classList.add('li'); }
   { const vq = q.get('video'); state.vidLook = vq === 'old' ? null : /^[bc]$/.test(vq || '') ? vq : 'a'; state.vidMore = q.get('more') ? +q.get('more') : state.vidLook === 'a' ? 2 : 0; if (state.vidLook) document.body.classList.add('vid-' + state.vidLook); if (q.get('open')) state.vidOpen = true;
-    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
+    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?keychain=3|2|1 shows the one notice for saved sign-ins macOS kept back: Try Again brings all but the last back, then the last */ if (q.get('keychain')) keychainNote(['VoxLive', 'TimelyChurch', 'Canva Sync'].slice(0, Math.max(1, Math.min(3, +q.get('keychain') || 3)))); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
 render();      // the first drawing came before these were read
 if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
 if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
@@ -10778,4 +11092,8 @@ for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const o
 // The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.
-{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
+{ const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia('(max-width: 720px)').matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }
+
+// Try Again on the saved sign-ins notice: the app asks macOS for each one again. Here, to show a part coming back: all but the last
+// return at the first press, and the last at the second.
+A.keychainRetry = () => { const left = state.keychain || []; keychainNote(left.length > 1 ? left.slice(-1) : []); };

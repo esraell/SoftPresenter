@@ -113,6 +113,8 @@
   "settings.state.ai.prepare.short": "Prepara",
   "settings.state.ai.run": "Lleva pantallas",
   "settings.state.ai.run.short": "Pantallas",
+  "settings.state.ai.full": "Control total",
+  "settings.state.ai.full.short": "Total",
   "settings.state.people": [
     "{n} persona",
     "{n} personas"
@@ -488,6 +490,7 @@
   "settings.updates.ask": "¿Despejar las pantallas y reiniciar?",
   "settings.updates.agreed": "SoftPresenter {version} se instala al salir.",
   "settings.updates.agreed.under": "Nunca mientras haya algo en las pantallas.",
+  "settings.updates.why.not_unpacked": "no se pudo descomprimir la descarga (puede que el disco esté lleno)",
   "settings.updates.why.not_newer": "no es más reciente que la versión que tienes",
   "settings.updates.why.answered": "el servidor respondió {code}",
   "settings.updates.page_only": "Esta versión se descarga desde su página.",
@@ -496,12 +499,21 @@
   "settings.updates.cant.package": "Esta copia se actualiza con las actualizaciones del sistema.",
   "settings.updates.cant.package_off": "Las actualizaciones de SoftPresenter están desactivadas en este equipo. Un administrador puede volver a activarlas con: {command}",
   "settings.updates.cant.source": "Esta copia no puede actualizarse sola.",
+  "settings.updates.ready_agreed_notice": "Actualización lista: SoftPresenter {version}. Se instala cuando salgas de la aplicación, como elegiste. Puedes cambiarlo en Ajustes › Acerca de.",
   "settings.updates.ready_ask_notice": "Actualización lista: SoftPresenter {version}. Se instala cuando tú lo digas, en Ajustes › Acerca de.",
   "settings.updates.went_in": "SoftPresenter se actualizó a la versión {version}.",
   "settings.updates.not_in": "La actualización a {version} no se instaló. No se cambió nada.",
+  "settings.updates.install_asked": "Se ha pedido actualizar y reiniciar. SoftPresenter se reiniciará en un momento si las pantallas siguen vacías y la descarga supera las comprobaciones. Si no, no cambiará nada.",
+  "settings.updates.waits": "Hay algo en pantalla",
   "settings.updates.clear_first": "Primero despeja las pantallas y luego pulsa otra vez Actualizar y reiniciar.",
   "settings.updates.not_started": "No se pudo iniciar la actualización. No se cambió nada.",
   "settings.updates.not_started_cleared": "Se despejaron las pantallas, pero no se pudo iniciar la actualización.",
   "settings.updates.daily": "Buscar una vez al día",
+  "settings.start_at_login": "Abrir al iniciar este ordenador",
+  "settings.start_at_login.about": "SoftPresenter se abre solo cuando alguien inicia sesión en este ordenador.",
+  "settings.start_at_login.test_copy": "No en una copia de prueba (una con su propia carpeta de datos o socket)",
+  "settings.start_at_login.not_installed.mac": "Solo SoftPresenter en Aplicaciones puede abrirse al iniciar el ordenador",
+  "settings.start_at_login.not_installed": "Solo SoftPresenter instalado en este ordenador puede abrirse al iniciarlo",
+  "settings.start_at_login.failed": "No se cambió: {why}",
   "settings.updates.daily.about": "SoftPresenter busca una versión más reciente por sí mismo, nunca mientras haya algo en las pantallas. Solo envía su número de versión."
 }

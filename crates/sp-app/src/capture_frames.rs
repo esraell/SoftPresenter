@@ -40,6 +40,7 @@ impl Nv12 {
             luma,
             chroma: Chroma::Interleaved(chroma),
             colours: self.colours,
+            room: None,
         }
     }
 }

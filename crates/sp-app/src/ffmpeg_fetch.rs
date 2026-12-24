@@ -9,6 +9,12 @@
 //! folder is checked, the lookup (`sp_video`) runs that copy first. FFmpeg's licence and the
 //! note of its source go with the programs. Nothing is ever written beside the program.
 //!
+//! An older FFmpeg there may be in use as the new one is ready: a video plays, or a second copy of
+//! the app runs. Windows neither moves a folder with a running program nor deletes the program, so
+//! an FFmpeg with both its programs is never deleted: it stays, and plays videos, until it can be
+//! moved. One fetched meanwhile waits beside it (`ffmpeg.next`), isn't fetched again, and is tried
+//! again every half minute for five minutes, then at each start.
+//!
 //! A video added or played while FFmpeg is missing starts a fetch too. All of it runs on a
 //! thread of its own, never the window's or the screens', and one at a time. No endless tries:
 //! after a failed fetch, another is made only at the next start, or when the operator adds
@@ -27,15 +33,15 @@ use crate::i18n::{t, tf, tn};
 /// SoftPresenter's own build of FFmpeg for Windows (9.0.2 with the patches in
 /// `scripts/ffmpeg-patches/windows`), the one the Windows package carries, as the project's
 /// releases publish it.
-pub const URL: &str = "https://github.com/esraell/SoftPresenter/releases/download/ffmpeg-windows-9.0.2-1/ffmpeg-9.0.2-1-windows-x86_64.zip";
+pub const URL: &str = "https://github.com/esraell/SoftPresenter/releases/download/ffmpeg-windows-9.0.2-2/ffmpeg-9.0.2-2-windows-x86_64.zip";
 /// Its size, to the byte.
-pub const SIZE: u64 = 23_239_219;
+pub const SIZE: u64 = 24_887_923;
 /// Its SHA-256.
-pub const SHA256: &str = "0577621e4edd5a4044392d42ff40e2ac1bbc24acf0b8c57c480563eab7e14014";
+pub const SHA256: &str = "0eb7ba18c3d0ec4d40768a83e8add334c99182ebb4b520b494044b5aa1da7abc";
 /// The SHA-256 of the two programs in it (and beside the program in the package): the app's
 /// own FFmpeg.
-pub const FFMPEG_SHA256: &str = "1dd937c45621067c18427d62ae44f0a1780bbced565562e0214021c47f1e9b5b";
-pub const FFPROBE_SHA256: &str = "8e0a0fa734bf05f11ac1fd03d7193014584a134cfbdf4152e77d71e4f9b27c73";
+pub const FFMPEG_SHA256: &str = "245eb11f8177ed91f95c835a66ba72d22bcfab656cc98571ed286655e9239d6b";
+pub const FFPROBE_SHA256: &str = "aa95988742fb8a92802092372b95fcd6477e11851a15db89cfa32363196a1517";
 
 /// The two programs, by their names in the folder and beside the program; in the zip they are
 /// in `ffmpeg/`.
@@ -57,6 +63,14 @@ const LARGEST_FILE: u64 = 128 * 1024 * 1024;
 /// folder.
 const FOLDER: &str = "ffmpeg";
 const PART: &str = "ffmpeg.part";
+/// The folder a fetched and checked FFmpeg waits in while an older one is in use.
+const NEXT: &str = "ffmpeg.next";
+
+/// How often, and how many times, one waiting is tried again in the same run: for five minutes.
+/// As the app starts, the media bin's videos are read with the older FFmpeg, so the first try may
+/// find it in use at every start.
+const AGAIN_AFTER: Duration = Duration::from_secs(30);
+const AGAIN_TIMES: u32 = 10;
 
 /// Where the app's own FFmpeg is kept, what it must be, and where it is copied or fetched from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +101,11 @@ impl Plan {
     /// The folder a copy or a fetch works in, gone once it is over.
     fn part(&self) -> PathBuf {
         self.base.join(PART)
+    }
+
+    /// The folder a fetched FFmpeg waits in for a later start.
+    fn next(&self) -> PathBuf {
+        self.base.join(NEXT)
     }
 }
 
@@ -282,7 +301,12 @@ fn begin(plan: &Plan, why: Why, wake: Wake) -> bool {
     let plan = plan.clone();
     let woken = wake.clone();
     let spawned = std::thread::Builder::new().name("install FFmpeg".to_owned()).spawn(move || {
-        run(&plan, why, marked, &woken);
+        if run(&plan, why, marked, &woken) == Some(How::Waits) {
+            let say = |line: &str| crate::applog::event("video", line);
+            if place_waiting(&plan, &say, || std::thread::sleep(AGAIN_AFTER)) {
+                installed(&plan, How::FetchedBefore);
+            }
+        }
     });
     if let Err(error) = spawned {
         let why =
@@ -298,8 +322,8 @@ fn begin(plan: &Plan, why: Why, wake: Wake) -> bool {
 }
 
 /// The work itself, on its own thread: see [`begin`]. The log says what became of the folder,
-/// and which FFmpeg the app now runs.
-fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) {
+/// and which FFmpeg the app now runs. Returns how it came there, if it went well.
+fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) -> Option<How> {
     let _work = WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if marked {
         wake();
@@ -319,10 +343,15 @@ fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) {
         .unwrap_or_else(|_| {
             Err(tf("media.ffmpeg.fetch.stopped", "the download stopped ({error})", &[("error", "panic")]))
         });
-    if let Ok(Some(how)) = &result {
-        sp_video::set_fetched_ffmpeg_checked(true);
-        say(&format!("FFmpeg installed at {} ({})", plan.folder().display(), how.words()));
+    match &result {
+        Ok(Some(How::Waits)) => say(&format!(
+            "the FFmpeg at {} is in use, so it stays as it is; the new one goes in its place later",
+            plan.folder().display()
+        )),
+        Ok(Some(how)) => installed(plan, *how),
+        _ => {}
     }
+    let how = result.as_ref().ok().copied().flatten();
     match sp_video::ffmpeg_program() {
         Some(used) => say(&format!("FFmpeg used: {}", used.display())),
         None => say("FFmpeg used: none (it isn't on this computer)"),
@@ -331,9 +360,49 @@ fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) {
         mark_ended(&result.map(|_| ()));
         wake();
     }
+    how
 }
 
-/// How the folder came to hold the app's own FFmpeg.
+/// The folder holds the app's own FFmpeg, checked: the lookup runs it first from now on.
+fn installed(plan: &Plan, how: How) {
+    sp_video::set_fetched_ffmpeg_checked(true);
+    crate::applog::event("video", &format!("FFmpeg installed at {} ({})", plan.folder().display(), how.words()));
+}
+
+/// Tries again, after each `pause`, to put the FFmpeg that waits in its place, until it is there
+/// or [`AGAIN_TIMES`] tries were made. It is checked once, first: one an earlier version left there
+/// never goes in, and with a copy beside the program [`install`] didn't look at it. Whether it was
+/// put there; a last try that went wrong is said in `say` (the log). (A copy from beside the
+/// program doesn't wait: videos play with that one.)
+///
+/// On Windows a video that plays with the older one refuses the move. One that starts just between
+/// the two renames finds no FFmpeg in the folder: milliseconds, or up to a second where the second
+/// rename must be tried again.
+fn place_waiting(plan: &Plan, say: &dyn Fn(&str), mut pause: impl FnMut()) -> bool {
+    if !holds_own(&plan.next(), plan) {
+        return false;
+    }
+    let mut wrong = None;
+    for _ in 0..AGAIN_TIMES {
+        pause();
+        let _work = WORK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // (Gone meanwhile when a video added or played put it in place.)
+        if !has_both(&plan.next()) {
+            break;
+        }
+        match place_next(plan) {
+            Ok(true) => return true,
+            Ok(false) => wrong = None,
+            Err(error) => wrong = Some(error),
+        }
+    }
+    if let Some(error) = wrong {
+        say(&format!("the FFmpeg that waits ({}) wasn't put in place: {error}", plan.next().display()));
+    }
+    false
+}
+
+/// How the folder came to hold the app's own FFmpeg, or that it doesn't yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
     /// It held it already.
@@ -341,6 +410,10 @@ pub enum How {
     /// Copied from beside the program.
     Copied,
     Fetched,
+    /// Fetched at an earlier start, when the one there was in use.
+    FetchedBefore,
+    /// Not yet: the older one there is in use and stays, and a later start tries again.
+    Waits,
 }
 
 impl How {
@@ -350,31 +423,49 @@ impl How {
             How::Already => "there already, checked",
             How::Copied => "copied from the package",
             How::Fetched => "fetched",
+            How::FetchedBefore => "fetched at an earlier start",
+            How::Waits => "not yet: an older one is in use",
         }
     }
 }
 
 /// Makes sure the folder holds the app's own FFmpeg (both programs' SHA-256): as it is, or
-/// copied from beside the program when the copy there is the app's own, or else fetched, if
-/// `may_fetch` lets a fetch begin (none: it didn't). Each step is said in `say` (the log); the
-/// error is in the operator's words. Blocks for as long as the copy or the download takes:
-/// never on the window's or the screens' thread.
+/// copied from beside the program when the copy there is the app's own, or fetched at an earlier
+/// start, or else fetched now, if `may_fetch` lets a fetch begin (none: it didn't). Where an older
+/// FFmpeg there is in use, it stays ([`How::Waits`]). Each step is said in `say` (the log); the
+/// error is in the operator's words. Blocks for as long as the copy or the download takes: never
+/// on the window's or the screens' thread.
 pub fn install(plan: &Plan, say: &dyn Fn(&str), may_fetch: &mut dyn FnMut() -> bool) -> Result<Option<How>, String> {
+    let next = plan.next();
     if holds_own(&plan.folder(), plan) {
+        let _ = std::fs::remove_dir_all(&next);
         return Ok(Some(How::Already));
     }
     if let Some(beside) = plan.beside.as_deref()
         && PROGRAMS.iter().all(|name| beside.join(name).is_file())
     {
         match copy_in(beside, plan) {
-            Ok(()) => return Ok(Some(How::Copied)),
+            Ok(true) => return Ok(Some(How::Copied)),
+            // (The copy isn't kept: the next start makes it again, from this computer.)
+            Ok(false) => return Ok(Some(How::Waits)),
             Err(why) => say(&format!("FFmpeg beside the program ({}) wasn't copied: {why}", beside.display())),
         }
+    }
+    if holds_own(&next, plan) {
+        // It stays there after an error too, for a later try: fetching it again wouldn't help.
+        return match place_next(plan) {
+            Ok(true) => Ok(Some(How::FetchedBefore)),
+            Ok(false) => Ok(Some(How::Waits)),
+            Err(why) => {
+                say(&format!("the FFmpeg fetched before ({}) wasn't put in place: {why}", next.display()));
+                Err(not_saved(why))
+            }
+        };
     }
     if !may_fetch() {
         return Ok(None);
     }
-    fetch(plan, say).map(|_| Some(How::Fetched))
+    fetch(plan, say).map(Some)
 }
 
 /// True when `folder` holds both programs, each with the SHA-256 expected.
@@ -433,10 +524,11 @@ fn fresh(part: &Path) -> std::io::Result<()> {
 /// Copies the app's own FFmpeg from beside the program, with its licence and the note of its
 /// source from the package's `Licences` where they are, into the temporary folder, checks each
 /// program's SHA-256 as it is copied, and renames the copy into place. Nothing beside the program
-/// is changed. The error is for the log.
-fn copy_in(beside: &Path, plan: &Plan) -> Result<(), String> {
+/// is changed. False when the older FFmpeg there is in use ([`put_in_place`]). The error is for
+/// the log.
+fn copy_in(beside: &Path, plan: &Plan) -> Result<bool, String> {
     let part = plan.part();
-    let copied = || -> Result<(), String> {
+    let copied = || -> Result<bool, String> {
         fresh(&part).map_err(|e| e.to_string())?;
         let copy = part.join(FOLDER);
         std::fs::create_dir_all(&copy).map_err(|e| e.to_string())?;
@@ -467,15 +559,17 @@ fn copy_in(beside: &Path, plan: &Plan) -> Result<(), String> {
 /// folder beside the programs' (`ffmpeg.part`), its size and SHA-256 checked before anything is
 /// unpacked, the five files expected taken from it into a folder of their own there (the
 /// programs checked by their own SHA-256 too), and that folder renamed into place, in place of a
-/// broken or outdated one. The temporary folder goes whatever happens. Each step is said in
-/// `say` (the log); the error is in the operator's words.
-pub fn fetch(plan: &Plan, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+/// broken or outdated one, or, where that one is in use, beside it for a later start
+/// ([`How::Waits`]). The temporary folder goes whatever happens. Each step is said in `say` (the
+/// log); the error is in the operator's words.
+pub fn fetch(plan: &Plan, say: &dyn Fn(&str)) -> Result<How, String> {
     say(&format!("fetching FFmpeg from {}\u{2026}", plan.url));
     let part = plan.part();
     let result = fetch_into(plan, &part, say);
     let _ = std::fs::remove_dir_all(&part);
     match &result {
-        Ok(folder) => say(&format!("FFmpeg put in place at {}", folder.display())),
+        Ok(How::Waits) => say(&format!("FFmpeg kept at {} for a later start", plan.next().display())),
+        Ok(_) => say(&format!("FFmpeg put in place at {}", plan.folder().display())),
         Err(why) => say(&format!("FFmpeg was not fetched: {}", crate::i18n::english_of(why))),
     }
     result
@@ -489,7 +583,7 @@ fn not_saved(error: std::io::Error) -> String {
     )
 }
 
-fn fetch_into(plan: &Plan, part: &Path, say: &dyn Fn(&str)) -> Result<PathBuf, String> {
+fn fetch_into(plan: &Plan, part: &Path, say: &dyn Fn(&str)) -> Result<How, String> {
     let lower = plan.url.to_ascii_lowercase();
     if !(lower.starts_with("https://") || plan.local && crate::free_songbooks::is_local(&plan.url)) {
         return Err(t("media.ffmpeg.fetch.not_https", "its address isn't a secure (https) one").to_owned());
@@ -503,9 +597,16 @@ fn fetch_into(plan: &Plan, part: &Path, say: &dyn Fn(&str)) -> Result<PathBuf, S
     say(&format!("FFmpeg fetched and checked: {} bytes, SHA-256 {sum} as expected", plan.size));
     let unpacked = part.join(FOLDER);
     unpack(&download, &unpacked, plan)?;
-    let folder = plan.folder();
-    put_in_place(&unpacked, &folder, part).map_err(not_saved)?;
-    Ok(folder)
+    if put_in_place(&unpacked, &plan.folder(), part).map_err(not_saved)? {
+        return Ok(How::Fetched);
+    }
+    // (One waiting there already isn't the app's own, or it would have been taken: see `install`.)
+    let next = plan.next();
+    if next.symlink_metadata().is_ok() {
+        std::fs::remove_dir_all(&next).map_err(not_saved)?;
+    }
+    retried(|| std::fs::rename(&unpacked, &next)).map_err(not_saved)?;
+    Ok(How::Waits)
 }
 
 /// What is said of a file that isn't the one this version expects.
@@ -519,7 +620,7 @@ fn download_to(plan: &Plan, to: &Path) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
-        // 23 MB over a slow church connection may take a while.
+        // 25 MB over a slow church connection may take a while.
         .timeout_global(Some(Duration::from_secs(30 * 60)))
         // GitHub sends the file from elsewhere: every step must be https too (but for a test
         // server on this computer).
@@ -605,15 +706,27 @@ fn unpack(zip_path: &Path, into: &Path, plan: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-/// Renames the new folder into place as `folder`. One already there (broken, or not the app's
-/// own FFmpeg) is moved into the temporary folder first, which goes after, or else deleted; if
-/// the new one then can't be put in place, the old one is put back.
-fn put_in_place(new: &Path, folder: &Path, part: &Path) -> std::io::Result<()> {
+/// Puts the FFmpeg that waits in its place, as [`put_in_place`] does.
+fn place_next(plan: &Plan) -> std::io::Result<bool> {
+    let part = plan.part();
+    let placed = fresh(&part).and_then(|()| put_in_place(&plan.next(), &plan.folder(), &part));
+    let _ = std::fs::remove_dir_all(&part);
+    placed
+}
+
+/// Renames the new folder into place as `folder`, and says whether it did. One already there
+/// (broken, or not the app's own FFmpeg) is moved into the temporary folder first, which goes
+/// after; if the new one then can't be put in place, the old one is put back. One that can't be
+/// moved is in use: with both its programs it stays, untouched (false), for videos play with it;
+/// deleting it would take what isn't in use and leave the rest. Only a broken one is deleted.
+fn put_in_place(new: &Path, folder: &Path, part: &Path) -> std::io::Result<bool> {
     let aside = part.join("old");
     let mut moved_aside = false;
     if folder.symlink_metadata().is_ok() {
-        if retried(|| std::fs::rename(folder, &aside)).is_ok() {
+        if retried(|| move_aside(folder, &aside)).is_ok() {
             moved_aside = true;
+        } else if has_both(folder) {
+            return Ok(false);
         } else if folder.is_dir() {
             std::fs::remove_dir_all(folder)?;
         } else {
@@ -622,9 +735,26 @@ fn put_in_place(new: &Path, folder: &Path, part: &Path) -> std::io::Result<()> {
     }
     retried(|| std::fs::rename(new, folder)).inspect_err(|_| {
         if moved_aside {
-            let _ = std::fs::rename(&aside, folder);
+            let _ = retried(|| std::fs::rename(&aside, folder));
         }
-    })
+    })?;
+    Ok(true)
+}
+
+/// Whether a folder has both programs, of whatever version: this app only ever puts whole ones
+/// there.
+fn has_both(folder: &Path) -> bool {
+    PROGRAMS.iter().all(|name| folder.join(name).metadata().is_ok_and(|file| file.is_file() && file.len() > 0))
+}
+
+/// Moves the old folder away. In a test it can be refused, as Windows refuses it while one of the
+/// programs runs; other systems move and delete such a folder all the same.
+fn move_aside(folder: &Path, aside: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::IN_USE.get() {
+        return Err(std::io::Error::other("in use, as the test says"));
+    }
+    std::fs::rename(folder, aside)
 }
 
 /// A rename tried a few times, a fifth of a second apart: on Windows a program just written may
@@ -653,6 +783,13 @@ pub struct Told {
     begun: u64,
     ended: u64,
     waiting: Vec<PathBuf>,
+}
+
+/// The media playlist a video that waited for FFmpeg goes in, as the bin takes it: the one open in the
+/// window (`shown`), as any file added there. None for one sent from a page: the playlist may be playing,
+/// and what a phone sends comes up only once somebody shows it.
+fn playlist_to_join(sent: bool, shown: Option<sp_model::Uuid>) -> Option<sp_model::Uuid> {
+    shown.filter(|_| !sent)
 }
 
 impl crate::App {
@@ -699,11 +836,16 @@ impl crate::App {
         true
     }
 
+    /// Whether a video is kept to be added once FFmpeg is here ([`App::ffmpeg_for_added`]).
+    pub(crate) fn waits_for_ffmpeg(&self, path: &Path) -> bool {
+        self.ffmpeg_fetch.waiting.iter().any(|kept| kept == path)
+    }
+
     /// A video couldn't be opened to play. When that is because FFmpeg is missing, a fetch
     /// begins if it may, and the words are the app's own, saying so; otherwise the player's.
     pub(crate) fn video_problem(&self, path: &Path, problem: String) -> String {
         if !crate::media::needs_missing_ffmpeg(path) {
-            return problem;
+            return crate::media::player_problem(problem);
         }
         self.fetch_missing_ffmpeg(Why::Played);
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -750,8 +892,10 @@ impl crate::App {
                 // Videos of the bin that couldn't be read for want of FFmpeg are read again.
                 self.read_unreadable_media_again();
                 let mut added = Vec::new();
+                let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
                 for path in waiting {
-                    if self.add_media_file(&path) == Ok(true) {
+                    let playlist = playlist_to_join(crate::media::sent_here(&path), shown);
+                    if self.add_media_file_to(&path, playlist) == Ok(true) {
                         added.push(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                     }
                 }
@@ -775,8 +919,8 @@ impl crate::App {
                     .live_media()
                     .and_then(|index| self.show.media().get(index))
                     .is_some_and(|item| crate::media::is_video(&item.path));
-                if live_video && self.video.is_none() {
-                    self.video_refused = None;
+                let failed = self.running.as_mut().is_some_and(|r| r.home_state.files.forget_failures_but(&[]));
+                if failed || (live_video && self.video.is_none()) {
                     self.refresh_output();
                 }
             }
@@ -804,6 +948,11 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
+    thread_local! {
+        /// The FFmpeg in the folder is in use, for what this test's thread does (see `move_aside`).
+        pub(super) static IN_USE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
     /// A folder of its own for one test.
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sp-ffmpeg-fetch-{}-{name}", std::process::id()));
@@ -815,6 +964,16 @@ mod tests {
     /// Stand-ins for the two programs, written for these tests.
     const FFMPEG: &[u8] = b"a program standing in for ffmpeg";
     const FFPROBE: &[u8] = b"a program standing in for ffprobe";
+
+    /// A phone's video that waited for FFmpeg doesn't come up by itself in the playlist open in the window,
+    /// which may be playing; one added at the computer joins it.
+    #[test]
+    fn a_video_sent_from_a_page_joins_no_playlist_once_ffmpeg_is_here() {
+        let shown = Some(sp_model::Uuid::new_v4());
+        assert_eq!(playlist_to_join(true, shown), None);
+        assert_eq!(playlist_to_join(false, shown), shown);
+        assert_eq!(playlist_to_join(false, None), None);
+    }
 
     /// A zip with these entries, deflated as the real one is, after the folder's own entry, as
     /// in the real one.
@@ -897,7 +1056,7 @@ mod tests {
     }
 
     /// The log's lines a fetch said, kept for the test.
-    fn fetch_saying(plan: &Plan) -> (Result<PathBuf, String>, Vec<String>) {
+    fn fetch_saying(plan: &Plan) -> (Result<How, String>, Vec<String>) {
         let lines = Mutex::new(Vec::new());
         let result = fetch(plan, &|line| lines.lock().unwrap().push(line.to_owned()));
         (result, lines.into_inner().unwrap())
@@ -1005,7 +1164,7 @@ mod tests {
         });
         let plan = plan_for(&format!("{address}/release/ffmpeg.zip"), &zip, &base);
         let (result, lines) = fetch_saying(&plan);
-        assert_eq!(result.unwrap(), base.join("ffmpeg"));
+        assert_eq!(result, Ok(How::Fetched));
         assert_eq!(names_in(&base.join("ffmpeg")), FIVE);
         assert_eq!(std::fs::read(base.join("ffmpeg/ffmpeg.exe")).unwrap(), FFMPEG);
         assert!(!base.join("ffmpeg.part").exists(), "the temporary folder goes");
@@ -1069,9 +1228,121 @@ mod tests {
         // And a new one goes in its place.
         std::fs::create_dir_all(part.join("new")).unwrap();
         std::fs::write(part.join("new/ffmpeg.exe"), b"the new one").unwrap();
-        put_in_place(&part.join("new"), &folder, &part).unwrap();
+        assert!(put_in_place(&part.join("new"), &folder, &part).unwrap());
         assert_eq!(std::fs::read(folder.join("ffmpeg.exe")).unwrap(), b"the new one");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// An older FFmpeg of both programs in the folder, as an earlier version put it there.
+    fn older(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("ffmpeg.exe"), b"the older ffmpeg").unwrap();
+        std::fs::write(folder.join("ffprobe.exe"), b"the older ffprobe").unwrap();
+    }
+
+    fn is_older(folder: &Path) -> bool {
+        std::fs::read(folder.join("ffmpeg.exe")).is_ok_and(|bytes| bytes == b"the older ffmpeg")
+            && std::fs::read(folder.join("ffprobe.exe")).is_ok_and(|bytes| bytes == b"the older ffprobe")
+    }
+
+    #[test]
+    fn an_older_ffmpeg_in_use_stays_whole_and_the_one_fetched_waits_for_a_later_start() {
+        let base = temp("in-use");
+        let (folder, next) = (base.join("ffmpeg"), base.join("ffmpeg.next"));
+        older(&folder);
+        let zip = good_zip();
+        // One answer only: a second fetch would find nobody.
+        let address = serve(|_| vec![ok(&zip, Some(zip.len()))]);
+        let plan = plan_for(&format!("{address}/ffmpeg.zip"), &zip, &base);
+        IN_USE.set(true);
+        let (result, lines) = install_saying(&plan);
+        assert!(is_older(&folder), "both older programs are still there: {:?}", names_in(&base));
+        assert_eq!(result, Ok(Some(How::Waits)), "{lines:?}");
+        assert!(lines.last().unwrap().starts_with("FFmpeg kept at"), "{lines:?}");
+        assert_eq!(names_in(&next), FIVE);
+        assert_eq!(names_in(&base), ["ffmpeg", "ffmpeg.next"]);
+        assert_eq!(sp_video::ffmpeg_program_with_fetched(&folder), Some(folder.join("ffmpeg.exe")));
+        // The next start, still in use: it stays, and nothing is fetched.
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a second fetch")), Ok(Some(How::Waits)));
+        assert!(is_older(&folder));
+        assert_eq!(names_in(&next), FIVE);
+        // And the one after, in use no more: the one that waited goes in its place.
+        IN_USE.set(false);
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a second fetch")), Ok(Some(How::FetchedBefore)));
+        assert_eq!(std::fs::read(folder.join("ffmpeg.exe")).unwrap(), FFMPEG);
+        assert_eq!(names_in(&base), ["ffmpeg"]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn one_that_waits_goes_in_as_soon_as_the_older_one_is_free_and_the_tries_end() {
+        let base = temp("again");
+        let (folder, next) = (base.join("ffmpeg"), base.join("ffmpeg.next"));
+        older(&folder);
+        let zip = good_zip();
+        let address = serve(|_| vec![ok(&zip, Some(zip.len()))]);
+        let plan = plan_for(&format!("{address}/ffmpeg.zip"), &zip, &base);
+        IN_USE.set(true);
+        assert_eq!(install_saying(&plan).0, Ok(Some(How::Waits)));
+        // In use all the while: the tries end, and both are as they were.
+        let mut pauses = 0;
+        assert!(!place_waiting(&plan, &|line| panic!("{line}"), || pauses += 1));
+        assert_eq!(pauses, AGAIN_TIMES);
+        assert!(is_older(&folder));
+        assert_eq!(names_in(&next), FIVE);
+        // The videos of the bin are read by the third try: it goes in then, with no fetch.
+        let mut pauses = 0;
+        let placed = place_waiting(&plan, &|_| {}, || {
+            pauses += 1;
+            IN_USE.set(pauses < 3);
+        });
+        assert!(placed);
+        assert_eq!(pauses, 3);
+        assert_eq!(std::fs::read(folder.join("ffmpeg.exe")).unwrap(), FFMPEG);
+        assert_eq!(names_in(&base), ["ffmpeg"]);
+        // Nothing waits any more: no try at all.
+        assert!(!place_waiting(&plan, &|_| {}, || panic!("nothing waits")));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn one_an_earlier_version_left_waiting_never_goes_in() {
+        let root = temp("left-waiting");
+        let (base, beside) = (root.join("Local/SoftPresenter"), root.join("Desktop folder"));
+        let (folder, next) = (base.join("ffmpeg"), base.join("ffmpeg.next"));
+        package(&beside, FFMPEG);
+        older(&folder);
+        std::fs::create_dir_all(&next).unwrap();
+        std::fs::write(next.join("ffmpeg.exe"), b"what an earlier version fetched").unwrap();
+        std::fs::write(next.join("ffprobe.exe"), b"and its ffprobe").unwrap();
+        let plan = Plan { beside: Some(beside), ..plan_for(&nobody(), b"unused", &base) };
+        IN_USE.set(true);
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a fetch")), Ok(Some(How::Waits)));
+        // The older one is free now, so only the check keeps the other out.
+        IN_USE.set(false);
+        let mut pauses = 0;
+        let placed = place_waiting(&plan, &|_| {}, || pauses += 1);
+        assert!(is_older(&folder), "what waited went in unchecked");
+        assert_eq!((placed, pauses), (false, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_older_ffmpeg_in_use_stays_whole_beside_a_package_too_and_nothing_is_fetched() {
+        let root = temp("in-use-copy");
+        let (base, beside) = (root.join("Local/SoftPresenter"), root.join("Desktop folder"));
+        package(&beside, FFMPEG);
+        older(&base.join("ffmpeg"));
+        let plan = Plan { beside: Some(beside), ..plan_for(&nobody(), b"unused", &base) };
+        IN_USE.set(true);
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a fetch")), Ok(Some(How::Waits)));
+        assert!(is_older(&base.join("ffmpeg")));
+        assert_eq!(names_in(&base), ["ffmpeg"]);
+        // A broken one, of one program, is still replaced where it can't be moved.
+        std::fs::remove_file(base.join("ffmpeg/ffprobe.exe")).unwrap();
+        assert_eq!(install(&plan, &|_| {}, &mut || panic!("a fetch")), Ok(Some(How::Copied)));
+        assert_eq!(names_in(&base.join("ffmpeg")), FIVE);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1092,7 +1363,7 @@ mod tests {
         let address = serve(|_| vec![ok(&zip, Some(zip.len()))]);
         let result = fetch(&plan_for(&format!("{address}/ffmpeg.zip"), &zip, &base), &|_| {});
         // The five are taken; nothing else is written anywhere.
-        assert_eq!(result.unwrap(), base.join("ffmpeg"));
+        assert_eq!(result, Ok(How::Fetched));
         assert_eq!(names_in(&base.join("ffmpeg")), FIVE);
         assert_eq!(names_in(&base), ["ffmpeg"]);
         assert_eq!(names_in(&root), ["base"]);
@@ -1240,7 +1511,7 @@ mod tests {
     #[test]
     fn the_file_is_said_in_whole_megabytes() {
         use crate::i18n::{Language, with_language};
-        assert_eq!(with_language(Language::English, || size_words(SIZE)), "23 MB");
+        assert_eq!(with_language(Language::English, || size_words(23_239_219)), "23 MB");
         assert_eq!(with_language(Language::English, || size_words(400)), "1 MB");
     }
 }

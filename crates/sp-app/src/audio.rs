@@ -210,6 +210,13 @@ impl Library {
         self.following(id, pick, true, &[])
     }
 
+    /// The track before `id` in its playlist, round to the last from the first, shuffled or not.
+    pub fn before(&self, id: Uuid) -> Option<&Track> {
+        let (playlist, at) = self.place_of(id)?;
+        let count = playlist.tracks.len();
+        playlist.tracks.get((at + count).checked_sub(1)? % count.max(1))
+    }
+
     /// The track after `id` in its playlist, leaving out `failed`: the next, or with shuffle one
     /// not yet played this time round. After the last (with shuffle, once every track has
     /// played), round to the first again (a fresh order, never the track that just played
@@ -335,6 +342,11 @@ pub enum Event {
     /// A track could not be played: one asked for (what played goes on), or one lined up to
     /// follow (`lined_up`).
     Failed { track: Uuid, problem: String, lined_up: bool },
+    /// What plays has had no sound output to be heard through for a while: in words, for a
+    /// notice that stands until [`Event::OutputBack`].
+    NoOutput { problem: String },
+    /// There is one again, or nothing plays that wants it: the notice with these words goes.
+    OutputBack { problem: String },
 }
 
 /// A track the player has asked to play.
@@ -351,7 +363,13 @@ struct Asked {
 struct Out {
     /// Kept open for as long as the app runs, once a track has been played (none for a test's
     /// stand-in).
-    _output: Option<sp_video::sound::Output>,
+    output: Option<sp_video::sound::Output>,
+    /// Since when a test's stand-in has had no output, while it hasn't.
+    #[cfg(test)]
+    stand_in_gone: tests::Since,
+    /// That is so because only keys are on displays.
+    #[cfg(test)]
+    stand_in_withheld: Arc<std::sync::atomic::AtomicBool>,
     orders: std::sync::mpsc::SyncSender<deck::Order>,
     returned: std::sync::mpsc::Receiver<Arc<stream::Shared>>,
     controls: Arc<deck::Controls>,
@@ -367,14 +385,47 @@ impl Out {
         let controls = Arc::new(deck::Controls::default());
         controls.set_volume(volume);
         controls.set_paused(paused);
-        let deck = deck::Deck::new(rate, orders_in, returned_out, controls.clone());
-        (Out { _output: None, orders, returned, controls, rate }, deck)
+        let deck = deck::Deck::new(rate, deck::Keeps::Place, orders_in, returned_out, controls.clone());
+        let out = Out {
+            output: None,
+            #[cfg(test)]
+            stand_in_gone: tests::Since::default(),
+            #[cfg(test)]
+            stand_in_withheld: Arc::default(),
+            orders,
+            returned,
+            controls,
+            rate,
+        };
+        (out, deck)
+    }
+
+    /// How long there has been no sound output to be heard through; `None` while there is one.
+    fn gone(&self) -> Option<Duration> {
+        #[cfg(test)]
+        if let Some(since) = *self.stand_in_gone.lock().unwrap() {
+            return Some(since.elapsed());
+        }
+        self.output.as_ref()?.gone()
+    }
+
+    /// Whether that is so on purpose: only keys are on a Room box's displays.
+    fn withheld(&self) -> bool {
+        #[cfg(test)]
+        if self.stand_in_withheld.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        self.output.as_ref().is_some_and(sp_video::sound::Output::withheld)
     }
 }
 
 /// How long a reply held for a track waiting for the sound output (`audio play`, `audio next`)
 /// waits before it says so: an output that runs is seen running within a few milliseconds.
 pub const REPLY_WAITING_AFTER: Duration = Duration::from_millis(500);
+
+/// What plays has had no sound output for this long when a notice says so: a change from one
+/// output to another, which takes a moment, is no news.
+const SAY_NO_OUTPUT_AFTER: Duration = Duration::from_secs(2);
 
 /// A wait for the sound output to be seen running before it is opened: the computer's own
 /// check, or a test's stand-in.
@@ -471,6 +522,8 @@ pub struct Player {
     gave_up: Option<Uuid>,
     /// The last track asked for that could not be played, and why.
     refused: Option<(Uuid, String)>,
+    /// The words of the notice that stands, while there is no sound output.
+    no_output: Option<String>,
     /// The minute's figures for the log.
     minute: Minute,
     /// Stands in for the sound output and its check in a test.
@@ -499,6 +552,7 @@ impl Default for Player {
             failed: Vec::new(),
             gave_up: None,
             refused: None,
+            no_output: None,
             minute: Minute { began: Instant::now(), underruns: 0, blocks: 0 },
             #[cfg(test)]
             stand_in: None,
@@ -535,7 +589,7 @@ impl Player {
         let rate = output.rate();
         let (mut out, deck) = Out::with_deck(rate, self.volume, paused);
         output.mixer().add(deck);
-        out._output = Some(output);
+        out.output = Some(output);
         applog::event(
             "audio",
             &format!("sound output opened: stereo at {rate} Hz, decoded ahead and joined to the frame"),
@@ -628,15 +682,64 @@ impl Player {
         }
     }
 
-    /// Whether a track asked for waits for the sound output to be seen running before it is
-    /// opened (a Mac's display asleep): it plays once it has been.
+    /// Whether a track waits for a sound output: for one to be seen running before it is opened
+    /// (a Mac's display asleep), or because the computer has none now (the TV or the mixer
+    /// switched off). It plays, or plays on from where it is, once there is one.
     pub fn waiting_for_output(&self) -> bool {
-        self.opening.is_some()
+        self.opening.is_some() || self.without_output().is_some_and(|gone| gone >= REPLY_WAITING_AFTER)
     }
 
     /// How long the track asked for has waited for the sound output, while it waits.
     pub fn waited_for_output(&self, track: Uuid) -> Option<Duration> {
-        self.opening.as_ref().filter(|opening| opening.track.id == track).map(|opening| opening.since.elapsed())
+        if let Some(opening) = &self.opening {
+            return (opening.track.id == track).then(|| opening.since.elapsed());
+        }
+        let asked = self.asked.as_ref().filter(|asked| asked.track == track)?;
+        self.without_output().map(|gone| gone.min(asked.at.elapsed()))
+    }
+
+    /// How long what plays has had no sound output to be heard through.
+    fn without_output(&self) -> Option<Duration> {
+        self.asked.as_ref().or(self.now.as_ref())?;
+        self.out.as_ref()?.gone()
+    }
+
+    /// Whether what waits for the sound output waits for a fill to be on a display: only keys are
+    /// on a Room box's displays, and a key's never carries the sound.
+    pub fn waiting_for_a_fill(&self) -> bool {
+        self.opening.is_none() && self.out.as_ref().is_some_and(Out::withheld)
+    }
+
+    /// Says once that what plays has no sound output, and once that it is over; and says why
+    /// anew when that changes (a fill has come, and its display's card doesn't open).
+    fn tell_output(&mut self, events: &mut Vec<Event>) {
+        let paused = self.out.as_ref().is_some_and(|out| out.controls.paused());
+        let without = self.without_output().filter(|_| !paused);
+        let problem = without.map(|_| {
+            if self.waiting_for_a_fill() {
+                t(
+                    "tools.audio.no_output.only_keys",
+                    "Only keys are on displays, and a key's display never carries the sound. The audio plays on once \
+                     a fill is on one.",
+                )
+            } else {
+                t(
+                    "tools.audio.no_output.waiting",
+                    "This computer has no sound output right now. The audio plays on once it has one.",
+                )
+            }
+            .to_owned()
+        });
+        if self.no_output != problem {
+            events.extend(self.no_output.take().map(|problem| Event::OutputBack { problem }));
+        }
+        if self.no_output.is_none()
+            && without.is_some_and(|gone| gone >= SAY_NO_OUTPUT_AFTER)
+            && let Some(problem) = problem
+        {
+            self.no_output = Some(problem.clone());
+            events.push(Event::NoOutput { problem });
+        }
     }
 
     /// How soon to look again while the sound output is waited for (often at first, as an output
@@ -962,6 +1065,7 @@ impl Player {
             events.push(Event::Ended { track: now.track });
             self.now = None;
         }
+        self.tell_output(&mut events);
         self.minute_line(&name);
         events
     }
@@ -1577,6 +1681,9 @@ mod tests {
         assert_eq!(seek_to("99:00", s(0), None), Ok(s(5940)));
     }
 
+    /// Since when a stand-in has had no output, while it hasn't.
+    pub(super) type Since = Arc<std::sync::Mutex<Option<Instant>>>;
+
     /// Stands in for the computer's sound output and its check, with no sound card: the output
     /// runs while `runs` is on, can't be opened while `refuses` is on, counts its openings, and
     /// hands the deck it would play to the test, which plays it by taking its samples.
@@ -1586,9 +1693,21 @@ mod tests {
         refuses: Arc<std::sync::atomic::AtomicBool>,
         opened: Arc<std::sync::atomic::AtomicUsize>,
         deck: Arc<std::sync::Mutex<Option<deck::Deck>>>,
+        gone: Since,
+        withheld: Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl StandIn {
+        /// The output goes away, as if `ago`, or comes back.
+        fn set_gone(&self, ago: Option<Duration>) {
+            *self.gone.lock().unwrap() = ago.map(|ago| Instant::now().checked_sub(ago).unwrap());
+        }
+
+        /// Plays a block to nobody, as the output's keeper does while there is none.
+        fn play_unheard(&self) {
+            sp_video::sound::while_unheard(|| self.play());
+        }
+
         pub(super) fn look(&self) -> (Option<Duration>, Option<String>) {
             if self.runs.load(Ordering::Relaxed) { (None, None) } else { (Some(Duration::from_millis(5)), None) }
         }
@@ -1598,7 +1717,9 @@ mod tests {
                 return Err("the stand-in output refuses".to_owned());
             }
             self.opened.fetch_add(1, Ordering::Relaxed);
-            let (out, deck) = Out::with_deck(48_000, volume, paused);
+            let (mut out, deck) = Out::with_deck(48_000, volume, paused);
+            out.stand_in_gone = self.gone.clone();
+            out.stand_in_withheld = self.withheld.clone();
             *self.deck.lock().unwrap() = Some(deck);
             Ok(out)
         }
@@ -1772,6 +1893,71 @@ mod tests {
         assert!(matches!(player.outcome(tracks[0].id), Some(Err(_))));
         assert!(!player.waiting_for_output() && !player.on_its_way(tracks[0].id));
         assert_eq!(player.playing(), Playing::default());
+    }
+
+    /// The TV or the mixer is switched off as a track plays, and on again: the track holds its
+    /// place, one notice says why after a moment, and goes by itself once there is an output. A
+    /// track asked for meanwhile waits, says so, and is heard then.
+    #[test]
+    fn a_track_holds_its_place_while_there_is_no_sound_output_and_the_notice_goes_by_itself() {
+        let (stand_in, mut player, tracks, _folder) = stand_in_player(&["One", "Two"]);
+        stand_in.set_runs(true);
+        player.play_fading(&tracks[0], Duration::ZERO, |_| {}).unwrap();
+        tick_until(&mut player, |_, events| {
+            stand_in.play();
+            !events.is_empty()
+        });
+        // Just gone (a change of output takes a moment): nothing is said.
+        stand_in.set_gone(Some(Duration::from_millis(100)));
+        let at = player.playing().position;
+        assert_eq!(player.tick(|_| "track".to_owned()), Vec::new());
+        assert!(!player.waiting_for_output());
+        stand_in.set_gone(Some(SAY_NO_OUTPUT_AFTER));
+        let events = player.tick(|_| "track".to_owned());
+        let [Event::NoOutput { problem }] = events.as_slice() else { panic!("{events:?}") };
+        assert!(player.waiting_for_output());
+        for _ in 0..50 {
+            stand_in.play_unheard();
+            assert_eq!(player.tick(|_| "track".to_owned()), Vec::new(), "said once");
+        }
+        assert_eq!(player.playing().position, at, "the place is held");
+        // Paused, it asks for no output; played on, it does.
+        player.toggle_pause();
+        assert_eq!(player.tick(|_| "track".to_owned()), [Event::OutputBack { problem: problem.clone() }]);
+        player.toggle_pause();
+        assert_eq!(player.tick(|_| "track".to_owned()), [Event::NoOutput { problem: problem.clone() }]);
+        // It turns out that only keys are on displays, and then that a fill is: said each time.
+        assert!(!player.waiting_for_a_fill());
+        stand_in.withheld.store(true, Ordering::Relaxed);
+        assert!(player.waiting_for_a_fill() && player.waiting_for_output());
+        let told = player.tick(|_| "track".to_owned());
+        let [Event::OutputBack { problem: before }, Event::NoOutput { problem: only_keys }] = told.as_slice() else {
+            panic!("{told:?}")
+        };
+        assert_eq!(before, problem);
+        assert!(only_keys.starts_with("Only keys are on displays"), "{only_keys}");
+        assert_eq!(player.tick(|_| "track".to_owned()), [], "said once");
+        stand_in.withheld.store(false, Ordering::Relaxed);
+        let back = [Event::OutputBack { problem: only_keys.clone() }, Event::NoOutput { problem: problem.clone() }];
+        assert_eq!(player.tick(|_| "track".to_owned()), back);
+        // Many tracks asked for meanwhile: each is taken, none is refused, and the last waits.
+        for turn in 0..100 {
+            player.play_fading(&tracks[turn % 2], Duration::ZERO, |_| {}).unwrap();
+            stand_in.play_unheard();
+            assert_eq!(player.tick(|_| "track".to_owned()), Vec::new());
+        }
+        assert_eq!(player.outcome(tracks[1].id), None);
+        assert!(player.waited_for_output(tracks[1].id).is_some());
+        assert_eq!(player.waited_for_output(tracks[0].id), None);
+        stand_in.set_gone(None);
+        let events = tick_until(&mut player, |_, events| {
+            stand_in.play();
+            events.iter().any(|event| matches!(event, Event::Began { .. }))
+        });
+        assert!(events.contains(&Event::OutputBack { problem: problem.clone() }), "{events:?}");
+        assert!(events.iter().any(|event| matches!(event, Event::Began { track, .. } if *track == tracks[1].id)));
+        assert_eq!(player.outcome(tracks[1].id), Some(Ok(())));
+        player.stop();
     }
 
     /// While a track waits for the sound output, its length is read from its file, so a place

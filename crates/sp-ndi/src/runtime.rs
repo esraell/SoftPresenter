@@ -172,6 +172,9 @@ const FOUR_CC_RGBX: u32 = u32::from_le_bytes(*b"RGBX");
 /// `NDI_LIB_FOURCC('R', 'G', 'B', 'A')`: 8-bit red, green, blue and alpha. NDI's SDK
 /// documentation says of it, as of RGBX: "This data is not pre-multiplied."
 const FOUR_CC_RGBA: u32 = u32::from_le_bytes(*b"RGBA");
+/// `NDI_LIB_FOURCC('U', 'Y', 'V', 'Y')`: 8-bit 4:2:2, each two pixels side by side as their blue
+/// difference, the first's brightness, their red difference and the second's brightness.
+const FOUR_CC_UYVY: u32 = u32::from_le_bytes(*b"UYVY");
 /// `NDIlib_frame_format_type_progressive`.
 const PROGRESSIVE: c_int = 1;
 /// `NDIlib_send_timecode_synthesize`: NDI makes the timecode.
@@ -220,6 +223,10 @@ struct RecvCreate {
 /// `NDIlib_recv_color_format_RGBX_RGBA`: red, green, blue first, with an ignored fourth byte for
 /// a source with no alpha and the alpha for one with.
 const COLOR_RGBX_RGBA: c_int = 2;
+/// `NDIlib_recv_color_format_UYVY_RGBA`: UYVY for a source with no alpha (as NDI sends it, so
+/// its runtime converts nothing: 68% of a Raspberry Pi 4 core for a 1080p source, against 88%
+/// for RGBX), RGBA for one with.
+const COLOR_UYVY_RGBA: c_int = 3;
 /// `NDIlib_recv_bandwidth_video_only_highest` and `_lowest`: the picture only, full or lighter.
 const BANDWIDTH_FULL: c_int = 101;
 const BANDWIDTH_LIGHT: c_int = 1;
@@ -821,14 +828,38 @@ impl AudioFrame {
     }
 }
 
+/// How a received picture's pixels are laid out (see [`Asked`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Four bytes a pixel: red, green, blue and a fourth byte.
+    Rgba,
+    /// Two bytes a pixel, two pixels at a time: blue difference, brightness, red difference,
+    /// brightness (BT.709 for HD, BT.601 below it, limited range, as NDI sends it).
+    Uyvy,
+}
+
+/// What a receiver asks NDI for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Asked {
+    /// Red, green and blue (and alpha, where the source has it), converted by NDI's runtime.
+    #[default]
+    Rgba,
+    /// A source with no alpha as it is sent, 4:2:2 ([`Layout::Uyvy`]); one with as RGBA.
+    Yuv,
+}
+
 /// One picture received, valid only inside the call that is handed it.
 pub struct VideoRef<'a> {
     pub width: u32,
     pub height: u32,
     pub bytes_per_row: usize,
-    /// Rows of red, green, blue and a fourth byte: the alpha when `alpha`, else to be ignored.
+    /// Rows of pixels as `layout` says: for [`Layout::Rgba`], red, green, blue and a fourth
+    /// byte, the alpha when `alpha`, else to be ignored.
     pub rows: &'a [u8],
+    pub layout: Layout,
     pub alpha: bool,
+    /// When the sender sent it, in NDI's time (100 ns since 1970); `None` when it doesn't say.
+    pub timestamp: Option<i64>,
     /// How many pictures a second the sender says it sends, as a fraction (`60000 / 1001`);
     /// `None` when it says nothing usable.
     pub rate: Option<(u32, u32)>,
@@ -843,6 +874,11 @@ pub struct AudioRef<'a> {
 }
 
 impl AudioRef<'_> {
+    /// When the sender sent it, in NDI's time (100 ns since 1970); `None` when it doesn't say.
+    pub fn timestamp(&self) -> Option<i64> {
+        stamped(self.frame.timestamp)
+    }
+
     pub fn channels(&self) -> impl Iterator<Item = &[f32]> {
         (0..self.frame.no_channels as usize).map(move |channel| {
             // SAFETY: capture validated the layout, and NDI keeps these samples alive
@@ -853,6 +889,11 @@ impl AudioRef<'_> {
 }
 
 pub(crate) type OnAudio = dyn FnMut(&AudioRef<'_>) + Send;
+
+/// A frame's timestamp, unless it is NDI's `NDIlib_recv_timestamp_undefined` (or nothing).
+fn stamped(timestamp: i64) -> Option<i64> {
+    (timestamp > 0 && timestamp != i64::MAX).then_some(timestamp)
+}
 
 /// What a wait for the next thing from a source brought.
 pub enum Captured {
@@ -871,14 +912,24 @@ pub struct Receiver {
 }
 
 impl Receiver {
-    /// Connects by name. A light stream always receives pictures only.
-    pub fn new(runtime: &'static Runtime, source: &str, light: bool, audio: bool) -> Result<Receiver, String> {
+    /// Connects by name, asking for pictures as `asked` says. A light stream always receives
+    /// pictures only.
+    pub fn new(
+        runtime: &'static Runtime,
+        source: &str,
+        light: bool,
+        audio: bool,
+        asked: Asked,
+    ) -> Result<Receiver, String> {
         let receiving = runtime.receiving()?;
         let name = CString::new(source).map_err(|_| "An NDI name can't contain a zero byte.".to_owned())?;
         let audio = audio && !light && receiving.recv_free_audio.is_some();
         let settings = RecvCreate {
             source: SourceT { name: name.as_ptr(), url: std::ptr::null() },
-            color_format: COLOR_RGBX_RGBA,
+            color_format: match asked {
+                Asked::Rgba => COLOR_RGBX_RGBA,
+                Asked::Yuv => COLOR_UYVY_RGBA,
+            },
             bandwidth: if audio {
                 BANDWIDTH_AV
             } else if light {
@@ -932,26 +983,42 @@ impl Receiver {
         let kind = unsafe { (receiving.recv_capture)(self.instance, &mut frame, audio_ptr, std::ptr::null_mut(), ms) };
         match kind {
             FRAME_VIDEO => {
-                if let (Ok(width), Ok(height), Ok(stride)) =
-                    (u32::try_from(frame.xres), u32::try_from(frame.yres), usize::try_from(frame.line_stride_in_bytes))
-                    && !frame.data.is_null()
+                // The bytes each row's pixels take: four a pixel, or four for each two pixels.
+                let layout = match frame.four_cc {
+                    FOUR_CC_RGBX | FOUR_CC_RGBA => Some(Layout::Rgba),
+                    FOUR_CC_UYVY => Some(Layout::Uyvy),
+                    _ => None,
+                };
+                let row_bytes = |width: u32| match layout {
+                    Some(Layout::Uyvy) => width.div_ceil(2) as usize * 4,
+                    _ => width as usize * 4,
+                };
+                if let (Ok(width), Ok(height), Ok(stride), Some(layout)) = (
+                    u32::try_from(frame.xres),
+                    u32::try_from(frame.yres),
+                    usize::try_from(frame.line_stride_in_bytes),
+                    layout,
+                ) && !frame.data.is_null()
                     && width > 0
                     && height > 0
-                    && stride >= width as usize * 4
-                    && matches!(frame.four_cc, FOUR_CC_RGBX | FOUR_CC_RGBA)
+                    && stride >= row_bytes(width)
                 {
                     // The last row needs only its pixels, not the padding after them.
-                    let len = stride * (height as usize - 1) + width as usize * 4;
+                    let len = stride * (height as usize - 1) + row_bytes(width);
                     // SAFETY: NDI says `data` holds `height` rows `stride` bytes apart, each
-                    // with `width` four-byte pixels (checked above to fit within them); it
-                    // stays valid until the frame is freed just below, after `with` is done.
+                    // with `width` pixels in the layout its four-character code names (four
+                    // bytes a pixel for RGBX and RGBA, four for each two pixels for UYVY; checked
+                    // above to fit within a row); it stays valid until the frame is freed just
+                    // below, after `with` is done.
                     let rows = unsafe { std::slice::from_raw_parts(frame.data, len) };
                     with(&VideoRef {
                         width,
                         height,
                         bytes_per_row: stride,
                         rows,
+                        layout,
                         alpha: frame.four_cc == FOUR_CC_RGBA,
+                        timestamp: stamped(frame.timestamp),
                         rate: match (u32::try_from(frame.frame_rate_n), u32::try_from(frame.frame_rate_d)) {
                             (Ok(n), Ok(d)) if n > 0 && d > 0 => Some((n, d)),
                             _ => None,
@@ -1205,5 +1272,11 @@ mod tests {
         let code = |last: u8| u32::from(b'R') | u32::from(b'G') << 8 | u32::from(b'B') << 16 | u32::from(last) << 24;
         assert_eq!(FOUR_CC_RGBX, code(b'X'));
         assert_eq!(FOUR_CC_RGBA, code(b'A'));
+        assert_eq!(
+            FOUR_CC_UYVY,
+            u32::from(b'U') | u32::from(b'Y') << 8 | u32::from(b'V') << 16 | u32::from(b'Y') << 24
+        );
+        // NDIlib_recv_color_format_RGBX_RGBA and _UYVY_RGBA in NDI's header.
+        assert_eq!((COLOR_RGBX_RGBA, COLOR_UYVY_RGBA), (2, 3));
     }
 }

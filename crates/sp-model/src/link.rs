@@ -62,7 +62,7 @@ mod timer_id {
 /// are not the usual ones, so a box saved with those reads as before anywhere; a build from
 /// before a setting reads the link and leaves the setting out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "to", rename_all = "snake_case")]
+#[serde(remote = "TextLink", tag = "to", rename_all = "snake_case")]
 pub enum TextLink {
     /// The time of day.
     Clock {
@@ -81,6 +81,11 @@ pub enum TextLink {
         #[serde(default)]
         format: TimerFormat,
     },
+    /// Live values: the box's own words, with each field in them (`{fundraiser.raised:money}`)
+    /// showing that part of a value now. Written as a link to a timer with [`FIELDS_ID`], which
+    /// no timer has, so a build from before it reads the file and shows nothing there.
+    #[serde(skip)]
+    Fields,
     /// The title of the song on screen.
     SongTitle,
     /// The group of the slide on screen.
@@ -106,8 +111,102 @@ pub enum TextLink {
     Copyright,
 }
 
+/// The id a box with live value fields is written with, as a link to a timer: no timer has it, so
+/// a build from before fields reads the box and shows nothing in it. One that writes the box again
+/// keeps this id, and it still reads as fields here.
+pub const FIELDS_ID: Uuid = Uuid::from_u128(0x6669_656c_6473_4c69_7665_5661_6c75_6573);
+
+impl Serialize for TextLink {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::Fields => {
+                TextLink::serialize(&Self::Timer { id: Some(FIELDS_ID), format: TimerFormat::Automatic }, to)
+            }
+            _ => TextLink::serialize(self, to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for TextLink {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(match TextLink::deserialize(from)? {
+            Self::Timer { id: Some(id), .. } if id == FIELDS_ID => Self::Fields,
+            link => link,
+        })
+    }
+}
+
 fn is_zero(lines: &u8) -> bool {
     *lines == 0
+}
+
+/// What live values change on an object besides a text box's words (which its fields give,
+/// [`TextLink::Fields`]): the picture a picture shows, how much of a shape is drawn, and whether
+/// the object shows at all. Each is a value's path (`testimonial.photo`). The object keeps its
+/// place, look and builds from the editor; only these come from the data.
+///
+/// Written only when set, as `value_links`, which a build from before it leaves unread: there
+/// the object shows as the editor made it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ValueLinks {
+    /// For a picture: the picture value it shows in place of its own file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    /// For a shape: how much of its width is drawn, from its left (its right when flipped), as
+    /// a share from 0 to 1. A progress bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fill: Option<FillLink>,
+    /// For any object: it shows only while this part of a value holds something (not empty, and
+    /// not `false`, `0`, `no` or `off`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub show_when: Option<String>,
+}
+
+impl ValueLinks {
+    /// True when it links nothing.
+    pub fn is_empty(&self) -> bool {
+        self.picture.is_none() && self.fill.is_none() && self.show_when.is_none()
+    }
+
+    /// Every path it names.
+    pub fn paths(&self) -> impl Iterator<Item = &str> {
+        let fill = self.fill.iter().flat_map(|fill| std::iter::once(fill.value.as_str()).chain(fill.out_of.as_deref()));
+        self.picture.as_deref().into_iter().chain(fill).chain(self.show_when.as_deref())
+    }
+}
+
+/// How full a shape is: one value's number as the share itself (0 to 1), or that number out of
+/// another's (`fundraiser.raised` out of `fundraiser.goal`). Written `A` or `A / B`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillLink {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of: Option<String>,
+}
+
+impl FillLink {
+    /// `A` or `A / B` (spaces around the slash or not), each a path. `None` for anything else.
+    pub fn parse(text: &str) -> Option<FillLink> {
+        let mut parts = text.split('/').map(str::trim);
+        let value = parts.next().filter(|part| crate::values::parse_path(part).is_ok())?;
+        let out_of = match parts.next() {
+            None => None,
+            Some(part) => Some(part).filter(|part| crate::values::parse_path(part).is_ok())?.into(),
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(FillLink { value: value.to_owned(), out_of: out_of.map(str::to_owned) })
+    }
+
+    /// As it is typed: `A` or `A / B`.
+    pub fn words(&self) -> String {
+        match &self.out_of {
+            Some(out_of) => format!("{} / {out_of}", self.value),
+            None => self.value.clone(),
+        }
+    }
 }
 
 impl TextLink {
@@ -121,7 +220,8 @@ impl TextLink {
     /// The most lines of the notes a box can be set to show (0 shows them all).
     pub const MOST_LINES: u8 = 40;
 
-    /// The links that need nothing more to choose, in menu order. A timer is chosen by name.
+    /// The links that need nothing more to choose, in menu order. A timer is chosen by name, and
+    /// live value fields are typed in the box's words.
     pub const SIMPLE: [TextLink; 9] = [
         Self::CLOCK,
         TextLink::Date,
@@ -139,6 +239,7 @@ impl TextLink {
             TextLink::Clock { .. } => "Clock",
             TextLink::Date => "Date",
             TextLink::Timer { .. } => "Timer",
+            TextLink::Fields => "Live values",
             TextLink::SongTitle => "Song Title",
             TextLink::Group => "Group",
             TextLink::SlideLabel => "Slide Label",
@@ -203,6 +304,20 @@ mod tests {
         Notes,
         StageMessage,
         Copyright,
+    }
+
+    #[test]
+    fn a_box_with_fields_reads_in_an_older_build_and_back() {
+        let saved = serde_json::to_string(&TextLink::Fields).unwrap();
+        assert_eq!(serde_json::from_str::<TextLink>(&saved).unwrap(), TextLink::Fields);
+        // dev.33 (and every build since) reads a timer no timer has, and shows nothing.
+        let old = serde_json::from_str::<Dev33Link>(&saved).unwrap();
+        assert_eq!(old, Dev33Link::Timer { id: FIELDS_ID, format: TimerFormat::Automatic });
+        assert_ne!(FIELDS_ID, Uuid::nil(), "nil is the first running timer");
+        // Written again by an older build, without its format: still fields.
+        let again = format!(r#"{{"to":"timer","id":"{FIELDS_ID}"}}"#);
+        assert_eq!(serde_json::from_str::<TextLink>(&again).unwrap(), TextLink::Fields);
+        assert!(!TextLink::Fields.ticks());
     }
 
     #[test]

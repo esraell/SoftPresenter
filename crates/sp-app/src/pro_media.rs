@@ -145,11 +145,11 @@ fn picture_box(found: &Found, frame: sp_model::SlideRect) -> Object {
         Path::new(&found.name).file_stem().map_or_else(|| found.name.clone(), |s| s.to_string_lossy().into_owned());
     Object {
         frame: Some(frame),
-        kind: ObjectKind::Image {
-            file: found.path.to_string_lossy().into_owned(),
-            file_name: Some(found.name.clone()).filter(|name| !name.is_empty()),
-            fit: found.fit,
-        },
+        kind: ObjectKind::image(
+            found.path.to_string_lossy().into_owned(),
+            Some(found.name.clone()).filter(|name| !name.is_empty()),
+            found.fit,
+        ),
         ..Object::image(String::new(), name, 16, 9)
     }
 }
@@ -299,6 +299,15 @@ fn stays_here(path: &str, rules: Rules) -> bool {
             from_root && !network && parts(path, &['/']).all(|part| part != "..")
         }
     }
+}
+
+/// Whether a whole path, from whichever system wrote it, stays on the computer it is opened on,
+/// whichever system that has: one on a Windows drive, or from the root as a Mac's is. So a song
+/// file keeps its paths as it goes between computers of two kinds. What Windows would read as
+/// another start (`/\server`, `/??/…`) is neither.
+pub(crate) fn stays_on_any_computer(path: &str) -> bool {
+    let from_root = || stays_here(path, Rules::Mac) && !matches!(path.as_bytes().get(1), Some(b'\\' | b'?'));
+    stays_here(path, Rules::Windows) || from_root()
 }
 
 /// The parts of a path between its separators, but for empty ones and `.`.

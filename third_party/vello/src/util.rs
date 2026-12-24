@@ -227,6 +227,14 @@ pub struct DeviceHandle {
     pub queue: Queue,
     /// SoftPresenter: the hints passed when requesting this device, for the app's log.
     pub memory_hints: wgpu::MemoryHints,
+    /// SoftPresenter: the device was made on the second pass, with lowered limits.
+    pub lowered_limits: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LimitRequest {
+    Full,
+    Lowered,
 }
 
 impl RenderContext {
@@ -319,6 +327,9 @@ impl RenderContext {
             make,
             later: None,
         };
+        // SoftPresenter: try full limits in the usual order, including the later backends
+        // and software graphics. Save that order for a second pass only if they all refuse.
+        let mut retry = Vec::new();
         let (made, started) = choose_adapter(
             &mut state,
             to_try(first),
@@ -338,8 +349,20 @@ impl RenderContext {
                 state.later = Some((instance, surface));
                 to_try(listed)
             },
-            |state, adapter, _| ready_now(state.context.new_device_on(adapter)),
+            |state, adapter, of_later| {
+                let made = ready_now(state.context.new_device_on(&adapter, LimitRequest::Full));
+                if made.is_none() {
+                    retry.push((adapter, of_later));
+                }
+                made
+            },
         );
+        let made = made.or_else(|| {
+            retry.into_iter().find_map(|(adapter, of_later)| {
+                ready_now(state.context.new_device_on(&adapter, LimitRequest::Lowered))
+                    .map(|id| (id, of_later))
+            })
+        });
         let later = state.later.take();
         self.later_started = started;
         match made? {
@@ -409,13 +432,15 @@ impl RenderContext {
         let listed = ready_now(listed_in_order(&self.instance, Some(&surface)));
         self.adapters_listed = Some(std::time::Instant::now());
         self.note_listed(&listed);
-        for (adapter, draws) in listed {
-            let info = adapter.get_info();
-            if !draws || !runs_on_processor(&info.name, info.device_type) {
-                continue;
-            }
-            if let Some(id) = ready_now(self.new_device_on(adapter)) {
-                return Some((surface, id));
+        for request in [LimitRequest::Full, LimitRequest::Lowered] {
+            for (adapter, draws) in &listed {
+                let info = adapter.get_info();
+                if !draws || !runs_on_processor(&info.name, info.device_type) {
+                    continue;
+                }
+                if let Some(id) = ready_now(self.new_device_on(adapter, request)) {
+                    return Some((surface, id));
+                }
             }
         }
         None
@@ -541,9 +566,12 @@ impl RenderContext {
     async fn new_device(&mut self, compatible_surface: Option<&Surface<'_>>) -> Option<usize> {
         let adapters = self.adapters_to_try(compatible_surface).await;
         self.adapters_listed = Some(std::time::Instant::now());
-        for adapter in adapters {
-            if let Some(id) = self.new_device_on(adapter).await {
-                return Some(id);
+        // SoftPresenter: every adapter gets the full request before any gets lowered limits.
+        for request in [LimitRequest::Full, LimitRequest::Lowered] {
+            for adapter in &adapters {
+                if let Some(id) = self.new_device_on(adapter, request).await {
+                    return Some(id);
+                }
             }
         }
         None
@@ -586,19 +614,9 @@ impl RenderContext {
     }
 
     /// Makes a device from this adapter and keeps it, or `None` if the adapter can't make one.
-    async fn new_device_on(&mut self, adapter: Adapter) -> Option<usize> {
+    async fn new_device_on(&mut self, adapter: &Adapter, request: LimitRequest) -> Option<usize> {
         let features = adapter.features();
-        // SoftPresenter: a heavy scene's scratch buffers can pass the default 128 MiB a stage may
-        // use of one buffer (and 256 MiB a buffer may be), so ask for what the GPU offers, up to
-        // 1 GiB. Nothing is allocated by asking.
-        let offered = adapter.limits();
-        let limits = Limits {
-            max_storage_buffer_binding_size: offered
-                .max_storage_buffer_binding_size
-                .clamp(128 << 20, 1 << 30),
-            max_buffer_size: offered.max_buffer_size.clamp(256 << 20, 1 << 30),
-            ..Limits::default()
-        };
+        let limits = limits_to_ask(&adapter.limits(), request);
         let maybe_features = wgpu::Features::CLEAR_TEXTURE | wgpu::Features::PIPELINE_CACHE;
         #[cfg(feature = "wgpu-profiler")]
         let maybe_features = maybe_features | wgpu_profiler::GpuProfiler::ALL_WGPU_TIMER_FEATURES;
@@ -627,10 +645,11 @@ impl RenderContext {
             }
         };
         let device_handle = DeviceHandle {
-            adapter,
+            adapter: adapter.clone(),
             device,
             queue,
             memory_hints,
+            lowered_limits: matches!(request, LimitRequest::Lowered),
         };
         self.devices.push(device_handle);
         Some(self.devices.len() - 1)
@@ -716,5 +735,89 @@ pub fn block_on_wgpu<F: Future>(device: &Device, fut: F) -> F::Output {
             }
             std::task::Poll::Ready(item) => break item,
         }
+    }
+}
+
+/// SoftPresenter: the limits a device is asked for, from what its adapter offers.
+///
+/// A heavy scene's scratch buffers can pass the default 128 MiB a stage may use of one buffer
+/// (and 256 MiB a buffer may be), so those two are asked for as the GPU offers them, up to
+/// 1 GiB. Nothing is allocated by asking.
+///
+/// The first pass keeps wgpu's defaults for everything else and asks for at least the default
+/// buffer sizes. Only the second pass lowers limits to what the adapter offers. A Raspberry
+/// Pi's GPU (V3D) offers textures of 4096 (the default is 8192), 4 colour attachments (8) and
+/// 15 inter-stage variables (16), so it needs that second pass.
+fn limits_to_ask(offered: &Limits, request: LimitRequest) -> Limits {
+    let full = Limits {
+        max_storage_buffer_binding_size: offered
+            .max_storage_buffer_binding_size
+            .clamp(128 << 20, 1 << 30),
+        max_buffer_size: offered.max_buffer_size.clamp(256 << 20, 1 << 30),
+        ..Limits::default()
+    };
+    match request {
+        LimitRequest::Full => full,
+        LimitRequest::Lowered => full.or_worse_values_from(offered),
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+
+    /// An adapter that offers wgpu's defaults or more is asked as it always was: the defaults,
+    /// with the two buffer sizes as large as it offers them, up to 1 GiB.
+    #[test]
+    fn an_adapter_with_the_defaults_or_more_is_asked_as_before() {
+        let more = Limits {
+            max_texture_dimension_2d: 16384,
+            max_storage_buffer_binding_size: 2 << 30,
+            max_buffer_size: 4 << 30,
+            ..Limits::default()
+        };
+        let before = Limits {
+            max_storage_buffer_binding_size: 1 << 30,
+            max_buffer_size: 1 << 30,
+            ..Limits::default()
+        };
+        for (offered, expected) in [(Limits::default(), Limits::default()), (more, before)] {
+            for request in [LimitRequest::Full, LimitRequest::Lowered] {
+                let asked = limits_to_ask(&offered, request);
+                assert_eq!(asked, expected);
+                // Nothing of the request is more than the adapter offers.
+                let mut over = Vec::new();
+                asked.check_limits_with_fail_fn(&offered, false, |name, _, _| over.push(name));
+                assert!(over.is_empty(), "{over:?}");
+            }
+        }
+    }
+
+    /// Only the second pass lowers the request for an adapter such as the Raspberry Pi's V3D.
+    #[test]
+    fn what_an_adapter_offers_less_of_is_lowered_only_on_the_second_pass() {
+        let offered = Limits {
+            max_texture_dimension_1d: 4096,
+            max_texture_dimension_2d: 4096,
+            max_color_attachments: 4,
+            max_inter_stage_shader_variables: 15,
+            ..Limits::default()
+        };
+        let full = limits_to_ask(&offered, LimitRequest::Full);
+        assert_eq!(full, Limits::default());
+        let mut over = Vec::new();
+        full.check_limits_with_fail_fn(&offered, false, |name, _, _| over.push(name));
+        assert!(!over.is_empty(), "the full request should be refused");
+
+        let asked = limits_to_ask(&offered, LimitRequest::Lowered);
+        assert_eq!(asked.max_texture_dimension_2d, 4096);
+        assert_eq!(asked.max_texture_dimension_1d, 4096);
+        assert_eq!(asked.max_color_attachments, 4);
+        assert_eq!(asked.max_inter_stage_shader_variables, 15);
+        let mut over = Vec::new();
+        asked.check_limits_with_fail_fn(&offered, false, |name, _, _| over.push(name));
+        assert!(over.is_empty(), "{over:?}");
+        // What it offers as the defaults stays the default.
+        assert_eq!(asked.max_bind_groups, Limits::default().max_bind_groups);
     }
 }

@@ -12,6 +12,12 @@ fn at(presentation: usize, slide: usize) -> Option<SlideRef> {
     Some(SlideRef { presentation, slide })
 }
 
+/// Puts the presentation in without one of its slides.
+fn delete(show: &mut Show, presentation: usize, slide: usize) -> Changes {
+    let fewer = show.presentations()[presentation].without_slide(slide).expect("the slide");
+    show.put_presentation(presentation, Arc::new(fewer))
+}
+
 #[test]
 fn starts_with_nothing_live() {
     let s = show();
@@ -140,7 +146,7 @@ fn hidden_words_come_back_with_any_slide_put_on_screen_and_go_with_the_slide() {
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     s.apply(Command::GoTo(SlideRef { presentation: 1, slide: 1 }));
     hide(&mut s);
-    s.slides_shifted(1, 1, false);
+    delete(&mut s, 1, 1);
     assert_eq!((s.live(), s.words_hidden()), (None, false));
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     let mut s = show();
@@ -477,6 +483,46 @@ fn picture(name: &str) -> sp_model::MediaItem {
 }
 
 #[test]
+fn the_media_version_changes_with_each_change_of_the_list_and_only_then() {
+    let mut s = show();
+    let version = std::cell::Cell::new(s.media_version());
+    let changed = |s: &Show| version.replace(s.media_version()) != s.media_version();
+    let look = (sp_model::ImageFit::Fit, false);
+    s.add_media(picture("a.png"));
+    assert!(changed(&s), "added");
+    s.add_media(MediaItem::ndi(Uuid::new_v4(), "Camera".to_owned(), sp_model::NdiMedia::default()));
+    assert!(changed(&s), "added");
+    let (a, camera) = (s.media()[0].id, s.media()[1].id);
+    s.set_media_look(0, Some(s.media()[0].fit), s.media()[0].looping);
+    assert!(changed(&s), "its fit chosen, though it is the one it had");
+    s.set_media_look(0, Some(look.0), look.1);
+    assert!(changed(&s), "how it is shown");
+    s.set_media_name(a, "Cross".to_owned());
+    assert!(changed(&s), "its name");
+    s.set_media_file(0, "Cross".to_owned(), "b.png".into());
+    assert!(changed(&s), "its file");
+    let video = sp_model::VideoSettings { end_action: Some(sp_model::VideoEnd::Loop), ..Default::default() };
+    s.set_media_video(a, video);
+    assert!(changed(&s), "its video settings");
+    s.set_media_ndi_source(1, "PC (OBS)".to_owned(), "OBS".to_owned());
+    assert!(changed(&s), "its source");
+    s.set_media_ndi_muted(camera, true);
+    assert!(changed(&s), "its sound");
+    s.reorder_media(&[1, 0]);
+    assert!(changed(&s), "their order");
+    s.remove_media(1);
+    assert!(changed(&s), "taken out");
+    // Shown and taken off, asked for what is so already, and a song's change: the list is as it was.
+    s.apply(Command::ShowMedia(0));
+    s.apply(Command::Clear(Layer::Media));
+    s.set_media_ndi_muted(camera, true);
+    s.reorder_media(&[0]);
+    s.remove_media(9);
+    s.add_presentation(Arc::new(parse_song_text("Three", "F\n")));
+    assert!(!changed(&s));
+}
+
+#[test]
 fn media_is_added_in_order_and_nothing_is_live() {
     let mut s = show();
     assert_eq!(s.add_media(picture("a.png")), 0);
@@ -496,6 +542,33 @@ fn showing_media_reports_a_media_change_and_leaves_the_slide() {
     assert_eq!(s.live(), at(0, 1));
     assert!(!s.apply(Command::ShowMedia(0)).media, "showing what is already showing changes nothing");
     assert!(!s.apply(Command::ShowMedia(7)).media, "there is no media 7");
+}
+
+#[test]
+fn a_new_video_taller_than_wide_is_shown_whole_unless_its_fit_was_chosen() {
+    use sp_model::ImageFit;
+    let mut s = show();
+    let mut add = |item: sp_model::MediaItem| (item.id, s.add_media(item));
+    let (tall, tall_at) = add(picture("tall.mp4"));
+    let (wide, wide_at) = add(picture("wide.mp4"));
+    let (square, square_at) = add(picture("square.mp4"));
+    let (filled, filled_at) = add(picture("filled.mp4"));
+    let (looped, looped_at) = add(picture("looped.mp4"));
+    let (kept, kept_at) = add(picture("kept.mp4").with_fit(ImageFit::Fill));
+    s.apply(Command::ShowMedia(tall_at));
+    assert_eq!(s.set_media_look(filled_at, Some(ImageFit::Fill), true), Changes::default(), "as it was, but chosen");
+    s.set_media_look(looped_at, None, false);
+    assert!(s.fit_media_by_shape(tall, (1080, 1920)).is_some_and(|c| c.media), "it is on screen");
+    assert_eq!(s.fit_media_by_shape(wide, (1920, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(square, (1080, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(filled, (1080, 1920)), None, "chosen by a person");
+    assert_eq!(s.fit_media_by_shape(kept, (1080, 1920)), None, "kept with it");
+    assert!(s.fit_media_by_shape(looped, (1080, 1920)).is_some(), "looping chooses no fit");
+    assert_eq!(s.fit_media_by_shape(wide, (1080, 1920)), None, "once");
+    let fits = [tall_at, wide_at, square_at, filled_at, looped_at, kept_at].map(|at| s.media()[at].fit);
+    use ImageFit::{Fill, Fit};
+    assert_eq!(fits, [Fit, Fill, Fill, Fill, Fit, Fill]);
+    assert!(!s.media()[looped_at].looping);
 }
 
 #[test]
@@ -587,15 +660,16 @@ fn disabled_slides_are_stepped_over_and_cannot_be_shown() {
 fn removing_or_adding_a_slide_before_the_live_one_keeps_it_live() {
     let mut s = show();
     s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
-    s.slides_shifted(0, 0, false);
+    let whole = s.presentations()[0].clone();
+    delete(&mut s, 0, 0);
     assert_eq!(s.live(), at(0, 1));
-    s.slides_shifted(0, 0, true);
+    s.put_presentation(0, whole);
     assert_eq!(s.live(), at(0, 2));
     // Another song's slides do not move it.
-    s.slides_shifted(1, 0, false);
+    delete(&mut s, 1, 0);
     assert_eq!(s.live(), at(0, 2));
     // Removing the live slide takes it off the screen.
-    assert!(s.slides_shifted(0, 2, false).slides);
+    assert!(delete(&mut s, 0, 2).slides);
     assert_eq!(s.live(), None);
 }
 
@@ -793,10 +867,17 @@ fn the_slide_on_screen_follows_its_slide_when_slides_are_moved() {
     let mut show = show();
     show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
     // Slide 0 went to place 2; the others moved up.
-    show.slides_reordered(0, &[2, 0, 1]);
+    let turned = |show: &Show, presentation: usize| {
+        let mut song = (*show.presentations()[presentation]).clone();
+        song.groups[0].slides.rotate_left(1);
+        Arc::new(song)
+    };
+    let moved = turned(&show, 0);
+    show.put_presentation(0, moved);
     assert_eq!(show.live(), at(0, 2));
     // Another presentation's slides moving leaves it alone.
-    show.slides_reordered(1, &[1, 0]);
+    let moved = turned(&show, 1);
+    show.put_presentation(1, moved);
     assert_eq!(show.live(), at(0, 2));
 }
 
@@ -810,6 +891,27 @@ fn preceding_is_the_slide_previous_would_show_and_none_at_the_start() {
     assert_eq!(s.preceding(), None, "the start of the song");
     s.apply(Command::ClearAll);
     assert_eq!(s.preceding(), None, "still the start after a clear");
+}
+
+#[test]
+fn the_show_after_a_step_is_what_the_step_makes_and_the_show_itself_stays() {
+    let state =
+        |s: &Show| (s.live(), s.position(), s.build_step(), s.words_hidden(), s.live_slide().map(|(_, on)| on.id));
+    let to = |step| Command::GoToStep { presentation: 0, step };
+    // Nothing shown yet, on a slide, its words hidden, and cleared: each step from there.
+    for so_far in [&[][..], &[to(1)], &[to(1), Command::HideWords], &[to(1), Command::ClearAll]] {
+        for step in [Command::Next, Command::Previous, Command::GoToStep { presentation: 1, step: 0 }] {
+            let mut s = show();
+            for command in so_far {
+                s.apply(*command);
+            }
+            let before = state(&s);
+            let after = state(&s.after(step));
+            assert_eq!(state(&s), before, "{so_far:?}, {step:?}: nothing is changed");
+            s.apply(step);
+            assert_eq!(after, state(&s), "{so_far:?}, {step:?}");
+        }
+    }
 }
 
 #[test]
@@ -866,6 +968,85 @@ fn next_on_screen_says_what_next_puts_on_screen() {
 }
 
 #[test]
+fn previous_on_screen_says_what_previous_puts_on_screen() {
+    // Each time, what it says before Previous is pressed is what Previous then puts on screen
+    // (or nothing, when Previous puts no new slide on).
+    fn check(s: &mut Show, expected: Option<SlideRef>, why: &str) {
+        let said = s.previous_on_screen();
+        assert_eq!(said, expected, "{why}");
+        let changes = s.apply(Command::Previous);
+        assert_eq!(changes.slides.then(|| s.live()).flatten(), said, "{why}: what Previous did");
+    }
+    // Nothing shown yet: nothing to go back to.
+    let mut s = show();
+    check(&mut s, None, "nothing shown yet");
+    // In a song, the slide before; at its start, nothing.
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    check(&mut s, at(0, 1), "the slide before");
+    check(&mut s, at(0, 0), "the first");
+    check(&mut s, None, "the first slide on screen");
+    // Cleared part way, the slide before the one last on screen; cleared at the start, that
+    // slide goes back on.
+    let mut s = show();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    s.apply(Command::Clear(Layer::Slides));
+    check(&mut s, at(0, 1), "cleared part way");
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::Clear(Layer::Slides));
+    check(&mut s, at(0, 0), "cleared at the start");
+    // A switched-off slide is passed over.
+    let mut song = parse_song_text("Off", "A\n\nB\n\nC\n");
+    song.groups[0].slides[1].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    check(&mut s, at(0, 0), "past a switched-off slide");
+    // Hidden words on the first slide stay hidden, and nothing changes.
+    let mut s = show();
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+    s.apply(Command::HideWords);
+    check(&mut s, None, "the first slide, its words hidden");
+    assert!(s.words_hidden());
+    // A click build set going: Previous takes it back, and puts no slide on.
+    let mut song = parse_song_text("Song", "A\n\nB\n");
+    let click = sp_model::Build { on_click: true, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) };
+    song.groups[0].slides[1].objects[0].build_in = Some(click);
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 1 }));
+    s.apply(Command::Next);
+    assert_eq!(s.build_step(), 1);
+    check(&mut s, None, "a build to take back");
+    check(&mut s, at(0, 0), "then the slide before");
+}
+
+#[test]
+fn edge_on_screen_says_what_first_and_last_put_on_screen() {
+    fn check(s: &mut Show, last: bool, expected: Option<SlideRef>, why: &str) {
+        let said = s.edge_on_screen(last);
+        assert_eq!(said, expected, "{why}");
+        let before = s.live();
+        s.apply(if last { Command::Last } else { Command::First });
+        assert_eq!(said.or(before), s.live(), "{why}: what it did");
+    }
+    let mut s = show();
+    check(&mut s, false, at(0, 0), "the selected song's first");
+    check(&mut s, true, at(0, 2), "its last");
+    check(&mut s, true, at(0, 2), "its last again");
+    s.apply(Command::Select(1));
+    check(&mut s, false, at(1, 0), "another song selected");
+    // Switched-off slides at either end are passed over; a song with none to show has none.
+    let mut song = parse_song_text("Off", "A\n\nB\n\nC\n");
+    song.groups[0].slides[0].enabled = false;
+    song.groups[0].slides[2].enabled = false;
+    let mut none = parse_song_text("None", "A\n");
+    none.groups[0].slides[0].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song), Arc::new(none)]);
+    check(&mut s, false, at(0, 1), "past a switched-off first");
+    check(&mut s, true, at(0, 1), "past a switched-off last");
+    s.apply(Command::Select(1));
+    check(&mut s, false, None, "nothing to show");
+}
+
+#[test]
 fn a_song_let_go_of_is_neither_chosen_nor_gone_on_in() {
     // Chosen, and last on screen: nothing is chosen, and no key puts it back.
     let mut s = show();
@@ -895,4 +1076,16 @@ fn a_song_let_go_of_is_neither_chosen_nor_gone_on_in() {
     // On screen still, it stays there.
     s.let_go_of(1);
     assert_eq!((s.live(), s.cursor()), (at(1, 0), at(1, 0)));
+}
+
+#[test]
+fn two_slides_of_one_id_stay_apart_when_their_song_changes() {
+    // A file made elsewhere can have the same slide twice.
+    let mut song = parse_song_text("Twice", "One\n\nTwo\n\nThree\n");
+    song.groups[0].slides[2].id = song.groups[0].slides[0].id;
+    let mut s = Show::new(vec![Arc::new(song.clone())]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    song.title = "Twice over".to_owned();
+    s.put_presentation(0, Arc::new(song));
+    assert_eq!((s.live(), s.cursor()), (at(0, 2), at(0, 2)));
 }

@@ -7,10 +7,11 @@ use std::path::PathBuf;
 use sp_model::{ClearWhat, ShowAction, TimerDo};
 
 use crate::clock::TimeForm;
-use crate::control::{Reply, find};
+use crate::commands::ids::find as find_by_id;
+use crate::control::Reply;
 
 /// Splits `words … KEYWORD more words` at the last KEYWORD.
-fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
+pub(crate) fn split_at_word<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<String>) {
     match words.iter().rposition(|w| w.eq_ignore_ascii_case(keyword)) {
         Some(at) if at + 1 < words.len() => (&words[..at], Some(words[at + 1..].join(" "))),
         _ => (words, None),
@@ -59,7 +60,7 @@ fn parse_time_of_day(typed: &str, form: &TimeForm) -> Result<(u8, u8, u8), Strin
 }
 
 /// A timer's kind from `countdown 5:00`, `to 10:30`, or `up [to 20:00]`.
-fn parse_kind(words: &[String], form: &TimeForm) -> Result<crate::timers::Kind, String> {
+pub(crate) fn parse_kind(words: &[String], form: &TimeForm) -> Result<crate::timers::Kind, String> {
     use crate::timers::Kind;
     let usage = "countdown M:SS | to HH:MM | up [to M:SS]";
     match words.first().map(|w| w.to_lowercase()).as_deref() {
@@ -95,8 +96,116 @@ pub(crate) fn kind_words(kind: &crate::timers::Kind, form: &TimeForm) -> String 
     }
 }
 
-fn wants_yes(words: &[String]) -> (bool, Vec<String>) {
+pub(crate) fn wants_yes(words: &[String]) -> (bool, Vec<String>) {
     (words.iter().any(|w| w == "--yes"), words.iter().filter(|w| *w != "--yes").cloned().collect())
+}
+
+/// How `prop new` is used.
+pub(crate) const PROP_NEW_USAGE: &str = "prop new NAME [PICTURE]   (words of its name, or a picture filling it)";
+
+/// The refusal of a new prop whose name another has, whatever its case; `None` when none has.
+pub(crate) fn prop_name_taken(state: &crate::home::HomeState, name: &str) -> Option<String> {
+    let taken = state.props.iter().any(|prop| prop.name.eq_ignore_ascii_case(name));
+    taken.then(|| format!("There is a prop called {name} already."))
+}
+
+/// What `prop new` answers.
+pub(crate) fn prop_made(name: &str, showing: &str) -> String {
+    format!("Made the prop {name}, showing {showing}.")
+}
+
+/// What `prop set` sets: which prop (its place), a new name, whether it clears itself after so
+/// many seconds (`None` inside: it stays), and a picture.
+pub(crate) type PropSettings<P> = (usize, Option<String>, Option<Option<u32>>, Option<P>);
+
+/// `prop set`'s words, `PROP key=value…`, read and checked in the order they are typed, so a wrong
+/// one changes nothing: the prop is found with `named`, and each `picture=` with `picture`.
+pub(crate) fn prop_settings<P>(
+    words: &[String],
+    named: impl Fn(&str) -> Result<usize, String>,
+    picture: impl Fn(&str) -> Result<P, String>,
+) -> Result<PropSettings<P>, String> {
+    let usage = "prop set PROP name=NAME | clears=SECONDS|on|off | picture=ITEM   (quote a setting with spaces)";
+    let at = words.iter().position(|w| crate::commands::objects::is_setting(w)).filter(|at| *at > 0).ok_or(usage)?;
+    let index = named(&words[..at].join(" "))?;
+    let (mut name, mut clears, mut shows) = (None, None, None);
+    for setting in &words[at..] {
+        let (key, value) = setting.split_once('=').ok_or(usage)?;
+        match key.to_lowercase().as_str() {
+            "name" if !value.trim().is_empty() => name = Some(value.trim().to_owned()),
+            "clears" | "clears_after" => {
+                clears = Some(match value.trim().to_lowercase().as_str() {
+                    "off" | "never" | "no" => None,
+                    // The switch turned on starts at 30 seconds, as the tab's does.
+                    "on" | "yes" => Some(30),
+                    seconds => Some(
+                        seconds
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|s| *s > 0)
+                            .ok_or_else(|| format!("clears is a number of seconds, on or off, not {value}."))?,
+                    ),
+                });
+            }
+            "picture" if !value.trim().is_empty() => shows = Some(picture(value.trim())?),
+            other => return Err(format!("{other} isn't a prop setting: name, clears, picture.")),
+        }
+    }
+    Ok((index, name, clears, shows))
+}
+
+/// Puts a prop's new name and when it clears itself, to be saved: what each did, in words.
+pub(crate) fn prop_settled(
+    state: &mut crate::home::HomeState,
+    at: usize,
+    name: Option<String>,
+    clears: Option<Option<u32>>,
+) -> Vec<String> {
+    let Some(prop) = state.props.get_mut(at) else { return Vec::new() };
+    let mut said = Vec::new();
+    if let Some(name) = name {
+        said.push(format!("now called {name}"));
+        prop.name = name;
+    }
+    if let Some(clears) = clears {
+        prop.auto_clear = clears;
+        said.push(clears.map_or("stays until it is hidden".to_owned(), |s| format!("clears itself after {s} s")));
+    }
+    state.props_changed = true;
+    said
+}
+
+/// What `prop set` answers for the prop with this id, called `was` before: what was done, and
+/// that a prop on screen shows it only when it is next shown.
+pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid, was: &str, said: &[String]) -> Reply {
+    let mut text = format!("The prop {was}: {}.", said.join(", "));
+    if state.props_live.iter().any(|(shown, _)| shown.id == id) {
+        text.push_str(" It is on screen: it shows the change when it is next shown.");
+    }
+    Reply::done(text)
+}
+
+/// `prop set PROP picture=ITEM …` carried out, once the picture is there; `picture` gives it (its file
+/// is kept only then). Refused, with nothing changed, when the picture would take away what is typed
+/// in, picked or renamed of the prop in the editor.
+fn prop_set_to_picture(
+    state: &mut crate::home::HomeState,
+    id: sp_model::Uuid,
+    name: Option<String>,
+    clears: Option<Option<u32>>,
+    picture: impl FnOnce() -> crate::images::Imported,
+) -> Result<Reply, String> {
+    use crate::placing::{Onto, Put, put_media_in};
+    let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
+    let was = state.props[index].name.clone();
+    // The picture becomes all the prop shows: every object it has now goes.
+    state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+    if put_media_in(state, Onto::WholeProp(id), false, None, || vec![picture()]) != Put::Done {
+        return Err("That prop is gone.".to_owned());
+    }
+    let mut said = prop_settled(state, index, name, clears);
+    said.push("shows the picture".to_owned());
+    Ok(prop_set_reply(state, id, &was, &said))
 }
 
 /// The first words of the steps `macro add` and `macro step` take.
@@ -108,7 +217,7 @@ const STEP_WORDS: [&str; 12] =
 /// least one word, and may hold a step word or a number itself ("Start service", "Macro 1"): a
 /// place where the words before it are a macro's name (among `names`) is taken first, then the
 /// first place that fits.
-fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usize> {
+pub(crate) fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usize> {
     let before = usize::from(numbered);
     let first_word = |at: usize| words[at].split_whitespace().next().unwrap_or_default().to_lowercase();
     let fits = |at: &usize| {
@@ -125,7 +234,7 @@ fn steps_start(words: &[String], names: &[String], numbered: bool) -> Option<usi
 
 /// The steps in the words after a macro's name, each as its words: they are parted by ";" or by
 /// the word "then" (which needs no quoting in a terminal).
-fn step_texts(words: &[String]) -> Vec<String> {
+pub(crate) fn step_texts(words: &[String]) -> Vec<String> {
     let joined = words
         .iter()
         .map(|w| if w.eq_ignore_ascii_case("then") { ";" } else { w.as_str() })
@@ -136,7 +245,7 @@ fn step_texts(words: &[String]) -> Vec<String> {
 
 /// `macro move NAME N to M`: the macro's name, the step's number now and the number it is to
 /// have.
-fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
+pub(crate) fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
     match words {
         [name @ .., from, to, place] if !name.is_empty() && to.eq_ignore_ascii_case("to") => {
             Some((name.join(" "), from.parse().ok()?, place.parse().ok()?))
@@ -147,7 +256,7 @@ fn parse_move(words: &[String]) -> Option<(String, usize, usize)> {
 
 /// The place (counting from 0) of step `number` (counting from 1) in a macro of `count` steps,
 /// or what to say when it has no such step.
-fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> {
+pub(crate) fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> {
     if (1..=count).contains(&number) {
         return Ok(number - 1);
     }
@@ -156,54 +265,6 @@ fn step_place(name: &str, count: usize, number: usize) -> Result<usize, String> 
 }
 
 impl crate::App {
-    /// `timer new|set|delete …`; `None` for another word.
-    pub(crate) fn ctl_timer_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            // `timer new NAME countdown 5:00 | to 10:30 | up [to M:SS]`
-            "new" => {
-                let form = self.running.as_ref().map(|r| r.home_state.clock.known()).cloned().unwrap_or_default();
-                // The name is the words before the first place the rest reads as a kind, so a
-                // timer may have "to" or "up" in its name ("Walk to Church countdown 5:00").
-                let usage = "timer new NAME countdown M:SS | to HH:MM | up [to M:SS]";
-                match (1..words.len()).find_map(|at| parse_kind(&words[at..], &form).ok().map(|kind| (at, kind))) {
-                    Some((at, kind)) => self.timer_new(&words[..at].join(" "), kind),
-                    None => {
-                        // Say what was wrong with the last kind typed, if there was one.
-                        let keywords = ["countdown", "down", "to", "until", "up", "elapsed"];
-                        let last = words
-                            .iter()
-                            .rposition(|w| keywords.contains(&w.to_lowercase().as_str()))
-                            .filter(|at| *at > 0);
-                        Err(last
-                            .and_then(|at| parse_kind(&words[at..], &form).err())
-                            .unwrap_or_else(|| usage.to_owned()))
-                    }
-                }
-            }
-            // `timer set NAME countdown 5:00 | to 10:30 | up | overrun on|off | name NEW`
-            "set" => self.timer_set(words),
-            // `timer rename OLD to NEW`: the messages that show it are changed with it.
-            "rename" => match split_at_word(words, "to") {
-                (old, Some(new)) if !old.is_empty() => self.timer_rename(&old.join(" "), &new),
-                _ => Err("timer rename OLD to NEW".to_owned()),
-            },
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("timer", &name.join(" "), |state| state.timers.iter().map(|t| t.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let gone = state.delete_timer(at).ok_or("That timer is gone.")?;
-                        Ok(Reply::done(format!("Deleted the timer {}.", gone.name)))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
     /// Which of the window's list (named by `kind`) a name stands for.
     fn with_named(
         &self,
@@ -212,120 +273,19 @@ impl crate::App {
         names: impl FnOnce(&crate::home::HomeState) -> Vec<String>,
     ) -> Result<usize, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        find(kind, &names(state), typed)
-    }
-
-    fn timer_new(&mut self, name: &str, kind: crate::timers::Kind) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.timers.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a timer called {name} already."));
-        }
-        let mut timer = crate::timers::Timer::new(name.to_owned());
-        timer.kind = kind;
-        timer.reset(crate::timers::seconds_into_day());
-        state.timers.push(timer);
-        state.timers_changed = true;
-        Ok(Reply::done(format!("Made the timer {name}: it {}.", kind_words(&kind, state.clock.known()))))
-    }
-
-    fn timer_rename(&mut self, old: &str, new: &str) -> Result<Reply, String> {
-        let index = self.with_named("timer", old, |state| state.timers.iter().map(|t| t.name.clone()).collect())?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.rename_timer(index, new)?;
-        Ok(Reply::done(format!("Renamed the timer {was} to {}.", new.trim())))
-    }
-
-    fn timer_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "timer set NAME countdown M:SS | to HH:MM | up [to M:SS] | overrun on|off | name NEW";
-        let form = self.running.as_ref().map(|r| r.home_state.clock.known()).cloned().unwrap_or_default();
-        // As for timer new: the first place the rest reads as a setting.
-        let reads = |rest: &[String]| match rest.first().map(|w| w.to_lowercase()).as_deref() {
-            Some("overrun") => matches!(rest.get(1).map(|w| w.to_lowercase()).as_deref(), Some("on" | "off")),
-            Some("name") => rest.len() > 1,
-            _ => parse_kind(rest, &form).is_ok(),
+        // Each kind's ids, in the order of its names, so `#ID` names one too.
+        let ids: Vec<sp_model::Uuid> = match kind {
+            "message" => state.messages.iter().map(|message| message.id).collect(),
+            "prop" => state.props.iter().map(|prop| prop.id).collect(),
+            "media playlist" => state.media_playlists.iter().map(|playlist| playlist.id).collect(),
+            _ => Vec::new(),
         };
-        let at = (1..words.len()).find(|at| reads(&words[*at..])).ok_or(usage)?;
-        let index = self.with_named("timer", &words[..at].join(" "), |state| {
-            state.timers.iter().map(|t| t.name.clone()).collect()
-        })?;
-        let rest = &words[at..];
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.timers[index].name.clone();
-        let said = match rest[0].to_lowercase().as_str() {
-            "overrun" => {
-                let on = match rest.get(1).map(|w| w.to_lowercase()).as_deref() {
-                    Some("on") => true,
-                    Some("off") => false,
-                    _ => return Err(usage.to_owned()),
-                };
-                state.timers[index].allow_overrun = on;
-                format!("{} past its end", if on { "keeps counting" } else { "stops" })
-            }
-            // Renamed with the messages that show it, as in the window.
-            "name" => {
-                let new = rest[1..].join(" ");
-                if new.trim().is_empty() {
-                    return Err(usage.to_owned());
-                }
-                state.rename_timer(index, &new)?;
-                format!("is now called {}", new.trim())
-            }
-            _ => {
-                let kind = parse_kind(rest, &form)?;
-                state.timers[index].kind = kind;
-                state.timers[index].reset(crate::timers::seconds_into_day());
-                kind_words(&kind, state.clock.known())
-            }
-        };
-        state.timers_changed = true;
-        Ok(Reply::done(format!("The timer {was} {said}.")))
+        find_by_id(kind, &names(state), &ids, typed)
     }
 
-    /// `message new|set|delete …` and `message show --text WORDS`; `None` for another word.
-    pub(crate) fn ctl_message_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => match words {
-                [name, text @ ..] => self.message_new(name, &text.join(" ")),
-                [] => Err("message new NAME [WORDS]   (put a name with spaces in quotes)".to_owned()),
-            },
-            "set" => self.message_set(words),
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("message", &name.join(" "), |state| {
-                    state.messages.iter().map(|m| m.name.clone()).collect()
-                })
-                .and_then(|at| {
-                    let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                    let gone = state.delete_message(at).ok_or("That message is gone.")?;
-                    Ok(Reply::done(format!("Deleted the message {}.", gone.name)))
-                })
-            }
-            // `message show --text WORDS`: words shown once, kept as the message "Quick message".
-            "show" if words.first().is_some_and(|w| w == "--text") => self.message_quick(&words[1..].join(" ")),
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    fn message_new(&mut self, name: &str, text: &str) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.messages.iter().any(|m| m.name.eq_ignore_ascii_case(name)) {
-            return Err(format!("There is a message called {name} already."));
-        }
-        let mut message = crate::messages::Message::new(name.to_owned());
-        message.text = text.replace("\\n", "\n");
-        state.messages.push(message);
-        state.messages_changed = true;
-        let words =
-            if text.trim().is_empty() { "no words yet".to_owned() } else { format!("\u{201c}{}\u{201d}", text.trim()) };
-        Ok(Reply::done(format!("Made the message {name}: {words}.")))
-    }
-
-    fn message_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "message set NAME text=WORDS | leaves=SECONDS|never | name=NEW   (quote a setting with spaces)";
+    /// `message set NAME key=value…`: a message's words, how long it stays, its name, its look.
+    pub(crate) fn message_set(&mut self, words: &[String]) -> Result<Reply, String> {
+        let usage = "message set NAME text=WORDS | leaves=SECONDS|never | name=NEW | look=band|box|lower_third   (quote a setting with spaces)";
         let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
         let index = self.with_named("message", &words[..at].join(" "), |state| {
             state.messages.iter().map(|m| m.name.clone()).collect()
@@ -362,49 +322,113 @@ impl crate::App {
                     message.name = value.trim().to_owned();
                     said.push(format!("now called {}", value.trim()));
                 }
-                other => return Err(format!("{other} isn't a message setting: text, leaves, name.")),
+                // The Messages tab's Look: the three it offers (a look saved before stays until
+                // another is chosen).
+                "look" => {
+                    message.look = crate::messages::look_named(value)
+                        .ok_or_else(|| format!("look is band, box or lower_third, not {value}."))?;
+                    said.push(format!("look {}", crate::messages::look_word(message.look)));
+                }
+                other => return Err(format!("{other} isn't a message setting: text, leaves, name, look.")),
             }
         }
         state.messages_changed = true;
-        Ok(Reply::done(format!("The message {was}: {}.", said.join(", "))))
-    }
-
-    fn message_quick(&mut self, text: &str) -> Result<Reply, String> {
-        if text.trim().is_empty() {
-            return Err("message show --text WORDS".to_owned());
+        let mut text = format!("The message {was}: {}.", said.join(", "));
+        let id = state.messages[index].id;
+        let looked = words[at..].iter().any(|w| w.to_lowercase().starts_with("look="));
+        if looked && state.message_live.as_ref().is_some_and(|(live, _)| live.id == id) {
+            text.push_str(" It is on screen: it shows the new look when it is next shown.");
         }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let at = crate::messages::quick_message(&mut state.messages);
-        state.messages[at].text = text.replace("\\n", "\n");
-        state.messages_changed = true;
-        let (id, name) = (state.messages[at].id, state.messages[at].name.clone());
-        self.run_action(ShowAction::Message { id, show: true })?;
-        Ok(Reply::done(format!("Showing \u{201c}{}\u{201d} (kept as the message {name}).", text.trim())))
+        Ok(Reply::done(text))
     }
 
-    /// `prop new NAME [PICTURE]`, `prop delete NAME`; `None` for another word.
+    /// The prop commands not on plan and apply: `prop new NAME PICTURE` and `prop set PROP
+    /// picture=ITEM`, and words that fit no row of the rest (`commands::props`; `prop link PROP
+    /// OBJECT …` is in `commands::values`); `None` for another word.
     pub(crate) fn ctl_prop_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
-            "new" => self.prop_new(words),
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("prop", &name.join(" "), |state| state.props.iter().map(|p| p.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let gone = state.delete_prop(at).ok_or("That prop is gone.")?;
-                        Ok(Reply::done(format!("Deleted the prop {}.", gone.name)))
-                    })
+            // A picture's prop, or a name of several words, which could end in a picture's file.
+            "new" if words.len() > 1 => self.prop_new(words),
+            // `picture=`, which copies the picture into the app as it reads it.
+            "set" => self.prop_set(words),
+            "new" | "delete" | "rename" | "duplicate" | "move" | "show" | "hide" => {
+                crate::commands::props::without_a_row(self, args)
             }
             _ => return None,
         };
         Some(result)
     }
 
+    /// The prop the words name, at its place in the list.
+    pub(crate) fn prop_named(&self, typed: &str) -> Result<usize, String> {
+        self.with_named("prop", typed, |state| state.props.iter().map(|p| p.name.clone()).collect())
+    }
+
+    /// `prop set PROP key=value…`: the Props tab's settings for a prop: `name=`, `clears=SECONDS|off`
+    /// (Clears itself; `on` is the switch's 30 seconds) and `picture=ITEM`, a picture of the media
+    /// bin that becomes all the prop shows (one step for undo, as the tab's Picture is). Nothing is
+    /// changed when one setting is wrong. A prop on screen shows the change when it is next shown.
+    fn prop_set(&mut self, words: &[String]) -> Result<Reply, String> {
+        let named = |typed: &str| self.prop_named(typed);
+        let (index, name, clears, picture) = prop_settings(words, named, |typed| {
+            let media = self.show.media();
+            let item = crate::control::find_media(media, typed)?;
+            if crate::media::is_video(&media[item].path) {
+                return Err(format!("{} is a video: a prop's picture is a picture.", media[item].name));
+            }
+            Ok(media[item].clone())
+        })?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let prop = state.props.get(index).ok_or("That prop is gone.")?;
+        let (id, was) = (prop.id, prop.name.clone());
+        let Some(item) = picture else {
+            let said = prop_settled(state, index, name, clears);
+            return Ok(prop_set_reply(state, id, &was, &said));
+        };
+        state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+        // Copied into the library while the window goes on: all of it is changed once it is there,
+        // and the reply waits for it.
+        let (called, by) = (item.name.clone(), self.history.by.clone());
+        let job = self.bringing.start(
+            vec![called.clone()],
+            move || crate::images::bring(&item.path, Some(&item.name)),
+            move |app, job, brought| {
+                let set = app.changed_by(by, |app| app.prop_set_with_picture(job, id, name, clears, brought));
+                app.answer_brought(job, set);
+            },
+        );
+        self.with_state(|state| {
+            state.picture_choices.insert(id, job);
+            state.prop_pictures.coming.insert(id, called);
+        });
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+        Ok(crate::bringing::being_copied())
+    }
+
+    /// `prop set PROP picture=ITEM …` once the picture has come.
+    fn prop_set_with_picture(
+        &mut self,
+        job: u64,
+        id: sp_model::Uuid,
+        name: Option<String>,
+        clears: Option<Option<u32>>,
+        brought: Result<crate::images::Brought, String>,
+    ) -> Result<Reply, String> {
+        let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+        running.home_window.request_redraw();
+        let state = &mut running.home_state;
+        if state.picture_choices.get(&id) != Some(&job) {
+            return Err("Another picture was chosen for the prop meanwhile, so nothing was changed.".to_owned());
+        }
+        state.picture_choices.remove(&id);
+        state.prop_pictures.coming.remove(&id);
+        let brought = brought?;
+        prop_set_to_picture(state, id, name, clears, || brought.keep())
+    }
+
     fn prop_new(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "prop new NAME [PICTURE]   (words of its name, or a picture filling it)";
         // From a remote page every word is the name: the disk is never looked at.
         let files = !self.outside_call();
         let (name_words, picture) = match words.last() {
@@ -423,200 +447,73 @@ impl crate::App {
         };
         let name = name_words.join(" ");
         if name.trim().is_empty() {
-            return Err(usage.to_owned());
+            return Err(PROP_NEW_USAGE.to_owned());
         }
-        let mut prop = crate::props::Prop::new(name.trim().to_owned());
-        let said = match &picture {
-            Some(path) => {
-                if !crate::media::is_media(path) || crate::media::is_video(path) {
-                    return Err(format!("{} isn't a picture.", path.display()));
+        let prop = crate::props::Prop::new(name.trim().to_owned());
+        let Some(path) = picture else { return self.add_new_prop(prop, "its name in words") };
+        if !crate::media::is_media(&path) || crate::media::is_video(&path) {
+            return Err(format!("{} isn't a picture.", path.display()));
+        }
+        self.no_prop_called(&prop.name)?;
+        // Copied into the library while the window goes on: the prop is made once it is there, and
+        // the reply waits for it.
+        let file = crate::images::source_file_name(&path).into_iter().collect();
+        let job = self.bringing.start(
+            file,
+            move || crate::images::bring(&path, None),
+            move |app, job, brought| {
+                let made = brought.and_then(|brought| {
+                    app.no_prop_called(&prop.name)?;
+                    let slide = sp_model::Slide::new(vec![brought.keep().object()]);
+                    app.add_new_prop(crate::props::Prop { slide, ..prop }, "a picture")
+                });
+                if let Some(running) = app.running.as_ref() {
+                    running.home_window.request_redraw();
                 }
-                let imported = crate::images::import(path)?;
-                let object = imported.object();
-                prop.slide = sp_model::Slide::new(vec![object]);
-                "a picture".to_owned()
-            }
-            None => "its name in words".to_owned(),
-        };
+                app.answer_brought(job, made);
+            },
+        );
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+        Ok(crate::bringing::being_copied())
+    }
+
+    fn no_prop_called(&self, name: &str) -> Result<(), String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        prop_name_taken(state, name).map_or(Ok(()), Err)
+    }
+
+    fn add_new_prop(&mut self, prop: crate::props::Prop, showing: &str) -> Result<Reply, String> {
+        self.no_prop_called(&prop.name)?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.props.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim())) {
-            return Err(format!("There is a prop called {} already.", name.trim()));
-        }
+        let said = prop_made(&prop.name, showing);
         state.props.push(prop);
         state.props_changed = true;
-        Ok(Reply::done(format!("Made the prop {}, showing {said}.", name.trim())))
-    }
-
-    /// `macro new|add|step|move|startup|remove|delete …`; `None` for another word.
-    pub(crate) fn ctl_macro_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
-        let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => {
-                let name = words.join(" ");
-                let name = name.trim();
-                match self.running.as_mut().map(|r| &mut r.home_state) {
-                    _ if name.is_empty() => Err("macro new NAME".to_owned()),
-                    Some(state) if state.macros.iter().any(|m| m.name.eq_ignore_ascii_case(name)) => {
-                        Err(format!("There is a macro called {name} already."))
-                    }
-                    Some(state) => {
-                        state.macros.push(crate::macros::Macro::new(name.to_owned()));
-                        state.macros_changed = true;
-                        Ok(Reply::done(format!("Made the macro {name}; give it steps with macro add {name} STEP.")))
-                    }
-                    None => Err("The app isn't ready.".to_owned()),
-                }
-            }
-            // `macro add NAME STEP [; STEP…]`
-            "add" => self.macro_add(words),
-            // `macro step NAME N STEP`: step N does this instead, at the same point.
-            "step" => self.macro_step(words),
-            // `macro move NAME N to M`: step N becomes step M.
-            "move" => match parse_move(words) {
-                Some((name, from, to)) => self.macro_move(&name, from, to),
-                None => Err("macro move NAME N to M".to_owned()),
-            },
-            // `macro startup NAME on|off`: run it when SoftPresenter opens, or not.
-            "startup" => match words {
-                [name @ .., on]
-                    if !name.is_empty() && (on.eq_ignore_ascii_case("on") || on.eq_ignore_ascii_case("off")) =>
-                {
-                    let on = on.eq_ignore_ascii_case("on");
-                    self.with_named("macro", &name.join(" "), |state| {
-                        state.macros.iter().map(|m| m.name.clone()).collect()
-                    })
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        state.macros[at].on_startup = on;
-                        state.macros_changed = true;
-                        let name = &state.macros[at].name;
-                        Ok(Reply::done(if on {
-                            format!("{name} runs when SoftPresenter opens.")
-                        } else {
-                            format!("{name} no longer runs when SoftPresenter opens.")
-                        }))
-                    })
-                }
-                _ => Err("macro startup NAME on|off".to_owned()),
-            },
-            // `macro remove NAME N`
-            "remove" => match words {
-                [name @ .., number] if !name.is_empty() => {
-                    let number = number.parse::<usize>().map_err(|_| "macro remove NAME N".to_owned());
-                    number.and_then(|number| {
-                        let at = self.with_named("macro", &name.join(" "), |state| {
-                            state.macros.iter().map(|m| m.name.clone()).collect()
-                        })?;
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let place = step_place(&state.macros[at].name, state.macros[at].actions.len(), number)?;
-                        state.macros[at].actions.remove(place);
-                        state.macros_changed = true;
-                        Ok(Reply::done(format!("Took step {number} out of {}.", state.macros[at].name)))
-                    })
-                }
-                _ => Err("macro remove NAME N".to_owned()),
-            },
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            "delete" => {
-                let (_, name) = wants_yes(words);
-                self.with_named("macro", &name.join(" "), |state| state.macros.iter().map(|m| m.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let gone = state.delete_macro(at).ok_or("That macro is gone.")?;
-                        Ok(Reply::done(format!("Deleted the macro {}.", gone.name)))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    /// The macros' names, in order.
-    fn macro_names(&self) -> Vec<String> {
-        self.running.as_ref().map(|r| r.home_state.macros.iter().map(|m| m.name.clone()).collect()).unwrap_or_default()
-    }
-
-    fn macro_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro add NAME STEP [then STEP…]   steps: clear all|slide|media|props|messages, show|hide message NAME, \
-                     show|hide prop NAME, start|stop|reset timer NAME, audience on|off, song SONG, media ITEM, \
-                     announce SONG|media ITEM|media-playlist NAME, canva sync, version NAME [keep]|usual";
-        let names = self.macro_names();
-        let at = steps_start(words, &names, false).ok_or(usage)?;
-        let index = find("macro", &names, &words[..at].join(" "))?;
-        let actions =
-            step_texts(&words[at..]).iter().map(|step| self.parse_step(step)).collect::<Result<Vec<_>, _>>()?;
-        if actions.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let said: Vec<String> = actions.iter().map(|action| self.action_words(action)).collect();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        state.macros[index].actions.extend(actions);
-        state.macros_changed = true;
-        Ok(Reply::done(format!("{}: added {}.", state.macros[index].name, said.join("; "))))
-    }
-
-    /// `macro step NAME N STEP`: step N of the macro does STEP instead (in the words `macro add`
-    /// takes), at the same point among its steps.
-    fn macro_step(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "macro step NAME N STEP   (STEP in the words macro add takes)";
-        let names = self.macro_names();
-        let at = steps_start(words, &names, true).ok_or(usage)?;
-        let number = words[at - 1].parse::<usize>().map_err(|_| usage.to_owned())?;
-        let index = find("macro", &names, &words[..at - 1].join(" "))?;
-        let place = {
-            let made = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state.macros[index];
-            step_place(&made.name, made.actions.len(), number)?
-        };
-        let step = match step_texts(&words[at..]).as_slice() {
-            [step] => self.parse_step(step)?,
-            [] => return Err(usage.to_owned()),
-            _ => return Err("macro step changes one step; add more with macro add.".to_owned()),
-        };
-        let now = self.action_words(&step);
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.macros[index].replace_step(place, step).ok_or(usage)?;
-        state.macros_changed = true;
-        let name = state.macros[index].name.clone();
-        let was = self.action_words(&was);
-        Ok(Reply::done(format!("{name}: step {number} is now {now} (it was {was}).")))
-    }
-
-    /// `macro move NAME N to M`: step N of the macro becomes step M, the steps between closing up.
-    fn macro_move(&mut self, name: &str, from: usize, to: usize) -> Result<Reply, String> {
-        let index = find("macro", &self.macro_names(), name)?;
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let made = &mut state.macros[index];
-        let (count, name) = (made.actions.len(), made.name.clone());
-        let (place, target) = (step_place(&name, count, from)?, step_place(&name, count, to)?);
-        if !made.move_step(place, target) {
-            return Ok(Reply::done(format!("{name}: step {from} is there already.")));
-        }
-        state.macros_changed = true;
-        let step = state.macros[index].actions[target].clone();
-        Ok(Reply::done(format!("{name}: {} is now step {to}.", self.action_words(&step))))
+        Ok(Reply::done(said))
     }
 
     /// One step of a macro, as words: the slide-action vocabulary.
-    fn parse_step(&self, step: &str) -> Result<ShowAction, String> {
+    pub(crate) fn parse_step(&self, step: &str) -> Result<ShowAction, String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         let rest = |from: usize| words.get(from..).map(|w| w.join(" ")).unwrap_or_default();
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-        let named = |kind: &str, names: Vec<String>, typed: String| find(kind, &names, &typed);
+        // By its id (`#ID`) too: each is given its things' names and ids.
+        let named = |kind: &str, (names, ids): (Vec<String>, Vec<sp_model::Uuid>), typed: String| {
+            find_by_id(kind, &names, &ids, &typed)
+        };
         let first = words.first().map(|w| w.to_lowercase()).unwrap_or_default();
         let second = words.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         match (first.as_str(), second.as_str()) {
             ("clear", what) => Ok(ShowAction::Clear { what: clear_word(what)? }),
             ("show" | "hide", "message") => {
-                let at = named("message", state.messages.iter().map(|m| m.name.clone()).collect(), rest(2))?;
+                let at = named("message", state.messages.iter().map(|m| (m.name.clone(), m.id)).unzip(), rest(2))?;
                 Ok(ShowAction::Message { id: state.messages[at].id, show: first == "show" })
             }
             ("show" | "hide", "prop") => {
-                let at = named("prop", state.props.iter().map(|p| p.name.clone()).collect(), rest(2))?;
+                let at = named("prop", state.props.iter().map(|p| (p.name.clone(), p.id)).unzip(), rest(2))?;
                 Ok(ShowAction::Prop { id: state.props[at].id, show: first == "show" })
             }
             ("start" | "stop" | "reset", "timer") => {
-                let at = named("timer", state.timers.iter().map(|t| t.name.clone()).collect(), rest(2))?;
+                let at = named("timer", state.timers.iter().map(|t| (t.name.clone(), t.id)).unzip(), rest(2))?;
                 let act = match first.as_str() {
                     "start" => TimerDo::Start,
                     "stop" => TimerDo::Stop,
@@ -641,8 +538,11 @@ impl crate::App {
                 Ok(ShowAction::Announce { what: sp_model::Announced::Media { id: self.show.media()[at].id } })
             }
             ("announce", "media-playlist") => {
-                let at =
-                    named("media playlist", state.media_playlists.iter().map(|p| p.name.clone()).collect(), rest(2))?;
+                let at = named(
+                    "media playlist",
+                    state.media_playlists.iter().map(|p| (p.name.clone(), p.id)).unzip(),
+                    rest(2),
+                )?;
                 Ok(ShowAction::Announce {
                     what: sp_model::Announced::MediaPlaylist { id: state.media_playlists[at].id },
                 })
@@ -653,8 +553,7 @@ impl crate::App {
             ("version", _) => {
                 let keep = words.last().is_some_and(|w| w.eq_ignore_ascii_case("keep"));
                 let name = words.get(1..words.len() - usize::from(keep)).map(|w| w.join(" ")).unwrap_or_default();
-                let names: Vec<String> = state.versions.iter().map(|v| v.name.clone()).collect();
-                let at = named("version", names, name)?;
+                let at = named("version", state.versions.iter().map(|v| (v.name.clone(), v.id)).unzip(), name)?;
                 Ok(ShowAction::Version { id: Some(state.versions[at].id), keep })
             }
             ("announce", _) => {
@@ -666,7 +565,8 @@ impl crate::App {
         }
     }
 
-    /// `audio add|next|previous|shuffle|through|crossfade|playlist …`; `None` for another word.
+    /// `audio add|next|previous|playlists`, and the usage lines of `audio playlist|track`; `None`
+    /// for another word.
     pub(crate) fn ctl_audio_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
@@ -674,69 +574,13 @@ impl crate::App {
             "add" => self.audio_add(words),
             "next" => self.audio_step(true),
             "previous" | "prev" | "back" => self.audio_step(false),
-            "shuffle" | "through" | "loop" => {
-                let on = match words.first().map(|w| w.to_lowercase()).as_deref() {
-                    Some("on") => Ok(true),
-                    Some("off") => Ok(false),
-                    _ => Err(format!("audio {word} on|off")),
-                };
-                on.and_then(|on| {
-                    let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                    let said = match word.as_str() {
-                        "shuffle" => {
-                            state.audio.shuffle = on;
-                            if on {
-                                "Tracks play in a random order, each once before any plays again."
-                            } else {
-                                "Tracks play in order."
-                            }
-                        }
-                        "loop" => {
-                            state.audio.looping = on;
-                            match (on, state.audio.through) {
-                                (true, true) => "The playlist goes round: after the last track, the first plays again.",
-                                (true, false) => {
-                                    "The track playing plays again at its end (Play through is off, so it doesn't go on to the next)."
-                                }
-                                (false, true) => "The audio stops after the last track.",
-                                (false, false) => "Each track stops at its end.",
-                            }
-                        }
-                        _ => {
-                            state.audio.through = on;
-                            match (on, state.audio.looping) {
-                                (true, true) => "After a track, the next one plays, and after the last, the first.",
-                                (true, false) => "After a track, the next one plays, up to the last.",
-                                (false, true) => "Each track plays again at its end (Loop is on).",
-                                (false, false) => "Each track stops at its end.",
-                            }
-                        }
-                    };
-                    state.audio_changed = true;
-                    Ok(Reply::done(said))
-                })
-            }
-            "crossfade" => {
-                let seconds = words
-                    .first()
-                    .and_then(|w| w.trim_end_matches('s').parse::<f32>().ok())
-                    .filter(|s| (0.0..=12.0).contains(s));
-                match seconds {
-                    Some(seconds) => {
-                        self.with_state(|state| {
-                            state.audio.crossfade = seconds;
-                            state.audio_changed = true;
-                        });
-                        Ok(Reply::done(if seconds == 0.0 {
-                            "No crossfade: each track starts as the one before ends.".to_owned()
-                        } else {
-                            format!("The next track fades in over the last {seconds} s of the one before.")
-                        }))
-                    }
-                    None => Err("audio crossfade SECONDS   (0 to 12)".to_owned()),
-                }
-            }
-            "playlist" => self.audio_playlist(words),
+            // What is left of `audio playlist …` and `audio track …` once their rows are carried
+            // out by plan and apply (`commands::media`): their usage lines.
+            "playlist" | "track" => match self.running {
+                None => Err("The app isn't ready.".to_owned()),
+                Some(_) if word == "playlist" => Err("audio playlist new NAME | audio playlist delete NAME | audio playlist use NAME | audio playlist rename NAME to NEW".to_owned()),
+                Some(_) => Err("audio track move TRACK to N | audio track rename TRACK to NAME | audio track remove TRACK".to_owned()),
+            },
             "playlists" => {
                 let state = self.running.as_ref().map(|r| &r.home_state);
                 let names: Vec<String> = state
@@ -780,7 +624,8 @@ impl crate::App {
         let at = match playlist {
             Some(typed) => {
                 let names: Vec<String> = state.audio.playlists.iter().map(|p| p.name.clone()).collect();
-                find("audio playlist", &names, &typed)?
+                let ids: Vec<sp_model::Uuid> = state.audio.playlists.iter().map(|p| p.id).collect();
+                find_by_id("audio playlist", &names, &ids, &typed)?
             }
             None => state.audio.current.min(state.audio.playlists.len() - 1),
         };
@@ -812,17 +657,20 @@ impl crate::App {
     fn audio_step(&mut self, forward: bool) -> Result<Reply, String> {
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         let playing = state.audio_playing.track.ok_or("No track is playing.")?;
-        let (list, at) = state.audio.place_of(playing).ok_or("The track playing isn't in a playlist.")?;
-        let tracks = &list.tracks;
-        if tracks.is_empty() {
-            return Err("The track playing isn't in a playlist.".to_owned());
+        // Back, as the Audio tab's Previous: more than three seconds in, the track starts again.
+        let position = self.player.playing().position;
+        if !forward && let Some(restart) = crate::home::AudioRequest::previous_restarts(position) {
+            let name = state.audio.track(playing).map_or_else(|| "the track".to_owned(), |track| track.name.clone());
+            self.with_state(|state| state.audio_request = Some(restart));
+            self.handle_audio();
+            return Ok(Reply::done(format!("Back to the start of {name}.")));
         }
         // Forward as the Next key goes (with shuffle, the next of this time round's order);
         // back, the one before in the playlist.
         let pick = |count: usize| (sp_model::Uuid::new_v4().as_u128() % count as u128) as usize;
         let next = match forward {
             true => state.audio.next_by_hand(playing, pick),
-            false => Some(&tracks[(at + tracks.len() - 1) % tracks.len()]),
+            false => state.audio.before(playing),
         };
         let next = next.ok_or("The track playing isn't in a playlist.")?;
         let (id, name) = (next.id, next.name.clone());
@@ -832,139 +680,12 @@ impl crate::App {
         Ok(Reply::done(format!("Playing {name}.")))
     }
 
-    fn audio_playlist(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "audio playlist new NAME | audio playlist delete NAME";
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        match words.first().map(|w| w.to_lowercase()).as_deref() {
-            Some("new") => {
-                let name = words[1..].join(" ");
-                if name.trim().is_empty() {
-                    return Err(usage.to_owned());
-                }
-                if state.audio.playlists.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim())) {
-                    return Err(format!("There is an audio playlist called {} already.", name.trim()));
-                }
-                state.audio.playlists.push(crate::audio::Playlist::new(name.trim().to_owned()));
-                state.audio_changed = true;
-                Ok(Reply::done(format!("Made the audio playlist {}.", name.trim())))
-            }
-            // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-            Some("delete") => {
-                let (_, name) = wants_yes(&words[1..]);
-                let names: Vec<String> = state.audio.playlists.iter().map(|p| p.name.clone()).collect();
-                let at = find("audio playlist", &names, &name.join(" "))?;
-                if !state.delete_audio_playlist(at) {
-                    return Err(format!("{} is the only audio playlist; there is always one.", names[at]));
-                }
-                Ok(Reply::done(format!("Deleted the audio playlist {}; the sound files stay.", names[at])))
-            }
-            _ => Err(usage.to_owned()),
-        }
-    }
-
-    /// `media-playlist new|add|remove|items|off|on|seconds|item-seconds|follow|delete …`; `None`
-    /// for another word.
+    /// `media-playlist items NAME`; `None` for another word. The rows that change a media playlist
+    /// are carried out by plan and apply (`commands::media`).
     pub(crate) fn ctl_media_playlist_make(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
-        let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
-        let result = match word.as_str() {
-            "new" => {
-                let name = words.join(" ");
-                match self.running.as_mut().map(|r| &mut r.home_state) {
-                    _ if name.trim().is_empty() => Err("media-playlist new NAME".to_owned()),
-                    Some(state) if state.media_playlists.iter().any(|p| p.name.eq_ignore_ascii_case(name.trim())) => {
-                        Err(format!("There is a media playlist called {} already.", name.trim()))
-                    }
-                    Some(state) => {
-                        state.media_playlists.push(crate::media::Playlist::new(name.trim().to_owned()));
-                        state.media_playlists_changed = true;
-                        Ok(Reply::done(format!("Made the media playlist {}.", name.trim())))
-                    }
-                    None => Err("The app isn't ready.".to_owned()),
-                }
-            }
-            "add" | "remove" => {
-                let keyword = if word == "add" { "to" } else { "from" };
-                match split_at_word(words, keyword) {
-                    (items, Some(list)) if !items.is_empty() => self.media_playlist_items(items, &list, word == "add"),
-                    _ => Err(format!(
-                        "media-playlist {word} ITEM… {keyword} PLAYLIST   (media bin items by name; quote names with spaces)"
-                    )),
-                }
-            }
-            "items" if !words.is_empty() => self.media_playlist_listed(&words.join(" ")),
-            "off" | "on" => match split_at_word(words, "in") {
-                (items, Some(list)) if !items.is_empty() => self.media_playlist_switch(items, &list, word == "off"),
-                _ => Err(format!(
-                    "media-playlist {word} ITEM… in PLAYLIST   (media bin items by name; quote names with spaces)"
-                )),
-            },
-            "seconds" => match words {
-                [name @ .., seconds] if !name.is_empty() => self.media_playlist_seconds(&name.join(" "), &[], seconds),
-                _ => Err("media-playlist seconds PLAYLIST N|usual   (how long it shows each picture)".to_owned()),
-            },
-            "item-seconds" => match words {
-                [rest @ .., seconds] => match split_at_word(rest, "in") {
-                    (items, Some(list)) if !items.is_empty() => self.media_playlist_seconds(&list, items, seconds),
-                    _ => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
-                },
-                [] => Err("media-playlist item-seconds ITEM… in PLAYLIST N|usual".to_owned()),
-            },
-            "follow" => match words {
-                [name @ .., folder] if !name.is_empty() => self.media_playlist_follow(&name.join(" "), folder),
-                _ => Err("media-playlist follow PLAYLIST FOLDER|off".to_owned()),
-            },
-            "delete" => {
-                let (yes, name) = wants_yes(words);
-                self.with_named("media playlist", &name.join(" "), |state| state.media_playlists.iter().map(|p| p.name.clone()).collect())
-                    .and_then(|at| {
-                        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                        let name = state.media_playlists[at].name.clone();
-                        if !yes {
-                            return Err(format!("This deletes the media playlist {name} (its pictures and videos stay in the bin). Add --yes to do it."));
-                        }
-                        state.media_playlists.remove(at);
-                        state.media_playlists_changed = true;
-                        Ok(Reply::done(format!("Deleted the media playlist {name}.")))
-                    })
-            }
-            _ => return None,
-        };
-        Some(result)
-    }
-
-    fn media_playlist_items(&mut self, items: &[String], list: &str, add: bool) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let names: Vec<String> = self.show.media().iter().map(|m| m.name.clone()).collect();
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            picked.push((self.show.media()[index].path.clone(), names[index].clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let mut done = Vec::new();
-        for (path, name) in picked {
-            if playlist.has(&path) != add {
-                playlist.toggle(&path);
-                done.push(name);
-            }
-        }
-        let list = playlist.name.clone();
-        if done.is_empty() {
-            return Err(format!(
-                "Nothing changed: {}.",
-                if add { format!("in {list} already") } else { format!("not in {list}") }
-            ));
-        }
-        state.media_playlists_changed = true;
-        Ok(Reply::done(if add {
-            format!("Added to {list}: {}.", done.join(", "))
-        } else {
-            format!("Took out of {list}: {}.", done.join(", "))
-        }))
+        let items = args.get(1)?.eq_ignore_ascii_case("items") && !words.is_empty();
+        items.then(|| self.media_playlist_listed(&words.join(" ")))
     }
 
     /// `media-playlist items NAME`: what is in it, in the order it plays, with what is switched
@@ -998,139 +719,6 @@ impl crate::App {
         let text = format!("{}: each picture {seconds} s\n{}", playlist.name, crate::control::numbered(&lines));
         Ok(Reply::with(text, serde_json::json!({"playlist": playlist.name, "seconds": seconds, "items": items})))
     }
-
-    /// `media-playlist off|on ITEM… in NAME`: switches items of it off (passed over when it
-    /// plays, and still in it) or on again.
-    fn media_playlist_switch(&mut self, items: &[String], list: &str, off: bool) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            picked.push((self.show.media()[index].path.clone(), self.show.media()[index].name.clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let list = playlist.name.clone();
-        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
-            return Err(format!("{name} isn't in the media playlist {list}."));
-        }
-        let done: Vec<String> =
-            picked.into_iter().filter(|(path, _)| playlist.set_off(path, off)).map(|(_, name)| name).collect();
-        if done.is_empty() {
-            return Err(format!("Nothing changed: {} in {list} already.", if off { "off" } else { "on" }));
-        }
-        state.media_playlists_changed = true;
-        Ok(Reply::done(if off {
-            format!("Off in {list} (passed over when it plays): {}.", done.join(", "))
-        } else {
-            format!("On again in {list}: {}.", done.join(", "))
-        }))
-    }
-
-    /// `media-playlist seconds NAME N|usual` (how long the playlist shows each picture) and
-    /// `media-playlist item-seconds ITEM… in NAME N|usual` (pictures and videos with a time of
-    /// their own; `usual` gives a picture the playlist's time again and has a video play to its
-    /// end).
-    fn media_playlist_seconds(&mut self, list: &str, items: &[String], typed: &str) -> Result<Reply, String> {
-        let longest = crate::media::LONGEST_PICTURE;
-        let seconds = match typed.parse::<u32>() {
-            _ if typed.eq_ignore_ascii_case("usual") => None,
-            Ok(seconds) if (1..=longest).contains(&seconds) => Some(seconds),
-            _ => {
-                return Err(format!(
-                    "An item's time is a whole number of seconds from 1 to {longest}, or usual, not {typed}."
-                ));
-            }
-        };
-        let at = self.with_named("media playlist", list, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let mut picked = Vec::new();
-        for typed in items {
-            let index = crate::control::find_media(self.show.media(), typed)?;
-            let item = &self.show.media()[index];
-            picked.push((item.path.clone(), item.name.clone()));
-        }
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let playlist = &mut state.media_playlists[at];
-        let list = playlist.name.clone();
-        if let Some((_, name)) = picked.iter().find(|(path, _)| !playlist.has(path)) {
-            return Err(format!("{name} isn't in the media playlist {list}."));
-        }
-        if picked.is_empty() {
-            playlist.seconds = seconds;
-            state.media_playlists_changed = true;
-            let seconds = seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-            return Ok(Reply::done(format!("{list} shows each picture for {seconds} seconds.")));
-        }
-        let usual = playlist.seconds.unwrap_or(crate::media::PICTURE_SECONDS);
-        let names = |video: bool| -> Vec<String> {
-            let of_kind = picked.iter().filter(|(path, _)| crate::media::is_video(path) == video);
-            of_kind.map(|(_, name)| name.clone()).collect()
-        };
-        let (pictures, videos) = (names(false), names(true));
-        for (path, _) in &picked {
-            playlist.set_own_seconds(path, seconds);
-        }
-        state.media_playlists_changed = true;
-        // Said for each kind picked: a video's time is the most it is shown.
-        let mut said = Vec::new();
-        match seconds {
-            Some(seconds) => {
-                if !pictures.is_empty() {
-                    said.push(format!("In {list}, shown for {seconds} seconds: {}.", pictures.join(", ")));
-                }
-                if !videos.is_empty() {
-                    let names = videos.join(", ");
-                    said.push(format!(
-                        "In {list}, shown for {seconds} seconds, or to its end if that comes first: {names}."
-                    ));
-                }
-            }
-            None => {
-                if !pictures.is_empty() {
-                    let names = pictures.join(", ");
-                    said.push(format!("In {list}, shown for the playlist's {usual} seconds again: {names}."));
-                }
-                if !videos.is_empty() {
-                    said.push(format!("In {list}, played to its end again: {}.", videos.join(", ")));
-                }
-            }
-        }
-        Ok(Reply::done(said.join(" ")))
-    }
-
-    fn media_playlist_follow(&mut self, name: &str, folder: &str) -> Result<Reply, String> {
-        let at = self.with_named("media playlist", name, |state| {
-            state.media_playlists.iter().map(|p| p.name.clone()).collect()
-        })?;
-        let following = if folder.eq_ignore_ascii_case("off") {
-            None
-        } else {
-            self.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder)?;
-            let path = PathBuf::from(folder);
-            if !path.is_dir() {
-                return Err(format!("There is no folder {folder}."));
-            }
-            Some(path)
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let list = state.media_playlists[at].name.clone();
-        state.media_playlists[at].folder = following.clone();
-        state.media_playlists_changed = true;
-        if following.is_some() {
-            self.check_folders(true);
-        }
-        Ok(Reply::done(match following {
-            Some(path) => format!(
-                "{list} follows {}: its pictures and videos come and go with the folder's.",
-                path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
-            ),
-            None => format!("{list} no longer follows a folder."),
-        }))
-    }
 }
 
 #[cfg(test)]
@@ -1139,6 +727,46 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
+    }
+
+    /// A picture given to the prop open in the editor would take away the box typed in there: it
+    /// is refused before anything changes, its name included. With nothing held the picture is what
+    /// the editor shows, and other settings go on beside the typing.
+    #[test]
+    fn a_props_picture_never_takes_the_box_typed_in() {
+        use crate::props::Prop;
+        let mut state = crate::home::HomeState {
+            props: ["Logo", "Banner"].into_iter().map(|name| Prop::new(name.to_owned())).collect(),
+            ..Default::default()
+        };
+        let (id, typed) = (state.props[1].id, state.props[1].slide.objects[0].id);
+        let picture = || crate::images::Imported {
+            file: "picture.png".to_owned(),
+            name: "Picture".to_owned(),
+            file_name: None,
+            width: 16,
+            height: 9,
+        };
+        let sign = || Some("Sign".to_owned());
+        let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
+        (draft.selected, draft.typing) = (Some(typed), Some(typed));
+        state.editing = Some(draft);
+        let before = state.props.clone();
+        let why = prop_set_to_picture(&mut state, id, sign(), None, || panic!("the file is kept")).expect_err("typing");
+        assert!(why.contains("is being edited at the computer"), "{why}");
+        assert_eq!((&state.props, state.removed.len()), (&before, 0), "nothing changed, the name neither");
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        assert_eq!(prop_settled(&mut state, 1, sign(), None), ["now called Sign"]);
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        if let Some(draft) = state.editing.as_mut() {
+            (draft.selected, draft.typing) = (None, None);
+        }
+        assert!(prop_set_to_picture(&mut state, id, sign(), None, picture).is_ok());
+        let shown = state.editing.as_ref().map(|draft| draft.slide.objects.len());
+        assert_eq!((shown, state.removed.len()), (Some(1), 1));
+        assert_ne!(state.props[1].slide.objects[0].id, typed);
     }
 
     #[test]

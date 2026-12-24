@@ -2,14 +2,13 @@
 //! runs, and Edit Words. Each changes the window's own state, which is saved as the
 //! window saves it, and says what it did.
 
+use crate::commands::ids::find as find_by_id;
+use crate::commands::settings::choices;
 use crate::control::{Reply, find};
 use crate::mcp::policy::ScreenSetting;
 use crate::screens::{DeckLinkOut, Keyer, Kind, Output, Screen};
 
-/// A change to the window's state, made once every setting asked for has been read.
-type Change = Box<dyn FnOnce(&mut crate::home::HomeState)>;
-
-fn on_off(key: &str, value: &str) -> Result<bool, String> {
+pub(crate) fn on_off(key: &str, value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
         "on" | "yes" | "true" => Ok(true),
         "off" | "no" | "false" => Ok(false),
@@ -44,7 +43,11 @@ pub(crate) fn short_form(args: &[String]) -> Option<Vec<String>> {
 /// `automatic` or `off`. A DeckLink output is one of `found`'s, by its name or its number in
 /// `sp decklink`; `current` is the output the screen has, whose format is kept when it names
 /// the same device.
-fn parse_output(words: &[String], found: &sp_decklink::Found, current: Option<&Output>) -> Result<Output, String> {
+pub(crate) fn parse_output(
+    words: &[String],
+    found: &sp_decklink::Found,
+    current: Option<&Output>,
+) -> Result<Output, String> {
     let usage = "display NAME | window | ndi NAME | decklink NAME|NUMBER | automatic | off";
     let rest = words.get(1..).map(|w| w.join(" ")).unwrap_or_default();
     match words.first().map(|w| w.to_lowercase()).as_deref() {
@@ -60,7 +63,7 @@ fn parse_output(words: &[String], found: &sp_decklink::Found, current: Option<&O
 
 /// `output=`: where the screen goes, switched on; or `off`, the screen's own switch, which keeps
 /// where it goes for when it is on again. What was done, in words.
-fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found) -> Result<String, String> {
+pub(crate) fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found) -> Result<String, String> {
     let output = parse_output(words, found, Some(&screen.output))?;
     if output == Output::Off && screen.output != Output::Off {
         screen.on = false;
@@ -72,7 +75,20 @@ fn set_output(screen: &mut Screen, words: &[String], found: &sp_decklink::Found)
 
 /// Where a screen goes, in words; a DeckLink output's format with where it comes from ("at
 /// 1080p30, as Desktop Video Setup has it").
-fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
+/// How many audience screens there are.
+pub(crate) fn audience_screens(screens: &[Screen]) -> usize {
+    screens.iter().filter(|screen| screen.kind == Kind::Audience).count()
+}
+
+/// The refusal of taking away the only audience screen (`bad_request`: the Screens window greys
+/// its − for it, as "There is always one audience screen").
+pub(crate) fn always_one_audience_screen(name: &str) -> String {
+    let said = format!("There is always one audience screen, and {name} is the only one; add another first.");
+    crate::control::note_refusal(&said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+    said
+}
+
+pub(crate) fn output_words(output: &Output, found: &sp_decklink::Found) -> String {
     match output {
         Output::Automatic => "the first other display (or a window)".to_owned(),
         Output::Display(name) => format!("the display {name}"),
@@ -110,7 +126,7 @@ fn decklink_output(typed: &str, found: &sp_decklink::Found, current: Option<&Out
     }))
 }
 
-fn decklink_mode<'a>(
+pub(crate) fn decklink_mode<'a>(
     out: &DeckLinkOut,
     value: &str,
     found: &'a sp_decklink::Found,
@@ -206,7 +222,7 @@ pub(crate) fn assistant_screen_setup(
 /// see-through, premultiplied unless `alpha=` says otherwise, as a switcher's keyer usually
 /// expects; `keyer=off` makes it solid, unless `background=see-through` says otherwise. A keyed
 /// screen can't be made solid but by turning its keyer off.
-fn weigh_background(
+pub(crate) fn weigh_background(
     screen: &mut Screen,
     keyer: Option<Keyer>,
     background: Option<bool>,
@@ -299,7 +315,8 @@ impl crate::App {
         let (typed, settings) = crate::mcp::policy::screen_setup(args)?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let names: Vec<String> = state.screens.iter().map(|screen| screen.name.clone()).collect();
-        let at = find("screen", &names, typed)?;
+        let ids: Vec<sp_model::Uuid> = state.screens.iter().map(|screen| screen.id).collect();
+        let at = find_by_id("screen", &names, &ids, typed)?;
         let before = &state.screens[at];
         let (after, question) = assistant_screen_setup(&state.screens, at, settings, &state.decklink)?;
         let binding = serde_json::json!([
@@ -321,7 +338,14 @@ impl crate::App {
             return Ok(Reply::with(question, serde_json::json!({"binding": binding})));
         }
         if call.screen_setup.as_deref() != Some(binding.as_str()) {
-            return Err("The screen setup changed while you were asked. Nothing was done. Ask again.".to_owned());
+            // What it acts on changed since it was read: `changed`.
+            let moved = "The screen setup changed while you were asked. Nothing was done. Ask again.";
+            crate::control::note_refusal(
+                moved,
+                crate::commands::codes::Code::Changed,
+                serde_json::json!({"moved": ["screens"]}),
+            );
+            return Err(moved.to_owned());
         }
         let said = format!("Updated the screen {}.", crate::mcp::quoted_name(&before.name, 200));
         state.screens[at] = after;
@@ -329,342 +353,42 @@ impl crate::App {
         Ok(Reply::done(said))
     }
 
-    /// `screen add|set|delete …`, and `screen SCREEN voxlive on|off` (see [`short_form`]).
+    /// `screen …` in words none of its rows fits (`screen`, `screen foo`, `screen add moon`),
+    /// read and carried out by the same two halves as its rows (`commands::screens`).
     pub(crate) fn ctl_screen(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes";
-        if let Some(set) = short_form(args) {
-            return self.screen_set(&set[2..]);
-        }
-        let words = &args[2.min(args.len())..];
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("add") => self.screen_add(words),
-            Some("set") => self.screen_set(words),
-            Some("delete") => {
-                let yes = words.iter().any(|w| w == "--yes");
-                let typed = words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" ");
-                let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-                let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-                let at = find("screen", &names, &typed)?;
-                if state.screens.len() < 2 {
-                    return Err(format!("{} is the only screen; there is always one.", names[at]));
-                }
-                if !yes {
-                    return Err(format!("This deletes the screen {}. Add --yes to do it.", names[at]));
-                }
-                state.screens.remove(at);
-                state.screen_selected = state.screen_selected.min(state.screens.len() - 1);
-                state.screens_changed = true;
-                Ok(Reply::done(format!("Deleted the screen {}.", names[at])))
-            }
-            _ => Err(usage.to_owned()),
-        }
-    }
-
-    fn screen_add(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]";
-        let [kind, rest @ ..] = words else { return Err(usage.to_owned()) };
-        let stage = match kind.to_lowercase().as_str() {
-            "audience" => false,
-            "stage" => true,
-            _ => return Err(usage.to_owned()),
-        };
-        let found = self.decklink_found();
-        let (name, output) = match rest.iter().position(|w| w.eq_ignore_ascii_case("on")) {
-            Some(at) => (rest[..at].join(" "), parse_output(&rest[at + 1..], &found, None)?),
-            None => (rest.join(" "), Output::Window),
-        };
-        let name = name.trim().to_owned();
-        if name.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let connected = self.connected_displays();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if state.screens.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
-            return Err(format!("There is a screen called {name} already."));
-        }
-        let mut said = output_words(&output, &found);
-        if let Output::Display(display) = &output
-            && !connected.iter().any(|d| d.is_named(display))
-        {
-            let names: Vec<&str> = connected.iter().map(|d| d.name.as_str()).collect();
-            said.push_str(&format!(
-                " (not connected now; the screen waits for it; connected: {})",
-                if names.is_empty() { "none".to_owned() } else { names.join(", ") }
-            ));
-        }
-        let screen = if stage { Screen::stage(name.clone(), output) } else { Screen::new(name.clone(), output) };
-        state.screens.push(screen);
-        state.screens_changed = true;
-        Ok(Reply::done(format!("Added the {} screen {name}, on {said}.", if stage { "stage" } else { "audience" })))
-    }
-
-    /// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
-    /// layout, background, alpha, key.
-    fn screen_set(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                     layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
-                     background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50";
-        let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
-        let theme_names: Vec<(sp_model::Uuid, String)> = self.themes.iter().map(|t| (t.id, t.name.clone())).collect();
-        let connected = self.connected_displays();
-        let found = self.decklink_found();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let names: Vec<String> = state.screens.iter().map(|s| s.name.clone()).collect();
-        let index = find("screen", &names, &words[..at].join(" "))?;
-        let layouts: Vec<(sp_model::Uuid, String)> =
-            state.stage_layouts.iter().map(|l| (l.id, l.name.clone())).collect();
-        let mut screen = state.screens[index].clone();
-        let mut said = Vec::new();
-        // Solid or see-through, the alpha and the keyer are weighed together once all are read.
-        let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
-        let mut keyer_given = None;
-        let mut voxlive_given = false;
-        for setting in &words[at..] {
-            let (key, value) = setting.split_once('=').ok_or(usage)?;
-            match key.to_lowercase().as_str() {
-                "background" => {
-                    background = Some(match value.to_lowercase().replace([' ', '_'], "-").as_str() {
-                        "solid" => false,
-                        "see-through" | "seethrough" | "transparent" | "clear" => true,
-                        other => return Err(format!("background is solid or see-through, not {other}.")),
-                    });
-                }
-                "alpha" => {
-                    alpha = Some(
-                        crate::screens::Alpha::parse(value)
-                            .ok_or_else(|| format!("alpha is straight or premultiplied, not {value}."))?,
-                    );
-                }
-                "key" | "key_of" | "key-of" => {
-                    if ["none", "off", "no"].contains(&value.to_lowercase().as_str()) {
-                        screen.look.key_of = None;
-                        said.push("not a key".to_owned());
-                    } else {
-                        let fill = find("screen", &names, value)?;
-                        let of = &state.screens[fill];
-                        if fill == index {
-                            return Err(format!("{} can't be its own key.", names[index]));
-                        }
-                        if of.kind != Kind::Audience {
-                            return Err(format!("{} is a stage screen, which has no key.", of.name));
-                        }
-                        if of.look.key_of.is_some() {
-                            return Err(format!(
-                                "{} is a key itself; a key is of a screen that shows the show.",
-                                of.name
-                            ));
-                        }
-                        screen.look.key_of = Some(of.id);
-                        said.push(format!("the key of {}", of.name));
-                    }
-                }
-                "name" => {
-                    screen.name = value.trim().to_owned();
-                    said.push(format!("called {}", screen.name));
-                }
-                "sound" => {
-                    screen.sound = on_off(key, value)?;
-                    said.push(if screen.sound { "sound on" } else { "sound off" }.to_owned());
-                }
-                "rate" => {
-                    screen.rate = crate::screens::NdiRate::parse(value)
-                        .ok_or_else(|| format!("rate is 29.97, 30, 59.94, 60, 25 or 50, not {value}."))?;
-                    said.push(format!("{} pictures a second over NDI", screen.rate.name()));
-                }
-                "output" => {
-                    let words: Vec<String> = match value.split_once(':') {
-                        Some((kind, name)) => vec![kind.to_owned(), name.to_owned()],
-                        None => vec![value.to_owned()],
-                    };
-                    said.push(set_output(&mut screen, &words, &found)?);
-                    // A display not connected now is kept (the screen waits for it), and said.
-                    if screen.on
-                        && let Output::Display(name) = &screen.output
-                        && !connected.iter().any(|display| display.is_named(name))
-                    {
-                        let connected: Vec<&str> = connected.iter().map(|d| d.name.as_str()).collect();
-                        said.push(format!(
-                            "but no display called {name} is connected now, so the screen waits for it (connected: {})",
-                            if connected.is_empty() { "none".to_owned() } else { connected.join(", ") }
-                        ));
-                    }
-                }
-                "mode" | "format" => {
-                    let Output::DeckLink(out) = &mut screen.output else {
-                        return Err("mode is for a screen on a DeckLink output (output=decklink:NAME).".to_owned());
-                    };
-                    let mode = decklink_mode(out, value, &found)?;
-                    out.mode = mode.name.clone();
-                    said.push(format!("in {}", out.mode));
-                }
-                "keyer" => {
-                    let Output::DeckLink(out) = &mut screen.output else {
-                        return Err("keyer is for a screen on a DeckLink output (output=decklink:NAME).".to_owned());
-                    };
-                    let keyer = Keyer::parse(value)
-                        .ok_or_else(|| format!("keyer is off, external or internal, not {value}."))?;
-                    if keyer != Keyer::Off {
-                        let device = found
-                            .find(out.id, &out.device)
-                            .ok_or_else(|| format!("{} isn't connected now, so its keyer isn't known.", out.device))?;
-                        let can = match keyer {
-                            Keyer::External => device.external_keying,
-                            Keyer::Internal => device.internal_keying,
-                            Keyer::Off => true,
-                        };
-                        if !can {
-                            return Err(format!(
-                                "{} can't do {} keying in its card's present profile (it can do {}).",
-                                device.name,
-                                keyer.name(),
-                                device.keying_in_words()
-                            ));
-                        }
-                        if !device.mode(&out.mode).is_some_and(|mode| mode.keying) {
-                            let keyed: Vec<&str> =
-                                device.offered().filter(|mode| mode.keying).map(|mode| mode.name.as_str()).collect();
-                            return Err(format!(
-                                "{} can't key in {}. It can key in: {}.",
-                                device.name,
-                                out.mode,
-                                keyed.join(", ")
-                            ));
-                        }
-                    }
-                    out.keyer = keyer;
-                    keyer_given = Some(keyer);
-                }
-                "kind" => {
-                    screen.kind = match value.to_lowercase().as_str() {
-                        "audience" => Kind::Audience,
-                        "stage" => Kind::Stage,
-                        other => return Err(format!("kind is audience or stage, not {other}.")),
-                    };
-                    said.push(format!(
-                        "a{} {value} screen",
-                        if value.eq_ignore_ascii_case("audience") { "n" } else { "" }
-                    ));
-                }
-                "layers" => {
-                    let wanted: Vec<String> =
-                        value.split(',').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
-                    let known = ["slides", "media", "props", "messages", "announcements"];
-                    if let Some(bad) = wanted.iter().find(|w| !known.contains(&w.as_str()) && w.as_str() != "all") {
-                        return Err(format!(
-                            "{bad} isn't a layer: slides, media, props, messages, announcements (or all)."
-                        ));
-                    }
-                    let has = |layer: &str| wanted.iter().any(|w| w == layer || w == "all");
-                    screen.look.slides = has("slides");
-                    screen.look.media = has("media");
-                    screen.look.props = has("props");
-                    screen.look.messages = has("messages");
-                    screen.look.announcements = has("announcements");
-                    said.push(format!("shows {}", wanted.join(", ")));
-                }
-                "voxlive" => {
-                    screen.look.voxlive = on_off(key, value)?;
-                    said.push(
-                        if screen.look.voxlive {
-                            "shows VoxLive's captions while they are on screen"
-                        } else {
-                            "shows nothing in place of VoxLive's captions while they are on screen"
-                        }
-                        .to_owned(),
-                    );
-                    voxlive_given = true;
-                }
-                "color" | "colour" => {
-                    screen.look.color = crate::slide_cli::parse_color(value)
-                        .ok_or_else(|| format!("{value} isn't a colour: #RRGGBB, #RRGGBBAA or a colour's name."))?;
-                    said.push(format!("colour {value}"));
-                }
-                "edges" | "mask" => {
-                    let numbers: Vec<f32> = value
-                        .split(',')
-                        .map(|n| n.trim().parse::<f32>())
-                        .collect::<Result<_, _>>()
-                        .map_err(|_| "edges are four numbers, in slide pixels: left,top,right,bottom".to_owned())?;
-                    let [left, top, right, bottom] = numbers.as_slice() else {
-                        return Err("edges are four numbers, in slide pixels: left,top,right,bottom".to_owned());
-                    };
-                    if numbers.iter().any(|n| !(0.0..=540.0).contains(n)) {
-                        return Err("Each edge covers 0 to 540 slide pixels.".to_owned());
-                    }
-                    screen.look.mask = [*left, *top, *right, *bottom];
-                    said.push(format!("edges covered {left},{top},{right},{bottom}"));
-                }
-                "theme" => {
-                    screen.theme = if value.eq_ignore_ascii_case("main") || value.eq_ignore_ascii_case("none") {
-                        None
-                    } else {
-                        let names: Vec<String> = theme_names.iter().map(|(_, n)| n.clone()).collect();
-                        Some(theme_names[find("theme", &names, value)?].0)
-                    };
-                    said.push(format!("theme {value}"));
-                }
-                "layout" => {
-                    let names: Vec<String> = layouts.iter().map(|(_, n)| n.clone()).collect();
-                    let which = find("stage layout", &names, value)
-                        .map_err(|problem| format!("{problem} The stage layouts: {}.", names.join(", ")))?;
-                    screen.stage_layout = Some(layouts[which].0);
-                    said.push(format!("stage layout {}", names[which]));
-                }
-                other => return Err(format!("{other} isn't a screen setting. {usage}")),
-            }
-        }
-        said.extend(weigh_background(&mut screen, keyer_given, background, alpha)?);
-        if (background == Some(true) || screen.look.key_of.is_some()) && screen.kind != Kind::Audience {
-            return Err(format!("{} is a stage screen; only an audience screen is see-through or a key.", screen.name));
-        }
-        // A stage screen shows the words on screen, never VoxLive's captions.
-        if voxlive_given && screen.kind != Kind::Audience {
-            return Err(format!(
-                "{} is a stage screen, which never shows VoxLive's captions; the switch is for an audience screen.",
-                screen.name
-            ));
-        }
-        if background == Some(true) && screen.look.key_of.is_some() {
-            said.push("(a key shows its screen's key, not a background of its own)".to_owned());
-        }
-        // Sound goes with a screen sent over NDI; the choice is kept for one that isn't.
-        if words[at..].iter().any(|setting| setting.to_lowercase().starts_with("sound="))
-            && !matches!(screen.output, Output::Ndi(_))
-        {
-            said.push("(sound goes out with a screen sent over NDI; this one isn't)".to_owned());
-        }
-        if words[at..].iter().any(|setting| setting.to_lowercase().starts_with("rate="))
-            && !matches!(screen.output, Output::Ndi(_))
-        {
-            said.push("(the rate is for a screen sent over NDI; this one isn't)".to_owned());
-        }
-        let was = std::mem::replace(&mut state.screens[index], screen);
-        state.screens_changed = true;
-        Ok(Reply::done(format!("The screen {}: {}.", was.name, said.join(", "))))
+        let look = crate::commands::screens::Look::of(self)?;
+        let planned = crate::commands::screens::read(&look, args)?;
+        drop(look);
+        Ok(crate::commands::screens::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 
     /// The displays connected now, as the operator's window sees them (the event loop's own list
     /// can be empty in a quiet run), else as the screens were last placed.
     pub(crate) fn connected_displays(&self) -> Vec<crate::displays::DisplayInfo> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
-        let monitors: Vec<_> = running.home_window.available_monitors().collect();
-        if !monitors.is_empty() {
-            return crate::display_list(monitors.into_iter(), running.home_window.primary_monitor());
+        // (A screens-only copy has no window: the screens as last placed.)
+        let window = running.home_window.window();
+        let monitors: Vec<_> = window.map(|window| window.available_monitors().collect()).unwrap_or_default();
+        if let Some(window) = window
+            && !monitors.is_empty()
+        {
+            return crate::display_list(monitors.into_iter(), window.primary_monitor());
         }
         if !running.home_state.displays.is_empty() {
             return running.home_state.displays.clone();
         }
         // Where even that is empty (a run started where the system lists no monitors), at least
         // the display the window is on.
-        running
-            .home_window
-            .current_monitor()
-            .map(|monitor| crate::display_list(std::iter::once(monitor), running.home_window.primary_monitor()))
+        window
+            .and_then(|window| {
+                let monitor = window.current_monitor()?;
+                Some(crate::display_list(std::iter::once(monitor), window.primary_monitor()))
+            })
             .unwrap_or_default()
     }
 
     /// The DeckLink devices as last found, and how the driver stands.
-    fn decklink_found(&self) -> sp_decklink::Found {
+    pub(crate) fn decklink_found(&self) -> sp_decklink::Found {
         self.running
             .as_ref()
             .map_or(sp_decklink::Found { driver: sp_decklink::Driver::Looking, devices: Vec::new() }, |running| {
@@ -749,16 +473,17 @@ impl crate::App {
         Ok(Reply::with(crate::control::numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `settings`, and `settings set key=value…`: the choices kept between runs.
+    /// `settings`, and `settings set key=value…`: the choices kept between runs. Setting them is
+    /// carried out by plan and apply (`commands::settings::choices`); this sets them for the
+    /// words that aren't planned, those with `start_at_login=`, through the same functions.
     pub(crate) fn ctl_settings(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "settings | settings set transition=KIND[:SECONDS] media_transition=… copyright=never|first|last|every \
-                     ccli_licence=NUMBER continuous=on|off end_mark=on|off view=grid|words|table columns=1-12 \
-                     language=auto|en|es|ru|uk|de interface_size=auto|80|90|100|125|150|175";
         let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
         if args.get(1).is_none() {
             let prefs = state.prefs();
+            // Read from the system, never remembered.
+            let start_at_login = crate::start_at_login::is_on();
             let transition = |t: Option<sp_model::Transition>| {
-                t.map_or("Dissolve".to_owned(), |t| format!("{} {:.1}s", t.kind.name(), t.seconds))
+                t.map_or("Dissolve".to_owned(), |t| crate::service_cli::transition_words(Some(&t)))
             };
             let lines = [
                 format!("transition: {}", transition(prefs.transition)),
@@ -775,157 +500,71 @@ impl crate::App {
                 ),
                 format!("continuous: {}", if prefs.continuous { "on" } else { "off" }),
                 format!("end mark: {}", if prefs.end_mark { "on" } else { "off" }),
-                format!("slides: {}, {} across", view_words(&prefs.slide_view), prefs.columns),
+                crate::settings_cli::end_look_words(&self.end_look_now()),
+                format!(
+                    "church languages: {}",
+                    if state.church_languages.is_empty() {
+                        "(not chosen: the computer's)".to_owned()
+                    } else {
+                        state.church_languages.join(", ")
+                    }
+                ),
+                format!(
+                    "slides: {}, {}",
+                    view_words(&prefs.slide_view),
+                    slide_size_words(prefs.slide_size, prefs.columns)
+                ),
                 format!("language: {}", prefs.language),
                 interface_size_words(state.interface_size, state.zoom_now),
+                format!(
+                    "room name: {}",
+                    if prefs.room_name.is_empty() { "(none: the computer's name)" } else { &prefs.room_name }
+                ),
+                format!("keys on buttons: {}", if prefs.keys_on_buttons { "on" } else { "off" }),
+                format!(
+                    "live edit: {}",
+                    if state.live_edit {
+                        "on (a change to a slide on screen shows there at once; off again when SoftPresenter quits)"
+                    } else {
+                        "off (a change to a slide on screen shows there when it is next shown)"
+                    }
+                ),
+                start_at_login_words(&start_at_login),
             ];
-            let data = serde_json::to_value(&prefs).unwrap_or_default();
+            let mut data = serde_json::to_value(&prefs).unwrap_or_default();
+            // The size as View › Size names it (`null` when `columns` says how many go across).
+            data["slide_size"] = serde_json::json!(prefs.slide_size.map(|size| SLIDE_SIZE_NAMES[size_step(size)]));
+            data["end_look"] = serde_json::to_value(self.end_look_now()).unwrap_or_default();
+            // The Edit view's Live Edit: the window's own, until the app quits, not kept with the
+            // settings.
+            data["live_edit"] = serde_json::json!(state.live_edit);
+            // Settings › About's Start when this computer starts, as the system has it (`null`
+            // when it can't be read).
+            data["start_at_login"] = serde_json::json!(start_at_login.ok());
             return Ok(Reply::with(lines.join("\n"), data));
         }
-        if !args[1].eq_ignore_ascii_case("set") || args.len() < 3 {
-            return Err(usage.to_owned());
+        if !args[1].eq_ignore_ascii_case("set") {
+            return Err(choices::USAGE.to_owned());
         }
-        let mut said = Vec::new();
-        let mut changes: Vec<Change> = Vec::new();
-        for setting in args.get(2..).unwrap_or_default() {
-            let (key, value) = setting.split_once('=').ok_or_else(|| format!("{setting} isn't key=value. {usage}"))?;
-            match key.to_lowercase().as_str() {
-                "transition" | "media_transition" => {
-                    let words: Vec<String> =
-                        value.split([':', ' ']).filter(|w| !w.is_empty()).map(str::to_owned).collect();
-                    let transition = crate::service_cli::parse_transition(&words)?.unwrap_or_default();
-                    let media = key.eq_ignore_ascii_case("media_transition");
-                    said.push(format!(
-                        "{} {} {:.1}s",
-                        if media { "media transition" } else { "transition" },
-                        transition.kind.name(),
-                        transition.seconds
-                    ));
-                    changes.push(Box::new(move |state| {
-                        if media {
-                            state.media_transition = transition;
-                        } else {
-                            state.transition = transition;
-                        }
-                    }));
-                }
-                "copyright" => {
-                    let show = match value.to_lowercase().as_str() {
-                        "never" | "off" => crate::service::CopyrightShow::Never,
-                        "first" => crate::service::CopyrightShow::FirstSlide,
-                        "last" => crate::service::CopyrightShow::LastSlide,
-                        "every" | "all" => crate::service::CopyrightShow::EverySlide,
-                        other => return Err(format!("copyright is never, first, last or every, not {other}.")),
-                    };
-                    said.push(format!("copyright line {}", show.name().to_lowercase()));
-                    changes.push(Box::new(move |state| state.copyright_show = show));
-                }
-                "ccli_licence" | "ccli" | "licence" | "license" => {
-                    if !value.chars().all(|c| c.is_ascii_digit()) {
-                        return Err(format!("A CCLI licence number is digits only, not {value}."));
-                    }
-                    let value = value.to_owned();
-                    said.push(format!("CCLI licence {value}"));
-                    changes.push(Box::new(move |state| state.ccli_licence = value));
-                }
-                "start_audience" => {
-                    return Err("Starting with the audience screens off is a macro step now: macro new NAME, macro \
-                                add NAME audience off, then macro startup NAME on."
-                        .to_owned());
-                }
-                "continuous" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("continuous {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.continuous = on));
-                }
-                "end_mark" => {
-                    let on = on_off(key, value)?;
-                    said.push(format!("end mark {}", if on { "on" } else { "off" }));
-                    changes.push(Box::new(move |state| state.end_mark = on));
-                }
-                "start_with" => {
-                    return Err("What plays when SoftPresenter opens is a macro now: macro new NAME, macro add NAME \
-                                announce SONG (or announce media ITEM, announce media-playlist NAME), then macro \
-                                startup NAME on."
-                        .to_owned());
-                }
-                "view" => {
-                    // `easy` is the old word for Words Only, kept for scripts.
-                    let (view, word) = match value.to_lowercase().as_str() {
-                        "grid" => (crate::home::SlideView::Grid, "grid"),
-                        "words" | "easy" => (crate::home::SlideView::Easy, "easy"),
-                        "table" => (crate::home::SlideView::Table, "table"),
-                        other => return Err(format!("view is grid, words or table, not {other}.")),
-                    };
-                    said.push(view_words(word).to_owned());
-                    changes.push(Box::new(move |state| state.slide_view = view));
-                }
-                "columns" => {
-                    let columns =
-                        value.parse::<usize>().ok().filter(|c| (1..=12).contains(c)).ok_or("columns is 1 to 12.")?;
-                    said.push(format!("{columns} slides across"));
-                    // So many across, whatever size View › Size had chosen.
-                    changes.push(Box::new(move |state| {
-                        state.columns = columns;
-                        state.slide_size = None;
-                    }));
-                }
-                // As Settings › Language: the app's own words, now (remote pages are
-                // sent the change, in their words too).
-                "language" => {
-                    let typed = value.to_lowercase();
-                    let choice = crate::i18n::Choice::ALL
-                        .into_iter()
-                        .find(|choice| choice.code() == typed)
-                        .ok_or_else(|| format!("language is auto, en, es, ru, uk or de, not {value}."))?;
-                    said.push(format!("language {}", choice.code()));
-                    changes.push(Box::new(move |_| crate::i18n::set_choice(choice)));
-                }
-                // As Settings › Slides › In your window: how large the windows draw everything.
-                "interface_size" | "size" => {
-                    use crate::interface_size::InterfaceSize;
-                    let size = interface_size_typed(value)?;
-                    said.push(match size {
-                        InterfaceSize::Automatic => "interface size automatic".to_owned(),
-                        InterfaceSize::Percent(n) => format!("interface size {n}%"),
-                    });
-                    changes.push(Box::new(move |state| state.interface_size = size));
-                }
-                other => return Err(format!("{other} isn't a setting. {usage}")),
+        let mut asked = choices::read(self, &args[2..])?;
+        // The system's first: when it refuses, nothing else is changed either.
+        if let Some(on) = asked.start_at_login {
+            let now = crate::start_at_login::set(on)?;
+            let words = if now { "on" } else { "off" };
+            let kept = if now == on { "" } else { " (the computer kept it so)" };
+            asked.said.push(format!("start with the computer {words}{kept}"));
+            if let Some(running) = self.running.as_mut() {
+                running.home_state.start_at_login = None;
             }
         }
-        if let Some(running) = self.running.as_mut() {
-            for change in changes {
-                change(&mut running.home_state);
-            }
-            running.home_window.request_redraw();
-        }
-        Ok(Reply::done(format!("Settings: {}.", said.join(", "))))
-    }
-
-    /// `view words [SONG]` (or `view reflow`): Edit Words, the song's words as text to change.
-    pub(crate) fn view_words(&mut self, typed: &str) -> Result<Reply, String> {
-        let at = if typed.trim().is_empty() { self.show.selected() } else { self.find_song(typed)? };
-        let song = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let text = sp_model::to_song_text(&song);
-        // Testing aid: SOFTPRESENTER_WORDS_TYPED=<words> puts these after the song's words, as
-        // if typed there, to try what keeps words typed and never finished with Done.
-        let typed = crate::testing_aids::var("SOFTPRESENTER_WORDS_TYPED");
-        self.with_state(|state| {
-            // Words being typed for another song are left first (`leave_words`), and words left
-            // for this one come back; words being typed for this one stay.
-            state.open_words(at, || text);
-            if let (Some(typed), Some((_, words))) = (typed, state.reflow.as_mut()) {
-                words.push_str(&typed);
-            }
-        });
-        Ok(Reply::done(format!("Editing the words of {}.", song.title)))
+        choices::give(self, asked.sets);
+        Ok(choices::reply(&asked.said))
     }
 }
 
 /// The Interface size `sp settings set interface_size=` was given: `auto` (or `automatic`), or
 /// one of the percentages, with or without its `%`.
-fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceSize, String> {
+pub(crate) fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceSize, String> {
     use crate::interface_size::InterfaceSize;
     let typed = value.trim().trim_end_matches('%').to_lowercase();
     InterfaceSize::ALL
@@ -936,6 +575,18 @@ fn interface_size_typed(value: &str) -> Result<crate::interface_size::InterfaceS
 
 /// The Interface size setting as `sp settings` says it, with what the home window draws at now:
 /// "interface size: automatic (160% now)".
+/// `settings`' line for Start when this computer starts: as the system has it, and why this
+/// copy can't change it, when it can't.
+fn start_at_login_words(on: &Result<bool, String>) -> String {
+    let now = match on {
+        Ok(true) => "on".to_owned(),
+        Ok(false) => "off".to_owned(),
+        Err(why) => format!("not known ({why})"),
+    };
+    let refused = crate::start_at_login::refusal().map_or(String::new(), |why| format!(" ({})", why.reply()));
+    format!("start with the computer: {now}{refused}")
+}
+
 fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) -> String {
     let now = (now * 100.0).round();
     match size {
@@ -947,9 +598,27 @@ fn interface_size_words(size: crate::interface_size::InterfaceSize, now: f32) ->
     }
 }
 
+/// The words `settings` names View › Size's sizes by, in the order of
+/// [`crate::media_row::SLIDE_SIZES`].
+pub(crate) const SLIDE_SIZE_NAMES: [&str; 3] = ["small", "medium", "large"];
+
+/// Which of View › Size's sizes a kept size is: the nearest.
+fn size_step(size: u16) -> usize {
+    crate::media_row::nearest_size(f32::from(size))
+}
+
+/// How big the slides are, as `settings` says it: the size View › Size chose, else so many
+/// across.
+pub(crate) fn slide_size_words(size: Option<u16>, columns: usize) -> String {
+    match size {
+        Some(size) => format!("{} slides", SLIDE_SIZE_NAMES[size_step(size)]),
+        None => format!("{columns} across"),
+    }
+}
+
 /// How the slides' view is said, by the word the settings keep it by: "grid view", "Words
 /// Only", "table view".
-fn view_words(kept: &str) -> &'static str {
+pub(crate) fn view_words(kept: &str) -> &'static str {
     match kept {
         "easy" => "Words Only",
         "table" => "table view",

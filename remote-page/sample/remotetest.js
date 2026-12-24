@@ -56,7 +56,12 @@
       const n0 = m0.num, n1 = m1.num; m0.num = n1; m1.num = n0;      // the page's numbers are now a moment stale
       REMOTE.mediaById = true; i = REMOTE.sent.length; showMedia(m1.id);
       ok('after the bin is reordered behind the page, a tap still sends the tapped item’s id, whatever its number now is', sentSince(i).includes(`media show ${m1.id}`) && !sentSince(i).some(s => s === `media show ${m0.id}` || /^media show \d+$/.test(s)));
-      m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy; }
+      m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy;
+      // a file that can't be shown: its tile says why, in the app's own words
+      const bin = REMOTE.parts.bin, why = 'Clip.mp4: The video could not be played.', tip = () => q(`.bin .clip[data-a="media:${m0.id}"]`).title;
+      const told = refused => { REMOTE.parts.bin = { ...bin, items: bin.items.map(b => b.id === m0.id ? { ...b, refused } : b) }; remoteApply(false, ['bin']); render(); };
+      told(why); const said = tip(); told(null); const after = tip(); REMOTE.parts.bin = bin; remoteApply(false, ['bin']); render();
+      ok('a picture or video the app can’t show says why on its tile, and no longer once it can', said === why && after === ''); }
     i = REMOTE.sent.length; click('clear:all');
     ok('Clear All', sentSince(i).includes('clear all'));
     i = REMOTE.sent.length; click('out:audience'); if (!q('#sheet').hidden) click([...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')].find(b => /Switch Off/.test(b.textContent)));      // on a phone it asks first
@@ -133,8 +138,10 @@
     ok('a song from All Songs shows its slides, read by its id', await until(() => byId(DOC.songs, hb.id) && byId(DOC.songs, hb.id).loaded) && sentSince(i).includes(`slides ${hb.appId}`));
     await wait(120); i = REMOTE.sent.length; click(`[data-a="go:lib-${hb.id},1"]`);
     ok('and a click on one goes up by the song’s id', sentSince(i).includes(`go ${hb.appId} 2`));
-    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }] } } });
-    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'); i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { library: { songs: 3, rev: '4-1', libraries: [{ name: 'Hymns, old', songs: 3, missing: 1 }, { name: 'Not told' }] } } });
+    const lib = DOC.libraries.find(l => l.name === 'Hymns, old'), libCount = name => { const row = all('.sh-src.lib').find(e => e.querySelector('.t').textContent === name); return row && ((row.querySelector('.meta') || {}).textContent || ''); };
+    ok('a library not opened yet has the number of songs it lists, and none at all while that isn’t known', await until(() => libCount('Hymns, old') === '2') && libCount('Not told') === '');
+    i = REMOTE.sent.length; click(`src:lib,${lib.id}`); await until(() => !!REMOTE.libs['Hymns, old']);
     ok('a library of its own opens with its songs, each by its id, leaving out one that can’t be found', sentSince(i).includes('library Hymns, old') && librarySongs().map(s => s.title).join('|') === 'Harbour Lights|Morning Hills');
     click(`src:pl,${frontPl().id}`);
     remoteTake({ type: 'change', version: v + 3, parts: { screens: { ...REMOTE.parts.screens, screens: [...REMOTE.parts.screens.screens, { name: 'Stage TV', kind: 'stage', shown: true, tone: 'good', doing: 'In a window' }] } } });
@@ -142,7 +149,7 @@
     await wait(120);
   });
   await run('Every control here sends, or says why not; none changes the page’s copy', async () => {
-    const skip = /^(menu|tab|monitor|openItem|notesOpen|view|keysSheet|nav|src|sheetClose|macroOpen|mode|msgTo|messageOpen|mediaHide|goLiveSlide)\b/;      // these only move this page's own view
+    const skip = /^(menu|tab|monitor|openItem|notesOpen|view|keysSheet|nav|src|sheetClose|macroOpen|mode|msgTo|messageOpen|mediaHide|goLiveSlide|addMedia)\b/;      // these only move this page's own view (addMedia opens this device’s own file picker)
     const els = all('#layers [data-a], #pgFoot [data-a], #tabbody [data-a], #foot [data-a], #media [data-a]').filter(e => !skip.test(e.dataset.a) && !e.disabled);
     let bad = [];
     for (const e of els) { const a = e.dataset.a, before = JSON.stringify(DOC), s0 = REMOTE.sent.length, r0 = refusals;
@@ -334,7 +341,7 @@
     // Псалом 22 is Russian and Ukrainian alike: Ukrainian typed at the computer since makes it another psalm (docs/remote-api.md)
     const psalm = n => { const f = B_FOUND(`Псалтирь ${n}:1-2`, [B_VERSE(1, `Псалтирь ${n}:1`), B_VERSE(2, `Псалтирь ${n}:2`)]); f.data.mark = `PSA.${n}`; return f; }, WHY = 'The Bible page at the computer has changed.';
     p.answer = () => psalm(22); await p.look('Псалом 22');
-    p.shown = () => ({ ok: false, text: WHY, data: { changed: true } }); p.answer = () => psalm(21);
+    p.shown = () => ({ ok: false, text: WHY, code: 'changed' }); p.answer = () => psalm(21);
     const i = REMOTE.sent.length; click(p.show()); await wait(80);
     ok('refused, it is looked up again, and nothing else is sent', sentSince(i).join('|') === 'bible Псалом 22 --show --expect PSA.22|bible text Псалом 22');
     ok('the page says why, and shows what the words now name', q('#phBible .ph-b-why') && q('#phBible .ph-b-why').textContent === WHY && q('#phBRef').value === 'Псалтирь 21:1-2' && /Псалтирь 21:1-2/.test(q('#phBible .ph-b-up b').textContent));
@@ -346,7 +353,7 @@
     ok('Looked up has the words once, by what they name now', all('#phBible .ph-b-recent button').filter(b => /Псалтирь/.test(b.textContent)).map(b => b.textContent.trim()).join('|') === 'Псалтирь 21:1-2');
     // the field changed before the refusal came: what is typed there stays
     p.answer = () => psalm(22); await p.look('Псалом 22'); let give; p.shown = () => new Promise(r => { give = r; }); click(p.show()); await wait(); await p.type('Joh'); const k = REMOTE.sent.length;
-    give({ ok: false, text: WHY, data: { changed: true } }); await wait(60);
+    give({ ok: false, text: WHY, code: 'changed' }); await wait(60);
     ok('nothing is looked up over a reference being typed', sentSince(k).length === 0 && q('#phBRef').value === 'Joh');
   }));
   await run('The phone’s Bible: a Show the app refuses changes nothing here', () => phoneBible(async p => {
@@ -785,13 +792,20 @@
     const rows = all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers');
     ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
     ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
+    const spoken = keys => keys.map(k => (k.getAttribute('aria-labelledby') || '').split(' ').map(id => ((id && document.getElementById(id)) || {}).textContent || '').join(' ')).join();      // what a screen reader calls each key
+    ok('and is called by its row’s name too, for a screen reader', spoken(rows.map(r => r.querySelector('.ph-act'))) === 'Clear Slide,Clear Media,Clear Announcements');
+    { const had = [state.message, state.propsOn, state.audio.playing]; state.message = state.message || 'one'; state.propsOn = ['one']; state.audio.playing = true; phLiveDraw();
+      const said = spoken(all('#phLive .ph-clr')); [state.message, state.propsOn, state.audio.playing] = had; phLiveDraw();
+      ok('and so are the Clear keys of Messages, Props and Audio while they are on', said === 'Clear Messages,Clear Props,Clear Audio'); }
     const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
-    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => !r.disabled && +getComputedStyle(r.querySelector('.ph-act')).opacity < 1));
+    ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => { const k = r.querySelector('.ph-act'); return !k.disabled && !!k.dataset.a && +getComputedStyle(k).opacity < 1; }));
     const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
     ok('and its name is still easy to read', off.every(r => { const nm = r.querySelector('.nm'), st = getComputedStyle(nm); return +getComputedStyle(r).opacity === 1 && +st.opacity === 1 && light(st.color) > 0.6; }));
-    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44));
-    if (lit) { const k = lit.dataset.a.split(':')[1], j = REMOTE.sent.length; click(lit); await wait(60);
-      ok('a lit row’s tap sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
+    ok('every row is at least 44 px high', rows.every(r => r.getBoundingClientRect().height >= 44 && r.querySelector('.ph-act').getBoundingClientRect().height >= 44));
+    if (lit) { const key = lit.querySelector('.ph-act'), k = (key.dataset.a || '').split(':')[1], i = REMOTE.sent.length; click(lit.querySelector('.nm')); click(lit); await wait(60);
+      ok('a tap on a lit row’s name, or beside its key, clears nothing', REMOTE.sent.length === i);
+      const j = REMOTE.sent.length; click(key); await wait(60);
+      ok('its Clear key sends the same clear as before', REMOTE.sent.slice(j).some(a => a[0] === 'clear' && a[1] === k)); }
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });
@@ -857,6 +871,64 @@
     REMOTE.socket.close(1006); await until(() => REMOTE.status === 'on' && hellos.length === 3); FixtureSocket.prototype.send = sendF;
     ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
     await until(() => !REMOTE.waiting.size);
+  });
+  await run('Pictures, videos and video inputs from this device', async () => {
+    const X = window.XMLHttpRequest, pick = window.pickFiles, wasBin = REMOTE.parts.bin, wasInputs = REMOTE.parts.inputs, posts = [];
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    let answers = [], hold = null, sentWhole = null;
+    window.XMLHttpRequest = class { constructor() { this.upload = {}; this.headers = {}; } open(m, path) { this.path = path; } setRequestHeader(k, v) { this.headers[k] = v; }
+      send(body) { posts.push({ path: this.path, headers: this.headers, body }); const done = () => { this.responseText = JSON.stringify(answers.shift()); this.onload(); };
+        if (this.path.endsWith('?check')) setTimeout(done, 5); else { this.upload.onprogress({ loaded: 50, total: 100 }); hold = done; sentWhole = () => this.upload.onload(); } } };
+    window.pickFiles = (accept, done) => done([new File([new Uint8Array(200)], 'Sunday sky.png'), new File([new Uint8Array(9)], 'Notes.pdf')]);
+    try {
+      answers = [{ ok: true, text: '' }, { ok: false, text: 'Notes.pdf is not a picture.' }, { ok: true, text: 'Added Sunday sky.png to the media bin.' }];
+      const r0 = refusals; A.addMedia([]);
+      ok('a file is asked about first, by its name, its size and its first bytes alone', await until(() => posts.length === 2) && posts[0].path === '/api/media/upload?check' && posts[0].headers['X-SP-Name'] === 'Sunday%20sky.png' && posts[0].headers['X-SP-Size'] === '200' && posts[0].body.length === 64);
+      ok('then sent whole, with a tile that says how much has gone', posts[1].path === '/api/media/upload' && posts[1].body.size === 200 && all('.bin .clip').some(e => e.disabled && /50%/.test(e.textContent) && /Sunday sky/.test(e.textContent)));
+      const answer = hold; sentWhole(); ok('the next is asked about while the app still reads the first', await until(() => posts.length === 3 && refusals === r0 + 1) && REMOTE.uploads.length === 1);
+      answer(); ok('one the app refuses is said, and never sent', posts[2].path.endsWith('?check') && !REMOTE.uploads.length && !all('.bin .clip').some(e => /50%/.test(e.textContent)));
+    } finally { window.XMLHttpRequest = X; window.pickFiles = pick; }
+    const items = ((wasBin || {}).items || []), sky = { id: 'sentsky', number: 90, name: 'Sky.png', kind: 'picture', poster: null, loop: true, fit: 'fill', sent: true }, cam = { id: 'camtile', number: 91, name: 'Camera 1', kind: 'input', poster: null, input: { id: 'in01', name: 'Camera 1', computer: 'STREAM-PC' } };
+    change({ bin: { ...wasBin, by_id: true, items: [...items, sky, cam] }, inputs: { ndi: 'found', sources: [{ id: 'in02', source: 'STREAM-PC (Camera 2)', name: 'Camera 2', computer: 'STREAM-PC' }] } });
+    ok('an input’s tile the app doesn’t find now says it isn’t sending', !!q('.clip[data-a="media:camtile"].ndi-off'));
+    const del = id => M.media([id]).find(x => x && x.t === 'Delete…').f();
+    // Delete asks the app, which answers with its question (what still uses it, and whether its file goes) and a token; the yes sends that back
+    const sock = REMOTE.socket, real = sock.send.bind(sock), got = [], asked = 'Delete “Sky.png” from the media bin? Still used: 2 songs. It was sent from the phone remote, so its file is deleted too. This can’t be undone.';
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[1] !== 'delete') return real(text); got.push(m); };
+    try {
+      del('sentsky'); ok('Delete asks the app, by the item’s id, with no yes of its own', got.length === 1 && got[0].args.join(' ') === 'media delete sentsky' && !got[0].ask && !state.sheet);
+      remoteTake({ type: 'reply', id: got[0].id, reply: { ok: false, text: asked, data: { ask: { question: asked, yes: 'Delete', token: 'tok1' } } } });
+      ok('and shows its question once, with where it is still used', await until(() => !!state.sheet) && /Still used: 2 songs/.test(q('#sheet').textContent) && /file is deleted too/.test(q('#sheet').textContent));
+      click([...q('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Delete'));
+      ok('the yes sends it again with the app’s token, changing nothing here', await until(() => got.length === 2) && got[1].ask === 'tok1' && DOC.media.some(m => m.id === 'sentsky'));
+      remoteTake({ type: 'reply', id: got[1].id, reply: { ok: true, text: 'Deleted Sky.png from the media bin, and its file from this computer.' } });
+      const r0 = refusals; del('sentsky'); remoteTake({ type: 'reply', id: got[2].id, reply: { ok: false, text: '“Sky.png” is on the screens now. Take it off first, then delete it.' } });
+      ok('one on the screens is refused in the app’s words, with no question', await until(() => refusals === r0 + 1) && !state.sheet);
+    } finally { delete sock.send; }
+    let i = REMOTE.sent.length;
+    A.addInput([]); await wait(20);
+    ok('Add Video Input asks the app to look, and shows what is on the network, never a camera of the app’s computer', sentSince(i).includes('inputs') && all('#sheet .ndi-card').length === 1 && /Camera 2/.test(q('#sheet .ndi-card').textContent) && !/capture card/.test(q('#sheet').textContent));
+    click('inputPick:in02'); ok('and a click adds it by the app’s id for it', sentSince(i).includes('media input add in02') && !state.sheet);
+    change({ inputs: { ndi: 'found', sources: [] } }); A.addInput([]); ok('with none it says only what a page can add', /sending over NDI shows here/.test(q('#sheet').textContent) && !/capture card/.test(q('#sheet').textContent)); closeSheet();
+    change({ bin: wasBin, inputs: wasInputs || { ndi: 'looking', sources: [] } });
+  });
+  await run('A file found bad after its answer', async () => {
+    // Past 20 seconds the answer says it is still being read; one that turns out unreadable is in the box's notices, which come to every page
+    const was = REMOTE.parts.notices, bad = 'Sunday.mp4: this video couldn’t be read.', change = notices => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { notices } });
+    change([...(was || []), { id: 990001, kind: 'trouble', text: bad, time: Math.floor(Date.now() / 1000), seen: false }]);
+    ok('it is in the page’s notices, unseen, by its name and with why', await until(() => NOTES.some(n => n.text === bad && n.kind === 'trouble' && !n.seen)));
+    A.notesOpen(); ok('and the list shows it', await until(() => q('#notesPanel') && q('#notesPanel').textContent.includes(bad))); A.notesOpen();
+    change(was || []);
+  });
+  await run('The main computer takes the room', async () => {
+    const was = REMOTE.you, live = REMOTE.parts.live, led = on => remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, room: { connected: on, following: true, main: 'Hall Mac' } } } });
+    const here = location.pathname + location.search + location.hash, band = q('#rmAway'), said = 'The main computer is in control of this room.';
+    try {
+      led(true); await wait(20); ok('a page signed in with the password, which still acts, is told nothing', band.hidden);
+      REMOTE.you = { ...(was || {}), role: 'room', room: 'Hall' }; history.replaceState(null, '', here + (here.includes('?') ? '&' : '?') + 'role=room&room=Hall'); led(true); await until(() => !band.hidden);      // the sample page takes its role from its address, the served one from the app
+      ok('the room phone is told that the main computer has the room, with nothing grey and no key', !band.hidden && band.querySelector('span').textContent === said && !document.body.classList.contains('rm-away') && q('#rmAway [data-a="remoteAgain"]').hidden);
+      led(false); await until(() => band.hidden); ok('until the main has gone', band.hidden);
+    } finally { REMOTE.you = was; history.replaceState(null, '', here); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); }
   });
   const pre = document.createElement('pre'); pre.id = 'remotetest';
   pre.style.cssText = 'position: fixed; inset: 0; z-index: 99999; margin: 0; padding: 20px; overflow: auto; background: #111; color: #eee; white-space: pre-wrap; font: 14px/1.5 monospace';      // over the page, to be read

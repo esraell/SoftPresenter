@@ -1,7 +1,16 @@
 //! Pictures that slide objects show, by the file they name. The app says how a file becomes a
 //! picture; each is read once and kept, so every screen shares it. What is kept is held to a
-//! size: past it, the pictures drawn longest ago are let go, and read again if they are drawn
-//! again.
+//! size that follows the computer's memory ([`keep_pictures_for`]): past it, the pictures drawn
+//! longest ago are let go, and read again if they are drawn again. A picture in use never makes
+//! room: one a screen, a fade or the preview shows, one lined up as next, a video's newest
+//! ([`Kept::in_use`] says how that is known).
+//!
+//! Where slides are painted on the processor (a Raspberry Pi: [`crate::cpu`]), the painter takes a
+//! picture's pixels in another form, and the copies made ready for it count in the same size. They
+//! are the first to make room: one is made again by a pass over the picture's pixels, where a
+//! picture is read from its file and decoded. Those of the two last paintings with pictures stay, and
+//! those drawn within the last two seconds ([`READY_STAYS`]).
+//! No other computer has any.
 //!
 //! The thread drawing the screens never reads a file: a picture it doesn't have yet is read by
 //! a loader thread of its own while the screens show its small copy (or nothing), and the
@@ -16,8 +25,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{LockResult, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
+
+use vello::peniko::{Blob, WeakBlob};
+use vello_cpu::Pixmap;
 
 use crate::Picture;
 
@@ -29,16 +41,58 @@ pub type Loader = fn(&str) -> Option<Picture>;
 /// can't.
 pub type SmallLoader = fn(&str, u32) -> Option<Picture>;
 
-/// How many bytes of pixels are kept at most: room for about sixty full-screen 1080p pictures.
+/// How long after a file couldn't be read just then ([`read_it_later`]) it is read again.
+const READ_AGAIN: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(10) };
+
+/// How many bytes of pixels are kept at most, on a computer with 4 GB of memory or more and
+/// where its memory isn't known: room for about sixty full-screen 1080p pictures.
 const KEEP_BYTES: usize = 512 * 1024 * 1024;
+
+/// How many are kept at most on the smallest computer: fifteen such pictures, three for a 4K
+/// screen.
+const KEEP_LEAST: usize = 128 * 1024 * 1024;
+
+/// The part of a computer's memory the pictures kept may take: an eighth. A Raspberry Pi with
+/// 4 GB keeps 474 MB, nearly the 512 of before, so a round of 40 full-screen 1080p pictures
+/// isn't read from its files on every lap (one longer than what is kept would be: the picture
+/// used longest ago is always the next one needed). The 512 were half of a computer with 1 GB.
+const KEEP_PART: u64 = 8;
+
+/// The part of what is kept at most that the small copies may take without making room for
+/// others: a quarter (sixty of them are 53 MB).
+const SMALL_PART: usize = 4;
+
+/// How long a copy ready for the processor's painter stays after it was last drawn, whatever room is
+/// needed. The screens, NDI, the stage, the slide ahead and the thumbnails all paint: with words that
+/// scroll or build, three or more of them draw again at every refresh, and by the last paintings alone
+/// each would push out the copy the next one needs, to be made again every time.
+const READY_STAYS: Duration = Duration::from_secs(2);
+
+/// How a small copy's name ends.
+const SMALL_END: &str = "\u{0}small";
+
+/// How many bytes of pixels are kept at most on a computer with this much memory.
+fn keep_bytes_for(memory: Option<u64>) -> usize {
+    let Some(memory) = memory else { return KEEP_BYTES };
+    usize::try_from(memory / KEEP_PART).unwrap_or(KEEP_BYTES).clamp(KEEP_LEAST, KEEP_BYTES)
+}
 
 /// A picture drawn no larger than this (its longer side, in pixels) is drawn from a copy this
 /// size.
 pub(crate) const SMALL_SIDE: u32 = 640;
 
+/// The most names of pictures live values put in place ([`show_picture_if_gone`]) remembered at
+/// once, however many values have shown: past it, the one handed over longest ago is let go.
+const MOST_VALUE_PICTURES: usize = 256;
+
 /// The name a file's small copy is kept under.
 fn small_name(file: &str) -> String {
-    format!("{file}\u{0}small")
+    format!("{file}{SMALL_END}")
+}
+
+/// Whether a name is a small copy's.
+fn is_small(name: &str) -> bool {
+    name.ends_with(SMALL_END)
 }
 
 /// The pending key for a full-size read queued by the window. Both queues cache full-size
@@ -68,6 +122,10 @@ enum ReadKind {
 }
 
 impl ReadKind {
+    fn queue(self) -> &'static PictureQueue {
+        if matches!(self, Self::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE }
+    }
+
     fn pending_key(self, file: &str) -> String {
         match self {
             Self::Screen => file.to_owned(),
@@ -120,6 +178,15 @@ thread_local! {
     /// How long this thread has waited, in all, for the locks every thread that draws shares
     /// (the pictures kept, the font files read).
     static LOCK_WAITS: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+    /// Whether the file this thread reads could be read later ([`read_it_later`]).
+    static LATER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Said by a [`Loader`] or [`SmallLoader`] before it gives nothing for a file with nothing wrong
+/// with it, that this computer hadn't the memory for just then: it isn't kept as missing but
+/// stays on its way, and is read again.
+pub fn read_it_later() {
+    LATER.with(|later| later.set(true));
 }
 
 /// Takes one of the locks every thread that draws shares, adding the time it waited for it to
@@ -159,6 +226,16 @@ pub fn set_picture_loader(loader: Loader) {
 /// without it a file is read whole and shrunk.
 pub fn set_small_picture_loader(loader: SmallLoader) {
     let _ = SMALL_LOADER.set(loader);
+}
+
+/// Says how much memory this computer has, where that is known: what is kept follows it (an
+/// eighth, no less than 128 MB and no more than 512). Called once, when the app starts; without
+/// it 512 MB are kept.
+pub fn keep_pictures_for(memory: Option<u64>) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        kept.limit = keep_bytes_for(memory);
+    }
 }
 
 /// Wakes the operator's window when a file read by the picture loader has finished.
@@ -204,18 +281,27 @@ pub fn draw_kept_only(loaded: impl Fn() + Send + Sync + 'static) {
 
 /// Has the pictures a slide shows read ahead, on the loader thread, so they are kept by the
 /// time it goes on screen: the screens' thread asks for the next slide's.
+///
+/// They are lined up from here on: kept, however long the slide before stays on and whatever
+/// else is read meanwhile, until the same thread has asked for two other slides' (the one
+/// before stays, for the app's own thread asks for the announcement going on and then for the
+/// one after it).
 pub fn read_ahead(slide: &sp_model::Slide) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    let Ok(mut kept) = timed_lock(kept) else { return };
+    let mut files = Vec::new();
     for object in &slide.objects {
-        if let sp_model::ObjectKind::Image { file, .. } = &object.kind {
-            let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
-            if let Ok(mut kept) = timed_lock(kept)
-                && !kept.pictures.contains_key(file.as_str())
-                && !kept.live.contains(file.as_str())
-            {
+        // (A value's picture is no file to read, and is handed over again by each drawing.)
+        if let sp_model::ObjectKind::Image { file, .. } = &object.kind
+            && !is_value_key(file)
+        {
+            if !kept.pictures.contains_key(file.as_str()) && !kept.live.contains(file.as_str()) {
                 queue_read(&mut kept, file, ReadKind::Screen);
             }
+            files.push(file.clone());
         }
     }
+    kept.line_up(kept_only(), files);
 }
 
 /// True while a file's picture is being read by the loader thread (so it is drawn as nothing
@@ -239,8 +325,7 @@ fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind) -> bool {
     }
     kept.read_stamp += 1;
     let stamp = kept.read_stamp;
-    let queue = if matches!(kind, ReadKind::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE };
-    if !queue.push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
+    if !kind.queue().push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
         return false;
     }
     kept.reading.insert(key, stamp);
@@ -269,6 +354,10 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
             }
         })
         .unwrap_or_default();
+        if LATER.with(Cell::take) {
+            read_again(file, kind, stamp);
+            return;
+        }
         let copy = if small { None } else { read.as_ref().map(|full| full.shrunk(SMALL_SIDE)) };
         if let Ok(mut kept) = timed_lock(kept)
             && kept.reading.get(&key) == Some(&stamp)
@@ -299,6 +388,21 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
     }
 }
 
+/// Puts a file in its line again a while later, unless it is no longer wanted then (its stamp).
+fn read_again(file: &str, kind: ReadKind, stamp: u64) {
+    let work = PictureWork::Read { file: file.to_owned(), kind, stamp };
+    let waits = std::thread::Builder::new().name("a picture for later".to_owned()).spawn(move || {
+        std::thread::sleep(READ_AGAIN);
+        kind.queue().push(work);
+    });
+    // (Asked for by the next drawing instead.)
+    if waits.is_err()
+        && let Some(Ok(mut kept)) = KEPT.get().map(timed_lock)
+    {
+        kept.reading.remove(&kind.pending_key(file));
+    }
+}
+
 fn kept_only() -> bool {
     KEPT_ONLY.with(Cell::get)
 }
@@ -325,6 +429,11 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
         if let Some(found) = kept.get(file) {
             return found;
         }
+        // Nothing on disk has a value picture's name, which can hold an address from outside:
+        // it is never read as a file, only handed over again with the next drawing.
+        if is_value_key(file) {
+            return None;
+        }
         if kept_only() {
             queue_read(&mut kept, file, ReadKind::Screen);
             return kept.get(&small_name(file)).flatten();
@@ -335,7 +444,9 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
     }
     // Read without holding the lock, so another screen isn't kept waiting.
     let read = LOADER.get().and_then(|load| load(file));
-    if let Ok(mut kept) = timed_lock(kept) {
+    if !LATER.with(Cell::take)
+        && let Ok(mut kept) = timed_lock(kept)
+    {
         kept.insert(file, read.clone());
     }
     read
@@ -352,7 +463,7 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     let small = small_name(file);
     if let Ok(mut kept) = timed_lock(kept) {
-        if kept.live.contains(file) {
+        if kept.live.contains(file) || is_value_key(file) {
             return kept.get(file).flatten();
         }
         if let Some(found) = kept.get(&small) {
@@ -377,7 +488,9 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
         }
     }
     let read = read_small(file);
-    if let Ok(mut kept) = timed_lock(kept) {
+    if !LATER.with(Cell::take)
+        && let Ok(mut kept) = timed_lock(kept)
+    {
         kept.insert(&small, read.clone());
     }
     read
@@ -409,14 +522,59 @@ pub fn is_web_key(name: &str) -> bool {
     name.starts_with(WEB)
 }
 
+/// The name a picture a live value shows is put in place under ([`show_picture_if_gone`]), in
+/// place of a picture object's file: `picture` is the address or the library's name for it.
+pub fn value_key(picture: &str) -> String {
+    format!("{VALUE}{picture}")
+}
+
+/// How every [`value_key`] starts. No file's name the app keeps does (a file is given by its
+/// whole path), so such a name is never read as a file.
+const VALUE: &str = "live-value:";
+
+/// True for a name a live value's picture is put in place under ([`value_key`]).
+pub fn is_value_key(name: &str) -> bool {
+    name.starts_with(VALUE)
+}
+
 /// Puts a picture in place of a file's, until it is forgotten: how a video on a slide shows its
 /// newest frame where its still would be.
+/// The picture shown under a name now ([`show_picture`]), if one is: a video's still, or its
+/// newest picture.
+pub fn shown_picture(file: &str) -> Option<Picture> {
+    shown(file)
+}
+
 pub fn show_picture(file: &str, picture: Picture) {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     if let Ok(mut kept) = timed_lock(kept) {
         kept.insert(file, Some(picture));
         kept.live.insert(file.to_owned());
         kept.remove(&small_name(file));
+    }
+}
+
+/// Puts a picture in place of a name as [`show_picture`] does, unless that very picture is in
+/// place already: for a picture a live value names, handed over with each drawing that shows
+/// it, so the cache letting it go never leaves the name to be read as a file, and a picture
+/// fetched again at the same address takes the old one's place.
+///
+/// At most [`MOST_VALUE_PICTURES`] such names are remembered, and [`keep_value_pictures`] lets
+/// go of the ones no value shows any longer.
+pub fn show_picture_if_gone(name: &str, picture: &Picture) {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    if let Ok(mut kept) = timed_lock(kept) {
+        kept.show_value(name, picture);
+    }
+}
+
+/// Lets go of each picture put in place by [`show_picture_if_gone`] that no live value shows now
+/// (`in_use` holds the names of those that do), unless it was handed over since this was last
+/// called: the screens may still be drawing the values as they were. Its name and its pixels go,
+/// and a drawing that shows it again puts it back. Called each time the values' snapshot changes.
+pub fn keep_value_pictures(in_use: &HashSet<String>) {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.keep_values(in_use);
     }
 }
 
@@ -427,19 +585,77 @@ pub fn forget_picture(file: &str) {
         kept.remove(file);
         kept.remove(&small);
         kept.live.remove(file);
+        kept.values.remove(file);
         kept.reading.remove(&small);
         kept.reading.remove(&window_full_name(file));
     }
 }
 
+/// A number for a painting on the processor that draws pictures: the copies made ready for it and for
+/// the one before are not let go for room.
+pub(crate) fn next_painting() -> u64 {
+    let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
+    timed_lock(kept).map_or(0, |mut kept| kept.next_painting())
+}
+
+/// The copy of a picture (by its pixels' name) ready for the processor's painter, if it is kept.
+pub(crate) fn ready_copy(name: u64, painting: u64) -> Option<Arc<Pixmap>> {
+    timed_lock(KEPT.get()?).ok()?.ready_copy(name, painting, Instant::now())
+}
+
+/// Keeps the copy made ready of a picture with these pixels, for as long as something else holds them
+/// and there is room.
+pub(crate) fn keep_ready_copy(pixels: &Blob<u8>, copy: &Arc<Pixmap>, painting: u64) {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.keep_ready_copy(pixels, copy, painting, Instant::now());
+    }
+}
+
+/// Lets go of the ready copies of pictures nothing holds any longer.
+pub(crate) fn let_go_of_spare_copies() {
+    if let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) {
+        kept.let_go_of_spare_copies();
+    }
+}
+
+/// A copy of a picture ready for the processor's painter (premultiplied, red first).
+struct Ready {
+    /// The pixels it was made from, held by others.
+    of: WeakBlob<u8>,
+    copy: Arc<Pixmap>,
+    /// The last painting that drew it, and when.
+    painting: u64,
+    drawn: Instant,
+}
+
+impl Ready {
+    fn bytes(&self) -> usize {
+        usize::from(self.copy.width()) * usize::from(self.copy.height()) * 4
+    }
+}
+
 /// The pictures kept, each with when it was last asked for, and how many bytes they come to.
 struct Kept {
+    /// How many bytes the pictures and the ready copies may take together.
     limit: usize,
     bytes: usize,
+    /// The copies ready for the processor's painter, by the names of the pixels they were made from,
+    /// how many bytes they come to, and how many paintings have drawn pictures.
+    ready: HashMap<u64, Ready>,
+    ready_bytes: usize,
+    paintings: u64,
     clock: u64,
     pictures: HashMap<String, (Option<Picture>, u64)>,
     /// Files whose picture is shown in place of theirs (see [`show_picture`]).
     live: HashSet<String>,
+    /// The names of live values' pictures put in place ([`show_picture_if_gone`]), each with
+    /// when it was last handed over, by [`Kept::clock`]. They are in `live` too.
+    values: HashMap<String, u64>,
+    /// The clock when [`keep_value_pictures`] last ran.
+    values_kept_at: u64,
+    /// The files of the two slides last read ahead ([`read_ahead`]), newest first: by the
+    /// screens' thread, and by any other.
+    lined_up: [[Vec<String>; 2]; 2],
     /// Files the loader thread is reading.
     reading: HashMap<String, u64>,
     read_stamp: u64,
@@ -454,9 +670,15 @@ impl Kept {
         Kept {
             limit,
             bytes: 0,
+            ready: HashMap::new(),
+            ready_bytes: 0,
+            paintings: 0,
             clock: 0,
             pictures: HashMap::new(),
             live: HashSet::new(),
+            values: HashMap::new(),
+            values_kept_at: 0,
+            lined_up: Default::default(),
             reading: HashMap::new(),
             read_stamp: 0,
         }
@@ -473,21 +695,139 @@ impl Kept {
     }
 
     /// Keeps a picture, letting go of the ones used longest ago while there are too many bytes.
-    /// The one just kept always stays, however big it is.
+    /// The one just kept always stays, however big it is, and so do those in use
+    /// ([`Kept::in_use`]): with nothing else left to let go, more than the limit is kept.
+    ///
+    /// Small copies make no room while together they take no more than a quarter of the limit
+    /// (so up to that much more than the limit is kept): a slide gone back to then shows its
+    /// small copy until its picture is read again. By age alone a slide's small copy went
+    /// first (it is put in just before its picture, and drawing the picture doesn't renew it),
+    /// and the picture's place was empty meanwhile. Past a quarter they go by age as the rest.
     fn insert(&mut self, file: &str, picture: Option<Picture>) {
+        self.insert_at(file, picture, Instant::now());
+    }
+
+    fn insert_at(&mut self, file: &str, picture: Option<Picture>, now: Instant) {
         self.remove(file);
         self.clock += 1;
         self.bytes += bytes_of(picture.as_ref());
         self.pictures.insert(file.to_owned(), (picture, self.clock));
-        while self.bytes > self.limit {
+        self.make_room(Some(file), now);
+    }
+
+    /// Lets go of what was used longest ago until the pictures and the ready copies are within the
+    /// limit: first of the ready copies, but for those of the two last paintings and those drawn just now
+    /// ([`READY_STAYS`]), then of the pictures, but for the one `just_kept` (see [`Kept::insert`]).
+    fn make_room(&mut self, just_kept: Option<&str>, now: Instant) {
+        while self.bytes + self.ready_bytes > self.limit {
+            let spare = self.ready.iter().filter(|(_, ready)| {
+                ready.painting + 1 < self.paintings && now.saturating_duration_since(ready.drawn) >= READY_STAYS
+            });
+            if let Some(name) = spare.min_by_key(|(_, ready)| ready.painting).map(|(name, _)| *name) {
+                self.remove_ready_copy(name);
+                continue;
+            }
+            let small_bytes: usize = self
+                .pictures
+                .iter()
+                .filter(|(name, _)| is_small(name))
+                .map(|(_, (picture, _))| bytes_of(picture.as_ref()))
+                .sum();
+            let small_stay = small_bytes <= self.limit / SMALL_PART;
             let oldest = self
                 .pictures
                 .iter()
-                .filter(|(name, (picture, _))| name.as_str() != file && picture.is_some())
+                .filter(|(name, (picture, _))| {
+                    Some(name.as_str()) != just_kept
+                        && !(small_stay && is_small(name))
+                        && picture.as_ref().is_some_and(|picture| !self.in_use(name, picture))
+                })
                 .min_by_key(|(_, (_, used))| *used)
                 .map(|(name, _)| name.clone());
             let Some(oldest) = oldest else { break };
             self.remove(&oldest);
+            self.let_go_of_spare_copies();
+        }
+    }
+
+    /// See [`next_painting`].
+    fn next_painting(&mut self) -> u64 {
+        self.paintings += 1;
+        self.paintings
+    }
+
+    /// See [`ready_copy`].
+    fn ready_copy(&mut self, name: u64, painting: u64, now: Instant) -> Option<Arc<Pixmap>> {
+        let ready = self.ready.get_mut(&name)?;
+        ready.painting = ready.painting.max(painting);
+        ready.drawn = ready.drawn.max(now);
+        Some(ready.copy.clone())
+    }
+
+    /// See [`keep_ready_copy`].
+    fn keep_ready_copy(&mut self, pixels: &Blob<u8>, copy: &Arc<Pixmap>, painting: u64, now: Instant) {
+        // (Another thread may have made the same one meanwhile, for a later painting.)
+        let painting = self.ready.get(&pixels.id()).map_or(painting, |theirs| theirs.painting.max(painting));
+        self.remove_ready_copy(pixels.id());
+        let ready = Ready { of: pixels.downgrade(), copy: copy.clone(), painting, drawn: now };
+        self.ready_bytes += ready.bytes();
+        self.ready.insert(pixels.id(), ready);
+        self.make_room(None, now);
+    }
+
+    fn remove_ready_copy(&mut self, name: u64) {
+        if let Some(ready) = self.ready.remove(&name) {
+            self.ready_bytes -= ready.bytes();
+        }
+    }
+
+    /// See [`let_go_of_spare_copies`].
+    fn let_go_of_spare_copies(&mut self) {
+        self.ready.retain(|_, ready| ready.of.upgrade().is_some());
+        self.ready_bytes = self.ready.values().map(Ready::bytes).sum();
+    }
+
+    /// Whether something other than this store has a use for a picture kept under a name, so
+    /// that it isn't let go for room:
+    ///
+    /// - one that moves (a video's newest, a web page's, a camera's): nothing reads it from a
+    ///   file again (a live value's picture is put in place the same way, but each drawing
+    ///   that shows it hands it over again, so it makes room as any other);
+    /// - one lined up as next ([`read_ahead`]): only this store holds it until its slide goes on;
+    /// - one that something else holds too. A thread that draws keeps what it built for each
+    ///   screen, for the two sides of a fade and for the preview, and what it built holds its
+    ///   pictures; so does the renderer's texture of pictures, for as long as a picture is in
+    ///   it. Letting go of such a picture would free nothing, and reading it again would make a
+    ///   second one beside it.
+    ///
+    /// (A slide the screens' thread keeps as a texture over a playing video is held too: it
+    /// keeps what the texture was painted from beside it, `Steady` in `sp-app`'s `output.rs`.)
+    fn in_use(&self, name: &str, picture: &Picture) -> bool {
+        let moves = self.live.contains(name) && !is_value_key(name);
+        if moves || self.lined_up.iter().flatten().flatten().any(|file| file == name) {
+            return true;
+        }
+        let holders = picture.image.data.strong_count();
+        if holders <= 1 {
+            return false;
+        }
+        // A picture no larger than a small copy is its own small copy: kept twice here.
+        let other = match name.strip_suffix(SMALL_END) {
+            Some(file) => self.pictures.get(file),
+            None => self.pictures.get(&small_name(name)),
+        };
+        let twice = other.and_then(|(other, _)| other.as_ref()).is_some_and(|other| other.same(picture));
+        holders > 1 + usize::from(twice)
+    }
+
+    /// Notes the files of a slide read ahead, by the screens' thread or another. The same ones
+    /// asked for again (the screens' thread told of its slide twice) are noted already: noted
+    /// twice, they would push out the ones before.
+    fn line_up(&mut self, screens: bool, files: Vec<String>) {
+        let lane = &mut self.lined_up[usize::from(screens)];
+        if lane[0] != files {
+            lane.swap(0, 1);
+            lane[0] = files;
         }
     }
 
@@ -495,6 +835,47 @@ impl Kept {
         if let Some((picture, _)) = self.pictures.remove(file) {
             self.bytes -= bytes_of(picture.as_ref());
         }
+    }
+
+    /// See [`show_picture_if_gone`].
+    fn show_value(&mut self, name: &str, picture: &Picture) {
+        self.clock += 1;
+        self.values.insert(name.to_owned(), self.clock);
+        let same =
+            self.pictures.get(name).and_then(|(kept, _)| kept.as_ref()).is_some_and(|kept| kept.same_as(picture));
+        if !(same && self.live.contains(name)) {
+            self.insert(name, Some(picture.clone()));
+            self.live.insert(name.to_owned());
+            self.remove(&small_name(name));
+        }
+        while self.values.len() > MOST_VALUE_PICTURES {
+            let oldest = self.values.iter().filter(|(other, _)| *other != name).min_by_key(|(_, at)| **at);
+            let Some(oldest) = oldest.map(|(other, _)| other.clone()) else { break };
+            self.forget_value(&oldest);
+        }
+    }
+
+    /// See [`keep_value_pictures`].
+    fn keep_values(&mut self, in_use: &HashSet<String>) {
+        let since = self.values_kept_at;
+        let gone: Vec<String> = self
+            .values
+            .iter()
+            .filter(|(name, at)| **at <= since && !in_use.contains(*name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in gone {
+            self.forget_value(&name);
+        }
+        self.values_kept_at = self.clock;
+    }
+
+    /// Lets go of a live value's picture: its name, its pixels and its small copy.
+    fn forget_value(&mut self, name: &str) {
+        self.values.remove(name);
+        self.live.remove(name);
+        self.remove(name);
+        self.remove(&small_name(name));
     }
 }
 
@@ -551,7 +932,40 @@ mod tests {
             read.started.send(std::thread::current().id()).unwrap();
             read.finish.recv_timeout(Duration::from_secs(5)).expect("the test released the read");
         }
+        if file.starts_with("wide-short") && SHORT.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            read_it_later();
+            return None;
+        }
         file.starts_with("wide").then(|| Picture::from_rgba(1280, 720, vec![255; 1280 * 720 * 4])).flatten()
+    }
+
+    static SHORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// A file this computer hadn't the memory for just then isn't kept as missing: it is on its way
+    /// until it has been read, with nobody asking again.
+    #[test]
+    fn a_file_there_was_no_memory_for_is_read_again() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        set_picture_loader(wide_picture);
+        const FILE: &str = "wide-short";
+        let began = Instant::now();
+        std::thread::spawn(move || {
+            draw_kept_only(|| {});
+            assert!(picture(FILE).is_none());
+            while SHORT.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(began.elapsed() < Duration::from_secs(5), "never read");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let kept = || KEPT.get().and_then(|kept| timed_lock(kept).ok()?.get(FILE));
+            while kept().is_none() {
+                assert!(coming(FILE) || kept().is_some(), "on its way until it has been read");
+                assert!(began.elapsed() < Duration::from_secs(5), "never read again");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(kept().flatten().map(|picture| picture.width()), Some(1280), "read, and not kept as missing");
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -768,6 +1182,81 @@ mod tests {
         assert_eq!(width(&small_name(FILE)), Some(SMALL_SIDE));
     }
 
+    /// The pictures live values put in place are let go once no value shows them and the
+    /// screens can't still be drawing them: their names and their pixels. A video's frame, shown
+    /// the same way, stays.
+    #[test]
+    fn value_pictures_no_value_shows_are_let_go() {
+        let mut kept = Kept::new(KEEP_BYTES);
+        kept.insert("video.mp4", square(10));
+        kept.live.insert("video.mp4".to_owned());
+        let (ann, bob) = (value_key("https://example.org/ann.jpg"), value_key("https://example.org/bob.jpg"));
+        kept.show_value(&ann, &square(10).unwrap());
+        kept.show_value(&bob, &square(10).unwrap());
+        let shown_now = HashSet::from([ann.clone()]);
+        // Bob was handed over since the last time: the screens may still draw him.
+        kept.keep_values(&shown_now);
+        assert!(kept.live.contains(&bob) && kept.values.contains_key(&bob));
+        // Only Ann is drawn after: Bob goes, name and pixels.
+        kept.show_value(&ann, &square(10).unwrap());
+        kept.keep_values(&shown_now);
+        assert!(!kept.live.contains(&bob) && !kept.values.contains_key(&bob) && kept.get(&bob).is_none());
+        assert!(kept.live.contains(&ann) && kept.live.contains("video.mp4"));
+        assert_eq!(kept.bytes, 2 * 400);
+        // Shown again, he comes back.
+        kept.show_value(&bob, &square(10).unwrap());
+        assert!(kept.live.contains(&bob) && kept.get(&bob).is_some_and(|picture| picture.is_some()));
+    }
+
+    /// A live value's picture that nothing holds makes room as a file's does, though it is put in
+    /// place as a video's is: a drawing that shows it again hands it over again.
+    #[test]
+    fn live_values_pictures_make_room_when_nothing_holds_them() {
+        // Room for two 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(800);
+        let (a, b, c) = (value_key("a"), value_key("b"), value_key("c"));
+        for name in [&a, &b] {
+            kept.show_value(name, &square(10).unwrap());
+        }
+        let on_a_screen = kept.get(&b).flatten().expect("kept");
+        kept.show_value(&c, &square(10).unwrap());
+        assert!(!kept.pictures.contains_key(&a), "held by nothing: it made room");
+        assert!(kept.pictures.contains_key(&b) && kept.pictures.contains_key(&c));
+        kept.show_value(&a, &square(10).unwrap());
+        assert!(kept.pictures.contains_key(&a) && kept.pictures.contains_key(&b), "the one on a screen stays");
+        drop(on_a_screen);
+    }
+
+    /// However many pictures values have shown, only so many of their names are remembered:
+    /// the ones handed over longest ago go first.
+    #[test]
+    fn only_so_many_value_pictures_are_remembered() {
+        let name = |n: usize| value_key(&format!("https://remembered.example/{n}.jpg"));
+        for n in 0..2 * MOST_VALUE_PICTURES {
+            show_picture_if_gone(&name(n), &square(2).unwrap());
+        }
+        let kept = KEPT.get().unwrap().lock().unwrap();
+        let ours = |names: &mut dyn Iterator<Item = &String>| {
+            names.filter(|key| key.starts_with(&value_key("https://remembered.example/"))).count()
+        };
+        assert!(ours(&mut kept.live.iter()) <= MOST_VALUE_PICTURES, "{}", ours(&mut kept.live.iter()));
+        assert!(kept.live.contains(&name(2 * MOST_VALUE_PICTURES - 1)) && !kept.live.contains(&name(0)));
+    }
+
+    /// A value picture's name can hold an address from outside: it is never read as a file,
+    /// drawn large or small, even once it is let go.
+    #[test]
+    fn a_value_pictures_name_is_never_read_as_a_file() {
+        set_picture_loader(wide_picture);
+        set_small_picture_loader(small_of_wide);
+        let name = value_key("wide-face.jpg");
+        assert!(is_value_key(&name) && !is_value_key("wide-face.jpg") && !is_web_key(&name));
+        assert!(picture(&name).is_none() && picture_at(&name, 300.0).is_none());
+        assert!(!ASKED.lock().unwrap().iter().any(|(file, _)| *file == name), "the small loader was asked");
+        let kept = KEPT.get().unwrap().lock().unwrap();
+        assert!(!kept.pictures.contains_key(&name), "read as a file, and remembered as missing");
+    }
+
     #[test]
     fn the_pictures_used_longest_ago_are_let_go_past_the_limit() {
         // Room for two 10×10 pictures (400 bytes each).
@@ -790,6 +1279,185 @@ mod tests {
         assert!(kept.get("huge").is_some() && kept.get("a").is_none() && kept.get("c").is_none());
         kept.remove("huge");
         assert_eq!(kept.bytes, 0);
+    }
+
+    const GB: u64 = 1024 * 1024 * 1024;
+    const MB: usize = 1024 * 1024;
+
+    /// What is kept at most is an eighth of the computer's memory, between 128 and 512 MB:
+    /// the 512 MB of every computer before were half of one with 1 GB.
+    #[test]
+    fn what_is_kept_at_most_follows_the_computers_memory() {
+        assert_eq!(keep_bytes_for(Some(GB)), 128 * MB);
+        assert_eq!(keep_bytes_for(Some(2 * GB)), 256 * MB);
+        assert_eq!(keep_bytes_for(Some(4 * GB)), 512 * MB);
+        assert_eq!(keep_bytes_for(Some(8 * GB)), 512 * MB);
+        assert_eq!(keep_bytes_for(Some(64 * GB)), 512 * MB);
+        // What a Raspberry Pi with 4 GB says it has: a round of 40 pictures of 1920 x 1080 with
+        // their small copies stays, and isn't read again on every lap.
+        let pi = keep_bytes_for(Some(3_884_000 * 1024));
+        assert_eq!(pi / MB, 474);
+        // With them the ready copies of the last two slides painted there.
+        assert!(40 * (1920 * 1080 * 4 + 640 * 360 * 4) + 2 * 1920 * 1080 * 4 < pi);
+        // Never less than a few full-screen pictures, and as before where it doesn't say.
+        assert_eq!(keep_bytes_for(Some(GB / 2)), 128 * MB);
+        assert_eq!(keep_bytes_for(Some(0)), 128 * MB);
+        assert_eq!(keep_bytes_for(None), KEEP_BYTES);
+        assert_eq!(keep_bytes_for(Some(u64::MAX)), KEEP_BYTES);
+    }
+
+    /// On a computer that paints slides on the processor, the copies made ready for its painter are
+    /// within the limit too: before, each picture kept there was kept twice, one of them uncounted.
+    /// They make room first, and those of the two last paintings, the slide on screen and the next one
+    /// painted ahead, stay.
+    #[test]
+    fn copies_ready_for_the_processor_count_in_the_limit_and_go_first() {
+        // Room for ten 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(4_000);
+        let mut made = 0;
+        // A slide every three seconds.
+        let start = Instant::now();
+        let at_slide = |at: usize| start + Duration::from_secs(3) * u32::try_from(at).expect("a few");
+        let mut paint = |kept: &mut Kept, files: &[&str], now: Instant| {
+            let painting = kept.next_painting();
+            for file in files {
+                let picture = kept.get(file).flatten().expect("kept");
+                let pixels = &picture.image.data;
+                if kept.ready_copy(pixels.id(), painting, now).is_none() {
+                    made += 1;
+                    kept.keep_ready_copy(pixels, &Arc::new(Pixmap::new(10, 10)), painting, now);
+                }
+            }
+            made
+        };
+        kept.insert("background", square(10));
+        let slides: Vec<String> = (0..60).map(|n| format!("slide {n}")).collect();
+        for (at, slide) in slides.iter().enumerate() {
+            kept.insert_at(slide, square(10), at_slide(at));
+            // The background every slide shows was made ready once.
+            assert_eq!(paint(&mut kept, &["background", slide], at_slide(at)), at + 2);
+            assert!(kept.bytes + kept.ready_bytes <= 4_000, "{} and {}", kept.bytes, kept.ready_bytes);
+        }
+        // The copies gave way, not the pictures: seven are there, and the copies of the last two slides.
+        assert_eq!((kept.pictures.len(), kept.ready.len()), (7, 3));
+        assert!(slides[54..].iter().all(|slide| kept.pictures.contains_key(slide)));
+        // Those two are painted again with nothing made again.
+        for slide in &slides[58..] {
+            assert_eq!(paint(&mut kept, &["background", slide], at_slide(60)), 61);
+        }
+        // A picture let go takes its copy with it.
+        kept.remove(&slides[59]);
+        kept.let_go_of_spare_copies();
+        assert_eq!((kept.ready.len(), kept.ready_bytes), (2, 800));
+    }
+
+    /// Three painters (a screen, NDI, the stage) that each draw another full-size picture again and
+    /// again, with no room to spare: each copy is made once, and the pictures not in use make the room.
+    /// By the last two paintings alone each copy pushed out the one needed next, at every refresh.
+    #[test]
+    fn copies_drawn_in_turn_by_three_painters_are_each_made_once() {
+        // Room for ten 10×10 pictures (400 bytes each), and full: seven others are the newer ones.
+        let mut kept = Kept::new(4_000);
+        let shown = ["screen", "ndi", "stage"].map(|name| {
+            kept.insert(name, square(10));
+            kept.get(name).flatten().expect("kept")
+        });
+        for other in 0..7 {
+            kept.insert(&format!("other {other}"), square(10));
+        }
+        assert_eq!(kept.bytes, 4_000);
+        let start = Instant::now();
+        let mut made = 0;
+        for refresh in 0..30_u32 {
+            let now = start + Duration::from_millis(16) * refresh;
+            let pixels = &shown[refresh as usize % 3].image.data;
+            let painting = kept.next_painting();
+            if kept.ready_copy(pixels.id(), painting, now).is_none() {
+                made += 1;
+                kept.keep_ready_copy(pixels, &Arc::new(Pixmap::new(10, 10)), painting, now);
+            }
+            assert!(kept.bytes + kept.ready_bytes <= 4_000);
+        }
+        assert_eq!((made, kept.ready.len(), kept.pictures.len()), (3, 3, 7));
+        // Two threads made the same copy: it counts once, for the later of their paintings.
+        let pixels = &shown[2].image.data;
+        kept.keep_ready_copy(pixels, &Arc::new(Pixmap::new(10, 10)), 1, start);
+        assert_eq!((kept.ready[&pixels.id()].painting, kept.ready_bytes), (30, 1_200));
+    }
+
+    /// A picture a screen shows (what was built for the screen holds it), one lined up as next
+    /// and one that moves are never let go to make room: with only such pictures, more than
+    /// the limit is kept. The audience's picture was the one used longest ago, and so the first
+    /// to go, while a slide stayed on and other pictures were read.
+    #[test]
+    fn pictures_in_use_stay_also_when_they_alone_are_over_the_limit() {
+        // Room for two 10×10 pictures (400 bytes each).
+        let mut kept = Kept::new(800);
+        kept.insert("on a screen", square(10));
+        let built_for_the_screen = kept.get("on a screen").flatten().expect("kept");
+        kept.insert("next", square(10));
+        kept.line_up(true, vec!["next".to_owned()]);
+        kept.live.insert("video".to_owned());
+        kept.insert("video", square(10));
+        assert_eq!(kept.bytes, 1200, "all three are in use");
+        kept.insert("another", square(20));
+        assert_eq!(kept.bytes, 2800, "the one just kept stays, as before");
+        kept.insert("one more", square(10));
+        assert!(kept.get("another").is_none(), "the only one not in use made room");
+        for name in ["on a screen", "next", "video", "one more"] {
+            assert!(kept.get(name).is_some_and(|picture| picture.is_some()), "{name} was let go");
+        }
+        assert_eq!(kept.bytes, 1600);
+        // The slide after next is lined up, and told of twice: the one before stays lined up.
+        kept.line_up(true, vec!["after next".to_owned()]);
+        kept.line_up(true, vec!["after next".to_owned()]);
+        assert!(kept.lined_up.iter().flatten().flatten().any(|file| file == "next"));
+        // The screen shows something else, another slide yet is lined up, the video has
+        // stopped: they make room as any other.
+        drop(built_for_the_screen);
+        kept.line_up(true, Vec::new());
+        kept.live.remove("video");
+        kept.insert("last", square(10));
+        assert_eq!(kept.bytes, 800);
+        assert!(kept.get("last").is_some() && kept.get("one more").is_some());
+        assert!(kept.get("on a screen").is_none() && kept.get("next").is_none() && kept.get("video").is_none());
+    }
+
+    /// When room is needed, a slide's picture goes before its small copy, so going back to it
+    /// shows the small copy until the picture is read again. By age the small copy went first,
+    /// being put in just before its picture: the picture's place was empty meanwhile.
+    #[test]
+    fn full_pictures_make_room_before_small_copies() {
+        // Room for four pictures of 10×10 (400 bytes) with their small copies (16 bytes).
+        let mut kept = Kept::new(1700);
+        let files = ["1", "2", "3", "4", "5"];
+        for file in files {
+            // As the reader keeps them: the small copy, then the picture.
+            kept.insert(&small_name(file), square(2));
+            kept.insert(file, square(10));
+        }
+        assert!(!kept.pictures.contains_key("1"), "the picture used longest ago made room");
+        assert_eq!(kept.bytes, 4 * 400 + 5 * 16);
+        for file in files {
+            assert!(kept.get(&small_name(file)).is_some_and(|small| small.is_some()), "{file}'s small copy went");
+        }
+        assert!(files[1..].iter().all(|file| kept.pictures.contains_key(*file)));
+
+        // Small copies that take more than a quarter of the room go by age, as any other.
+        let mut kept = Kept::new(60);
+        for file in ["a", "b", "c"] {
+            kept.insert(&small_name(file), square(2));
+        }
+        kept.insert("x", square(3));
+        assert_eq!(kept.bytes, 16 + 36);
+        assert!(kept.pictures.contains_key(&small_name("c")) && kept.pictures.contains_key("x"));
+        // With no full picture that could go, the few small copies stay all the same: letting
+        // them go would not bring it under the limit, and nothing would stand in.
+        let mut kept = Kept::new(440);
+        kept.insert(&small_name("a"), square(2));
+        kept.insert(&small_name("b"), square(2));
+        kept.insert("x", square(11));
+        assert_eq!(kept.bytes, 484 + 32, "the one just kept stays, and both small copies");
     }
 }
 

@@ -1,7 +1,7 @@
 use parley::{Alignment, AlignmentOptions, FontWeight, Layout, LineHeight, PositionedLayoutItem, StyleProperty};
 use sp_model::{
-    Align, BoxStyle, ImageFit, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape, Slide,
-    SlideRect, TextSpan, Theme, VAlign,
+    Align, BoxStyle, ImageFit, ImageMask, Object, ObjectKind, Rgba, SLIDE_HEIGHT, SLIDE_WIDTH, Scaling, Shadow, Shape,
+    Slide, SlideRect, TextSpan, Theme, VAlign,
 };
 use vello::kurbo::{Affine, BezPath, CircleSegment, Ellipse, Join, Rect, RoundedRect, Shape as _, Stroke};
 use vello::peniko::{Color, Fill, Mix};
@@ -57,6 +57,11 @@ pub struct Layers<'a> {
     /// The Announcements layer: a slide of its own, drawn with its own theme over the slide and
     /// the media, and under the props and the message.
     pub announcement: Option<(&'a Slide, &'a Theme)>,
+    /// The waiting screen of a copy that runs its screens only ([`crate::Waiting`]): where a
+    /// screen with nothing on it shows it whole, drawn over the whole target, for the target's
+    /// own size, where the screen would be its backdrop; where a screen showing something shows
+    /// its corner card, that alone, over everything, in the upper part ([`Parts::over`]).
+    pub waiting: Option<crate::WaitingShown<'a>>,
 }
 
 /// Draws a slide for a target of the given pixel size: black, with the slide fitted inside.
@@ -75,6 +80,7 @@ pub fn build_scene(fonts: &mut Fonts, slide: Option<&Slide>, theme: &Theme, targ
             backdrop_picture: None,
             mask: [0.0; 4],
             announcement: None,
+            waiting: None,
         },
         theme,
         target_w,
@@ -134,6 +140,37 @@ pub struct UnderOf {
     media: Option<(u64, ImageFit)>,
     /// The theme's own picture, shown while there is no media.
     theme_picture: Option<String>,
+    /// The waiting screen, by its number.
+    waiting: Option<u64>,
+}
+
+impl UnderOf {
+    /// How the media is fitted, when all that is seen of the lower part is the media, on
+    /// black where it leaves any ([`UnderOf::alone_under`]). (The media is then all that need
+    /// be shown below the slide, as a video on a display plane of its own is.) `None` for any
+    /// other lower part. The media is taken to be solid: a video with clear parts is not asked
+    /// about.
+    pub fn media_alone(&self) -> Option<ImageFit> {
+        let (_, fit) = self.media?;
+        (self.ndi.is_none() && self.theme_picture.is_none() && self.alone_under(fit)).then_some(fit)
+    }
+
+    /// Whether solid media fitted so would be all that is seen of the lower part, on black
+    /// where it leaves any, were it the media: asked before a video starts, of what is shown
+    /// then. Media that fills the slide hides the Backdrop's picture and the theme's colour,
+    /// which are drawn on the slide only, and the Backdrop's colour too where the slide is the
+    /// whole screen; media fitted inside the slide is alone only on black, with no picture.
+    /// (The theme's own picture and an NDI picture that is the media now are not asked about:
+    /// the media takes their place.) A see-through screen's backdrop is clear: nothing is drawn
+    /// there, and the media is alone on it as on black (beside it a display plane shows
+    /// nothing, which is clear to whoever keys the screen).
+    pub fn alone_under(&self, fit: ImageFit) -> bool {
+        let hides = matches!(fit, ImageFit::Fill | ImageFit::Stretch);
+        let (x, y, w, h) = fit_rect(self.size.0, self.size.1);
+        let whole = x < 0.5 && y < 0.5 && w > f64::from(self.size.0) - 0.5 && h > f64::from(self.size.1) - 0.5;
+        let bare = plain_black(self.backdrop) || self.backdrop.is_some_and(|colour| colour.a == 0);
+        (bare || (hides && whole)) && (hides || (self.backdrop_picture.is_none() && plain_black(self.colour)))
+    }
 }
 
 /// What [`build_under`] draws these layers' lower part from.
@@ -151,6 +188,8 @@ pub fn under_of(layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) ->
         ndi,
         media,
         theme_picture,
+        // (Its corner card is in the upper part.)
+        waiting: layers.waiting.and_then(crate::WaitingShown::whole).map(crate::Waiting::id),
     }
 }
 
@@ -229,6 +268,10 @@ fn paint_under(scene: &mut Scene, layers: &Layers, theme: &Theme, target_w: u32,
         let (x, y, w, _) = fit_rect(target_w, target_h);
         let to_target = Affine::translate((x, y)) * Affine::scale(w / f64::from(SLIDE_WIDTH));
         draw_fitted(scene, to_target, picture, fit);
+    }
+    // The waiting screen covers all of a screen with nothing on it, for the screen's own size.
+    if let Some(waiting) = layers.waiting.and_then(crate::WaitingShown::whole) {
+        scene.append(&waiting.scene(target_w, target_h), None);
     }
     paint_theme_and_media(scene, layers, theme, theme_colour_drawn(layers, theme), target_w, target_h);
 }
@@ -361,6 +404,12 @@ fn paint_over(
             scene.fill(Fill::NonZero, to_target, backdrop, None, &edge);
         }
     }
+    // The room's code in the corner, over everything, the covered edges too: drawn once with
+    // the slide, so a video under it stays where it is shown (its own plane, or the texture
+    // the slide is laid over).
+    if let Some(crate::WaitingShown::Corner(waiting)) = layers.waiting {
+        scene.append(&waiting.corner_scene(target_w, target_h), None);
+    }
     overflow
 }
 
@@ -379,18 +428,15 @@ fn layout_layer(slide: &Slide, theme: &Theme, in_front: bool) -> Option<Slide> {
 
 fn layout_slide(slide: &Slide, theme: &Theme, in_front: Option<bool>) -> Option<Slide> {
     let template = theme.template_for(slide)?;
+    // An object that follows something is drawn as this drawing has it (`Slide::layout_filled`):
+    // its words filled in, or hidden by a live value, which is why hidden ones are left out after.
     let objects: Vec<Object> = template
         .objects
         .iter()
         .filter(|object| in_front.is_none_or(|front| template.in_front.contains(&object.id) == front))
         .filter(|object| !object.hidden && !slide.objects.iter().any(|own| own.id == object.id))
-        .map(|object| {
-            let mut object = object.clone();
-            if let Some((_, text)) = slide.layout_link_text.iter().find(|(id, _)| *id == object.id) {
-                object.set_text(text);
-            }
-            object
-        })
+        .map(|object| slide.layout_filled.iter().find(|filled| filled.id == object.id).unwrap_or(object).clone())
+        .filter(|object| !object.hidden)
         .collect();
     if objects.is_empty() {
         return None;
@@ -945,13 +991,22 @@ fn draw_objects(
         }
         // The object's outline: its shape, or the box a text object sits in.
         let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
-        let bounds = Rect::new(x, y, x + w, y + h);
-        let radius = match &object.kind {
-            ObjectKind::Shape { shape: Shape::Rectangle, .. } => Some(0.0),
-            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => Some(rounded_radius(w, h, *corner)),
-            ObjectKind::Shape { .. } => None,
-            ObjectKind::Screen { corner, .. } => Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)),
-            _ => Some(0.0),
+        // A picture cut to a circle has the circle's square as its outline's bounds, so its
+        // shadow, fill and outline go round with it.
+        let (bounds, radius) = match &object.kind {
+            ObjectKind::Shape { shape: Shape::Rectangle, .. } => (Rect::new(x, y, x + w, y + h), Some(0.0)),
+            ObjectKind::Shape { shape: Shape::RoundedRect, corner } => {
+                (Rect::new(x, y, x + w, y + h), Some(rounded_radius(w, h, *corner)))
+            }
+            ObjectKind::Shape { .. } => (Rect::new(x, y, x + w, y + h), None),
+            ObjectKind::Screen { corner, .. } => {
+                (Rect::new(x, y, x + w, y + h), Some(f64::from(corner.max(0.0)).min(w.min(h) / 2.0)))
+            }
+            ObjectKind::Image { mask, corner, .. } => {
+                let (bounds, radius) = picture_outline(*mask, *corner, rect);
+                (bounds, Some(radius))
+            }
+            _ => (Rect::new(x, y, x + w, y + h), Some(0.0)),
         };
         let outline = match &object.kind {
             ObjectKind::Shape { shape, corner } => shape_path(*shape, *corner, rect),
@@ -1598,7 +1653,10 @@ fn draw_picture(scene: &mut Scene, placed: Affine, file: &str, fit: ImageFit, re
         cross.line_to((x + w, y + h));
         cross.move_to((x + w, y));
         cross.line_to((x, y + h));
+        // Inside the outline, so a picture cut to a circle is a grey circle with its cross.
+        scene.push_clip_layer(Fill::NonZero, placed, outline);
         scene.stroke(&Stroke::new(4.0), placed, Color::from_rgba8(150, 150, 156, 255), None, &cross);
+        scene.pop_layer();
         return;
     };
     paint_picture(scene, placed, &picture, fit, rect, outline);
@@ -1643,6 +1701,24 @@ fn fitted_container(fonts: &mut Fonts, text: &str, spans: &[TextSpan], style: &B
         + top
         + bottom;
     SlideRect { y: rect.y + (rect.h - height) / 2.0, h: height.max(1.0), ..rect }
+}
+
+/// The outline a picture is cut to, as the bounds of a rounded rectangle and its corners'
+/// radius, in slide units: its whole place; a circle as wide as the place's shorter side, in
+/// its middle (a square with corners of half its side); or its place with rounded corners. The
+/// renderer clips to it with soft (anti-aliased) edges, and what is outside stays clear, so a
+/// see-through screen's key follows the circle too.
+fn picture_outline(mask: ImageMask, corner: Option<f32>, rect: SlideRect) -> (Rect, f64) {
+    let (x, y, w, h) = (f64::from(rect.x), f64::from(rect.y), f64::from(rect.w), f64::from(rect.h));
+    match mask {
+        ImageMask::None => (Rect::new(x, y, x + w, y + h), 0.0),
+        ImageMask::Circle => {
+            let side = w.min(h).max(0.0);
+            let (left, top) = (x + (w - side) / 2.0, y + (h - side) / 2.0);
+            (Rect::new(left, top, left + side, top + side), side / 2.0)
+        }
+        ImageMask::Rounded => (Rect::new(x, y, x + w, y + h), rounded_radius(w, h, corner)),
+    }
 }
 
 fn rounded_radius(w: f64, h: f64, corner: Option<f32>) -> f64 {
@@ -1955,7 +2031,7 @@ pub(crate) fn lay_out(
 /// Lays text out at a size, wrapping it at `width`, or on lines as long as they are with `None`.
 /// `spans` (counted in the characters of `text`) set their own look over the box's; their sizes
 /// and the spacing between letters grow and shrink with `size` as the box's own do.
-fn lay_out_within(
+pub(crate) fn lay_out_within(
     fonts: &mut Fonts,
     text: &str,
     spans: &[TextSpan],
@@ -2221,7 +2297,7 @@ fn shadow_layers(std_dev: f64, alpha: f32, group_alpha: f32, count: usize) -> im
 /// and where the words it drew lie: `None` when it drew none (no words, or none of their
 /// paragraphs shown yet), or when they scroll and so lie nowhere for long.
 #[allow(clippy::too_many_arguments)]
-fn draw_text_box(
+pub(crate) fn draw_text_box(
     scene: &mut Scene,
     fonts: &mut Fonts,
     to_target: Affine,
@@ -2554,7 +2630,103 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+
+    /// Media that fills the slide is all that is seen of the lower part whatever the slide
+    /// has under it, and where the slide is not the whole screen only on a black Backdrop;
+    /// media fitted inside the slide only on black, with no picture; never an NDI picture.
+    /// The same is said of media that is not there yet, whatever the theme's own picture or
+    /// the NDI picture, which it would take the place of.
+    #[test]
+    fn media_is_all_of_the_lower_part_where_it_hides_the_rest_or_the_rest_is_black() {
+        let black = Rgba { r: 0, g: 0, b: 0, a: 255 };
+        let red = Rgba { r: 200, ..black };
+        let none = UnderOf {
+            size: (1920, 1080),
+            backdrop: None,
+            backdrop_picture: None,
+            colour: None,
+            ndi: None,
+            media: None,
+            theme_picture: None,
+            waiting: None,
+        };
+        assert_eq!(none.media_alone(), None, "no media");
+        assert!(none.alone_under(ImageFit::Fit) && none.alone_under(ImageFit::Fill));
+        let themed = UnderOf { theme_picture: Some("picture".to_owned()), ..none.clone() };
+        assert!(themed.alone_under(ImageFit::Fit), "media takes the theme picture's place");
+        for fit in [ImageFit::Fill, ImageFit::Fit, ImageFit::Stretch] {
+            let hides = fit != ImageFit::Fit;
+            let plain = UnderOf { media: Some((7, fit)), backdrop: Some(black), ..none.clone() };
+            assert_eq!(plain.media_alone(), Some(fit));
+            for (other, alone) in [
+                (UnderOf { colour: Some(red), ..plain.clone() }, hides),
+                (UnderOf { backdrop: Some(red), ..plain.clone() }, hides),
+                (UnderOf { backdrop_picture: Some((3, ImageFit::Fill)), ..plain.clone() }, hides),
+                // A screen wider than the slide: the Backdrop's colour shows beside the slide.
+                (UnderOf { backdrop: Some(red), size: (2560, 1080), ..plain.clone() }, false),
+                (UnderOf { colour: Some(red), size: (2560, 1080), ..plain.clone() }, hides),
+            ] {
+                assert_eq!(other.media_alone(), alone.then_some(fit), "{other:?}");
+                assert_eq!(other.alone_under(fit), alone, "{other:?}");
+            }
+            // An NDI picture as the media is not media alone; a video that starts takes its place.
+            let camera = UnderOf { ndi: Some("camera".to_owned()), ..plain.clone() };
+            assert_eq!(camera.media_alone(), None);
+            assert!(camera.alone_under(fit));
+            // A see-through screen's clear backdrop is nothing drawn, wider than the slide or not.
+            let clear = Rgba { r: 0, g: 0, b: 0, a: 0 };
+            let see_through = UnderOf { backdrop: Some(clear), size: (2560, 1080), ..plain.clone() };
+            assert_eq!(see_through.media_alone(), Some(fit));
+        }
+    }
     use sp_model::Role;
+
+    /// A picture cut to a circle is cut to the circle as wide as its place's shorter side, in
+    /// its middle, whatever the place's shape; one cut to rounded corners keeps its place, with
+    /// a rounded rectangle's corner; one cut to nothing is its whole place.
+    #[test]
+    fn a_picture_is_cut_to_a_circle_in_the_middle_of_its_place_or_rounded_or_not_at_all() {
+        use vello::kurbo::{Point, Shape as _};
+        let wide = SlideRect { x: 100.0, y: 200.0, w: 400.0, h: 200.0 };
+        let (bounds, radius) = picture_outline(ImageMask::Circle, None, wide);
+        assert_eq!(bounds, Rect::new(200.0, 200.0, 400.0, 400.0));
+        assert_eq!(radius, 100.0);
+        let circle = box_path(bounds, radius);
+        assert!(circle.contains(Point::new(300.0, 300.0)), "the middle shows");
+        assert!(circle.contains(Point::new(300.0, 205.0)), "near the top of the circle shows");
+        assert!(!circle.contains(Point::new(205.0, 205.0)), "its square's corner is cut away");
+        assert!(!circle.contains(Point::new(150.0, 300.0)), "beside the circle is cut away");
+        // Tall: the same circle, across the place's width.
+        let tall = SlideRect { x: 0.0, y: 0.0, w: 100.0, h: 300.0 };
+        assert_eq!(picture_outline(ImageMask::Circle, None, tall), (Rect::new(0.0, 100.0, 100.0, 200.0), 50.0));
+        // Rounded: the usual corner unless one is set, a share of the shorter side.
+        assert_eq!(picture_outline(ImageMask::Rounded, None, wide), (Rect::new(100.0, 200.0, 500.0, 400.0), 24.0));
+        assert_eq!(picture_outline(ImageMask::Rounded, Some(0.5), wide).1, 100.0);
+        let rounded = box_path(picture_outline(ImageMask::Rounded, Some(0.25), wide).0, 50.0);
+        assert!(!rounded.contains(Point::new(102.0, 202.0)) && rounded.contains(Point::new(160.0, 202.0)));
+        assert_eq!(picture_outline(ImageMask::None, Some(0.3), wide), (Rect::new(100.0, 200.0, 500.0, 400.0), 0.0));
+    }
+
+    /// The mask reaches the drawing: a picture cut to a circle is clipped (and filled) along
+    /// the circle's curves; one cut to nothing along its place's straight sides.
+    #[test]
+    fn a_picture_cut_to_a_circle_is_drawn_along_the_circle() {
+        use vello::low_level::vello_encoding::PathSegmentType;
+        let curves = |mask: ImageMask| {
+            let mut object = Object::image("circle-mask-test.png".to_owned(), "Face".to_owned(), 1, 1);
+            object.frame = Some(SlideRect { x: 760.0, y: 340.0, w: 400.0, h: 400.0 });
+            object.kind.set_image_mask(mask, None);
+            let slide = Slide::new(vec![object]);
+            let built = build_scene(&mut Fonts::bundled_only(), Some(&slide), &Theme::builtin(), 192, 108);
+            let encoding = built.scene.encoding();
+            assert!(encoding.n_clips >= 1, "{mask:?} is clipped to its outline");
+            let tags = encoding.path_tags.iter().filter(|tag| tag.is_path_segment());
+            tags.filter(|tag| tag.path_segment_type() == PathSegmentType::CUBIC_TO).count()
+        };
+        let (whole, circle) = (curves(ImageMask::None), curves(ImageMask::Circle));
+        assert_eq!(whole, 0, "a picture's place is straight lines");
+        assert!(circle >= 8, "the circle's fill and clip are curves: {circle}");
+    }
 
     #[test]
     fn shadow_alpha_steps_use_the_available_layers() {
@@ -2689,6 +2861,7 @@ mod tests {
             mask: [0.0; 4],
             ndi_media: None,
             announcement: None,
+            waiting: None,
         };
         let on_screen = build_layers(&mut fonts, &layers, &theme, 1920, 1080);
         let greys = [Rgba { r: 28, g: 28, b: 28, a: 255 }, Rgba { r: 42, g: 42, b: 42, a: 255 }];

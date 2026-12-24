@@ -32,6 +32,31 @@ pub(crate) fn folder() -> Option<PathBuf> {
     crate::bible_store::data_dir()
 }
 
+/// The file that says which kinds of video this computer had to decode lighter: beside the log,
+/// except on Windows, where the log's folder is one a network account carries from computer to
+/// computer; there it is in SoftPresenter in the user's local app data folder, where the control
+/// socket is too. A copy with a data folder of its own keeps the file there.
+pub(crate) fn learned_decoding_file() -> Option<PathBuf> {
+    let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    learned_decoding_file_on(std::env::consts::OS, var, folder)
+}
+
+/// Where that file is on a system (`windows`, or another), given the environment's variables
+/// and the log's folder.
+fn learned_decoding_file_on(
+    system: &str,
+    var: impl Fn(&str) -> Option<PathBuf>,
+    log_folder: impl FnOnce() -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    const NAME: &str = "video-decoding.txt";
+    // What one computer learned is never put where an account takes it to another: without the
+    // local folder nothing is kept.
+    if system == "windows" && var("SOFTPRESENTER_DATA").is_none() {
+        return Some(var("LOCALAPPDATA")?.join("SoftPresenter").join(NAME));
+    }
+    log_folder().map(|folder| folder.join(NAME))
+}
+
 /// Opens the log for adding to, readable by this user only (it names Remote Control's devices
 /// and the addresses they came from): a new log is made so, and one already there is set so.
 fn open(path: &PathBuf) -> Option<File> {
@@ -101,6 +126,11 @@ pub fn start() {
     );
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // A drawing that met the loss of the graphics device, which its thread catches: no crash.
+        if sp_render::panic_is_the_loss() {
+            write_line(&line("gpu", &format!("A drawing ended with the lost graphics device: {info}")));
+            return;
+        }
         // Written at once, whatever thread it is: the app may be about to stop.
         write_line(&line("crash", &info.to_string()));
         last_run::crashed();
@@ -366,6 +396,28 @@ impl Timing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_computer_learned_about_decoding_is_kept_where_it_stays_on_that_computer() {
+        let file_on = |system: &str, set: &[(&str, &str)]| {
+            let var = |name: &str| set.iter().find(|(set, _)| *set == name).map(|(_, value)| PathBuf::from(value));
+            learned_decoding_file_on(system, var, || Some(PathBuf::from("log")))
+        };
+        let roaming = ("APPDATA", "roaming");
+        let local = ("LOCALAPPDATA", "local");
+        let own = ("SOFTPRESENTER_DATA", "own");
+        let path = |parts: &[&str]| Some(parts.iter().collect::<PathBuf>());
+        // Windows: the local app data folder, never the one that travels with the account.
+        assert_eq!(file_on("windows", &[roaming, local]), path(&["local", "SoftPresenter", "video-decoding.txt"]));
+        assert_eq!(file_on("windows", &[roaming]), None, "no local folder, nothing kept");
+        // Elsewhere, and in a copy with a data folder of its own: beside the log.
+        for system in ["macos", "linux"] {
+            assert_eq!(file_on(system, &[roaming, local]), path(&["log", "video-decoding.txt"]), "{system}");
+        }
+        for system in ["windows", "macos", "linux"] {
+            assert_eq!(file_on(system, &[roaming, local, own]), path(&["log", "video-decoding.txt"]), "{system}");
+        }
+    }
 
     #[test]
     fn windows_is_named_by_its_build_number() {

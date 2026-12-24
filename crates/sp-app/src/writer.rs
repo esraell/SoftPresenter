@@ -17,6 +17,8 @@
 //!   between, both are written, in order.
 //! - **Never over a change made outside the app:** a save carries how the app last saw the file
 //!   ([`Guard`]), and is left undone, and said, if the file has changed since.
+//! - **A settings file, list or bin something else saved since** is kept beside itself first, and
+//!   said; the save goes on (`whole_file::keep_changed_elsewhere`).
 //! - **Never over a settings file the start couldn't read** and couldn't keep aside
 //!   (`whole_file::refuses`): it is left as it was until the app starts again ([`Done::NotRead`]).
 //! - **At quit** the app waits until everything handed over is written. If it is killed, what
@@ -47,6 +49,8 @@ pub enum Kind {
     Playlists,
     Libraries,
     MediaList,
+    /// Which videos' scaling was decided or chosen (`media-scaling.json`).
+    MediaScaling,
     /// A theme's file in the Themes folder.
     Theme,
     /// The note of the theme in use and the order of the list (`themes-in-use.txt`).
@@ -64,9 +68,24 @@ impl Kind {
             Kind::Playlists
             | Kind::Libraries
             | Kind::MediaList
+            | Kind::MediaScaling
             | Kind::Theme
             | Kind::ThemesInUse
             | Kind::Settings(_) => path.with_file_name(format!("{name}.part")),
+        }
+    }
+
+    /// What a file of this kind is, if one that something else changed is kept before a save goes over
+    /// it. (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use and that of
+    /// the videos' scaling hold nothing anyone made.)
+    fn kept_if_changed(self) -> Option<crate::whole_file::What> {
+        use crate::whole_file::What;
+        match self {
+            Kind::Playlists => Some(What::Playlists),
+            Kind::Libraries => Some(What::Libraries),
+            Kind::MediaList => Some(What::MediaList),
+            Kind::Settings(what) => Some(what),
+            Kind::Song | Kind::Theme | Kind::ThemesInUse | Kind::MediaScaling => None,
         }
     }
 
@@ -81,6 +100,7 @@ impl Kind {
             Kind::Playlists => crate::service::not_saved(error),
             Kind::Libraries => crate::libraries::not_saved(error),
             Kind::MediaList => crate::media::list_not_saved(error),
+            Kind::MediaScaling => crate::media::scaling_not_saved(error),
             Kind::Theme => crate::theme_store::not_saved(error),
             Kind::ThemesInUse => crate::theme_store::in_use_not_saved(error),
             Kind::Settings(what) => what.not_saved(error),
@@ -91,7 +111,8 @@ impl Kind {
 /// When a save may go ahead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Guard {
-    /// Over whatever is there (Keep mine, a settings file).
+    /// Over whatever is there: Keep mine; a settings file or list, which is kept beside itself first
+    /// if something else changed it (`whole_file::keep_changed_elsewhere`).
     Any,
     /// Only if the file is still as this says (`None`: there was none).
     Unchanged(Option<Stamp>),
@@ -137,6 +158,9 @@ pub enum Done {
     /// Couldn't be written. `keep_old_in` is the folder the file as it was was to be copied
     /// into first (the library tidy's backup), for a save tried again to keep it too.
     Failed { path: PathBuf, seq: u64, kind: Kind, error: std::io::Error, keep_old_in: Option<PathBuf> },
+    /// A job handed over with [`Writer::delete`] is over: `gone` when the file is, and not when it
+    /// is still there (it couldn't be deleted, or had changed outside).
+    Deleted { path: PathBuf, seq: u64, gone: bool },
     /// A job handed over with [`Writer::then`] went wrong; what to tell the operator.
     Problem(String),
 }
@@ -150,7 +174,7 @@ impl AsLeft<'_> {
     /// Whether the file is as the app has it (`guard`, from [`outside::Stamps::guard`]), so a job
     /// may move it: not changed outside the app since, nor kept from a save for that.
     pub fn unchanged(&self, path: &Path, guard: &Guard) -> bool {
-        !changed_outside(path, guard, self.0)
+        changed_outside(path, guard, self.0).is_ok_and(|changed| !changed)
     }
 }
 
@@ -163,6 +187,9 @@ enum Task {
     Job {
         files: Vec<PathBuf>,
         job: Job,
+        /// For one that deletes them for good ([`Writer::delete`]): its number, and how the app had
+        /// each of them.
+        deletes: Option<(u64, Vec<Guard>)>,
     },
 }
 
@@ -182,7 +209,7 @@ struct State {
     /// Something is being done now, out of the queue: the path, for a save.
     busy: Option<Option<PathBuf>>,
     done: Vec<Done>,
-    /// The number given to the last save handed over.
+    /// The number given to the last save or [`Writer::delete`] handed over.
     seq: u64,
     closing: bool,
 }
@@ -204,6 +231,15 @@ impl Shared {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> makes each file take that much longer to write, as
+/// on a computer whose disk or virus scanner is slow (Windows Defender looks at every new file).
+/// Only for a copy with its own data folder.
+pub(crate) fn slow_testing_aid() -> Option<Duration> {
+    crate::testing_aids::var("SOFTPRESENTER_SLOW_WRITES")
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.min(60_000)))
+}
+
 /// The thread that writes the library's files, and the way to it.
 pub struct Writer {
     shared: Arc<Shared>,
@@ -214,13 +250,7 @@ impl Writer {
     /// Starts the thread. `wake` is called (on it) when a save fails or the queue empties, so the
     /// main thread takes what happened.
     pub fn start(wake: impl Fn() + Send + 'static) -> Writer {
-        // Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> makes each file take that much longer to
-        // write, as on a computer whose disk or virus scanner is slow (Windows Defender looks at
-        // every new file). Only for a copy with its own data folder.
-        let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_WRITES")
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .map(|ms| Duration::from_millis(ms.min(60_000)));
-        Writer::spawn(Box::new(wake), slow)
+        Writer::spawn(Box::new(wake), slow_testing_aid())
     }
 
     fn spawn(wake: Box<dyn Fn() + Send>, slow: Option<Duration>) -> Writer {
@@ -293,8 +323,35 @@ impl Writer {
             }
             return;
         }
-        self.shared.lock().queue.push_back(Task::Job { files, job: Box::new(job) });
+        self.shared.lock().queue.push_back(Task::Job { files, job: Box::new(job), deletes: None });
         self.shared.changed.notify_all();
+    }
+
+    /// Like [`Writer::then_checking`], for a job that takes the app's own files away for good (into the
+    /// Trash, too), each with how the app has it (from [`outside::Stamps::guard`]). What became of each
+    /// is told ([`Done::Deleted`], with the number given back here), and a save of it handed over
+    /// meanwhile ([`Guard::AsLeft`]) finds it as this left it: [`outside::Stamps::delete`] is how the
+    /// app asks for it.
+    pub fn delete(
+        &self,
+        files: Vec<(PathBuf, Guard)>,
+        job: impl FnOnce(&AsLeft<'_>) -> Result<(), String> + Send + 'static,
+    ) -> u64 {
+        let (files, guards): (Vec<PathBuf>, Vec<Guard>) = files.into_iter().unzip();
+        let mut state = self.shared.lock();
+        state.seq += 1;
+        let seq = state.seq;
+        if self.thread.is_none() {
+            drop(state);
+            let mut left = HashMap::new();
+            let problem = job(&AsLeft(&left)).err().map(Done::Problem);
+            let deleted = deleted(seq, files, guards, &mut left);
+            self.shared.lock().done.extend(deleted.into_iter().chain(problem));
+            return seq;
+        }
+        state.queue.push_back(Task::Job { files, job: Box::new(job), deletes: Some((seq, guards)) });
+        self.shared.changed.notify_all();
+        seq
     }
 
     /// What became of what was handed over, since this was last asked.
@@ -310,6 +367,16 @@ impl Writer {
 
     pub fn is_idle(&self) -> bool {
         self.left() == 0
+    }
+
+    /// [`Writer::left`], for another thread to ask.
+    #[cfg(unix)]
+    pub fn left_asked_elsewhere(&self) -> impl Fn() -> usize + Send + 'static {
+        let shared = Arc::clone(&self.shared);
+        move || {
+            let state = shared.lock();
+            state.queue.len() + usize::from(state.busy.is_some())
+        }
     }
 
     /// Waits until everything handed over is done.
@@ -552,9 +619,13 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                     }
                     unflushed = folder;
                 }
-                Some(done)
+                vec![done]
             }
-            Task::Job { job, .. } => job(&AsLeft(&left)).err().map(Done::Problem),
+            Task::Job { files, job, deletes } => {
+                let problem = job(&AsLeft(&left)).err().map(Done::Problem);
+                let deleted = deletes.map(|(seq, guards)| deleted(seq, files, guards, &mut left));
+                deleted.into_iter().flatten().chain(problem).collect()
+            }
         };
         if let Some(folder) = &unflushed {
             let more_into_it = matches!(
@@ -569,7 +640,8 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
         let tell = {
             let mut state = shared.lock();
             state.busy = None;
-            let failed = done.as_ref().is_some_and(|done| !matches!(done, Done::Written { .. }));
+            let failed =
+                done.iter().any(|done| !matches!(done, Done::Written { .. } | Done::Deleted { gone: true, .. }));
             state.done.extend(done);
             shared.changed.notify_all();
             failed || state.queue.is_empty()
@@ -580,19 +652,40 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
     }
 }
 
+/// What became of the files a job was to delete, and how it left them: gone, or, one still there, as
+/// the app had it.
+fn deleted(seq: u64, files: Vec<PathBuf>, guards: Vec<Guard>, left: &mut HashMap<PathBuf, Left>) -> Vec<Done> {
+    let each = files.into_iter().zip(guards).map(|(path, guard)| {
+        let gone = std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            left.insert(path.clone(), Left::As(None));
+        } else if let Guard::Unchanged(then) = guard {
+            left.insert(path.clone(), Left::As(then));
+        }
+        Done::Deleted { path, seq, gone }
+    });
+    each.collect()
+}
+
 /// Whether a file changed outside the app, by its guard: `left` is how this thread's saves left
 /// theirs.
-fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) -> bool {
+///
+/// With what the file held noted ([`Stamp::is_close`]), it is read and set beside that too: a change
+/// made just after the app's save may have left the file its date and size. An error if it can't be.
+fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) -> std::io::Result<bool> {
     let expected = match guard {
-        Guard::Any => return false,
+        Guard::Any => return Ok(false),
         Guard::Unchanged(then) => *then,
         Guard::AsLeft => match left.get(path) {
             Some(Left::As(then)) => *then,
-            Some(Left::Refused) => return true,
-            None => return false,
+            Some(Left::Refused) => return Ok(true),
+            None => return Ok(false),
         },
     };
-    outside::stamp(path) != expected
+    if !outside::same(outside::stamp(path), expected) {
+        return Ok(true);
+    }
+    expected.map_or(Ok(false), |then| Ok(!then.still_holds(path)?))
 }
 
 /// Writes one file, unless its guard says it changed outside the app.
@@ -605,9 +698,17 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         );
         return Done::NotRead { path, seq, kind };
     }
-    if changed_outside(&path, &guard, left) {
-        left.insert(path.clone(), Left::Refused);
-        return Done::ChangedOutside { path, seq };
+    match changed_outside(&path, &guard, left) {
+        Ok(false) => {}
+        Ok(true) => {
+            left.insert(path.clone(), Left::Refused);
+            return Done::ChangedOutside { path, seq };
+        }
+        // It can't be read just now, so not whether it changed: tried again, as any failed save.
+        Err(error) => {
+            crate::applog::problem("saving", &format!("could not look at {}: {error}", path.display()));
+            return Done::Failed { path, seq, kind, error, keep_old_in };
+        }
     }
     if let Some(slow) = slow {
         std::thread::sleep(slow);
@@ -623,13 +724,31 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         if make_folder && let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
+        if let Some(what) = kind.kept_if_changed() {
+            crate::whole_file::keep_changed_elsewhere(&path, what, &bytes);
+        }
         crate::whole_file::replace(&path, &temporary, &bytes)
     })();
     let stamp = outside::stamp(&path);
-    left.insert(path.clone(), Left::As(stamp));
     match written {
-        Ok(()) => Done::Written { path, seq, stamp },
+        Ok(()) => {
+            // A song or theme with what this thread wrote, so a change made straight after it is told
+            // apart. (The other files aren't watched, only looked at before the next save.)
+            if kind.kept_if_changed().is_some() {
+                crate::whole_file::note_written(&path, stamp, &bytes);
+            }
+            let watched = matches!(kind, Kind::Song | Kind::Theme);
+            let stamp = stamp.map(|stamp| if watched { stamp.holding(&bytes) } else { stamp });
+            left.insert(path.clone(), Left::As(stamp));
+            Done::Written { path, seq, stamp }
+        }
         Err(error) => {
+            // The file is as it was: as it was known to be, where that says more.
+            let known = match (&guard, left.get(&path)) {
+                (Guard::Unchanged(then), _) | (Guard::AsLeft, Some(Left::As(then))) => *then,
+                _ => None,
+            };
+            left.insert(path.clone(), Left::As(if outside::same(known, stamp) { known } else { stamp }));
             // `replace` took its half-written file away.
             crate::applog::problem("saving", &format!("could not write {}: {error}", path.display()));
             Done::Failed { path, seq, kind, error, keep_old_in }
@@ -1097,6 +1216,85 @@ mod tests {
         writer.drain();
     }
 
+    /// Takes in what the writer did, as the app does.
+    fn take(writer: &Writer, stamps: &mut outside::Stamps) {
+        writer.drain();
+        for done in writer.finished() {
+            match done {
+                Done::Written { path, seq, stamp } => stamps.written(&path, seq, Some(stamp)),
+                Done::Deleted { path, seq, gone } => stamps.written(&path, seq, gone.then_some(None)),
+                Done::Problem(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A song or theme the app deleted and has again under the same name (a pack brings it back, or it
+    /// is made anew) is saved like any new one: whether its delete is over, still to come, or behind a
+    /// save of it still on its way.
+    #[test]
+    fn a_file_the_app_deleted_is_made_again() {
+        for (name, over) in [("song.sppres", true), ("song.sppres", false), ("look.sptheme", true)] {
+            let dir = TempDir::new("made-again");
+            let path = dir.0.join(name);
+            let (writer, mut stamps) = (quiet(), outside::Stamps::default());
+            let write = |stamps: &mut outside::Stamps, text: &str| {
+                let seq = writer.write(save(&path, text, stamps.guard(&path)));
+                stamps.writing(&path, seq);
+            };
+            write(&mut stamps, "one");
+            take(&writer, &mut stamps);
+            let go = hold(&writer);
+            write(&mut stamps, "its last save, on its way as it is deleted");
+            let gone = path.clone();
+            stamps.delete(&writer, vec![path.clone()], move |_| std::fs::remove_file(gone).map_err(|e| e.to_string()));
+            if over {
+                drop(go);
+                take(&writer, &mut stamps);
+                assert_eq!(stamps.last_seen(&path), None, "{name}: gone, though its save told of it after");
+                write(&mut stamps, "again");
+            } else {
+                write(&mut stamps, "again");
+                drop(go);
+            }
+            take(&writer, &mut stamps);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "again", "{name}, {over}");
+            assert_eq!(stamps.check(&path), outside::Now::Same);
+        }
+    }
+
+    /// One that couldn't be deleted is as the app knew it: saved over only while it still is that.
+    #[test]
+    fn a_file_that_couldnt_be_deleted_is_as_the_app_knew_it() {
+        for over in [true, false] {
+            let dir = TempDir::new("not-deleted");
+            let path = dir.0.join("song.sppres");
+            let (writer, mut stamps) = (quiet(), outside::Stamps::default());
+            std::fs::write(&path, "one").unwrap();
+            stamps.note(&path);
+            let known = stamps.last_seen(&path);
+            let go = hold(&writer);
+            let changed = path.clone();
+            stamps.delete(&writer, vec![path.clone()], move |_| {
+                std::fs::write(changed, "changed outside").unwrap();
+                Err("it can't be deleted (a test)".to_owned())
+            });
+            if over {
+                drop(go);
+                take(&writer, &mut stamps);
+                assert_eq!(stamps.last_seen(&path), known);
+                writer.write(save(&path, "again", stamps.guard(&path)));
+            } else {
+                writer.write(save(&path, "again", stamps.guard(&path)));
+                drop(go);
+            }
+            writer.drain();
+            let done = writer.finished();
+            assert!(matches!(done.last(), Some(Done::ChangedOutside { .. })), "{over}: {done:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "changed outside");
+        }
+    }
+
     /// A song's file deleted and then made again (an import undone and redone) is there after a
     /// flush, and stays: its save never goes ahead of the job that deletes the file. What waits
     /// for other files still waits.
@@ -1146,5 +1344,39 @@ mod tests {
         assert_eq!(files_in(&dir.0), ["kept", "other"]);
         assert_eq!(std::fs::read_to_string(&kept).unwrap(), "again");
         assert!(writer.finished().iter().all(|done| matches!(done, Done::Written { .. })));
+    }
+
+    /// A change made outside straight after the app's save, as long and with the same date, is never
+    /// saved over, by a save handed over after it or while it was on its way; the app's own is.
+    #[test]
+    fn a_change_that_keeps_the_date_and_size_is_never_saved_over() {
+        let dir = TempDir::new("same-date");
+        let writer = Writer::start(|| {});
+        let left = |writer: &Writer| {
+            writer.drain();
+            writer.finished().into_iter().map(|done| match done {
+                Done::Written { stamp, .. } => Some(stamp),
+                Done::ChangedOutside { .. } => None,
+                other => panic!("{other:?}"),
+            })
+        };
+        let change = |path: &Path| {
+            let date = std::fs::metadata(path).unwrap().modified().unwrap();
+            let before = outside::stamp(path);
+            std::fs::write(path, "BB").unwrap();
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+            assert_eq!(outside::stamp(path), before, "the same date and size");
+        };
+        for (name, behind) in [("a.sppres", false), ("b.sppres", true)] {
+            let path = dir.0.join(name);
+            writer.write(save(&path, "A1", Guard::Any));
+            let stamp = left(&writer).next_back().unwrap().expect("written");
+            writer.write(save(&path, "A2", Guard::Unchanged(stamp)));
+            let stamp = left(&writer).next_back().unwrap().expect("the app's own is written over");
+            change(&path);
+            writer.write(save(&path, "A3", if behind { Guard::AsLeft } else { Guard::Unchanged(stamp) }));
+            assert_eq!(left(&writer).next_back().unwrap(), None, "{name}: left undone");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "BB");
+        }
     }
 }

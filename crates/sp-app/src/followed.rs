@@ -144,7 +144,7 @@ pub enum OnLayer {
 }
 
 impl OnLayer {
-    const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
+    pub(crate) const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
 
     /// The log's name for what happens on it.
     fn area(self) -> &'static str {
@@ -189,7 +189,7 @@ impl crate::App {
                 self.loop_as_playlist_asks(layer);
                 continue;
             }
-            let items = self.playlist_media(from.playlist);
+            let items = self.playlist_media_on(from.playlist, layer);
             let ready: Vec<PathBuf> =
                 items.iter().filter_map(|at| self.show.media().get(*at)).map(|item| item.path.clone()).collect();
             let coming = self.running.as_ref().is_some_and(|running| {
@@ -197,7 +197,7 @@ impl crate::App {
                 playlists
                     .iter()
                     .find(|p| p.id == from.playlist)
-                    .is_some_and(|playlist| self.folder_notes.coming.values().any(|(path, _)| playlist.has(path)))
+                    .is_some_and(|playlist| self.folder_notes.brings_soon(playlist))
             });
             let (open, lined_up) = self
                 .layer_player(layer)
@@ -434,6 +434,7 @@ impl crate::App {
                     Some(what @ Announce::MediaPlaylist(_)) => what,
                     _ => Announce::Media(item.id),
                 };
+                self.rounds_failed[layer as usize].start_over();
                 self.show_media_announcement(what, if from.round { at } else { 0 }, index);
             }
         }
@@ -473,7 +474,7 @@ impl crate::App {
                 let Some(what) = self.announcing.as_ref().map(|on| on.what) else { return };
                 let (what, at) = match what {
                     Announce::MediaPlaylist(playlist) => {
-                        (what, self.playlist_media(playlist).iter().position(|i| *i == index).unwrap_or(0))
+                        (what, self.playlist_media_on(playlist, layer).iter().position(|i| *i == index).unwrap_or(0))
                     }
                     Announce::Media(_) | Announce::Song(_) => (Announce::Media(id), 0),
                 };
@@ -488,10 +489,10 @@ impl crate::App {
                     running.home_state.announcement_live = Some((what, title));
                     running.home_window.request_redraw();
                 }
+                // Shown as this item is set to be, not as the one before it was.
+                self.refit_on_layer(id);
+                self.sync_announcement_video_settings();
             }
-        }
-        if matches!(layer, OnLayer::Announcements) {
-            self.sync_announcement_video_settings();
         }
     }
 

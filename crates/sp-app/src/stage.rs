@@ -115,7 +115,7 @@ pub fn item_for(link: TextLink) -> Option<&'static str> {
         TextLink::SongTitle => Some(TITLE),
         TextLink::Group => Some(GROUP),
         TextLink::StageMessage => Some(MESSAGE),
-        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright => None,
+        TextLink::Date | TextLink::SlideLabel | TextLink::Copyright | TextLink::Fields => None,
     }
 }
 
@@ -670,7 +670,7 @@ fn layouts_to_save_at(path: std::path::PathBuf, layouts: &[ThemeTemplate], syste
 }
 
 /// What the stage screens are told about the song on screen besides its slides.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct About {
     pub title: Option<String>,
     pub group: Option<String>,
@@ -953,6 +953,33 @@ fn item_value(
     }
 }
 
+/// Whether a live value that changed (by [`sp_model::values::name_key`]) is shown by the layout
+/// itself or in its words now or next.
+pub fn value_changes(
+    layout: &ThemeTemplate,
+    now: Option<&Slide>,
+    next: Option<&Slide>,
+    changed: &std::collections::HashSet<String>,
+) -> bool {
+    objects(layout).iter().filter(|object| !object.hidden && object.opacity > 0.0).any(|object| match item_of(object) {
+        Some(NOW) => now.is_some_and(|slide| {
+            crate::links::words_value_changes(slide, object.shows.songs, object.shows.bible, changed)
+                || slide.objects.iter().any(|own| {
+                    matches!(own.link, Some(TextLink::NextSlide { .. }))
+                        && crate::links::value_changes(own, next, changed)
+                })
+        }),
+        Some(NEXT) => {
+            let (songs, bible) = match object.link {
+                Some(TextLink::NextSlide { songs, bible }) => (songs, bible),
+                _ => (StageWords::All, StageWords::All),
+            };
+            next.is_some_and(|slide| crate::links::words_value_changes(slide, songs, bible, changed))
+        }
+        _ => crate::links::value_changes(object, next, changed),
+    })
+}
+
 /// The stage screen's picture as a slide: the layout's objects, back first, each item showing
 /// what it shows now (the time, the words on screen now, the next slide's words, a timer, the
 /// slide's notes, the song's title and group, the stage message); an item with nothing to show
@@ -981,6 +1008,7 @@ fn slide_at(
 ) -> Slide {
     let values = crate::links::Values {
         timers: &overlay.timers,
+        live_values: Some(&overlay.live_values),
         clock,
         title: about.title.as_deref(),
         group: about.group.as_deref(),
@@ -1017,11 +1045,7 @@ fn slide_at(
                     object.fill = Some(Rgba::rgb(190, 30, 30));
                 }
             }
-            None => {
-                if let Some(link) = object.link {
-                    object.set_text(&crate::links::value(link, now.unwrap_or(&empty), &values));
-                }
-            }
+            None => crate::links::fill_object(&mut object, now.unwrap_or(&empty), &values),
         }
         shown.push(object);
     }

@@ -33,6 +33,7 @@
 
 mod app_facts;
 pub mod check;
+pub mod drawing;
 pub mod facts;
 pub mod format;
 pub mod info;
@@ -83,6 +84,8 @@ const ASKED_ENOUGH: Duration = Duration::from_secs(60);
 /// How long a choice waits for its save, at the most, so that it is most often on disk before
 /// anything else can happen. A slow disk holds the window no longer than this.
 const KEEP_WAIT: Duration = Duration::from_millis(50);
+/// How long how reporting stands is waited for while another thread looks at it or changes it.
+const STANDING_WAIT: Duration = Duration::from_millis(10);
 /// How soon a save that failed is tried again; and while the app quits.
 const KEEP_AGAIN: Duration = Duration::from_secs(5);
 const KEEP_AGAIN_QUITTING: Duration = Duration::from_millis(200);
@@ -202,10 +205,39 @@ impl Shared {
         self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Waits, at most `most`, until every change is on disk, or a try to keep it has failed.
-    fn wait_kept(&self, most: Duration) {
+    /// Waits, at most `most`, until every change is on disk, or a try to keep it has failed. How
+    /// reporting stands then.
+    fn wait_kept(&self, most: Duration) -> Standing {
         let kept = self.wake.wait_timeout_while(lock(self), most, |state| state.asked != state.kept && !state.unsaved);
-        drop(kept);
+        self.stands(&kept.unwrap_or_else(std::sync::PoisonError::into_inner).0)
+    }
+
+    fn stands(&self, state: &State) -> Standing {
+        Standing {
+            enabled: state.enabled,
+            starts_on: state.starts_on.unwrap_or(true),
+            seen: state.seen,
+            may_send: self.target.is_some(),
+            install_id: state.install_id.clone(),
+            sent: state.sent,
+            last_error: state.last_error.clone(),
+            unsaved: state.unsaved,
+            undeleted: state.undeleted,
+        }
+    }
+
+    /// How reporting stands, for one who must not be held up: `None` if the lock isn't free within
+    /// `STANDING_WAIT`.
+    fn standing(&self) -> Option<Standing> {
+        let began = Instant::now();
+        loop {
+            match self.state.try_lock() {
+                Ok(state) => return Some(self.stands(&state)),
+                Err(std::sync::TryLockError::Poisoned(state)) => return Some(self.stands(&state.into_inner())),
+                Err(std::sync::TryLockError::WouldBlock) if began.elapsed() >= STANDING_WAIT => return None,
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
+            }
+        }
     }
 }
 
@@ -423,21 +455,11 @@ pub struct Standing {
     pub undeleted: bool,
 }
 
-/// How reporting stands; nothing where there is no reporter (or it holds the lock this moment).
+/// How reporting stands; nothing where there is no reporter (or its lock isn't free for longer
+/// than `STANDING_WAIT`, which holds nobody up: it is held for a look at the state or a change of it,
+/// never while a file is written or a report is sent).
 pub fn standing() -> Option<Standing> {
-    let shared = SHARED.get()?;
-    let state = shared.state.try_lock().ok()?;
-    Some(Standing {
-        enabled: state.enabled,
-        starts_on: state.starts_on.unwrap_or(true),
-        seen: state.seen,
-        may_send: shared.target.is_some(),
-        install_id: state.install_id.clone(),
-        sent: state.sent,
-        last_error: state.last_error.clone(),
-        unsaved: state.unsaved,
-        undeleted: state.undeleted,
-    })
+    SHARED.get()?.standing()
 }
 
 /// Turns reports on or off, as the person chose (which also means they have been told). Off stops
@@ -449,17 +471,18 @@ pub fn standing() -> Option<Standing> {
 /// the choice. A new number that can't be saved is used in this run, and the old one is back at the
 /// next start (the person is told). And where the lock that keeps the app to one copy can't be had and two run on one
 /// folder, Off in one doesn't stop the other, whose next change is saved over it.
-pub fn set_enabled(enabled: bool) {
-    if let Some(shared) = SHARED.get() {
-        CHOSEN.store(true, Ordering::Relaxed);
-        choose(shared, enabled);
-    }
+///
+/// How reporting stands with the choice made; nothing where there is no reporter.
+pub fn set_enabled(enabled: bool) -> Option<Standing> {
+    let shared = SHARED.get()?;
+    CHOSEN.store(true, Ordering::Relaxed);
+    Some(choose(shared, enabled))
 }
 
-fn choose(shared: &Shared, enabled: bool) {
+fn choose(shared: &Shared, enabled: bool) -> Standing {
     let mut state = lock(shared);
     if state.enabled == enabled && state.seen && state.chosen == Some(enabled) {
-        return;
+        return shared.stands(&state);
     }
     state.enabled = enabled;
     state.chosen = Some(enabled);
@@ -474,7 +497,7 @@ fn choose(shared: &Shared, enabled: bool) {
     state.changed();
     drop(state);
     shared.wake.notify_all();
-    shared.wait_kept(KEEP_WAIT);
+    shared.wait_kept(KEEP_WAIT)
 }
 
 /// The person has been told that reports are on: the setup's step was passed, or the notice
@@ -638,6 +661,26 @@ fn reset_id(shared: &Shared) {
     shared.wait_kept(KEEP_WAIT);
 }
 
+/// The same, as `sp reports reset-id` says it: never the id itself.
+pub(crate) fn new_id_asked() -> Result<crate::control::Reply, String> {
+    new_install_id();
+    let (clear, unsaved) = {
+        let state = lock(SHARED.get().ok_or("The reports aren't ready; try again.")?);
+        (state.clear, state.unsaved)
+    };
+    let mut text = "The anonymous id is a new random number. ".to_owned();
+    text.push_str(if clear {
+        "What waited under the old one isn't deleted yet; nothing is sent until it is."
+    } else {
+        "What waited under the old one was deleted."
+    });
+    if unsaved {
+        text.push(' ');
+        text.push_str(ui::unsaved_words());
+    }
+    Ok(crate::control::Reply::done(text))
+}
+
 /// See what's sent: asks the reporter's thread for the next report as it stands now.
 pub fn ask_preview() {
     if let Some(shared) = SHARED.get() {
@@ -716,27 +759,10 @@ pub fn ctl(args: &[String]) -> Result<crate::control::Reply, String> {
             Ok(Reply::with(report, data))
         }
         Some(word @ ("on" | "off")) if args.len() == 2 => {
-            set_enabled(word == "on");
-            Ok(said(&Standing { enabled: word == "on", seen: true, ..standing()? }))
+            // The answer comes with the choice: the threads it wakes may hold the state just after.
+            Ok(said(&set_enabled(word == "on").ok_or("The reports aren't ready; try again.")?))
         }
-        Some("reset-id") if args.len() == 2 => {
-            new_install_id();
-            let (clear, unsaved) = {
-                let state = lock(SHARED.get().ok_or("The reports aren't ready; try again.")?);
-                (state.clear, state.unsaved)
-            };
-            let mut text = "The anonymous id is a new random number. ".to_owned();
-            text.push_str(if clear {
-                "What waited under the old one isn't deleted yet; nothing is sent until it is."
-            } else {
-                "What waited under the old one was deleted."
-            });
-            if unsaved {
-                text.push(' ');
-                text.push_str(ui::unsaved_words());
-            }
-            Ok(Reply::done(text))
-        }
+        Some("reset-id") if args.len() == 2 => new_id_asked(),
         _ => Err(format!("Usage: {usage}")),
     }
 }
@@ -1425,7 +1451,8 @@ impl Reporter {
         let hardware = self.hardware();
         let gpu = lock(&self.shared).gpu.clone();
         let mut collector = std::mem::take(&mut self.collector);
-        let report = format::running(&self.about(&hardware, gpu.as_ref(), facts), &mut collector, taking);
+        let mut report = format::running(&self.about(&hardware, gpu.as_ref(), facts), &mut collector, taking);
+        report.drawing = drawing::now();
         self.collector = collector;
         report
     }

@@ -19,7 +19,7 @@
   "reports.privacy": "Privacidad…",
   "reports.privacy.label": "Privacidad",
   "reports.privacy.about": "Qué se envía, qué no se envía nunca, adónde va y cuánto tiempo se guarda",
-  "reports.turned_off": "Los informes anónimos están desactivados. No se envió nada.",
+  "reports.turned_off": "Los informes anónimos están desactivados.",
   "reports.turn_off": "Desactivar",
   "reports.keep_on": "Dejar activados",
   "reports.setup.line": "Anónimos: velocidad y cierres inesperados. Nunca tus canciones, el texto de la Biblia, los nombres de tus archivos ni nada sobre ti.",

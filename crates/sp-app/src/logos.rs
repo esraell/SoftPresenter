@@ -28,6 +28,9 @@ pub enum Logo {
     WorshipLeaderApp,
     /// NDI's own logo, the light one for dark grounds (NDI's logo package), for NDI's card.
     Ndi,
+    /// Stream Deck's logo in colour (Elgato's icon set, github.com/elgatosf/icons, the file under
+    /// MIT), for the Stream Deck card, used without Elgato's approval.
+    StreamDeck,
 }
 
 impl Logo {
@@ -41,6 +44,9 @@ impl Logo {
             Logo::Claude => Some(("logo claude", include_bytes!("../../../assets/logos/third-party/claude.png"))),
             Logo::ChatGpt => Some(("logo chatgpt", include_bytes!("../../../assets/logos/third-party/chatgpt.png"))),
             Logo::Ndi => Some(("logo ndi", include_bytes!("../../../assets/logos/third-party/ndi.png"))),
+            Logo::StreamDeck => {
+                Some(("logo stream deck", include_bytes!("../../../assets/logos/third-party/stream-deck.png")))
+            }
             Logo::WorshipLeaderApp => Some((
                 "logo worship leader app",
                 include_bytes!("../../../assets/logos/third-party/worship-leader-app.png"),
@@ -91,6 +97,11 @@ pub fn tile(ui: &egui::Ui, rect: Rect, mark: Mark, fill: Color32) {
             }
         }
     }
+}
+
+/// Has every logo's texture made again, for a graphics device that took another's place.
+pub fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove_by_type::<egui::TextureHandle>());
 }
 
 /// The logo's picture as a texture of this window's, made the first time it is drawn there.
@@ -151,6 +162,7 @@ mod tests {
             Logo::Claude,
             Logo::ChatGpt,
             Logo::WorshipLeaderApp,
+            Logo::StreamDeck,
         ] {
             if let Some((_, bytes)) = logo.picture() {
                 let picture = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).unwrap();

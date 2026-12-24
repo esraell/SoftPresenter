@@ -222,6 +222,7 @@ fn facts() -> Facts {
             facts::DisplayFact { w: 3840, h: 2160, scale: 1.5, hz: Some(59.94), main: false },
         ],
         outputs: facts::OutputCounts { audience: 1, stage: 1, on: 2, display: 1, window: 0, ndi: 1, decklink: 0 },
+        windows_on: facts::WindowsOn { full: 1, window: 0 },
         ndi: true,
         decklink: false,
         language: "ru",
@@ -272,9 +273,10 @@ fn full_collector(minutes: usize) -> Collector {
             kind: ["slow_pass", "freeze_window", "display_added", "notice", "problem"][at % 5],
             n: (at % 2 == 0).then_some(at as f64),
             ms: (at % 3 == 0).then_some(61.54),
+            step: (at % 5 == 0).then_some((drawing::STEPS[at % drawing::STEPS.len()], 60.04)),
         })
         // A code the format would refuse never reaches a report.
-        .chain([stats::Event { t: 1.0, kind: "Amazing Grace", n: None, ms: None }])
+        .chain([stats::Event { t: 1.0, kind: "Amazing Grace", n: None, ms: None, step: None }])
         .collect();
     collector.take_events(events);
     collector.take_features((0..130).map(|at| (format!("menu_tool_{at}"), at)).collect());
@@ -298,13 +300,165 @@ fn about<'a>(hardware: &'a info::Hardware, gpu: &'a GpuFacts, facts: &'a Facts) 
     }
 }
 
+fn full_drawing() -> drawing::Drawing {
+    drawing::Drawing {
+        window_present: Some("fifo_relaxed"),
+        screen_present: Some("fifo"),
+        adapters: Some(drawing::Adapters { integrated: 1, discrete: 1, cpu: 1, ..drawing::Adapters::default() }),
+    }
+}
+
+/// A drawing of the operator's window that took a second and spent most of it in one step.
+fn stuck_in(step: &str) -> drawing::Steps {
+    let ms = Duration::from_millis;
+    let mut steps = drawing::Steps {
+        set_up: ms(1),
+        layout: ms(6),
+        paint: crate::repaints::PaintTimes {
+            tessellate: ms(2),
+            upload: ms(3),
+            acquire: ms(4),
+            submit: ms(5),
+            present: ms(1),
+        },
+    };
+    let long = ms(900);
+    match step {
+        "set_up" => steps.set_up = long,
+        "layout" => steps.layout = long,
+        "tessellate" => steps.paint.tessellate = long,
+        "upload" => steps.paint.upload = long,
+        "acquire" => steps.paint.acquire = long,
+        "submit" => steps.paint.submit = long,
+        "present" => steps.paint.present = long,
+        // The time no step covers.
+        "other" => {}
+        step => panic!("no such step: {step}"),
+    }
+    steps
+}
+
+#[test]
+fn a_slow_drawing_of_the_window_says_the_step_it_spent_longest_in() {
+    let _guard = counting();
+    let took = Duration::from_millis(1000);
+    for step in drawing::STEPS {
+        let steps = stuck_in(step);
+        let (code, spent) = steps.slowest(took);
+        assert_eq!(code, step);
+        // `other` is what the steps leave: 1000 less their 22.
+        let expected = if step == "other" { 978 } else { 900 };
+        assert_eq!(spent, Duration::from_millis(expected), "{step}");
+    }
+    // Through the counting, into a report the check takes. (One a second is noted, whichever
+    // test drew last, so it is waited for.)
+    let _ = stats::take_events();
+    let began = Instant::now();
+    let event = loop {
+        stats::ui_frame(took, &stuck_in("acquire"));
+        if let Some(event) = stats::take_events().into_iter().find(|event| event.kind == "slow_frame") {
+            break event;
+        }
+        assert!(began.elapsed() < Duration::from_secs(5), "no slow frame was noted");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!((event.ms, event.step), (Some(1000.0), Some(("acquire", 900.0))));
+    let mut collector = Collector::default();
+    collector.take_events(vec![event]);
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let report = format::running(&about(&hardware, &gpu, &facts), &mut collector, true);
+    let made = gunzip(&format::fit(report).expect("it passes the check"));
+    assert_eq!(made["events"][0]["step"], json!("acquire"));
+    assert_eq!(made["events"][0]["step_ms"], json!(900.0));
+}
+
+/// What the counting costs a drawing that isn't slow, reports on: printed (`--nocapture`), and
+/// far under what a drawing takes even on a busy computer building without optimising.
+#[test]
+fn an_ordinary_drawing_costs_next_to_nothing_and_notes_nothing() {
+    let _guard = counting();
+    let _ = stats::take_events();
+    const DRAWINGS: u32 = 100_000;
+    let steps = stuck_in("other");
+    let one = |on: bool| {
+        if on {
+            stats::switch_on();
+        } else {
+            stats::switch_off();
+        }
+        // The quickest of several goes: what else the computer does only ever adds.
+        let quickest = (0..10).map(|_| {
+            let began = Instant::now();
+            for _ in 0..DRAWINGS {
+                stats::ui_frame(std::hint::black_box(Duration::from_millis(4)), std::hint::black_box(&steps));
+            }
+            began.elapsed()
+        });
+        quickest.min().unwrap_or_default().as_nanos() as f64 / f64::from(DRAWINGS)
+    };
+    let (off, on) = (one(false), one(true));
+    let slowest = {
+        let began = Instant::now();
+        for _ in 0..DRAWINGS {
+            std::hint::black_box(std::hint::black_box(&steps).slowest(Duration::from_secs(1)));
+        }
+        began.elapsed().as_nanos() as f64 / f64::from(DRAWINGS)
+    };
+    println!("a drawing's counting: {on:.1} ns on, {off:.1} ns off; finding the slowest step {slowest:.1} ns");
+    assert!(on < 500.0, "{on} ns a drawing");
+    assert!(!stats::take_events().iter().any(|event| event.kind == "slow_frame"), "an ordinary drawing is no event");
+}
+
+#[test]
+fn the_reasons_for_pictures_not_shown_are_counted_only_while_reports_are_on() {
+    use drawing::NotShown;
+    let _guard = counting();
+    let _ = stats::take();
+    let reasons = [NotShown::Late, NotShown::TimedOut, NotShown::Covered, NotShown::SetUp];
+    let shown_not = |times: usize| {
+        for (at, why) in reasons.into_iter().enumerate() {
+            for _ in 0..(at + 1) * times {
+                stats::bump(why.count());
+            }
+        }
+    };
+    shown_not(1);
+    let taken = stats::take();
+    let mut collector = Collector::default();
+    collector.tick(5.0, 1_795_600_000, None, &taken, &facts());
+    collector.close_minute(5.0, 1_795_600_000);
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let report = format::running(&about(&hardware, &gpu, &facts), &mut collector, true);
+    let made: Value = serde_json::from_str(&format::json(&report)).unwrap();
+    assert_eq!(
+        made["minutes"][0]["screens"]["not_shown_by"],
+        json!({ "late": 1, "timed_out": 2, "covered": 3, "set_up": 4 })
+    );
+    assert_eq!(made["minutes"][0]["windows_on"], json!({ "full": 1, "window": 0 }));
+    // Off: none of it is counted, and a slow drawing is no event.
+    stats::switch_off();
+    shown_not(3);
+    stats::ui_frame(Duration::from_secs(1), &stuck_in("acquire"));
+    assert_eq!(stats::take().counts, [0; stats::COUNTS]);
+    assert!(stats::take_events().is_empty());
+}
+
+#[test]
+fn a_problem_reports_details_have_none_of_the_drawing_fields() {
+    let (hardware, gpu, facts) = (hardware(), gpu(), facts());
+    let made: Value =
+        serde_json::from_str(&format::json(&format::base("report", &about(&hardware, &gpu, &facts)))).unwrap();
+    assert!(made.get("drawing").is_none(), "{made:#}");
+}
+
 #[test]
 fn what_the_app_makes_has_the_fixtures_shape_and_passes_the_check() {
     let _guard = counting();
     let fixtures = fixtures();
     let (hardware, gpu, facts) = (hardware(), gpu(), facts());
     let mut collector = full_collector(40);
-    let report = format::running(&about(&hardware, &gpu, &facts), &mut collector, true);
+    let mut report = format::running(&about(&hardware, &gpu, &facts), &mut collector, true);
+    report.drawing = Some(full_drawing());
     let made: Value = serde_json::from_str(&format::json(&report)).unwrap();
     assert_eq!(check::report(&made), Ok(()), "{made:#}");
     // Every field the app sends is one the valid fixture has: the app adds nothing of its own.
@@ -344,6 +498,7 @@ fn a_report_is_made_to_fit_what_the_server_takes() {
     let (hardware, gpu, facts) = (hardware(), gpu(), facts());
     let mut collector = full_collector(40);
     let mut report = format::running(&about(&hardware, &gpu, &facts), &mut collector, false);
+    report.drawing = Some(full_drawing());
     // Rows that don't compress: every number different.
     for (at, row) in report.minutes.iter_mut().enumerate() {
         let odd = at as f64 * 7.3;
@@ -1141,6 +1296,64 @@ fn a_report_is_given_up_if_reports_go_off_before_it_leaves() {
     assert!(got.lock().unwrap().is_empty(), "nothing of it arrived whole");
 }
 
+/// Reports are turned off, and on, while another thread has the state in its hands nearly all the time
+/// (the keeper and the reporter, which every choice wakes): the choice holds at once and is answered
+/// with how reports stand, never with "try again".
+#[test]
+fn a_choice_is_answered_while_another_thread_holds_the_state() {
+    let _guard = counting();
+    let root = folder("held");
+    let reporter = reporter(None, &root, true, true);
+    let (shared, over) = (reporter.shared.clone(), Arc::new(AtomicBool::new(false)));
+    // Several, each ready to take it the moment it is free: with one that waits its turn, the choice's
+    // own thread nearly always gets it back first. They do it for the first two milliseconds of each
+    // choice and then leave the state alone until the next one: a thread that waits for a lock takes a
+    // moment to wake, longer at a low priority, and would otherwise find it taken again for minutes.
+    let asked = Arc::new(Mutex::new(Instant::now()));
+    let busy: Vec<_> = (0..3)
+        .map(|_| {
+            let (shared, over, asked) = (shared.clone(), over.clone(), asked.clone());
+            let spin = |most: Duration| {
+                let began = Instant::now();
+                while began.elapsed() < most {
+                    std::hint::spin_loop();
+                }
+            };
+            std::thread::spawn(move || {
+                while !over.load(Ordering::Relaxed) {
+                    let since = asked.lock().unwrap().elapsed();
+                    if since >= Duration::from_millis(2) {
+                        std::thread::sleep(Duration::from_micros(200));
+                    } else if let Ok(held) = shared.state.try_lock() {
+                        spin(Duration::from_micros(50));
+                        drop(held);
+                        spin(Duration::from_micros(5));
+                    }
+                }
+            })
+        })
+        .collect();
+    for on in [false, true].into_iter().cycle().take(30) {
+        *asked.lock().unwrap() = Instant::now();
+        let standing = choose(&shared, on);
+        assert_eq!((standing.enabled, standing.seen), (on, true));
+    }
+    over.store(true, Ordering::Relaxed);
+    busy.into_iter().for_each(|busy| busy.join().unwrap());
+    assert_eq!(lock(&shared).chosen, Some(true));
+    // Asked only how they stand, a window is never held up.
+    assert!(shared.standing().is_some());
+    let held = lock(&shared);
+    let asking = {
+        let shared = shared.clone();
+        std::thread::spawn(move || shared.standing())
+    };
+    assert_eq!(asking.join().unwrap(), None, "given up while the state is still held");
+    drop(held);
+    ACTIVE.store(false, Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The disk can't be written to: the choice is followed, said to be unsaved, and kept once it can.
 #[test]
 fn a_choice_that_cant_be_saved_is_tried_again_and_said() {
@@ -1786,4 +1999,35 @@ fn nothing_is_begun_of_a_run_that_has_quit() {
     told_before(&root).round(false);
     assert!(queued(&root).is_empty(), "no end is said");
     done(&root);
+}
+
+/// Screens on are counted by where their windows are; those without one are in neither count.
+#[test]
+fn screens_on_are_counted_by_where_their_windows_are() {
+    use crate::screens::Placed;
+    let mut on = facts::WindowsOn::default();
+    for window in [
+        Some(Placed::Fullscreen(1)),
+        Some(Placed::Window),
+        Some(Placed::Fullscreen(0)),
+        Some(Placed::Ndi("Stage".into())),
+        Some(Placed::Nothing(String::new())),
+        None,
+    ] {
+        on.count(window.as_ref());
+    }
+    assert_eq!(on, facts::WindowsOn { full: 2, window: 1 });
+}
+
+/// Turn off on the notice says that reports are off and no more: with a report sent already, or on
+/// its way, that nothing was sent would be untrue.
+#[test]
+fn turning_reports_off_never_says_that_nothing_was_sent() {
+    use crate::i18n::{Language, with_language};
+    for language in Language::ALL {
+        let said = with_language(language, super::ui::turned_off_words);
+        assert_eq!(said.matches('.').count(), 1, "{language:?}: {said}");
+        assert!(said.ends_with('.'), "{language:?}: {said}");
+    }
+    assert_eq!(with_language(Language::English, super::ui::turned_off_words), "Anonymous reports are off.");
 }

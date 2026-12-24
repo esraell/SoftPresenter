@@ -505,6 +505,14 @@ impl Client {
         client
     }
 
+    /// One with this key and nothing asked with it, for a test.
+    #[cfg(test)]
+    pub(crate) fn for_test(key: Option<&str>) -> Client {
+        let mut client = Client::blank(std::sync::Arc::new(|_| store::Kept::Nothing), std::sync::Arc::new(|| ()));
+        client.key = key.map(str::to_owned);
+        client
+    }
+
     /// The connection with no key, and none being read; `read` reads the one kept, when asked.
     fn blank(read: Reader, wake: Wake) -> Client {
         let (tx, rx) = channel();
@@ -759,6 +767,20 @@ impl Client {
         }
     }
 
+    /// Whether a screen's look may be saved now, or why not; nothing is sent.
+    pub fn may_save_look(&self, screen: &str) -> Result<(), String> {
+        if self.key.is_none() {
+            return Err(t("integrations.voxlive.not_connected", "VoxLive isn't connected.").to_owned());
+        }
+        if !screen.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || screen.is_empty() {
+            return Err(t("integrations.voxlive.not_a_screen", "That isn't a VoxLive screen.").to_owned());
+        }
+        if self.saving.is_some() {
+            return Err(t("integrations.voxlive.saving_already", "A look is being saved already.").to_owned());
+        }
+        Ok(())
+    }
+
     /// Saves changes to a screen's look in VoxLive (live at once, wherever the screen shows):
     /// only the settings changed, merged into what VoxLive has. With `version`, only if the
     /// screen hasn't changed since (otherwise it is handed back as it is now); without, whatever
@@ -769,13 +791,8 @@ impl Client {
         version: Option<String>,
         changes: serde_json::Map<String, serde_json::Value>,
     ) -> Result<(), String> {
+        self.may_save_look(screen)?;
         let key = self.key.clone().ok_or(t("integrations.voxlive.not_connected", "VoxLive isn't connected."))?;
-        if !screen.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') || screen.is_empty() {
-            return Err(t("integrations.voxlive.not_a_screen", "That isn't a VoxLive screen.").to_owned());
-        }
-        if self.saving.is_some() {
-            return Err(t("integrations.voxlive.saving_already", "A look is being saved already.").to_owned());
-        }
         self.saving = Some(screen.to_owned());
         self.saved = None;
         let (reply, base, screen) = (self.reply(), api_base(), screen.to_owned());

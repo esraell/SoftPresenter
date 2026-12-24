@@ -53,7 +53,7 @@ fn log_to_app(waker: Option<Waker>) -> sp_decklink::Log {
 }
 
 /// How a DeckLink output is to read the alpha of a picture read back for NDI.
-fn alpha_of(sent: sp_ndi::Sent) -> Alpha {
+pub(super) fn alpha_of(sent: sp_ndi::Sent) -> Alpha {
     match sent {
         sp_ndi::Sent::Opaque => Alpha::Opaque,
         sp_ndi::Sent::Straight => Alpha::Straight,
@@ -77,6 +77,7 @@ impl Output {
                     Ok(output) => {
                         let entry = Entry::Started(output.watch());
                         self.decklink.push((id, output));
+                        self.sent_added_at = Some(std::time::Instant::now());
                         Some(entry)
                     }
                     Err(why) => Some(Entry::Refused(why)),

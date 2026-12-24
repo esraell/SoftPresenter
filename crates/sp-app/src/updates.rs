@@ -37,11 +37,15 @@ use serde::Deserialize;
 use crate::i18n::{t, tf};
 use crate::quick_help::Hint;
 
+mod cli;
 pub mod daily;
 pub mod fetch;
 // The install step every updater shares (a development build's uses it too).
 pub mod install;
 pub mod manifest;
+
+/// What a key says while a testing aid shows its state: nothing is done.
+pub(crate) use cli::STAGED as SHOWN_ONLY;
 
 /// A development build's own version ("0.9.0-dev.15"), set when it is built (an empty one counts
 /// as none).
@@ -1157,6 +1161,19 @@ impl Checks {
                     false,
                 ),
             ),
+            // Said yes to before it was ever said to be ready here: in an earlier run, which ended
+            // without putting it in.
+            Fetch::Agreed { version } => (
+                format!("ready {version}"),
+                (
+                    tf(
+                        "settings.updates.ready_agreed_notice",
+                        "Update ready: SoftPresenter {version}. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.",
+                        &[("version", version)],
+                    ),
+                    false,
+                ),
+            ),
             Fetch::Ready { version } => (
                 format!("ready {version}"),
                 (tf("settings.updates.ready_notice", "Version {version} is ready.", &[("version", version)]), false),
@@ -1689,6 +1706,17 @@ fn restart_now(
     None
 }
 
+/// For a restart asked for something else than an update (the camera's permission): a version the
+/// operator said yes to goes in on the way, and its helper starts SoftPresenter again. False when
+/// there is none, or it couldn't be started: nothing starts the app again then.
+pub(crate) fn restart_with_agreed() -> bool {
+    fetch::agreed().is_some()
+        && fetch::start_install(install::Then::StartAgain).unwrap_or_else(|why| {
+            crate::applog::problem("update", &format!("the update could not be started: {why}"));
+            false
+        })
+}
+
 /// Keeps what is on the screens for every reader (`seen`); when it changed, `redraw` draws the
 /// windows that say it again.
 fn keep_on_screen(seen: &Seen, up: crate::on_screen::OnScreen, redraw: impl FnOnce()) {
@@ -1832,7 +1860,6 @@ impl crate::App {
     /// Whether anything is on the screens ([`crate::on_screen`]: a slide, media, an announcement,
     /// a prop, a message, the stage message, a web page). Nothing that restarts SoftPresenter
     /// happens then, and the daily check waits.
-    #[allow(dead_code)] // Kept for a development build's updater: everything here reads the kinds.
     pub(crate) fn screens_in_use(&self) -> bool {
         !self.on_screen().is_empty()
     }
@@ -1849,7 +1876,7 @@ impl crate::App {
     /// changes; a version goes in when Update and Restart (or Clear and Restart, its Clear All
     /// done) was pressed, if the screens are clear; and the daily check begins when it is due.
     /// The notices say how the last update went, once the window is open.
-    pub(crate) fn updates_tick(&mut self, el: &winit::event_loop::ActiveEventLoop) {
+    pub(crate) fn updates_tick(&mut self, el: &dyn crate::host::Host) {
         let up = self.on_screen();
         keep_on_screen(&ON_SCREEN, up, || self.redraw_for_updates());
         let live = !up.is_empty();
@@ -1927,7 +1954,8 @@ impl crate::App {
     }
 
     /// The app's own Quit is ending it: a version the operator said yes to is put in once it
-    /// has gone (never when the system ends the app, at a log-off or a shut-down).
+    /// has gone (never when the system ends the app, at a log-off or a shut-down: the next run
+    /// has the yes, see `fetch`).
     pub(crate) fn install_update_at_quit(&self) {
         // Not after a quit made with something on the screens (a restart in the middle of a
         // service, say): the version waits for a quit with the screens clear.
@@ -1940,8 +1968,17 @@ impl crate::App {
             }
             return;
         }
-        if let Err(why) = fetch::start_install(install::Then::Nothing) {
-            crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+        match fetch::start_install(install::Then::Nothing) {
+            Ok(true) => {}
+            // Said yes to in an earlier run, and not fetched and checked in this one.
+            Ok(false) => {
+                if let Some(version) = fetch::yes_waiting().filter(|_| DEV_VERSION.is_none()) {
+                    crate::applog::event("update", &format!("{version} isn't ready as the app quits: its yes is kept"));
+                }
+            }
+            Err(why) => {
+                crate::applog::problem("update", &format!("the update could not be started at quit: {why}"));
+            }
         }
     }
 
@@ -1953,9 +1990,9 @@ impl crate::App {
     }
 
     /// `update [status]`: what the last check found and when; `update check`: checks now (or
-    /// joins the check running), and the command line waits for the answer.
+    /// joins the check running), and the command line waits for the answer; `update install`
+    /// (`cli`). The row's other keys are carried out by plan and apply (`commands::updates`).
     pub(crate) fn ctl_update(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
-        const USAGE: &str = "update [status] | update check";
         match args.get(1).map(|word| word.to_lowercase()).as_deref() {
             None | Some("status") if args.len() <= 2 => {
                 let now = status();
@@ -1982,6 +2019,7 @@ impl crate::App {
                         "checked": now.last.as_ref().map(|(_, time)| time),
                         "newer": now.last.as_ref().and_then(|(found, _)| found.newer()),
                         "page": now.last.as_ref().and_then(|(found, _)| found.page()),
+                        "daily": self.running.as_ref().is_some_and(|r| r.home_state.updates_daily),
                         // What keeps Update and Restart from going straight in (it asks first).
                         "on_screen": self.on_screen().codes(),
                     }),
@@ -1995,10 +2033,21 @@ impl crate::App {
                     serde_json::json!({ "wait": true }),
                 ))
             }
+            // Words no row takes (`update daily maybe`): how it is used. Were they ever a key's,
+            // it is done, never dropped.
+            Some("agree" | "cancel" | "daily") => {
+                let planned = self.update_key_plan(&args[1..])?;
+                self.update_key(planned)
+            }
+            Some("install") if args.len() == 2 => self.update_install(),
             _ => Err(USAGE.to_owned()),
         }
     }
 }
+
+/// How `update` is used.
+const USAGE: &str =
+    "update [status] | update check | update install | update agree [on|off] | update cancel | update daily on|off";
 
 #[cfg(test)]
 mod tests {
@@ -3001,6 +3050,26 @@ mod tests {
             checks.status(),
             Status { checking: false, last: Some((Found::Newest, 1)), fetch: None, auto: false }
         );
+    }
+
+    #[test]
+    fn a_yes_kept_from_an_earlier_run_has_a_notice_of_its_own_and_one_given_now_has_none() {
+        let ready = Fetch::Ready { version: "1.0.2".to_owned() };
+        let agreed = Fetch::Agreed { version: "1.0.2".to_owned() };
+        // Kept: the version is agreed to without ever having been said to be ready.
+        let checks = Checks::new();
+        checks.report(Some(agreed.clone()));
+        let said = "Update ready: SoftPresenter 1.0.2. It goes in when you quit, as you chose. To change that, see Settings \u{203a} About.";
+        assert_eq!(checks.take_notice(), Some((said.to_owned(), false)));
+        // Taken back in the row: nothing more is said of that version.
+        checks.report(Some(ready.clone()));
+        assert_eq!(checks.take_notice(), None);
+        // Given now: the notice that it is ready was the one.
+        let checks = Checks::new();
+        checks.report(Some(ready));
+        assert_eq!(checks.take_notice(), ready_notice("1.0.2"));
+        checks.report(Some(agreed));
+        assert_eq!(checks.take_notice(), None);
     }
 
     #[test]

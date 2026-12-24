@@ -9,11 +9,15 @@
 //!   then read here, never on the window's thread, and counts only if the file is still the same
 //!   after the read. One that can't be read (half written, say) is said once, for the log, and
 //!   looked at again when it changes.
+//! - A file the app wrote, or read just after it changed, may have been changed again and kept its
+//!   date and size ([`super::STEP`]). Such a file is read once when that time has passed, and is
+//!   taken as any other if it holds something else ([`Look::read_again`]).
 //! - A file is gone only when its folder could be listed in full: a folder that isn't there (a
 //!   disk or a synced folder away) says nothing of its files.
 //! - A song file whose name changed only in upper and lower case is gone under its old name, though
 //!   most disks of Macs and Windows still answer to that name: the folder's list has the new one.
-//! - A look that takes long (a slow network disk) makes the next one wait longer ([`next_in`]).
+//! - A look that takes long (a library of thousands of songs, a slow network disk) makes the next
+//!   one wait longer ([`next_in`]): up to ten seconds for a look of up to 50 ms.
 //!   Nothing ever waits for this thread, at quit neither.
 //!
 //! What becomes of a change is decided on the window's thread (`outside_changes.rs`).
@@ -23,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use super::{Stamp, stamp, stamp_of};
+use super::{STEP, Stamp, same, stamp, stamp_of};
 
 /// How often the folders are looked at.
 pub const EVERY: Duration = Duration::from_secs(2);
@@ -34,13 +38,32 @@ pub const SETTLED: Duration = Duration::from_secs(1);
 /// A look takes at most one part in this many of the thread's time.
 const SHARE: u32 = 200;
 
+/// A look takes at most one part in this many while that puts the next one no further off than
+/// [`UNHURRIED`]: a library of thousands of songs on a quick disk, whose look takes 10 to 20 ms.
+/// At one part in [`SHARE`] such a look came every 2 to 4 seconds and took half a hundredth of
+/// a processor for as long as the app ran (16 ms every 3.2 s with 6,000 songs on a Windows PC,
+/// where the whole app at rest took 1.1 hundredths).
+const LIGHT_SHARE: u32 = 500;
+
+/// The longest the lighter share ([`LIGHT_SHARE`]) puts the next look off. A change made
+/// outside is found this much later at most, plus [`SETTLED`]; a look so slow that [`SHARE`]
+/// alone puts the next one further off than this (50 ms and more) comes as it did.
+const UNHURRIED: Duration = Duration::from_secs(10);
+
 /// How many times a file the system won't give (another program holds it) is asked for again
 /// before it is said to be unreadable.
 const TRIES: u8 = 30;
 
-/// How long after a look that took `took` the next one comes.
+/// How long reading files again ([`Look::read_again`]) goes on at one look; the rest wait for the next.
+const READING: Duration = Duration::from_millis(50);
+
+/// How long after a look that took `took` the next one comes: `every`, or longer for a look
+/// that cost more, so that looking takes one part in [`LIGHT_SHARE`] of the time up to
+/// [`UNHURRIED`] between looks, and one part in [`SHARE`] beyond. Looks asked for more often
+/// than the usual [`EVERY`] (a test's, a few milliseconds apart) are paced as they always were.
 fn next_in(every: Duration, took: Duration) -> Duration {
-    every.max(took.saturating_mul(SHARE))
+    let light = if every >= EVERY { took.saturating_mul(LIGHT_SHARE).min(UNHURRIED) } else { Duration::ZERO };
+    every.max(took.saturating_mul(SHARE)).max(light)
 }
 
 /// A file found different from how the app last saw it.
@@ -100,6 +123,8 @@ pub struct Look {
     settling: HashMap<PathBuf, Settling>,
     /// Files told as different that are as the app has them again.
     back: Vec<PathBuf>,
+    /// Files to be read again, as a change may have kept their date, and since when.
+    close: HashMap<PathBuf, Instant>,
 }
 
 struct Settling {
@@ -113,12 +138,18 @@ struct Settling {
 
 impl Look {
     pub fn new(folders: Vec<PathBuf>, known: HashMap<PathBuf, Stamp>) -> Look {
-        Look { folders, known, told: HashMap::new(), settling: HashMap::new(), back: Vec::new() }
+        let now = Instant::now();
+        let close = known.iter().filter(|(_, stamp)| stamp.is_close()).map(|(path, _)| (path.clone(), now)).collect();
+        Look { folders, known, told: HashMap::new(), settling: HashMap::new(), back: Vec::new(), close }
     }
 
     /// The app has read or written a file: a difference told of it before no longer counts.
     fn seen(&mut self, (path, now): Seen) {
         self.told.remove(&path);
+        match now {
+            Some(now) if now.is_close() => self.close.insert(path.clone(), Instant::now()),
+            _ => self.close.remove(&path),
+        };
         match now {
             Some(now) => self.known.insert(path, now),
             None => self.known.remove(&path),
@@ -194,22 +225,57 @@ impl Look {
 
     /// Sets a file as it is beside how the app last saw it.
     fn set_beside(&mut self, path: PathBuf, there: Option<Stamp>, respelled: bool, now: Instant) {
-        if self.known.get(&path).copied() == there {
+        let known = self.known.get(&path).copied();
+        // Known already to be so, and not as the app has it (which its date may not say).
+        let differs = |was: Option<Stamp>| same(was, there) && !same(was, known);
+        if self.told.get(&path).is_some_and(|told| differs(*told)) {
+            return;
+        }
+        if self.settling.get(&path).is_some_and(|was| was.respelled == respelled && differs(was.now)) {
+            return;
+        }
+        if same(known, there) {
             self.settling.remove(&path);
             if self.told.remove(&path).is_some() {
                 self.back.push(path);
             }
             return;
         }
-        if self.told.get(&path) == Some(&there) {
-            return;
-        }
-        match self.settling.get(&path) {
-            Some(settling) if settling.now == there && settling.respelled == respelled => {}
-            _ => {
-                self.settling.insert(path, Settling { now: there, since: now, tries: 0, respelled });
+        self.settling.insert(path, Settling { now: there, since: now, tries: 0, respelled });
+    }
+
+    /// Reads again the files whose date might not have told a change made within [`STEP`] of when the
+    /// app had them, once that has passed: one that holds something else begins to settle, and the
+    /// others aren't read again. Returns how many were read.
+    fn read_again(&mut self, now: Instant) -> usize {
+        let due = self.close.iter().filter(|(_, since)| now.saturating_duration_since(**since) >= STEP);
+        let due: Vec<PathBuf> = due.map(|(path, _)| path.clone()).collect();
+        let (began, mut read) = (Instant::now(), 0);
+        for path in due {
+            if read > 0 && began.elapsed() >= READING {
+                break;
+            }
+            self.close.remove(&path);
+            let Some(known) = self.known.get(&path).copied() else { continue };
+            let there = stamp(&path);
+            if !same(there, Some(known)) {
+                continue; // Its date tells.
+            }
+            read += 1;
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let found = there.map(|there| there.holding(&bytes));
+                    if !same(found, Some(known)) {
+                        self.settling.insert(path, Settling { now: found, since: now, tries: 0, respelled: false });
+                    }
+                }
+                // Another program holds it: later.
+                Err(_) => {
+                    self.close.insert(path, now);
+                }
             }
         }
+        read
     }
 
     /// The files that have stayed as they are long enough, read. One that moved on meanwhile
@@ -233,24 +299,30 @@ impl Look {
             let Some(Settling { now: was, tries, respelled, .. }) = self.settling.remove(&path) else { continue };
             // Asked of the file itself: a folder's listing may be behind (Windows).
             let there = if respelled { None } else { stamp(&path) };
-            if there != was {
+            if !same(there, was) {
                 self.set_beside(path, there, false, now);
                 continue;
             }
-            let what = match there {
-                None => What::Gone,
+            let (what, found) = match there {
+                None => (What::Gone, None),
                 Some(_) => match read(&path) {
-                    Read::Is(what) if stamp(&path) == there => what,
-                    Read::NotGiven(why) if tries >= TRIES => What::Unreadable(why),
-                    Read::Is(_) | Read::NotGiven(_) => {
+                    // (`read`: with what was read, so a change made straight after it is found too.)
+                    Read::Is(what, read) if same(stamp(&path), there) && same(read, there) => (what, read),
+                    Read::NotGiven(why) if tries >= TRIES => (What::Unreadable(why), was),
+                    Read::Is(..) | Read::NotGiven(_) => {
                         let tries = tries.saturating_add(1);
-                        self.settling.insert(path, Settling { now: there, since: now, tries, respelled });
+                        self.settling.insert(path, Settling { now: was, since: now, tries, respelled });
                         continue;
                     }
                 },
             };
-            self.told.insert(path.clone(), there);
-            changes.push(Change { then: self.known.get(&path).copied(), path, found: there, what });
+            let then = self.known.get(&path).copied();
+            // As the app has it after all: put back meanwhile.
+            if same(found, then) {
+                continue;
+            }
+            self.told.insert(path.clone(), found);
+            changes.push(Change { then, path, found, what });
         }
         changes.sort_by(|a, b| a.path.cmp(&b.path));
         changes
@@ -258,7 +330,8 @@ impl Look {
 }
 
 enum Read {
-    Is(What),
+    /// With the file's stamp from before the read, holding what was read.
+    Is(What, Option<Stamp>),
     /// The system didn't give it.
     NotGiven(String),
 }
@@ -275,18 +348,23 @@ fn is_theme_file(path: &Path) -> bool {
 /// Reads a song or theme file, by the app's own readers.
 fn read(path: &Path) -> Read {
     if is_theme_file(path) {
+        let there = stamp(path);
         return match std::fs::read_to_string(path) {
-            Ok(text) => Read::Is(match sp_model::Theme::from_json(&text) {
-                Ok(theme) => What::Theme(Box::new(theme)),
-                Err(why) => What::Unreadable(why),
-            }),
+            Ok(text) => {
+                let what = match sp_model::Theme::from_json(&text) {
+                    Ok(theme) => What::Theme(Box::new(theme)),
+                    Err(why) => What::Unreadable(why),
+                };
+                Read::Is(what, there.map(|there| there.holding(text.as_bytes())))
+            }
             Err(why) => Read::NotGiven(why.to_string()),
         };
     }
     match crate::load::read_song_on_a_thread(path) {
-        Ok(song) => Read::Is(What::Song(Box::new(song))),
-        Err((true, why)) => Read::NotGiven(why),
-        Err((false, why)) => Read::Is(What::Unreadable(why)),
+        Ok((song, there)) => Read::Is(What::Song(Box::new(song)), there),
+        Err((true, why, _)) => Read::NotGiven(why),
+        // (One too large isn't read.)
+        Err((false, why, there)) => Read::Is(What::Unreadable(why), there.or_else(|| stamp(path))),
     }
 }
 
@@ -333,6 +411,8 @@ pub fn start(
                     );
                 }
             }
+            // (Not counted in what a look took: each file is read once, not at every look.)
+            look.read_again(Instant::now());
             let changes = look.settled(Instant::now(), settled);
             settle_at = (!look.settling.is_empty())
                 .then(|| Instant::now() + settled.max(began.elapsed().saturating_mul(SHARE / 10)));
@@ -398,6 +478,7 @@ mod tests {
     /// A whole turn: a look, and the files settled a second later.
     fn turn(look: &mut Look, at: &mut Instant) -> Vec<Change> {
         look.look(*at);
+        look.read_again(*at);
         *at += SECOND;
         let changes = look.settled(*at, SETTLED);
         *at += SECOND;
@@ -481,7 +562,7 @@ mod tests {
         let (mut look, mut at) = (dir.look(), Instant::now());
         // All of it may pass within one tick of the computer's clock: every write has the same date,
         // and only its length tells it from the others.
-        let date = stamp(&alpha).unwrap().0;
+        let date = stamp(&alpha).unwrap().date;
         let write = |text: &str| {
             std::fs::write(&alpha, text).unwrap();
             std::fs::File::options().write(true).open(&alpha).unwrap().set_modified(date).unwrap();
@@ -512,6 +593,62 @@ mod tests {
         assert_eq!(kinds(&look.settled(at, SETTLED)), [("alpha".to_owned(), "song")]);
     }
 
+    /// How a file is, as the writer notes the app's own save of it.
+    fn as_saved(path: &Path) -> Option<Stamp> {
+        stamp(path).map(|stamp| stamp.holding(&std::fs::read(path).unwrap()))
+    }
+
+    /// Writes a song as long as the one there, which keeps its date.
+    fn write_with_the_same_date(dir: &Folder, name: &str, words: &str) {
+        let before = stamp(&dir.song(name)).unwrap();
+        let date = std::fs::metadata(dir.song(name)).unwrap().modified().unwrap();
+        let path = dir.write(name, words);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(date).unwrap();
+        assert_eq!(stamp(&path), Some(before), "the same date and size");
+    }
+
+    /// A song changed straight after the app's save, with the same date and size, is found once a
+    /// change can't keep the date any more. It is told once and stays told until the app takes it,
+    /// and each file is read again once only.
+    #[test]
+    fn a_change_that_keeps_the_date_and_size_is_found_by_reading_once() {
+        let dir = Folder::new("same-date");
+        // Of one length, as a song's ids are.
+        let (alpha, beta) = (dir.write("alpha", "one"), dir.write("beta", "one"));
+        let mut look = dir.look();
+        assert_eq!(look.read_again(Instant::now() + STEP * 2), 0, "files at rest aren't read");
+        let mut at = Instant::now();
+        look.seen((alpha.clone(), as_saved(&alpha)));
+        look.seen((beta.clone(), as_saved(&beta)));
+        write_with_the_same_date(&dir, "alpha", "two");
+        look.look(at);
+        assert_eq!(look.read_again(at), 0, "it could still change and keep its date");
+        at = Instant::now() + STEP;
+        look.look(at);
+        assert_eq!(look.read_again(at), 2);
+        at += SECOND;
+        look.look(at);
+        let changes = look.settled(at, SETTLED);
+        assert_eq!(kinds(&changes), [("alpha".to_owned(), "song")]);
+        let What::Song(song) = &changes[0].what else { panic!("{changes:?}") };
+        assert!(sp_model::to_song_text(song).contains("two"));
+        assert!(!same(changes[0].then, changes[0].found), "told apart, though their dates are the same");
+        for _ in 0..3 {
+            assert!(turn(&mut look, &mut at).is_empty(), "each once, and not as put back");
+        }
+        assert_eq!(look.read_again(at + STEP * 2), 0, "nor read again");
+        // Taken by the app: read once more, as it holds what the app has.
+        look.seen((alpha.clone(), changes[0].found));
+        at = at.max(Instant::now() + STEP);
+        assert_eq!(look.read_again(at), 1);
+        for _ in 0..3 {
+            assert!(turn(&mut look, &mut at).is_empty());
+        }
+        // Changed later, it has another date, and is found by that.
+        dir.write("alpha", "one, and more");
+        assert_eq!(kinds(&turn(&mut look, &mut at)), [("alpha".to_owned(), "song")]);
+    }
+
     /// A folder away (a disk or a synced folder) says nothing of its files, and nothing has
     /// changed when it is back.
     #[test]
@@ -539,17 +676,45 @@ mod tests {
 
     #[test]
     fn a_slow_disk_is_looked_at_less_often() {
-        assert_eq!(next_in(EVERY, Duration::from_millis(5)), EVERY);
+        assert_eq!(next_in(EVERY, Duration::from_millis(4)), EVERY);
         assert_eq!(next_in(EVERY, Duration::from_secs(1)), Duration::from_secs(200));
     }
 
+    /// A library of thousands of songs, whose look takes 10 to 20 ms, was looked at every 2 to 4
+    /// seconds: half a hundredth of a processor for as long as the app ran. It is looked at
+    /// for a fifth of a hundredth, never more than ten seconds apart; a small library is looked
+    /// at every two seconds as before, and a disk so slow that its looks were further apart
+    /// than ten seconds already is looked at as often as it was.
+    #[test]
+    fn a_large_library_is_looked_at_for_a_fifth_of_a_hundredth_of_the_time() {
+        let ms = Duration::from_millis;
+        // 6,000 songs on the Windows test computer: 14 ms, every 2.8 s before.
+        assert_eq!(next_in(EVERY, ms(14)), ms(7000));
+        assert_eq!(next_in(EVERY, ms(10)), ms(5000));
+        // A few hundred songs: every two seconds.
+        assert_eq!(next_in(EVERY, ms(1)), EVERY);
+        assert_eq!(next_in(EVERY, ms(4)), EVERY);
+        // Never further off than ten seconds on account of the lighter share.
+        assert_eq!(next_in(EVERY, ms(30)), UNHURRIED);
+        assert_eq!(next_in(EVERY, ms(50)), UNHURRIED);
+        // Slower looks than that come as they did.
+        assert_eq!(next_in(EVERY, ms(100)), Duration::from_secs(20));
+        // A test's looks, asked for more often than the usual, are paced as they were, however
+        // slow the computer it runs on.
+        assert_eq!(next_in(ms(100), Duration::ZERO), ms(100));
+        assert_eq!(next_in(ms(20), ms(2)), ms(400));
+        assert_eq!(next_in(ms(200), ms(5)), Duration::from_secs(1));
+        assert_eq!(next_in(ms(200), ms(14)), ms(2800));
+    }
+
     /// What a look costs, for the interval: `cargo test --release -p sp-app the_cost_of_a_look --
-    /// --ignored --nocapture`, with 3,300 songs in a folder of its own.
+    /// --ignored --nocapture`, with 6,000 songs in a folder of its own.
     #[test]
     #[ignore = "a measurement"]
     fn the_cost_of_a_look() {
+        const SONGS: usize = 6000;
         let dir = Folder::new("cost");
-        for n in 0..3300 {
+        for n in 0..SONGS {
             let words: String = (0..12).map(|line| format!("A line {line} of hymn {n}\n")).collect();
             dir.write(&format!("hymn-{n:04}"), &words);
         }
@@ -557,7 +722,8 @@ mod tests {
         let mut took: Vec<Duration> = (0..200)
             .map(|_| {
                 let began = Instant::now();
-                assert_eq!(look.look(began), 3300);
+                assert_eq!(look.look(began), SONGS);
+                assert_eq!(look.read_again(began + STEP * 2), 0, "nothing is read at rest");
                 assert!(look.settled(Instant::now(), SETTLED).is_empty());
                 began.elapsed()
             })
@@ -565,8 +731,23 @@ mod tests {
         println!("the first look: {:.2} ms", took[0].as_secs_f64() * 1000.0);
         took.sort();
         let ms = |at: usize| took[at].as_secs_f64() * 1000.0;
-        println!("200 looks at 3,300 songs: median {:.2} ms, slowest {:.2} ms", ms(100), ms(199));
+        println!("200 looks at {SONGS} songs: median {:.2} ms, slowest {:.2} ms", ms(100), ms(199));
         println!("one every {:?}: {:.2}% of one processor", EVERY, ms(100) / EVERY.as_secs_f64() / 10.0);
+        let path = dir.song("hymn-0000");
+        look.seen((path.clone(), as_saved(&path)));
+        let began = Instant::now();
+        let read = look.read_again(began + STEP * 2);
+        println!("after one save: {read} read, {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+        for n in 0..SONGS {
+            let path = dir.song(&format!("hymn-{n:04}"));
+            look.seen((path.clone(), as_saved(&path)));
+        }
+        let (began, mut reads) = (Instant::now(), Vec::new());
+        while reads.last() != Some(&0) {
+            reads.push(look.read_again(began + STEP * 2));
+        }
+        let took = began.elapsed().as_secs_f64() * 1000.0;
+        println!("after an import of all of them: {took:.1} ms in all, songs read at each look: {reads:?}");
         for n in 0..500 {
             dir.write(&format!("hymn-{n:04}"), "changed by a script");
         }

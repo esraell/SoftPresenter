@@ -139,28 +139,33 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits) -> Result<Opened,
     let mut zip = archive(path).map_err(|why| why.refused(path, &name))?;
     let Entries { songs, labels, mut left_out } = entries(&mut zip, path, &name, limits)?;
     // Each song read and its bytes let go before the next, within its cap and the cap on all of
-    // them. One that can't be read is left out and named, unless it is the bundle's only song.
+    // them: its bytes and the text its slides hold. One that can't be read is left out and named,
+    // unless it is the bundle's only song.
     let only = songs.len() == 1;
     let (mut documents, mut unread, mut read) = (Vec::new(), Vec::new(), 0u64);
     for (at, entry) in &songs {
         let cap = limits.song.min(limits.all_songs.saturating_sub(read));
-        let document =
-            read_song(&mut zip, *at, cap)
-                .map_err(|why| {
+        let document = read_song(&mut zip, *at, cap)
+            .map_err(
+                |why| {
                     if cap < limits.song && why == SongProblem::TooLarge { SongProblem::TooManyWords } else { why }
-                })
-                .and_then(|bytes| {
-                    read += bytes.len() as u64;
-                    sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)
-                })
-                .and_then(|mut document| {
-                    let boxes = behind_from_boxes(&mut document);
-                    // A song of pictures in boxes alone would come in as empty slides.
-                    if document.media.is_empty() && !has_words(&document.song) {
-                        return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
-                    }
-                    Ok((document, boxes))
-                });
+                },
+            )
+            .and_then(|bytes| {
+                read += bytes.len() as u64;
+                let document = sp_model::read_pro_document(&bytes, &title_of(entry)).map_err(SongProblem::Document)?;
+                // A small document can make many slides of the same words, each with its own copy.
+                read += document.text as u64;
+                Ok(document)
+            })
+            .and_then(|mut document| {
+                let boxes = behind_from_boxes(&mut document);
+                // A song of pictures in boxes alone would come in as empty slides.
+                if document.media.is_empty() && !has_words(&document.song) {
+                    return Err(SongProblem::Document(sp_model::Reason::OnlyPictures));
+                }
+                Ok((document, boxes))
+            });
         match document {
             Ok(document) => documents.push(document),
             Err(why) if only => return Err(song_problem(&name, &why).into()),
@@ -415,10 +420,9 @@ pub fn bring(
                     let path = place(staged, &dir, brought);
                     let item = path.as_deref().and_then(|path| item_for(path, staged));
                     if item.is_none() {
-                        if let Some(path) = path.filter(|_| (brought.pictures, brought.videos) != before) {
-                            let _ = std::fs::remove_file(path);
-                            (brought.pictures, brought.videos) = before;
-                        }
+                        let made = path.filter(|_| (brought.pictures, brought.videos) != before);
+                        brought.take_back(&staged.file, &dir, made.as_deref());
+                        (brought.pictures, brought.videos) = before;
                         failed.push(staged.name.clone());
                     }
                     item
@@ -453,17 +457,17 @@ pub(crate) enum Placing {
     Copy,
 }
 
-/// The most an import copies into the library in all, as its copies are made on the window's
-/// thread: past it, a song document's files are shown from where they are.
+/// The most an import copies into the library in all: past it, a song document's files are shown
+/// from where they are, and the disk isn't filled by one import.
 pub(crate) const MOST_COPIED_AT_ONCE: u64 = 1024 * 1024 * 1024;
 
 /// The ending of a copy being written into the Media folder (see [`Placing::Copy`]).
 const COPYING: &str = ".copying";
 
-/// Takes away the copies a quit or a crash left part written in `dir`, as an import starts: only
-/// names the app makes for them (a dot, an id, `.copying`). Copies are made one at a time, on the
-/// window's thread, by the one copy of the app a data folder has, so none is being written now.
-pub(crate) fn tidy_copying(dir: &Path) {
+/// Takes away the copies a quit or a crash left part written in `dir`: only names the app makes
+/// for them (a dot, an id, `.copying`), last written before `start`, when this copy of the app
+/// (the only one a data folder has) started: so none that is being written now.
+pub(crate) fn tidy_copying(dir: &Path, start: std::time::SystemTime) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -471,7 +475,8 @@ pub(crate) fn tidy_copying(dir: &Path) {
             .strip_prefix('.')
             .and_then(|rest| rest.strip_suffix(COPYING))
             .is_some_and(|id| Uuid::parse_str(id).is_ok());
-        if left && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        let earlier = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|written| written < start);
+        if left && earlier && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -489,13 +494,35 @@ pub(crate) fn place_file(
     brought: &mut pack::Brought,
     placing: Placing,
 ) -> Option<PathBuf> {
+    if let Some(done) = brought.placed(from, dir) {
+        return done;
+    }
+    crate::bringing::window_reads("an import's file put in the library");
+    brought.over_the_total = false;
+    let placed = place_file_now(from, name, video, dir, brought, placing);
+    let placed = placed.unwrap_or(if brought.over_the_total { pack::Placed::OverTheTotal } else { pack::Placed::Not });
+    brought.note(from, dir, placed)
+}
+
+fn place_file_now(
+    from: &Path,
+    name: &str,
+    video: bool,
+    dir: &Path,
+    brought: &mut pack::Brought,
+    placing: Placing,
+) -> Option<pack::Placed> {
+    use pack::Placed;
     // Only a plain file: never a link, which could lead to any file on the computer.
     if !std::fs::symlink_metadata(from).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
+    if let Some(ours) = brought.same_of_ours(from, dir) {
+        return Some(ours);
+    }
     if let Some(same) = pack::same_file_in(dir, from) {
         brought.already += 1;
-        return Some(dir.join(same));
+        return Some(Placed::There(dir.join(same)));
     }
     std::fs::create_dir_all(dir).ok()?;
     // A copy is written first, in full, under a name of its own, then given its name below.
@@ -523,6 +550,7 @@ pub(crate) fn place_file(
                 return None;
             }
         }
+        let made = crate::images::Made::new(to.clone());
         let placed = match &writing {
             Some(writing) => std::fs::rename(writing, &to),
             // Moved within the app's own folder; copied only when that can't be.
@@ -534,7 +562,7 @@ pub(crate) fn place_file(
             }),
         };
         if placed.is_err() {
-            let _ = std::fs::remove_file(&to);
+            // (Its name is given up as `made` goes.)
             if let Some(writing) = &writing {
                 let _ = std::fs::remove_file(writing);
             }
@@ -545,7 +573,7 @@ pub(crate) fn place_file(
         } else {
             brought.pictures += 1;
         }
-        return Some(to);
+        return Some(Placed::Made(made));
     }
     if let Some(writing) = &writing {
         let _ = std::fs::remove_file(writing);
@@ -1112,6 +1140,27 @@ mod tests {
         assert_eq!(shows(&songs[2]), vec![None]);
     }
 
+    /// Small documents that each name one slide over and over would fill the memory together,
+    /// each with less than one document may hold.
+    #[test]
+    fn a_bundles_songs_are_held_to_the_text_their_slides_have_not_to_their_files_alone() {
+        use sp_model::pro_example::{cue, field, group};
+        let dir = TempDir::new("repeated");
+        let words = format!(r"{{\rtf1 {}}}", "a".repeat(1000));
+        let song =
+            [field(12, &group("g", "", &["a"; 200])), field(13, &cue("a", &[words.as_str()], "", true))].concat();
+        let limit = 300_000;
+        assert!(song.len() * 4 < limit, "the files alone are within it");
+        let bundle = dir.0.join("Many.proBundle");
+        let entries: Vec<(&str, &[u8])> =
+            ["One.pro", "Two.pro", "Three.pro", "Four.pro"].iter().map(|name| (*name, song.as_slice())).collect();
+        zip_of(&bundle, &entries);
+        let together = Limits { all_songs: limit as u64, ..Limits::NORMAL };
+        let opened = open_with(&bundle, &dir.0.join("s"), &together).unwrap();
+        assert_eq!(opened.songs.len(), 2);
+        assert_eq!(opened.left_out.len(), 2, "{:?}", opened.left_out);
+    }
+
     #[test]
     fn a_bundles_songs_are_capped_in_number_and_size_and_said_when_left_out() {
         use sp_model::pro_example::titled_song_showing;
@@ -1129,7 +1178,8 @@ mod tests {
         assert_eq!(opened.songs.len(), 2);
         assert_eq!(opened.left_out, ["2 more songs (a bundle brings in at most 2 songs)"]);
         // Past the cap on all the songs together, the rest are left out and named.
-        let room = (songs[0].len() + songs[1].len()) as u64;
+        let takes = |song: &[u8]| song.len() + sp_model::read_pro_document(song, "x").unwrap().text;
+        let room = (takes(&songs[0]) + takes(&songs[1])) as u64;
         let together = Limits { all_songs: room, ..Limits::NORMAL };
         let opened = open_with(&bundle, &dir.0.join("s2"), &together).unwrap();
         let titles: Vec<&str> = opened.songs.iter().map(|song| song.song.title.as_str()).collect();
@@ -1377,7 +1427,10 @@ mod tests {
         let leftover = media.join(format!(".{}.copying", Uuid::new_v4()));
         std::fs::write(&leftover, b"cut sh").unwrap();
         std::fs::write(media.join(".notes.copying"), b"not one of the app's").unwrap();
-        tidy_copying(&media);
+        let now = std::time::SystemTime::now();
+        tidy_copying(&media, now - std::time::Duration::from_secs(60));
+        assert!(leftover.is_file(), "one written since the start stays");
+        tidy_copying(&media, now + std::time::Duration::from_secs(60));
         assert_eq!(files_in(&media), vec![media.join(".notes.copying")], "only the app's leftovers go");
         std::fs::remove_file(media.join(".notes.copying")).unwrap();
         let mut brought = pack::Brought::default();

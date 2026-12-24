@@ -419,6 +419,37 @@ pub fn fixed_text_label() -> &'static str {
     t("editor.role.fixed_text", "Fixed text")
 }
 
+/// A theme's template remade from a draft of it, as the Theme Editor remakes it after each
+/// change (and `object …` after each of its changes): `before` is the draft's slide before the
+/// change.
+pub fn template_from_draft(
+    template: &sp_model::ThemeTemplate,
+    before: &Slide,
+    draft: &mut EditDraft,
+) -> sp_model::ThemeTemplate {
+    // What a box added in the editor holds is settled once, here, and never from its name: Main
+    // or Reference when the template has room, or else fixed text. Undo and Redo put back what
+    // was, settled as it was then.
+    let stepped = draft.stepped;
+    if !stepped {
+        settle_boxes(template, before, &mut draft.slide);
+    }
+    // A layout's shapes, pictures, videos and fixed text are drawn behind the words on its
+    // slides or in front of them, so the editor keeps each behind all its boxes for words or in
+    // front of them all; a new one starts behind them, but for fixed text, which starts in front
+    // (behind them it could not be picked on the slide). Undo and Redo put back what was.
+    let known: Vec<Uuid> = template.objects.iter().map(|object| object.id).collect();
+    let fixed_text: Vec<Uuid> = draft
+        .slide
+        .objects
+        .iter()
+        .filter(|object| sp_model::ThemeTemplate::is_fixed_text(object))
+        .map(|object| object.id)
+        .collect();
+    draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
+    template.with_slide(&draft.slide)
+}
+
 /// Settles what the text boxes of a template's slide hold after a change in the Theme Editor,
 /// `before` being the slide as it was. No role is ever made from a box's name.
 ///
@@ -651,6 +682,34 @@ pub fn clear_spans_for_changes(
     }
 }
 
+/// Puts a picture or a video on a slide, just above its background and under everything else
+/// ([`Slide::over_the_background`]). Returns its id.
+pub fn put_picture(slide: &mut Slide, picture: &crate::images::Imported) -> Uuid {
+    let object = picture.object();
+    let id = object.id;
+    let at = slide.over_the_background();
+    slide.objects.insert(at, object);
+    id
+}
+
+/// Whether the slide has this box, and it is a picture's or a video's.
+pub fn is_picture_box(slide: &Slide, id: Uuid) -> bool {
+    slide.objects.iter().any(|object| object.id == id && matches!(object.kind, ObjectKind::Image { .. }))
+}
+
+/// Changes the media in one box of a slide, leaving its frame and look as they were. False when the
+/// slide has no such box, or it shows that already.
+pub fn change_picture(slide: &mut Slide, id: Uuid, picture: &crate::images::Imported) -> bool {
+    let Some(object) = slide.objects.iter_mut().find(|object| object.id == id) else { return false };
+    let ObjectKind::Image { file, file_name, .. } = &mut object.kind else { return false };
+    if *file == picture.file && *file_name == picture.file_name {
+        return false;
+    }
+    file.clone_from(&picture.file);
+    file_name.clone_from(&picture.file_name);
+    true
+}
+
 impl EditDraft {
     /// Starts editing a slide of the show.
     pub fn of(show: &Show, at: SlideRef) -> Option<EditDraft> {
@@ -721,6 +780,110 @@ impl EditDraft {
         EditDraft { layered: true, ..EditDraft::of_slide(template.as_slide(sample_words()), which) }
     }
 
+    /// Testing aid (`SOFTPRESENTER_TYPING_IN`): the first time the draft has a box of words called
+    /// `name`, begins typing in it with its third to fifth characters selected, as a person would
+    /// with the pointer. What is typed in, and of how many objects, when that isn't what was
+    /// `said` last. Never begun again, so a draft that lost the typing says so.
+    pub fn typing_aid(&mut self, name: &str, said: &mut Option<String>) -> Option<String> {
+        let words = self.slide.objects.iter().find(|object| object.name == name && object.as_text().is_some())?.id;
+        if said.is_none() {
+            self.select_only(Some(words));
+            self.typing = Some(words);
+            self.typing_caret = crate::type_on_slide::Caret::select(2, 5);
+            self.typing_range = Some((2, 5));
+        }
+        let typing = match (self.typing == Some(words), self.typing_range) {
+            (true, Some((from, to))) => format!("typing in {name}, {from} to {to} selected"),
+            (true, None) => format!("typing in {name}"),
+            (false, _) => format!("not typing in {name}"),
+        };
+        let now = format!("{typing}, of {} objects", self.slide.objects.len());
+        (said.as_ref() != Some(&now)).then(|| said.insert(now).clone())
+    }
+
+    /// This draft, made again of what a command from outside the editor has just changed, going on
+    /// from `was`, the draft the editor had open on it: the objects picked stay picked, words
+    /// being typed stay the box's that is typed in, with the caret and the selection where they
+    /// were, and so does a name being typed in the Objects list, as long as the object is still
+    /// there. Escape puts back the words as they were when typing began, or as the command left
+    /// them if it changed that box's words.
+    pub fn going_on(mut self, was: &EditDraft) -> EditDraft {
+        let there = |slide: &Slide, id: Uuid| slide.objects.iter().any(|object| object.id == id);
+        if self.at != was.at {
+            return self;
+        }
+        // A template's boxes for words are made anew with each draft of it: each is the box of
+        // its role.
+        if self.layered {
+            for object in self.slide.objects.iter_mut().filter(|object| is_words_box(object)) {
+                if let Some(old) = was.slide.objects.iter().find(|old| is_words_box(old) && old.role == object.role) {
+                    object.id = old.id;
+                }
+            }
+        }
+        // Picked still: with nothing picked, the next Escape would clear the screens.
+        self.selected = was.selected.filter(|id| there(&self.slide, *id));
+        self.also = was.also.iter().copied().filter(|id| there(&self.slide, *id)).collect();
+        let typing = was.typing.filter(|id| there(&self.slide, *id));
+        self.renaming = was.renaming.clone().filter(|(id, _)| there(&self.slide, *id));
+        if let Some(id) = typing {
+            let words = |slide: &Slide| {
+                let object = slide.objects.iter().find(|object| object.id == id);
+                object.map(|object| (object.as_text().unwrap_or_default().to_owned(), object.spans().to_vec()))
+            };
+            let (now, before) = (words(&self.slide), words(&was.slide));
+            let same = now.as_ref().map(|(text, _)| text) == before.as_ref().map(|(text, _)| text);
+            self.typing = Some(id);
+            self.typing_started = was.typing_started;
+            self.typing_refocus = was.typing_refocus;
+            self.typing_range = was.typing_range;
+            self.typing_caret = was.typing_caret.clone();
+            if !same {
+                self.typing_caret.composing = None;
+            }
+            self.typing_backup = if now == before { was.typing_backup.clone() } else { now };
+        }
+        self
+    }
+
+    /// This draft once its song's slides were changed from outside the editor, as
+    /// [`EditDraft::as_in_song`] makes it: a change of its own, so there is nothing to redo.
+    pub fn after_song_changed(&self, show: &Show) -> Option<EditDraft> {
+        let mut now = self.as_in_song(show)?;
+        now.redo.clear();
+        Some(now)
+    }
+
+    /// Lets go of what can be undone and redone here.
+    pub fn forget_steps(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// This draft with its slide as its song has it now (`show`): the same slide, found by its id
+    /// wherever it now is, with what is typed, picked and can be undone and redone kept. `None`
+    /// when the song no longer has the slide. The next letters typed are an undo step of their
+    /// own, as the song's change comes between.
+    pub fn as_in_song(&self, show: &Show) -> Option<EditDraft> {
+        let song = show.presentations().get(self.at.presentation)?;
+        let (slide, same) = crate::home::edited_slide_place(song, self.slide.id, self.at.slide)?;
+        if !same {
+            return None;
+        }
+        let was = EditDraft { at: SlideRef { slide, ..self.at }, ..self.clone() };
+        let now = EditDraft::of(show, was.at)?;
+        // Nothing on the slide changed: the editor stays just as it is, a drag under way too.
+        let mut now = if now.slide.objects == was.slide.objects {
+            EditDraft { slide: now.slide, ..was }
+        } else {
+            // The same serial: it is the same slide's draft, so its undo steps stay in the order.
+            let (undo, redo, serial, grid) = (was.undo.clone(), was.redo.clone(), was.serial, was.grid);
+            EditDraft { undo, redo, serial, grid, ..now.going_on(&was) }
+        };
+        now.break_run();
+        Some(now)
+    }
+
     pub fn selected_object(&self) -> Option<&Object> {
         let id = self.selected?;
         self.slide.objects.iter().find(|o| o.id == id)
@@ -768,6 +931,11 @@ impl EditDraft {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// Whether undoing or redoing a change of the draft can bring back an object that shows this file.
+    pub fn steps_show_file(&self, path: &std::path::Path) -> bool {
+        self.undo.iter().chain(&self.redo).any(|slide| crate::images::on_slide(slide, path))
     }
 
     pub fn clear_redo(&mut self) {
@@ -824,6 +992,7 @@ impl EditDraft {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: sp_model::StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
@@ -865,34 +1034,8 @@ impl EditDraft {
     /// ([`Slide::over_the_background`]).
     pub fn add_image(&mut self, picture: &crate::images::Imported) {
         self.record();
-        let object = picture.object();
-        self.selected = Some(object.id);
+        self.selected = Some(put_picture(&mut self.slide, picture));
         self.also.clear();
-        let at = self.slide.over_the_background();
-        self.slide.objects.insert(at, object);
-    }
-
-    /// Puts several pictures or videos on the slide, as [`EditDraft::add_image`] does each, in
-    /// the order given (dropped together, say): the first is the lowest, and the last is picked.
-    pub fn add_images(&mut self, pictures: &[crate::images::Imported]) {
-        for picture in pictures {
-            self.add_image(picture);
-        }
-    }
-
-    /// Changes the media in one box, leaving its frame and look as they were.
-    pub fn replace_image(&mut self, id: Uuid, picture: crate::images::Imported) {
-        let Some(at) = self.slide.objects.iter().position(|object| object.id == id) else { return };
-        let ObjectKind::Image { file, file_name, .. } = &self.slide.objects[at].kind else { return };
-        if *file == picture.file && *file_name == picture.file_name {
-            return;
-        }
-        self.record();
-        self.break_run();
-        if let ObjectKind::Image { file, file_name, .. } = &mut self.slide.objects[at].kind {
-            *file = picture.file;
-            *file_name = picture.file_name;
-        }
     }
 
     /// Puts an object on the slide, in front of everything, selected.
@@ -2216,7 +2359,7 @@ mod tests {
                 height: 600,
             })
             .collect();
-        d.add_images(&dropped);
+        dropped.iter().for_each(|picture| d.add_image(picture));
         let names: Vec<&str> = d.slide.objects.iter().map(|o| o.name.as_str()).collect();
         assert_eq!(&names[..3], ["one", "two", "three"]);
         for (object, picture) in d.slide.objects.iter().zip(&dropped) {
@@ -2316,6 +2459,20 @@ mod tests {
         // The edges not being dragged are never moved, however near a line they are.
         let frame = SlideRect { x: 3.0, y: 200.0, w: 500.0, h: 300.0 };
         assert_eq!(snapped_resize(frame, Handle::Bottom, &[]).0, frame);
+    }
+
+    #[test]
+    fn a_video_taken_off_the_slide_is_known_while_undo_can_bring_it_back() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let mut draft = EditDraft::of_slide(Slide::new(Vec::new()), 0);
+        assert!(!draft.steps_show_file(&video));
+        draft.undo.push(Slide::new(vec![object]));
+        assert!(draft.steps_show_file(&video), "to undo");
+        assert!(draft.undo() && draft.undo.is_empty());
+        assert!(!draft.steps_show_file(&video), "on the slide itself now");
+        assert!(draft.redo());
+        assert!(draft.steps_show_file(&video) && !draft.steps_show_file(&video.with_file_name("Other.mp4")));
     }
 
     #[test]
@@ -2790,5 +2947,74 @@ mod tests {
         assert!(d.undo());
         assert_eq!(d.slide, first);
         assert!(!d.undo());
+    }
+
+    /// A command that changes what the editor has open leaves the operator typing: the box, the
+    /// caret, the selection and a name half typed stay, unless what they are of has gone.
+    #[test]
+    fn a_draft_made_again_goes_on_with_what_is_being_typed() {
+        let mut was = draft();
+        let other = Object::shape(sp_model::Shape::Rectangle);
+        was.slide.objects.push(other.clone());
+        let id = was.slide.objects[0].id;
+        was.typing = Some(id);
+        was.selected = Some(id);
+        was.typing_caret = crate::type_on_slide::Caret { anchor: 1, focus: 3, ..Default::default() };
+        was.typing_range = Some((1, 3));
+        was.typing_backup = Some(("Before".to_owned(), Vec::new()));
+        let again = |was: &EditDraft, change: &dyn Fn(&mut Slide)| {
+            let mut now = draft();
+            now.slide = was.slide.clone();
+            change(&mut now.slide);
+            now.going_on(was)
+        };
+        // Another object changed: typing goes on just as it was.
+        let now = again(&was, &|slide| slide.objects.last_mut().expect("the bar").opacity = 0.5);
+        assert_eq!((now.typing, now.selected, now.typing_range), (Some(id), Some(id), Some((1, 3))));
+        assert_eq!((now.typing_caret.anchor, now.typing_caret.focus), (1, 3));
+        assert_eq!(now.typing_backup, Some(("Before".to_owned(), Vec::new())), "Escape as before");
+        assert_eq!(now.slide.objects.last().expect("the bar").opacity, 0.5);
+        // Its own words changed by the command: Escape goes back to those, not to older ones.
+        let now = again(&was, &|slide| {
+            if let ObjectKind::Text { text, .. } = &mut slide.objects[0].kind {
+                "New".clone_into(text);
+            }
+        });
+        assert_eq!((now.typing, now.typing_backup), (Some(id), Some(("New".to_owned(), Vec::new()))));
+        // Only picked, nothing typed: still picked, so Escape lets go of it and doesn't clear.
+        let typing = was.typing.take();
+        was.also = vec![other.id];
+        let now = again(&was, &|slide| slide.objects[0].hidden = true);
+        assert_eq!((now.typing, now.selected, now.also), (None, Some(id), vec![other.id]));
+        let now = again(&was, &|slide| slide.objects.retain(|object| object.id != id));
+        assert_eq!((now.selected, now.also), (None, vec![other.id]), "gone, so not picked");
+        was.also.clear();
+        was.typing = typing;
+        // The box is gone: nothing is typed in.
+        let now = again(&was, &|slide| slide.objects.retain(|object| object.id != id));
+        assert_eq!((now.typing, now.selected), (None, None));
+        // A name half typed.
+        was.typing = None;
+        was.renaming = Some((other.id, "Half a na".to_owned()));
+        let mut now = draft();
+        now.slide = was.slide.clone();
+        assert_eq!(now.clone().going_on(&was).renaming, was.renaming);
+        // Another slide's draft takes nothing over.
+        now.at.slide += 1;
+        assert_eq!(now.going_on(&was).renaming, None);
+    }
+
+    /// The same in the Theme Editor, whose boxes for words get new ids with each draft.
+    #[test]
+    fn a_templates_box_keeps_the_name_being_typed_for_it() {
+        let theme = Theme::builtin();
+        let template = theme.templates.iter().find(|template| !template.boxes.is_empty()).expect("a box for words");
+        let mut was = EditDraft::of_template(template, 0);
+        let main = was.slide.objects.iter().find(|object| object.role.is_some()).expect("a box").clone();
+        was.renaming = Some((main.id, "Half".to_owned()));
+        let now = EditDraft::of_template(template, 0).going_on(&was);
+        assert_eq!(now.renaming, was.renaming);
+        let kept = now.slide.objects.iter().find(|object| object.id == main.id).expect("the box");
+        assert_eq!(kept.role, main.role);
     }
 }

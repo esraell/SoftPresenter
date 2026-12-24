@@ -99,6 +99,18 @@ pub enum ObjectKind {
         file_name: Option<String>,
         #[serde(default)]
         fit: ImageFit,
+        /// The shape the picture is cut to: none (its whole place), a circle (as wide as the
+        /// place's shorter side, in its middle) or a rounded rectangle. None is written as
+        /// nothing, so a file from before this, or one that sets none, reads and saves as it
+        /// was; a version from before it draws the whole place. Read it with
+        /// [`ObjectKind::image_mask`] and set it with [`ObjectKind::set_image_mask`].
+        #[serde(default, skip_serializing_if = "ImageMask::is_none")]
+        mask: ImageMask,
+        /// How round a rounded mask's corners are: their radius as a share of the place's
+        /// shorter side, as a rounded rectangle's (from 0 to [`Shape::CORNER_MOST`]). `None` is
+        /// the usual corner ([`Shape::CORNER_USUAL`]). Only a rounded mask has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        corner: Option<f32>,
     },
     /// A live web page in the object's place, laid out at the object's size. `url` is an
     /// `https` address (the app opens nothing else).
@@ -168,6 +180,10 @@ enum ObjectKindIn {
         file_name: Option<String>,
         #[serde(default)]
         fit: ImageFit,
+        #[serde(default, deserialize_with = "ImageMask::lenient")]
+        mask: ImageMask,
+        #[serde(default)]
+        corner: Option<f32>,
     },
     Web {
         url: String,
@@ -211,7 +227,16 @@ impl From<ObjectKindIn> for ObjectKind {
                     .filter(|corner| shape == Shape::RoundedRect && corner.is_finite())
                     .map(|corner| corner.clamp(0.0, Shape::CORNER_MOST)),
             },
-            ObjectKindIn::Image { file, file_name, fit } => ObjectKind::Image { file, file_name, fit },
+            // Only a rounded mask has a corner of its own, a number within its range.
+            ObjectKindIn::Image { file, file_name, fit, mask, corner } => ObjectKind::Image {
+                file,
+                file_name,
+                fit,
+                mask,
+                corner: corner
+                    .filter(|corner| mask == ImageMask::Rounded && corner.is_finite())
+                    .map(|corner| corner.clamp(0.0, Shape::CORNER_MOST)),
+            },
             ObjectKindIn::Web { url } => ObjectKind::Web { url },
             ObjectKindIn::Ndi { source, scaling, quality, sound } => {
                 ObjectKind::Ndi { source, scaling, quality, sound }
@@ -223,6 +248,11 @@ impl From<ObjectKindIn> for ObjectKind {
 }
 
 impl ObjectKind {
+    /// A picture (or video) from a file, fitted as asked, showing whole in its place (no mask).
+    pub fn image(file: String, file_name: Option<String>, fit: ImageFit) -> ObjectKind {
+        ObjectKind::Image { file, file_name, fit, mask: ImageMask::None, corner: None }
+    }
+
     /// How round a rectangle's corners are, as a share of its shorter side (see the `corner` of
     /// [`ObjectKind::Shape`]): 0 for a plain rectangle, the usual corner for a rounded one that
     /// sets none. `None` for every other shape and kind, which have no corner to set.
@@ -247,6 +277,31 @@ impl ObjectKind {
         }
         let share = share.clamp(0.0, Shape::CORNER_MOST);
         (*shape, *corner) = if share > 0.0 { (Shape::RoundedRect, Some(share)) } else { (Shape::Rectangle, None) };
+    }
+
+    /// The shape a picture is cut to, with how round a rounded one's corners are (a share of the
+    /// place's shorter side, the usual corner when it sets none; 0 for the others). `None` for
+    /// every other kind.
+    pub fn image_mask(&self) -> Option<(ImageMask, f32)> {
+        match self {
+            ObjectKind::Image { mask: ImageMask::Rounded, corner, .. } => Some((
+                ImageMask::Rounded,
+                corner.map_or(Shape::CORNER_USUAL, |corner| corner.clamp(0.0, Shape::CORNER_MOST)),
+            )),
+            ObjectKind::Image { mask, .. } => Some((*mask, 0.0)),
+            _ => None,
+        }
+    }
+
+    /// Cuts a picture to a shape. A rounded one keeps `corner` (kept within 0 to
+    /// [`Shape::CORNER_MOST`]; `None`, or what isn't a number, is the usual corner); the
+    /// others keep none. Nothing changes for another kind.
+    pub fn set_image_mask(&mut self, to: ImageMask, share: Option<f32>) {
+        let ObjectKind::Image { mask, corner, .. } = self else { return };
+        *mask = to;
+        *corner = share
+            .filter(|share| to == ImageMask::Rounded && share.is_finite())
+            .map(|share| share.clamp(0.0, Shape::CORNER_MOST));
     }
 
     /// Makes a shape another shape. A rounded rectangle chosen so starts with its usual corner;
@@ -350,6 +405,35 @@ impl ImageFit {
             ImageFit::Fill => "Fill",
             ImageFit::Stretch => "Stretch",
         }
+    }
+}
+
+/// The shape a picture is cut to in its place (see the `mask` of [`ObjectKind::Image`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageMask {
+    /// The whole place.
+    #[default]
+    None,
+    /// A circle as wide as the place's shorter side, in its middle: a person's photo, round.
+    Circle,
+    /// The place with its corners rounded, as a rounded rectangle's.
+    Rounded,
+}
+
+impl ImageMask {
+    pub const ALL: [ImageMask; 3] = [ImageMask::None, ImageMask::Circle, ImageMask::Rounded];
+
+    pub fn is_none(&self) -> bool {
+        *self == ImageMask::None
+    }
+
+    /// Reads a mask from a file, where one this version doesn't know (from a newer one) or
+    /// anything that isn't a mask is none: the picture shows whole, and the rest of the slide
+    /// still opens.
+    fn lenient<'de, D: serde::Deserializer<'de>>(from: D) -> Result<ImageMask, D::Error> {
+        let raw = serde_json::Value::deserialize(from)?;
+        Ok(serde_json::from_value(raw).unwrap_or_default())
     }
 }
 
@@ -624,6 +708,10 @@ pub struct Object {
     /// For a text object: what it shows instead of its words, if it is linked to something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<crate::TextLink>,
+    /// What live values change on it besides a text box's words: its picture, how much of a
+    /// shape is drawn, whether it shows. Boxed, as few objects have any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_links: Option<Box<crate::ValueLinks>>,
     /// On a stage layout, for an item such as the clock or a timer: how it shows what it shows.
     #[serde(default, skip_serializing_if = "StageShows::is_default")]
     pub shows: StageShows,
@@ -667,6 +755,7 @@ impl Object {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
@@ -693,6 +782,7 @@ impl Object {
             build_in: None,
             build_out: None,
             link: None,
+            value_links: None,
             shows: StageShows::default(),
             gradient: None,
             shown_paragraphs: None,
@@ -708,7 +798,7 @@ impl Object {
             name,
             frame: Some(SlideRect { x: (crate::SLIDE_WIDTH - w) / 2.0, y: (crate::SLIDE_HEIGHT - h) / 2.0, w, h }),
             fill: None,
-            kind: ObjectKind::Image { file, file_name: None, fit: ImageFit::Fit },
+            kind: ObjectKind::image(file, None, ImageFit::Fit),
             ..Object::shape(Shape::Rectangle)
         }
     }
@@ -951,10 +1041,13 @@ pub struct Slide {
     /// laid out as ever. Set on the copy the audience screens draw, never saved.
     #[serde(skip)]
     pub end_mark: Option<f32>,
-    /// What the theme layout's linked text (its clocks, a box showing the song's title…) shows
-    /// for this drawing, by object id. Set on the copy the screens draw, never saved.
+    /// The theme layout's objects that follow something, as this drawing shows them, drawn in
+    /// place of the layout's own of the same id: its linked text (its clocks, a box showing the
+    /// song's title, a box's live value fields) filled in, and each object that follows live
+    /// values (`value_links`: a picture, how full a bar is, whether it shows) as they say. Set
+    /// on the copy the screens draw, never saved.
     #[serde(skip)]
-    pub layout_link_text: Vec<(Uuid, String)>,
+    pub layout_filled: Vec<Object>,
 }
 
 impl Slide {
@@ -1049,7 +1142,7 @@ impl Slide {
             check: None,
             words_hidden: false,
             end_mark: None,
-            layout_link_text: Vec::new(),
+            layout_filled: Vec::new(),
         }
     }
 
@@ -1509,6 +1602,22 @@ impl Presentation {
         None
     }
 
+    /// Where the slide with this id is, by its place in the whole song: `near` when that place has
+    /// it (a file made elsewhere can have two slides of one id), else the first that does.
+    pub fn place_of_slide(&self, id: Uuid, near: usize) -> Option<usize> {
+        let has = |(_, slide): (&Group, &Slide)| slide.id == id;
+        if self.slide(near).is_some_and(has) {
+            return Some(near);
+        }
+        self.slides().position(has)
+    }
+
+    /// Whether two versions of a song have any slide in common, by its id.
+    pub fn shares_slides(&self, other: &Presentation) -> bool {
+        let ids: std::collections::HashSet<Uuid> = self.slides().map(|(_, slide)| slide.id).collect();
+        other.slides().any(|(_, slide)| ids.contains(&slide.id))
+    }
+
     /// The group a slide is in, and where in that group, by its place in the whole song.
     fn locate(&self, index: usize) -> Option<(usize, usize)> {
         let mut remaining = index;
@@ -1792,6 +1901,8 @@ pub struct MediaItem {
     pub path: std::path::PathBuf,
     /// How it fills the screen: cropped to fill it (the usual), fitted inside it, or stretched.
     pub fit: ImageFit,
+    /// Nobody has chosen `fit`: a new video's follows its shape once its size is known.
+    pub fit_by_shape: bool,
     /// A video starts again at its end; one that doesn't stays on its last picture.
     pub looping: bool,
     pub video: VideoSettings,
@@ -1804,20 +1915,32 @@ pub struct MediaItem {
 impl MediaItem {
     /// A live source has its own reference even when several items show the same source.
     pub fn ndi(id: Uuid, name: String, settings: NdiMedia) -> MediaItem {
-        MediaItem { id, ndi: Some(settings), ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}"))) }
+        MediaItem {
+            id,
+            ndi: Some(settings),
+            fit_by_shape: false,
+            ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}")))
+        }
     }
 
     pub fn ndi_source(&self) -> Option<&str> {
         self.ndi.as_ref()?.source.as_deref().filter(|name| !name.is_empty())
     }
 
-    /// A file in the media bin, filling the screen and, for a video, looping.
+    /// The same item with a fit of its own: one kept with it, or chosen by a person.
+    pub fn with_fit(self, fit: ImageFit) -> MediaItem {
+        MediaItem { fit, fit_by_shape: false, ..self }
+    }
+
+    /// A file new to the media bin: a video loops. It fills the screen, but for a video taller than it
+    /// is wide, which is shown whole (`fit_by_shape`).
     pub fn new(name: String, path: std::path::PathBuf) -> MediaItem {
         MediaItem {
             id: Uuid::new_v4(),
             name,
             path,
             fit: ImageFit::Fill,
+            fit_by_shape: true,
             looping: true,
             video: VideoSettings::default(),
             sample: None,
@@ -2445,6 +2568,69 @@ mod shape_corner_tests {
         let plain = read(r#""kind":"shape","shape":"rectangle""#);
         assert_eq!(plain.kind, ObjectKind::Shape { shape: Shape::Rectangle, corner: None });
         assert_eq!(plain.kind.corner(), Some(0.0));
+    }
+
+    /// A picture from a file written before masks reads with none, and saves exactly as it was
+    /// read: the same bytes, no `mask` or `corner`.
+    #[test]
+    fn a_picture_from_before_masks_has_none_and_saves_as_it_was() {
+        let written = shape_json(r#""kind":"image","file":"cross.png","file_name":"Cross.png","fit":"fill""#);
+        let object: Object = serde_json::from_str(&written).unwrap();
+        assert_eq!(object.kind, ObjectKind::image("cross.png".into(), Some("Cross.png".into()), ImageFit::Fill));
+        assert_eq!(object.kind.image_mask(), Some((ImageMask::None, 0.0)));
+        let saved = serde_json::to_value(&object).unwrap();
+        assert!(saved.get("mask").is_none() && saved.get("corner").is_none(), "{saved}");
+        let again: Object = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&again).unwrap(), saved);
+        // Nothing else has a mask.
+        assert_eq!(Object::shape(Shape::RoundedRect).kind.image_mask(), None);
+    }
+
+    /// A circle or a rounded mask is saved with its picture and comes back as it was; only a
+    /// rounded one keeps a corner, within its range.
+    #[test]
+    fn a_mask_is_saved_with_its_picture_and_read_back() {
+        let mut face = Object::image("face.png".into(), "Face".into(), 300, 300);
+        face.kind.set_image_mask(ImageMask::Circle, Some(0.3));
+        let saved = serde_json::to_string(&face).unwrap();
+        assert!(saved.contains(r#""mask":"circle""#) && !saved.contains("corner"), "{saved}");
+        let back: Object = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back, face);
+        assert_eq!(back.kind.image_mask(), Some((ImageMask::Circle, 0.0)));
+
+        face.kind.set_image_mask(ImageMask::Rounded, Some(0.2));
+        let saved = serde_json::to_string(&face).unwrap();
+        assert!(saved.contains(r#""mask":"rounded","corner":0.2"#), "{saved}");
+        let back: Object = serde_json::from_str(&saved).unwrap();
+        assert_eq!(back.kind.image_mask(), Some((ImageMask::Rounded, 0.2)));
+        // The usual corner when none is set; never past fully round, nor a corner that isn't a number.
+        face.kind.set_image_mask(ImageMask::Rounded, None);
+        assert_eq!(face.kind.image_mask(), Some((ImageMask::Rounded, Shape::CORNER_USUAL)));
+        face.kind.set_image_mask(ImageMask::Rounded, Some(4.0));
+        assert_eq!(face.kind.image_mask(), Some((ImageMask::Rounded, Shape::CORNER_MOST)));
+        face.kind.set_image_mask(ImageMask::Rounded, Some(f32::NAN));
+        assert_eq!(face.kind.image_mask(), Some((ImageMask::Rounded, Shape::CORNER_USUAL)));
+        face.kind.set_image_mask(ImageMask::None, Some(0.2));
+        assert_eq!(face.kind, ObjectKind::image("face.png".into(), None, ImageFit::Fit));
+        // Setting a mask on another kind changes nothing.
+        let mut bar = Object::shape(Shape::Rectangle);
+        bar.kind.set_image_mask(ImageMask::Circle, None);
+        assert_eq!(bar.kind, Object::shape(Shape::Rectangle).kind);
+    }
+
+    /// A file can't be trusted: a mask this version doesn't know (a newer one's) is none, so
+    /// the slide still opens with the picture whole; a corner out of range is kept within it,
+    /// and one beside a mask that isn't rounded is dropped.
+    #[test]
+    fn a_mask_from_a_file_is_read_with_care() {
+        let read_kind = |kind: &str| read(&format!(r#""kind":"image","file":"a.png",{kind}"#)).kind;
+        assert_eq!(read_kind(r#""mask":"star""#).image_mask(), Some((ImageMask::None, 0.0)));
+        assert_eq!(read_kind(r#""mask":7"#).image_mask(), Some((ImageMask::None, 0.0)));
+        assert_eq!(read_kind(r#""mask":null"#).image_mask(), Some((ImageMask::None, 0.0)));
+        assert_eq!(read_kind(r#""mask":"rounded","corner":9.5"#).image_mask(), Some((ImageMask::Rounded, 0.5)));
+        assert_eq!(read_kind(r#""mask":"rounded","corner":-1"#).image_mask(), Some((ImageMask::Rounded, 0.0)));
+        let ObjectKind::Image { corner, .. } = read_kind(r#""mask":"circle","corner":0.3"#) else { panic!() };
+        assert_eq!(corner, None);
     }
 
     #[test]

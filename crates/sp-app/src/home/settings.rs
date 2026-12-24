@@ -199,10 +199,11 @@ fn readout(pane: Pane, state: &HomeState, show: &Show) -> Option<Readout> {
         }
         Pane::AiAssistants => {
             let switches = state.mcp.switches;
-            let (key, english) = match (switches.allowed, switches.screens) {
-                (false, _) => return Some(off()),
-                (true, false) => tk("settings.state.ai.prepare", "Can prepare"),
-                (true, true) => tk("settings.state.ai.run", "Runs screens"),
+            let (key, english) = match (state.mcp.shows_full(), switches.allowed, switches.screens) {
+                (true, _, _) => tk("settings.state.ai.full", "Full control"),
+                (false, false, _) => return Some(off()),
+                (false, true, false) => tk("settings.state.ai.prepare", "Can prepare"),
+                (false, true, true) => tk("settings.state.ai.run", "Runs screens"),
             };
             // Its shortest is On: the light says as much, and the hover the whole.
             Some(Readout {
@@ -255,7 +256,11 @@ fn connected_services(state: &HomeState) -> usize {
         crate::timelychurch::Status::Connected | crate::timelychurch::Status::Refused
     );
     let songbooks = crate::catalog::offered() && crate::songbooks::state_words(&state.songbooks).0;
-    [voxlive, canva, timelychurch, songbooks].into_iter().filter(|on| *on).count()
+    // A studio's gear: the switcher and the mixer while connected, the Stream Decks while one is used.
+    let atem = state.studio.atem.status == crate::studio_cards::AtemStatus::Connected;
+    let mixer = state.studio.mixer.status == crate::mixer::Status::Connected;
+    let decks = state.studio.deck.decks.iter().any(|deck| deck.on);
+    [voxlive, canva, timelychurch, songbooks, atem, mixer, decks].into_iter().filter(|on| *on).count()
 }
 
 /// The list's width, as the design's left column.
@@ -542,6 +547,7 @@ fn pane_contents(ui: &mut egui::Ui, state: &mut HomeState, show: &Show, pane: Pa
                 songbooks,
                 &mut state.timelychurch,
                 ndi,
+                &mut state.studio,
                 &mut state.report_request,
             ) {
                 state.open_settings_at(Pane::Screens);
@@ -1326,6 +1332,7 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
                 }
             });
         }
+        start_at_login_row(ui, state);
         // A pre-release says so under Updates, as the setup's first step does.
         if let Some((heading, about)) = crate::updates::pre_release_words(crate::updates::VERSION) {
             let updates = t("settings.about.prerelease.updates", "Check Now, above, tells you when one is out.");
@@ -1396,6 +1403,47 @@ fn about_page(ui: &mut egui::Ui, state: &mut HomeState) {
         None => {}
     }
     crate::reports::ui::settings_card(ui, state);
+}
+
+/// Settings › About's Start when this computer starts (`start_at_login`): on or off as the
+/// system has it, read again every few seconds while the page shows (not every frame), and
+/// changed on the system at once with a click. A copy that may not change it (a test copy, or
+/// one not installed) shows the row faint, with why.
+fn start_at_login_row(ui: &mut egui::Ui, state: &mut HomeState) {
+    use crate::start_at_login;
+    let label = t("settings.start_at_login", "Start when this computer starts");
+    let id = ui.scope_id().with("start at login");
+    if let Some(why) = start_at_login::refusal() {
+        let why = why.words();
+        parts::row_greyed(ui, label, why, on_off_size(ui), |ui, place| {
+            let off = t("settings.off", "Off");
+            flat_button(ui, place, id, off, FontId::proportional(12.5), Flat::Plain, false).greyed(why);
+        });
+        return;
+    }
+    let read = || start_at_login::is_on().unwrap_or(false);
+    let stale = state.start_at_login.as_ref().is_none_or(|(at, _, _)| at.elapsed().as_secs() >= 3);
+    if stale {
+        let failed = state.start_at_login.take().and_then(|(_, _, failed)| failed);
+        state.start_at_login = Some((std::time::Instant::now(), read(), failed));
+    }
+    // It may be changed on the system, beside this window: looked at again while the row shows.
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
+    let (on, failed) = state.start_at_login.as_ref().map_or((false, None), |(_, on, failed)| (*on, failed.clone()));
+    let about =
+        t("settings.start_at_login.about", "SoftPresenter opens by itself when someone signs in to this computer.");
+    let note = failed.map_or_else(
+        || about.to_owned(),
+        |why| tf("settings.start_at_login.failed", "Not changed: {why}", &[("why", &why)]),
+    );
+    row(ui, label, &note, on_off_size(ui), |ui, place| {
+        if on_off(ui, place, id, on).hint(about).clicked() {
+            let changed = start_at_login::set(!on);
+            let now = changed.as_ref().map_or_else(|_| read(), |now| *now);
+            state.start_at_login = Some((std::time::Instant::now(), now, changed.err()));
+            ui.ctx().request_repaint();
+        }
+    });
 }
 
 /// Settings › Groups: each group's colour, name, the key that jumps to it and how many slides of
@@ -2216,6 +2264,10 @@ mod tests {
         assert_eq!(said(&state, Pane::AiAssistants), Some(("Can prepare".to_owned(), true)));
         state.mcp.switches.screens = true;
         assert_eq!(said(&state, Pane::AiAssistants), Some(("Runs screens".to_owned(), true)));
+        // Drawn as on (a capture run's picture: only the window's own question switches it on).
+        let mut full = HomeState::default();
+        full.mcp.stage(crate::mcp::pane::Staged::Full);
+        assert_eq!(said(&full, Pane::AiAssistants), Some(("Full control".to_owned(), true)));
         assert_eq!(said(&state, Pane::PhoneRemote), Some(("Off".to_owned(), false)));
         state.remote.on = true;
         assert_eq!(said(&state, Pane::PhoneRemote), Some(("0 people".to_owned(), true)));

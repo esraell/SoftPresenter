@@ -639,6 +639,7 @@ pub enum ReferenceStyle {
 /// A Bible that can be downloaded. Every entry must be free to pass on, including in an app
 /// that is sold: `docs/licences/bibles.md` says where each one's terms were read and what they
 /// ask. Do not add a Bible here without adding it there.
+#[derive(Debug)]
 pub struct Offered {
     pub language: &'static str,
     pub name: &'static str,

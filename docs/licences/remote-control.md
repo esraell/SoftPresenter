@@ -21,7 +21,7 @@ the rustls the app already had for downloading Bibles (on aws-lc-rs, as ureq use
 | tokio-rustls 0.26 (`aws_lc_rs`, `tls12`) | TLS on tokio, with the app's rustls | MIT OR Apache-2.0 |
 | tokio-tungstenite 0.29, tungstenite 0.29 | the WebSocket protocol | MIT; MIT OR Apache-2.0 |
 | sha1 0.10, data-encoding 2 | the WebSocket handshake | MIT OR Apache-2.0; MIT |
-| rand 0.9, rand_chacha 0.9, ppv-lite86 | tungstenite's (masks for frames a client sends; the server sends none) | MIT OR Apache-2.0 |
+| rand 0.9, rand_chacha 0.9, ppv-lite86 | tungstenite's (masks for frames a client sends: a main computer's link to a room; the server sends none) | MIT OR Apache-2.0 |
 | http-body 1, http-body-util 0.1, httpdate 1, mime 0.3, sync_wrapper 1, futures-sink | HTTP bodies, dates and types | MIT; MIT; MIT OR Apache-2.0; MIT OR Apache-2.0; Apache-2.0; MIT OR Apache-2.0 |
 | matchit 0.8 | axum's route matching | MIT AND BSD-3-Clause |
 | rcgen 0.14 (`aws_lc_rs`, `crypto`) | the certificate made on this computer | MIT OR Apache-2.0 |
@@ -50,9 +50,18 @@ from that connection; aws-lc-rs (rustls's) for the system's random source and SH
 Pictures are JPEG, through the `image` crate the app already had: its WebP encoder writes only
 lossless pictures, several times larger.
 
+Live values' sources (`crates/sp-app/src/sources`, [live-values-sources.md](../live-values-sources.md))
+use two of these directly, with nothing new built: tungstenite 0.29 (only its handshake) for
+their WebSocket client, on a thread of its own and over the same rustls, and webpki-roots 1
+(CDLA-Permissive-2.0), the root certificates ureq checks every download against, so a `wss`
+source is checked against the same ones.
+
 All can be combined with the GNU GPL version 3, as NOTICE.md's "Other libraries" says;
-`cargo metadata` lists each with its licence. Remote Control's tests also use
-tokio-tungstenite's WebSocket client and futures-util, both already among the crates above.
+`cargo metadata` lists each with its licence. A main computer's link to a SoftPresenter Room box
+(`crates/sp-app/src/room/link.rs`) is a WebSocket client: tungstenite's own, through
+tokio-tungstenite, a direct dependency since 16 December 2026 (it was the tests' alone). Remote
+Control's tests also use tokio-tungstenite's async client and futures-util, both already among
+the crates above.
 
 The page is set in the interface's own two faces, Inter and JetBrains Mono, served as their
 releases' unchanged web files ([interface-fonts.md](interface-fonts.md#on-the-remote-control-page)),

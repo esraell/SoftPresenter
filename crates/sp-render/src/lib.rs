@@ -1,26 +1,33 @@
 //! Turns a slide and a theme into a picture on the GPU. The same code draws outputs,
 //! thumbnails and previews, so the operator sees what the audience sees. Knows nothing about
-//! windows.
+//! windows. (On a Raspberry Pi the picture is painted on the processor and handed to the GPU
+//! finished: `cpu`; for the screens, on a thread of its own: `worker`.)
 
 mod close_mark;
+mod cpu;
 mod edit;
 mod fade_blend;
 mod fonts;
 mod gpu;
+mod lost;
 mod picture;
 mod pictures;
 mod scene;
 mod see_through;
+mod waiting;
+mod worker;
 mod yuv;
 
 pub use close_mark::{CloseMark, MarkLook, Square};
+pub use cpu::{NotDrawn, ProcessorPainter, slides_on_processor};
 pub use edit::{CaretLine, TextLine, TextPlace, text_place};
 pub use fade_blend::{FadeBlend, Weights, blend_weights};
 pub use fonts::{Fonts, bundled_regular, copy_large_fonts_into_caches};
 pub use gpu::{
-    CachedSide, MovingPicture, PaintError, Painter, early_stages_on_processor, read_pixels, read_pixels_gently,
-    target_texture,
+    CachedSide, MovingPicture, OverContent, PaintError, Painter, Pixels, Turn, early_stages_on_processor,
+    forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
 };
+pub use lost::{device_lost, drawing, panic_is_the_loss, set_device_lost, unless_lost};
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{
@@ -29,8 +36,9 @@ pub use pictures::{
     with_capture_pictures,
 };
 pub use pictures::{
-    draw_kept_only, forget_picture, is_web_key, lock_waits, read_ahead, set_picture_loader, set_small_picture_loader,
-    set_window_picture_waker, show_picture, web_key, with_async_pictures,
+    draw_kept_only, forget_picture, is_value_key, is_web_key, keep_pictures_for, keep_value_pictures, lock_waits,
+    read_ahead, read_it_later, set_picture_loader, set_small_picture_loader, set_window_picture_waker, show_picture,
+    show_picture_if_gone, shown_picture, value_key, web_key, with_async_pictures,
 };
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, ScreenPicture, UnderOf, build_layer_parts, build_layers,
@@ -38,8 +46,12 @@ pub use scene::{
     layout_objects, object_frame, plain_black, scrolls, set_ndi_tag_words, set_web_stand_in, shade_empty_boxes,
     show_placeholders, take_end_mark_left_out, transition, under_of, with_screen_pictures,
 };
-pub use see_through::{Solid, SolidPass, see_through_transition};
+pub use see_through::{Solid, SolidPass, see_through_transition, see_through_weights};
 pub use vello;
+pub use waiting::{
+    WAITING_MODULES, Waiting, WaitingCode, WaitingCorner, WaitingCornerLaid, WaitingGrid, WaitingLaid, WaitingPart,
+    WaitingShown, WaitingState, WaitingText, WaitingWords, waiting_corner_laid, waiting_grid, waiting_laid,
+};
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`). Left set on a church's computer, a switch that

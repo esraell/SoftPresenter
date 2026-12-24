@@ -170,38 +170,186 @@ impl Switch {
     }
 }
 
-/// Playlist items set to a version no theme has any more go back to the usual look. Returns
-/// true if any did.
-pub fn forget_in_playlists(services: &mut crate::service::Services, have: impl Fn(Uuid) -> bool) -> bool {
-    let mut changed = false;
-    let gone = |item: &crate::service::Item| item.show_with().is_some_and(|wanted| !have(wanted.version));
-    for list in &mut services.list {
-        if !list.items.iter().any(gone) {
-            continue;
-        }
-        list.edit(|items| {
-            for (item, _) in items {
-                if gone(item)
-                    && let Some(set) = item.show_with_mut()
-                {
-                    *set = None;
-                }
-            }
-        });
-        changed = true;
-    }
-    if changed {
-        services.changed = true;
-    }
-    changed
+/// How `version keep` is used.
+pub(crate) const KEEP_USAGE: &str = "version keep on|off";
+
+/// The refusal of `version keep` while no version is on.
+pub(crate) fn none_on() -> &'static str {
+    t("notices.versions.none_on", "No version is on: the screens show the usual look.")
 }
 
 /// Where a word is among `words`, splitting them there: the words before it and after it.
-fn split_at<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<&'a [String]>) {
+pub(crate) fn split_at<'a>(words: &'a [String], keyword: &str) -> (&'a [String], Option<&'a [String]>) {
     match words.iter().rposition(|word| word.eq_ignore_ascii_case(keyword)) {
         Some(at) => (&words[..at], Some(&words[at + 1..])),
         None => (words, None),
     }
+}
+
+/// What an [`Ask`] makes of the themes, worked out and not yet put in their places.
+#[derive(Clone, Debug)]
+pub(crate) struct Made {
+    /// The version it is about.
+    pub version: sp_model::Version,
+    /// Each theme it changes, by its place in the list, as it would be.
+    pub themes: Vec<(usize, sp_model::Theme)>,
+    /// The version taken out, for undo.
+    pub removed: Option<crate::removed::Removed>,
+    /// The set and the template of it a Theme Editor open on the theme then shows.
+    pub show: Option<(Option<Uuid>, usize)>,
+    /// The templates copied into the version, by name.
+    pub copied: Vec<String>,
+    /// What was done, in words, once it is.
+    pub said: String,
+}
+
+/// Works out what something asked about versions makes of the themes, changing nothing: the
+/// refusals for the window, a macro and the command line alike. [`Ask::Use`] and [`Ask::Keep`]
+/// change no theme.
+pub(crate) fn made(themes: &[sp_model::Theme], ask: Ask) -> Result<Made, String> {
+    let named = |id: Uuid| {
+        sp_model::all_versions(themes)
+            .into_iter()
+            .find(|version| version.id == id)
+            .ok_or(t("notices.versions.gone", "No theme has that version now."))
+    };
+    let theme_at = |at: usize| themes.get(at).cloned().ok_or(t("notices.theme_gone", "That theme is gone.").to_owned());
+    match ask {
+        Ask::Use { .. } | Ask::Keep(_) => Err("That changes no theme.".to_owned()),
+        Ask::Add { theme, name, from } => {
+            let typed = name.trim();
+            if typed.is_empty() {
+                return Err(t("notices.versions.needs_name", "A version needs a name.").to_owned());
+            }
+            // The same name as another theme's version is that version, so the screens
+            // switch together.
+            let version = sp_model::all_versions(themes)
+                .into_iter()
+                .find(|have| have.name.to_lowercase() == typed.to_lowercase())
+                .unwrap_or_else(|| sp_model::Version { id: Uuid::new_v4(), name: typed.to_owned() });
+            let mut target = theme_at(theme)?;
+            if target.has_version(version.id) {
+                return Err(tf(
+                    "notices.versions.has_already",
+                    "{theme} has the {version} version already.",
+                    &[("theme", &target.name), ("version", &version.name)],
+                ));
+            }
+            if from.is_empty() {
+                return Err(t("notices.versions.choose_template", "Choose a template for the version to start from.")
+                    .to_owned());
+            }
+            // The copies have ids of their own, so they take the names the window shows: a
+            // built-in template's in the language set.
+            let copied: Vec<String> =
+                from.iter().filter_map(|at| target.templates.get(*at)).map(crate::theme_store::given_name).collect();
+            if !target.add_version(&version, &from) {
+                return Err(t("notices.versions.templates_missing", "Those templates are not in the theme.").to_owned());
+            }
+            if let Some(added) = target.versions.iter_mut().find(|have| have.id == version.id) {
+                for (copy, name) in added.templates.iter_mut().zip(&copied) {
+                    copy.name.clone_from(name);
+                }
+            }
+            let said = format!("{} has the {} version: copies of {}.", target.name, version.name, copied.join(", "));
+            let show = Some((Some(version.id), 0));
+            Ok(Made { version, themes: vec![(theme, target)], removed: None, show, copied, said })
+        }
+        Ask::AddCopy { theme, version, from } => {
+            let mut target = theme_at(theme)?;
+            let copied = target.templates.get(from).map(crate::theme_store::given_name).unwrap_or_default();
+            let at = target
+                .add_copy_to_version(version, from)
+                .ok_or(t("notices.versions.template_missing", "That template is not in the theme."))?;
+            if let Some(copy) = target.set_mut(Some(version)).and_then(|templates| templates.get_mut(at)) {
+                copy.name.clone_from(&copied);
+            }
+            let name = target.versions.iter().find(|have| have.id == version).map(|have| have.name.clone());
+            Ok(Made {
+                version: sp_model::Version { id: version, name: name.unwrap_or_default() },
+                themes: vec![(theme, target)],
+                removed: None,
+                show: Some((Some(version), at)),
+                said: format!("Added a copy of {copied} to the version."),
+                copied: vec![copied],
+            })
+        }
+        Ask::Rename { version, name } => {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err(t("notices.versions.needs_name", "A version needs a name.").to_owned());
+            }
+            let old = named(version)?;
+            let taken = sp_model::all_versions(themes)
+                .iter()
+                .any(|have| have.id != version && have.name.to_lowercase() == name.to_lowercase());
+            if taken {
+                return Err(tf(
+                    "notices.versions.name_taken",
+                    "Another version is called {name} already.",
+                    &[("name", &name)],
+                ));
+            }
+            let renamed = |(at, theme): (usize, &sp_model::Theme)| {
+                let mut theme = theme.clone();
+                theme.rename_version(version, &name).then_some((at, theme))
+            };
+            Ok(Made {
+                themes: themes.iter().enumerate().filter_map(renamed).collect(),
+                removed: None,
+                show: None,
+                copied: Vec::new(),
+                said: format!("Renamed the {} version to {name}, in every theme that has it.", old.name),
+                version: old,
+            })
+        }
+        // At once, asking nothing: Undo puts it back, with its templates.
+        Ask::Remove { theme, version } => {
+            let old = named(version)?;
+            let mut target = theme_at(theme)?;
+            let theme_name = target.name.clone();
+            let place = target.versions.iter().position(|have| have.id == version);
+            let Some(gone) = place.map(|at| target.versions[at].clone()).filter(|_| target.remove_version(version))
+            else {
+                return Err(tf(
+                    "notices.versions.not_in_theme",
+                    "{theme} has no {version} version.",
+                    &[("theme", &theme_name), ("version", &old.name)],
+                ));
+            };
+            let removed = crate::removed::Removed::Version { theme: target.id, at: place.unwrap_or(0), version: gone };
+            let left = themes.iter().enumerate().any(|(at, have)| at != theme && have.has_version(version));
+            let old_name = &old.name;
+            let said = if left {
+                format!("Took the {old_name} version out of {theme_name}.")
+            } else {
+                format!(
+                    "Took the {old_name} version out of {theme_name}. No theme has it now, so it is gone, and \
+                     items set to it show in the usual look."
+                )
+            };
+            Ok(Made {
+                version: old,
+                themes: vec![(theme, target)],
+                removed: Some(removed),
+                show: Some((None, 0)),
+                copied: Vec::new(),
+                said,
+            })
+        }
+    }
+}
+
+/// The version a name (or number) stands for, among those the themes have.
+pub(crate) fn named(themes: &[sp_model::Theme], typed: &str) -> Result<sp_model::Version, String> {
+    let versions = sp_model::all_versions(themes);
+    if versions.is_empty() {
+        return Err("No theme has a version yet: sp version add NAME to THEME".to_owned());
+    }
+    let names: Vec<String> = versions.iter().map(|version| version.name.clone()).collect();
+    let ids: Vec<Uuid> = versions.iter().map(|version| version.id).collect();
+    let at = crate::commands::ids::find("version", &names, &ids, typed)?;
+    Ok(versions[at].clone())
 }
 
 impl crate::App {
@@ -219,15 +367,9 @@ impl crate::App {
         }
     }
 
-    /// The version a name (or number) stands for, among those the themes have.
-    fn version_named(&self, typed: &str) -> Result<sp_model::Version, String> {
-        let versions = sp_model::all_versions(&self.themes);
-        if versions.is_empty() {
-            return Err("No theme has a version yet: sp version add NAME to THEME".to_owned());
-        }
-        let names: Vec<String> = versions.iter().map(|version| version.name.clone()).collect();
-        let at = crate::control::find("version", &names, typed)?;
-        Ok(versions[at].clone())
+    /// The version a name (or number) stands for, among those the themes have ([`named`]).
+    pub(crate) fn version_named(&self, typed: &str) -> Result<sp_model::Version, String> {
+        named(&self.themes, typed)
     }
 
     /// Carries out one thing asked about versions. Returns what was done, in words.
@@ -262,10 +404,7 @@ impl crate::App {
             Ask::Keep(keep) => {
                 let state =
                     &mut self.running.as_mut().ok_or(t("notices.not_ready", "The app isn't ready."))?.home_state;
-                let on = state
-                    .version_switch
-                    .on
-                    .ok_or(t("notices.versions.none_on", "No version is on: the screens show the usual look."))?;
+                let on = state.version_switch.on.ok_or(none_on())?;
                 state.version_switch.set_keep(keep);
                 let name = state.versions.iter().find(|v| v.id == on.version).map_or("", |v| v.name.as_str());
                 Ok(if keep {
@@ -274,135 +413,54 @@ impl crate::App {
                     format!("The {name} version ends when the next item goes on screen.")
                 })
             }
-            Ask::Add { theme, name, from } => {
-                let typed = name.trim();
-                if typed.is_empty() {
-                    return Err(t("notices.versions.needs_name", "A version needs a name.").to_owned());
-                }
-                // The same name as another theme's version is that version, so the screens
-                // switch together.
-                let version = sp_model::all_versions(&self.themes)
-                    .into_iter()
-                    .find(|have| have.name.to_lowercase() == typed.to_lowercase())
-                    .unwrap_or_else(|| sp_model::Version { id: Uuid::new_v4(), name: typed.to_owned() });
-                let target = self.themes.get_mut(theme).ok_or(t("notices.theme_gone", "That theme is gone."))?;
-                if target.has_version(version.id) {
-                    return Err(tf(
-                        "notices.versions.has_already",
-                        "{theme} has the {version} version already.",
-                        &[("theme", &target.name), ("version", &version.name)],
-                    ));
-                }
-                if from.is_empty() {
-                    return Err(t(
-                        "notices.versions.choose_template",
-                        "Choose a template for the version to start from.",
-                    )
-                    .to_owned());
-                }
-                // The copies have ids of their own, so they take the names the window shows: a
-                // built-in template's in the language set.
-                let copied: Vec<String> = from
-                    .iter()
-                    .filter_map(|at| target.templates.get(*at))
-                    .map(crate::theme_store::given_name)
-                    .collect();
-                if !target.add_version(&version, &from) {
-                    return Err(
-                        t("notices.versions.templates_missing", "Those templates are not in the theme.").to_owned()
-                    );
-                }
-                if let Some(added) = target.versions.iter_mut().find(|have| have.id == version.id) {
-                    for (copy, name) in added.templates.iter_mut().zip(&copied) {
-                        copy.name.clone_from(name);
-                    }
-                }
-                let said =
-                    format!("{} has the {} version: copies of {}.", target.name, version.name, copied.join(", "));
-                self.versions_saved(&[theme], Some((Some(version.id), 0)));
-                Ok(said)
-            }
-            Ask::AddCopy { theme, version, from } => {
-                let target = self.themes.get_mut(theme).ok_or(t("notices.theme_gone", "That theme is gone."))?;
-                let copied = target.templates.get(from).map(crate::theme_store::given_name).unwrap_or_default();
-                let at = target
-                    .add_copy_to_version(version, from)
-                    .ok_or(t("notices.versions.template_missing", "That template is not in the theme."))?;
-                if let Some(copy) = target.set_mut(Some(version)).and_then(|templates| templates.get_mut(at)) {
-                    copy.name.clone_from(&copied);
-                }
-                self.versions_saved(&[theme], Some((Some(version), at)));
-                Ok(format!("Added a copy of {copied} to the version."))
-            }
-            Ask::Rename { version, name } => {
-                let name = name.trim().to_owned();
-                if name.is_empty() {
-                    return Err(t("notices.versions.needs_name", "A version needs a name.").to_owned());
-                }
-                let old = name_of(&self.themes, version)
-                    .ok_or(t("notices.versions.gone", "No theme has that version now."))?;
-                let taken = sp_model::all_versions(&self.themes)
-                    .iter()
-                    .any(|have| have.id != version && have.name.to_lowercase() == name.to_lowercase());
-                if taken {
-                    return Err(tf(
-                        "notices.versions.name_taken",
-                        "Another version is called {name} already.",
-                        &[("name", &name)],
-                    ));
-                }
-                let changed: Vec<usize> =
-                    (0..self.themes.len()).filter(|at| self.themes[*at].rename_version(version, &name)).collect();
-                self.versions_saved(&changed, None);
-                Ok(format!("Renamed the {old} version to {name}, in every theme that has it."))
-            }
-            // At once, asking nothing: Undo puts it back, with its templates.
-            Ask::Remove { theme, version } => {
-                let old = name_of(&self.themes, version)
-                    .ok_or(t("notices.versions.gone", "No theme has that version now."))?;
-                let target = self.themes.get_mut(theme).ok_or(t("notices.theme_gone", "That theme is gone."))?;
-                let theme_name = target.name.clone();
-                let place = target.versions.iter().position(|have| have.id == version);
-                let Some(gone) = place.map(|at| target.versions[at].clone()).filter(|_| target.remove_version(version))
-                else {
-                    return Err(tf(
-                        "notices.versions.not_in_theme",
-                        "{theme} has no {version} version.",
-                        &[("theme", &theme_name), ("version", &old)],
-                    ));
-                };
-                let removed =
-                    crate::removed::Removed::Version { theme: target.id, at: place.unwrap_or(0), version: gone };
-                if let Some(running) = self.running.as_mut() {
-                    running.home_state.removed.push(removed);
-                }
-                self.versions_saved(&[theme], Some((None, 0)));
-                let left = self.themes.iter().any(|theme| theme.has_version(version));
-                Ok(if left {
-                    format!("Took the {old} version out of {theme_name}.")
-                } else {
-                    format!(
-                        "Took the {old} version out of {theme_name}. No theme has it now, so it is gone, and \
-                         items set to it show in the usual look."
-                    )
-                })
+            ask => {
+                let made = made(&self.themes, ask)?;
+                Ok(self.put_made(made))
             }
         }
+    }
+
+    /// Puts what an [`Ask`] makes of the themes ([`made`]) in their places: what it takes out is
+    /// one step for undo, and each theme changed is saved and shown. Returns what was done, in
+    /// words.
+    pub(crate) fn put_made(&mut self, made: Made) -> String {
+        let changed: Vec<usize> = made.themes.iter().map(|(at, _)| *at).collect();
+        for (at, theme) in made.themes {
+            self.themes[at] = theme;
+        }
+        if let (Some(removed), Some(running)) = (made.removed, self.running.as_mut()) {
+            running.home_state.removed.push(removed);
+        }
+        self.versions_saved(&changed, made.show);
+        made.said
     }
 
     /// Puts back a template or a version deleted in the Theme Editor (`back`), where it was in
     /// its theme and open there if the editor shows that theme, or deletes it again (a redo).
     /// A version's last template comes back with its version. False, changing nothing, when the
-    /// theme is gone or has changed so much that it can't be.
-    pub(crate) fn redo_theme_removed(&mut self, removed: &crate::removed::Removed, back: bool) -> bool {
+    /// theme is gone or has changed so much that it can't be. `by_command`: asked for from outside
+    /// the window, so the Theme Editor stays on the template it has open.
+    pub(crate) fn redo_theme_removed(
+        &mut self,
+        removed: &crate::removed::Removed,
+        back: bool,
+        by_command: bool,
+    ) -> bool {
         use crate::removed::Removed;
-        let (Removed::Template { theme, .. } | Removed::Version { theme, .. }) = removed else { return false };
-        let Some(index) = self.themes.iter().position(|have| have.id == *theme) else { return false };
+        let theme = match removed {
+            Removed::Template { theme, .. } | Removed::Version { theme, .. } => *theme,
+            Removed::Objects { of, .. } => match &**of {
+                crate::removed::ObjectsOf::Template { theme, .. } => *theme,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let Some(index) = self.themes.iter().position(|have| have.id == theme) else { return false };
         let Some(show) = removed.redo_in_theme(&mut self.themes[index], back) else { return false };
         // A template for Bible slides put back in the main theme takes the translations back.
         let bible =
             matches!(removed, Removed::Template { template, .. } if template.bible) && index == self.songs_theme;
-        self.versions_saved(&[index], Some(show));
+        self.versions_saved(&[index], (!by_command).then_some(show));
         if bible && let Some(running) = self.running.as_mut() {
             running.home_state.bible.assign_boxes();
         }
@@ -411,8 +469,8 @@ impl crate::App {
 
     /// After versions changed in these themes (by their places): each is saved, the Theme
     /// Editor's copy of one brought up to date (showing `show`, a set and a template of it, when
-    /// given), and everything drawn with them drawn again.
-    fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
+    /// given, else the template it has open), and everything drawn with them drawn again.
+    pub(crate) fn versions_saved(&mut self, changed: &[usize], show: Option<(Option<Uuid>, usize)>) {
         for at in changed {
             self.hold_theme_for_output(*at);
             if !self.themes_unsaved.contains(at) {
@@ -422,14 +480,11 @@ impl crate::App {
         self.unsaved_since = Some(std::time::Instant::now());
         self.themes_changed();
         if let Some(running) = self.running.as_mut()
-            && let Some(edit) = running.home_state.theme_edit.as_mut()
-            && changed.contains(&edit.index)
-            && let Some(theme) = self.themes.get(edit.index)
+            && let Some(at) = running.home_state.theme_edit.as_ref().map(|edit| edit.index)
+            && changed.contains(&at)
+            && let Some(theme) = self.themes.get(at)
         {
-            edit.theme = theme.clone();
-            let (version, template) = show.unwrap_or((edit.version, edit.template));
-            running.home_state.editing = edit.show(version, template);
-            running.home_state.renaming_template = None;
+            running.home_state.theme_editor_takes(theme, show);
             running.canvas_for = None;
         }
         if self.show.live().is_none() {
@@ -438,16 +493,39 @@ impl crate::App {
         self.save_unsaved();
     }
 
+    /// The themes a `version` command changes, read as `ctl_version` reads it: the theme a version
+    /// is added to or taken from, and for a rename every theme that has the version. None for one
+    /// that shows a look, keeps it or reads. For a Room box's rule on a theme an audience screen
+    /// draws with as its own (`App::edits_a_screens_own_theme`).
+    pub(crate) fn themes_a_version_command_changes(&self, args: &[String]) -> Vec<Uuid> {
+        let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
+        let words: Vec<String> = args.iter().skip(2).filter(|w| *w != "--yes" && *w != "--keep").cloned().collect();
+        let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
+        let named = |typed: &[String]| {
+            crate::control::find("theme", &theme_names, &typed.join(" ")).ok().map(|at| self.themes[at].id)
+        };
+        match word.as_str() {
+            "add" => split_at(&words, "to").1.and_then(|rest| named(split_at(rest, "from").0)).into_iter().collect(),
+            "remove" => split_at(&words, "from").1.and_then(named).into_iter().collect(),
+            "rename" => {
+                let old = match split_at(&words, "to") {
+                    (old, Some(_)) if !old.is_empty() => old.join(" "),
+                    _ => words.first().cloned().unwrap_or_default(),
+                };
+                let Ok(version) = self.version_named(&old) else { return Vec::new() };
+                self.themes.iter().filter(|theme| theme.has_version(version.id)).map(|theme| theme.id).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// `version list | add NAME to THEME [from TEMPLATE…] | rename OLD NEW | remove NAME from
     /// THEME | use NAME [--keep] | off | keep on|off`.
     pub(crate) fn ctl_version(&mut self, args: &[String]) -> Result<crate::control::Reply, String> {
-        use crate::control::{Reply, find};
+        use crate::control::Reply;
         let usage = "version list | version add NAME to THEME [from TEMPLATE…] | version rename OLD NEW | \
                      version remove NAME from THEME | version use NAME [--keep] | version off | version keep on|off";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_else(|| "list".to_owned());
-        let words: Vec<String> = args.iter().skip(2).filter(|w| *w != "--yes" && *w != "--keep").cloned().collect();
-        let flag = |name: &str| args.iter().any(|w| w == name);
-        let theme_names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
         match word.as_str() {
             "list" => {
                 let on = self.running.as_ref().and_then(|r| r.home_state.version_switch.on);
@@ -486,96 +564,13 @@ impl crate::App {
                 }
                 Ok(Reply::with(lines.join("\n"), serde_json::json!(data)))
             }
-            "add" => {
-                let usage = "version add NAME to THEME [from TEMPLATE…]   (each template one word, or quoted)";
-                let (name, rest) = match split_at(&words, "to") {
-                    (name, Some(rest)) if !name.is_empty() && !rest.is_empty() => (name.join(" "), rest),
-                    _ => return Err(usage.to_owned()),
-                };
-                let (theme_words, from) = split_at(rest, "from");
-                let theme = find("theme", &theme_names, &theme_words.join(" "))?;
-                let usual = &self.themes[theme].templates;
-                let template_names: Vec<String> = usual.iter().map(|t| t.name.clone()).collect();
-                let from: Vec<usize> = match from {
-                    Some(typed) if !typed.is_empty() => typed
-                        .iter()
-                        .map(|one| {
-                            find("template", &template_names, one).map_err(|problem| {
-                                format!("{problem} {}'s templates: {}.", theme_names[theme], template_names.join(", "))
-                            })
-                        })
-                        .collect::<Result<_, _>>()?,
-                    // As the sheet starts: copies of the templates for songs.
-                    _ => (0..usual.len()).filter(|at| usual[*at].songs).collect(),
-                };
-                self.version_ask(Ask::Add { theme, name, from }).map(Reply::done)
+            // Carried out by plan and apply (`commands::themes`): only words that fit none of
+            // their rows come here.
+            "add" | "rename" | "remove" | "use" | "off" | "usual" | "keep" => {
+                crate::commands::themes::without_a_row(self, args)
             }
-            "rename" => {
-                let (old, new) = match split_at(&words, "to") {
-                    (old, Some(new)) if !old.is_empty() && !new.is_empty() => (old.join(" "), new.join(" ")),
-                    _ => match words.as_slice() {
-                        [old, new @ ..] if !new.is_empty() => (old.clone(), new.join(" ")),
-                        _ => return Err("version rename OLD NEW   (quote names with spaces)".to_owned()),
-                    },
-                };
-                let version = self.version_named(&old)?;
-                self.version_ask(Ask::Rename { version: version.id, name: new }).map(Reply::done)
-            }
-            "remove" => {
-                let (name, theme_words) = match split_at(&words, "from") {
-                    (name, Some(theme)) if !name.is_empty() && !theme.is_empty() => (name.join(" "), theme.join(" ")),
-                    _ => return Err("version remove NAME from THEME".to_owned()),
-                };
-                let version = self.version_named(&name)?;
-                let theme = find("theme", &theme_names, &theme_words)?;
-                // At once, as in the window: `sp undo` puts it back (an old --yes is let by).
-                self.version_ask(Ask::Remove { theme, version: version.id }).map(Reply::done)
-            }
-            "use" => {
-                let version = self.version_named(&words.join(" "))?;
-                self.version_ask(Ask::Use { version: Some(version.id), keep: flag("--keep") }).map(Reply::done)
-            }
-            "off" | "usual" => self.version_ask(Ask::Use { version: None, keep: false }).map(Reply::done),
-            "keep" => match words.first().map(|w| w.to_lowercase()).as_deref() {
-                Some("on") => self.version_ask(Ask::Keep(true)).map(Reply::done),
-                Some("off") => self.version_ask(Ask::Keep(false)).map(Reply::done),
-                _ => Err("version keep on|off".to_owned()),
-            },
             _ => Err(usage.to_owned()),
         }
-    }
-
-    /// `playlist item N show-with NAME|usual [--keep] [in PLAYLIST]`: the version a song or a
-    /// passage of a playlist is shown in when it goes on screen, kept after it or not.
-    pub(crate) fn playlist_show_with(&mut self, words: &[String]) -> Result<crate::control::Reply, String> {
-        let usage = "playlist item N show-with NAME|usual [--keep] [in PLAYLIST]";
-        let keep = words.iter().any(|w| w == "--keep");
-        let words: Vec<String> = words.iter().filter(|w| *w != "--keep").cloned().collect();
-        let (head, list) = split_at(&words, "in");
-        let (item, wanted) = match split_at(head, "show-with") {
-            (item, Some(wanted)) if !item.is_empty() && !wanted.is_empty() => (item.join(" "), wanted.join(" ")),
-            _ => return Err(usage.to_owned()),
-        };
-        let list = self.playlist_at_for_cli(list.map(|words| words.join(" ")).as_deref())?;
-        let at = {
-            let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
-            let titles: Vec<String> = state.services.list[list].items.iter().map(|i| i.title().to_owned()).collect();
-            crate::control::find("item", &titles, &item)?
-        };
-        let version = if wanted.eq_ignore_ascii_case("usual") { None } else { Some(self.version_named(&wanted)?) };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let entry = &mut state.services.list[list].items[at];
-        let title = entry.title().to_owned();
-        let set = entry.show_with_mut().ok_or("Only a song or a passage can be shown in a version.")?;
-        *set = version.as_ref().map(|version| crate::service::ShowWith { version: version.id, keep });
-        state.services.changed = true;
-        Ok(crate::control::Reply::done(match version {
-            Some(version) if keep => {
-                format!("{title} shows in the {} version, kept after it until switched back.", version.name)
-            }
-            Some(version) => format!("{title} shows in the {} version.", version.name),
-            None => format!("{title} shows in the usual look."),
-        }))
     }
 }
 
@@ -715,36 +710,23 @@ mod tests {
         assert_eq!(switch.version(), Some(OFFERING));
     }
 
+    /// A playlist item keeps the version it is set to while no theme has it, and shows in the
+    /// usual look; back (Undo), the item shows in it again.
     #[test]
-    fn a_version_no_theme_has_any_more_goes_off_and_items_set_to_it_go_back_to_usual() {
-        let mut switch = Switch::default();
-        switch.use_version(Some(OFFERING), true, None);
-        assert!(!switch.forget_unless(|version| version == OFFERING));
-        assert!(switch.forget_unless(|version| version == COMMUNION));
-        assert_eq!(switch.version(), None);
+    fn a_version_no_theme_has_any_more_goes_off_and_back_it_shows_its_items_again() {
+        let version = |id: Uuid, name: &str| sp_model::Version { id, name: name.to_owned() };
+        let (offering, communion) = (version(OFFERING, "Offering"), version(COMMUNION, "Communion"));
+        let both = [offering, communion.clone()];
         let mut services = crate::service::Services::default();
         let mut song = crate::service::Item::song("a", "A");
         *song.show_with_mut().unwrap() = Some(ShowWith { version: OFFERING, keep: true });
-        let mut other = crate::service::Item::song("b", "B");
-        *other.show_with_mut().unwrap() = Some(ShowWith { version: COMMUNION, keep: false });
-        services.list[0].items = vec![song, other, crate::service::Item::Header { name: "Word".to_owned() }];
-        assert!(forget_in_playlists(&mut services, |version| version == COMMUNION));
-        let left: Vec<Option<ShowWith>> = services.list[0].items.iter().map(|item| item.show_with()).collect();
-        assert_eq!(left, [None, Some(ShowWith { version: COMMUNION, keep: false }), None]);
-        assert!(services.changed);
-        assert!(!forget_in_playlists(&mut services, |_| true));
-    }
-
-    #[test]
-    fn deleting_a_version_keeps_both_copies_of_a_songs_uids() {
-        use crate::service::{Item, Services};
-        let mut services = Services::default();
-        let mut first = Item::song("a", "A");
-        *first.show_with_mut().unwrap() = Some(ShowWith { version: OFFERING, keep: true });
-        services.list[0].items = vec![first, Item::song("b", "B"), Item::song("a", "A")];
-        let before = services.list[0].uids();
-        assert!(forget_in_playlists(&mut services, |_| false));
-        assert_eq!(services.list[0].items[0], services.list[0].items[2]);
-        assert_eq!(services.list[0].uids(), before);
+        services.list[0].items = vec![song];
+        let mut switch = Switch::default();
+        assert!(switch.follow(item(0, 0), &services, &both));
+        assert_eq!(switch.version(), Some(OFFERING));
+        assert!(switch.follow(item(0, 0), &services, &[communion]));
+        assert_eq!(switch.version(), None);
+        assert!(switch.follow(item(0, 0), &services, &both));
+        assert_eq!(switch.version(), Some(OFFERING));
     }
 }

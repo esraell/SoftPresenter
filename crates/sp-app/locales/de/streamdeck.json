@@ -1,0 +1,9 @@
+{
+  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The words on the keys of a Stream Deck plugged into the computer (src/streamdeck): they are drawn on small keys, so they stay short.",
+  "streamdeck.key.previous": "Zurück",
+  "streamdeck.key.next": "Weiter",
+  "streamdeck.key.clear": "Ausblenden",
+  "streamdeck.key.page_back": "‹ Seite {page}",
+  "streamdeck.key.page_on": "Seite {page} ›",
+  "streamdeck.not_saved": "Die Tasten des Stream Decks konnten nicht gespeichert werden: {error}"
+}

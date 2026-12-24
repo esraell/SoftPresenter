@@ -66,9 +66,11 @@ impl Timer {
         self.run.banked + self.run.started.map_or(Duration::ZERO, |started| now.saturating_duration_since(started))
     }
 
+    /// Starts it (said to readers as `timer.started`, whoever started it).
     pub fn start(&mut self, now: Instant) {
         if self.run.started.is_none() {
             self.run.started = Some(now);
+            self.say("timer.started");
         }
     }
 
@@ -77,13 +79,37 @@ impl Timer {
             self.run.banked = self.counted(now);
             self.run.started = None;
             self.hold_wall_time(seconds_into_day);
+            self.say("timer.stopped");
         }
     }
 
-    /// Back to the start, stopped.
+    /// Back to the start, stopped (said as `timer.reset` when it had counted anything).
     pub fn reset(&mut self, seconds_into_day: u32) {
+        let counted = self.running() || !self.run.banked.is_zero();
         self.run = Run::default();
         self.hold_wall_time(seconds_into_day);
+        if counted {
+            self.say("timer.reset");
+        }
+    }
+
+    /// Takes a new kind or length, as the timer's settings in the window give it (and `timer
+    /// set`): with the same kind it keeps running, or keeps what it has counted (a countdown given
+    /// a new length goes on from where it is); another kind, or another time of day for a
+    /// countdown to one while it is stopped, starts it again from the beginning, stopped. Returns
+    /// whether it started again.
+    pub fn set_kind(&mut self, kind: Kind, seconds_into_day: u32) -> bool {
+        let reset = std::mem::discriminant(&kind) != std::mem::discriminant(&self.kind)
+            || (kind != self.kind && matches!(kind, Kind::CountdownTo { .. }) && !self.running());
+        self.kind = kind;
+        if reset {
+            self.reset(seconds_into_day);
+        }
+        reset
+    }
+
+    fn say(&self, event: &str) {
+        crate::showstate::emit(event, serde_json::json!({"id": self.id.to_string(), "name": self.name}));
     }
 
     fn hold_wall_time(&mut self, seconds_into_day: u32) {
@@ -107,10 +133,19 @@ impl Timer {
     }
 
     /// When the displayed count next changes. A countdown to a time of day follows the wall
-    /// clock, which the operator's clock already redraws.
-    pub fn next_tick(&self, now: Instant) -> Option<Instant> {
-        if !self.running() || self.finished(now) || matches!(self.kind, Kind::CountdownTo { .. }) {
+    /// clock (`into_day`: how long the day has lasted): it changes as each of its seconds
+    /// begins, and not once it stands at zero, where it stays until midnight.
+    pub fn next_tick(&self, now: Instant, into_day: Duration) -> Option<Instant> {
+        if !self.running() || self.finished(now) {
             return None;
+        }
+        if matches!(self.kind, Kind::CountdownTo { .. }) {
+            let seconds = u32::try_from(into_day.as_secs()).unwrap_or(u32::MAX);
+            if !self.allow_overrun && self.value(now, seconds) <= 0 {
+                return None;
+            }
+            let left = Duration::from_nanos(u64::from(1_000_000_000 - into_day.subsec_nanos()));
+            return Some(now + left + crate::clock::LATE);
         }
         let fraction = self.counted(now).subsec_nanos();
         Some(now + Duration::from_nanos(u64::from(1_000_000_000 - fraction)))
@@ -200,6 +235,20 @@ impl Timer {
     }
 }
 
+/// When the time shown by any of the running timers next changes: the one moment everything that
+/// shows them (the top bar, the Timers tab, the loop for the rest) is drawn again at. `None` when
+/// none runs, or those that do stand still.
+pub fn next_change(timers: &[Timer], now: Instant, into_day: Duration) -> Option<Instant> {
+    timers.iter().filter_map(|timer| timer.next_tick(now, into_day)).min()
+}
+
+/// Has the window drawn again when the time of a running timer next changes ([`next_change`]).
+pub fn draw_again(ctx: &egui::Context, timers: &[Timer], now: Instant, into_day: Duration) {
+    if let Some(at) = next_change(timers, now, into_day) {
+        ctx.request_repaint_after(at.saturating_duration_since(now));
+    }
+}
+
 /// Seconds as `HH:MM:SS`, with a minus sign before a negative value.
 pub fn clock_text(seconds: i64) -> String {
     let sign = if seconds < 0 { "-" } else { "" };
@@ -280,6 +329,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_length_keeps_a_timer_running_and_another_kind_starts_it_again() {
+        let t0 = Instant::now();
+        let mut timer = Timer { kind: Kind::Countdown { seconds: 1800 }, ..Timer::new("Sermon".to_owned()) };
+        timer.start(t0);
+        assert!(!timer.set_kind(Kind::Countdown { seconds: 1200 }, 0), "the same kind, a new length");
+        assert!(timer.running(), "it keeps running");
+        assert_eq!(timer.kind, Kind::Countdown { seconds: 1200 });
+        assert!(timer.set_kind(Kind::Elapsed { start: 0, end: None }, 0), "another kind");
+        assert!(!timer.running(), "another kind starts again, stopped");
+        // A countdown to a time of day: another time keeps it running while it runs, and starts
+        // it again while it is stopped.
+        let to = |hour| Kind::CountdownTo { hour, minute: 0, second: 0 };
+        timer.set_kind(to(10), 0);
+        timer.start(t0);
+        assert!(!timer.set_kind(to(11), 0) && timer.running());
+        timer.stop(t0, 0);
+        assert!(timer.set_kind(to(12), 0));
+        assert!(!timer.set_kind(to(12), 0), "the same time again changes nothing");
+    }
+
+    #[test]
     fn timer_formats_show_the_chosen_parts_at_each_boundary() {
         let formats = [
             TimerFormat::Automatic,
@@ -336,11 +406,34 @@ mod tests {
     fn a_countdown_requests_the_next_changed_second_until_it_finishes() {
         let start = Instant::now();
         let mut timer = Timer { kind: Kind::Countdown { seconds: 3 }, ..Timer::new("T".to_owned()) };
-        assert_eq!(timer.next_tick(start), None);
+        let next_tick = |timer: &Timer, now| timer.next_tick(now, Duration::ZERO);
+        assert_eq!(next_tick(&timer, start), None);
         timer.start(start);
-        assert_eq!(timer.next_tick(start + Duration::from_millis(800)), Some(start + Duration::from_secs(1)));
-        assert_eq!(timer.next_tick(start + Duration::from_millis(1500)), Some(start + Duration::from_secs(2)));
-        assert_eq!(timer.next_tick(start + Duration::from_secs(3)), None);
+        assert_eq!(next_tick(&timer, start + Duration::from_millis(800)), Some(start + Duration::from_secs(1)));
+        assert_eq!(next_tick(&timer, start + Duration::from_millis(1500)), Some(start + Duration::from_secs(2)));
+        assert_eq!(next_tick(&timer, start + Duration::from_secs(3)), None);
+    }
+
+    /// A countdown to a time of day changes as each second of the wall clock begins (a little
+    /// after, never before), and asks for nothing once it stands at zero; one that may run over
+    /// goes on.
+    #[test]
+    fn a_countdown_to_a_time_of_day_changes_with_the_wall_clocks_seconds() {
+        let now = Instant::now();
+        let day = |hour: u64, minute: u64, ms: u64| Duration::from_millis((hour * 3600 + minute * 60) * 1000 + ms);
+        let mut timer =
+            Timer { kind: Kind::CountdownTo { hour: 11, minute: 0, second: 0 }, ..Timer::new("T".to_owned()) };
+        assert_eq!(timer.next_tick(now, day(10, 0, 300)), None, "not running");
+        timer.start(now);
+        let wait = timer.next_tick(now, day(10, 0, 300)).expect("running") - now;
+        assert!(wait >= Duration::from_millis(700) && wait < Duration::from_millis(750), "{wait:?}");
+        assert_eq!(timer.next_tick(now, day(11, 0, 0)), None, "at zero it stands still");
+        assert_eq!(timer.next_tick(now, day(12, 0, 300)), None);
+        let elapsed = Timer { kind: Kind::Elapsed { start: 0, end: None }, ..Timer::new("U".to_owned()) };
+        assert_eq!(next_change(&[timer.clone(), elapsed.clone()], now, day(11, 0, 0)), None, "none that moves");
+        assert!(next_change(&[elapsed, timer.clone()], now, day(10, 0, 300)).is_some(), "the one that does");
+        timer.allow_overrun = true;
+        assert!(timer.next_tick(now, day(11, 0, 0)).is_some(), "running over");
     }
 
     #[test]

@@ -39,8 +39,8 @@ use windows_sys::Win32::System::Console::{
 use windows_sys::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_DWORD, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
-    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegGetValueW, RegOpenKeyExW,
-    RegSetKeyValueW, RegSetValueExW,
+    RRF_RT_REG_BINARY, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW,
+    RegGetValueW, RegOpenKeyExW, RegSetKeyValueW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId};
@@ -233,6 +233,24 @@ pub fn set_user_text(key: &str, name: &str, value: &str) -> Result<(), String> {
 
 pub fn set_user_number(key: &str, name: &str, value: u32) -> Result<(), String> {
     set_user_value(key, name, REG_DWORD, &value.to_le_bytes())
+}
+
+/// The bytes of a binary value (`REG_BINARY`) under the signed-in user's own part of the
+/// registry; none where there is no such value, or it is of another kind.
+pub fn user_bytes(key: &str, name: &str) -> Option<Vec<u8>> {
+    registry_value(HKEY_CURRENT_USER, key, name, RRF_RT_REG_BINARY)
+        .map(|data| data.iter().flat_map(|unit| unit.to_le_bytes()).collect())
+}
+
+pub fn remove_user_value(key: &str, name: &str) -> Result<bool, String> {
+    let (key_name, value_name) = (wide(key), wide(name));
+    // SAFETY: the key's and the value's names are NUL-terminated and live through the call.
+    let status = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key_name.as_ptr(), value_name.as_ptr()) };
+    match status {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        _ => Err(format!("{name} could not be removed from {key} (error {status})")),
+    }
 }
 
 pub fn add_to_user_path(folder: &str) -> Result<bool, String> {

@@ -27,12 +27,14 @@ struct Read {
 type ItemWords = (usize, Option<usize>, Option<String>);
 
 /// Whether a `slide …` command (the whole of it, `slide` first) reads a slide of a song by its
-/// name: `slide SONG N [--json]`, two words after `slide`, the second a number. Every change
-/// takes more words than that (`slide timer SONG N TIMER`), so a song called Timer, Macro or
-/// Text is read, not taken for a change.
+/// name: `slide SONG N [--json]`, two words after `slide`, the second a number or an id. Every
+/// change takes more words than that (`slide timer SONG N TIMER`), so a song called Timer, Macro
+/// or Text is read, not taken for a change.
 pub(crate) fn reads_a_slide(args: &[String]) -> bool {
     let words: Vec<&String> = args.iter().skip(1).filter(|word| *word != "--json").collect();
-    matches!(words.as_slice(), [_, number] if number.parse::<usize>().is_ok())
+    // The slide by its number, or by its id (`#3f2a`).
+    matches!(words.as_slice(), [_, number]
+        if number.parse::<usize>().is_ok() || crate::commands::ids::id_typed(number).is_some())
 }
 
 /// `item N [SLIDE] [in PLAYLIST]`: a playlist item's number, a slide's number (when one is
@@ -59,20 +61,19 @@ fn item_words(words: &[String], with_slide: bool) -> Option<Result<ItemWords, St
 }
 
 impl crate::App {
-    /// `slide SONG N`, `slide text …`, `slide style …`, `slide frame …`.
+    /// `slide SONG N`, `slide item …`, `slide style keys`. (A slide changed,
+    /// `slide text|style|frame|link|add|delete|move …`, is carried out by plan and apply:
+    /// `commands::slides`.)
     pub(crate) fn ctl_slide(&mut self, args: &[String]) -> Result<Reply, String> {
         // `slide SONG N` reads a slide whatever the song is called: no change is said in two
         // words, so a song named Timer, Macro or Text is read, not taken for a change.
         if reads_a_slide(args) {
             return self.ctl_slide_show(args.get(1..).unwrap_or_default());
         }
-        if let Some(result) = self.ctl_slide_change(args) {
-            return result;
-        }
-        match args.get(1).map(|w| w.to_lowercase()).as_deref() {
-            Some("text") => self.ctl_slide_text(args.get(2..).unwrap_or_default()),
-            Some("style") => self.ctl_slide_style(args.get(2..).unwrap_or_default()),
-            Some("frame") => self.ctl_slide_frame(args.get(2..).unwrap_or_default()),
+        let first = |at: usize| args.get(at).map(|w| w.to_lowercase());
+        match first(1).as_deref() {
+            // The settings `slide style` takes, whatever words follow.
+            Some("style") if first(2).as_deref() == Some("keys") => Ok(Reply::done(STYLE_KEYS.trim_end())),
             Some(_) => self.ctl_slide_show(args.get(1..).unwrap_or_default()),
             None => Err(SLIDE_USAGE.to_owned()),
         }
@@ -83,18 +84,22 @@ impl crate::App {
     fn ctl_slide_show(&mut self, args: &[String]) -> Result<Reply, String> {
         let json = args.iter().any(|w| w == "--json");
         let words: Vec<String> = args.iter().filter(|w| *w != "--json").cloned().collect();
-        let (read, number) = match item_words(&words, true) {
+        let (read, number, of_song) = match item_words(&words, true) {
             Some(parsed) => {
                 let (item, slide, list) = parsed?;
-                (self.read_item(item, list.as_deref())?, slide.unwrap_or(0).to_string())
+                (self.read_item(item, list.as_deref())?, slide.unwrap_or(0).to_string(), false)
             }
             None => {
                 let [song, number] = words.as_slice() else { return Err(SLIDE_USAGE.to_owned()) };
-                (self.read_song(song)?, number.clone())
+                (self.read_song(song)?, number.clone(), true)
             }
         };
-        let index = slide_number(&number, read.presentation.slide_count())?;
+        let index = slide_number(&number, &read.presentation)?;
         let (text, mut data) = self.slide_facts(&read, index)?;
+        // A song's slide read by the song: the song's revision, for `--if-rev` on a change to it.
+        if of_song {
+            data["rev"] = serde_json::json!(crate::control::revs::song_rev(&read.presentation));
+        }
         if json && let Some(slide) = read.presentation.slide(index).map(|(_, slide)| slide) {
             data["raw"] = serde_json::to_value(without_costly_addresses(slide)).unwrap_or_default();
         }
@@ -180,7 +185,8 @@ impl crate::App {
         Ok(Reply::with(text, serde_json::json!(data)))
     }
 
-    /// The theme version a playlist item is set to be shown in, if any.
+    /// The theme version a playlist item is set to be shown in, if any; one no theme has now is the
+    /// usual look.
     fn item_version(&self, number: usize, list: Option<&str>) -> Option<sp_model::Uuid> {
         let list = self.playlist_at_for_cli(list).ok()?;
         let state = &self.running.as_ref()?.home_state;
@@ -188,6 +194,7 @@ impl crate::App {
             crate::service::Item::Song { show_with: Some(with), .. } => Some(with.version),
             _ => None,
         }
+        .filter(|set| state.versions.iter().any(|version| version.id == *set))
     }
 
     /// The slides of the song a name, number or id stands for, or of the song shown in the
@@ -339,217 +346,29 @@ impl crate::App {
         if let Some(notes) = &slide.notes {
             lines.push(format!("    notes: {}", notes.replace('\n', " / ")));
         }
+        let template_id = slide.template.filter(|_| template.is_some());
         let data = serde_json::json!({
-            "song": read.title, "slide": index + 1, "group": group.name, "objects": objects,
+            "song": read.title, "slide": index + 1, "id": slide.id, "song_id": read.at.map(|_| presentation.id),
+            "template_id": template_id, "group": group.name, "objects": objects,
             "enabled": slide.enabled, "label": slide.label, "notes": slide.notes, "hot_key": slide.hot_key,
             "check": slide.check, "transition": slide.transition, "template": template, "actions": actions, "macros": ran, "advance": slide.advance,
         });
         Ok((lines.join("\n"), data))
     }
 
-    /// `slide text SONG N [OBJECT] WORDS`: one object's words. `\n` in WORDS is a line break.
-    fn ctl_slide_text(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "slide text SONG N [OBJECT] WORDS   (\\n in WORDS starts a new line)";
-        let (song, number, object, words) = match args {
-            [song, number, words] => (song, number, None, words),
-            [song, number, object, words] => (song, number, Some(object.as_str()), words),
-            _ => return Err(usage.to_owned()),
-        };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let index = slide_number(number, presentation.slide_count())?;
-        let (_, slide) = presentation.slide(index).ok_or("No such slide.")?;
-        let which = find_object(slide, object)?;
-        let words = words.replace("\\n", "\n");
-        let words = sp_model::decode_html_references(&words);
-        let mut changed = slide.clone();
-        if !matches!(changed.objects[which].kind, ObjectKind::Text { .. }) {
-            return Err(format!("Object {} has no words.", which + 1));
-        }
-        changed.objects[which].set_text(&words);
-        let name = object_name(&changed.objects[which]);
-        let song = presentation.with_slide(index, changed).ok_or("No such slide.")?;
-        self.change_song(at, song);
-        Ok(Reply::done(format!(
-            "{}, slide {}: {name} now says \"{}\".",
-            presentation.title,
-            index + 1,
-            words.replace('\n', " / ")
-        )))
-    }
-
-    /// `slide style SONG N|all [OBJECT] key=value … | reset`.
-    fn ctl_slide_style(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage =
-            "slide style SONG N|all [OBJECT] key=value … [--chars FROM-TO]   (or reset; settings: slide style keys)";
-        if args.first().is_some_and(|w| w.eq_ignore_ascii_case("keys")) {
-            return Ok(Reply::done(STYLE_KEYS.trim_end()));
-        }
-        let [song, which, rest @ ..] = args else { return Err(usage.to_owned()) };
-        let (rest, chars) = take_chars(rest)?;
-        let rest = &rest[..];
-        if rest.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let slides: Vec<usize> = if which.eq_ignore_ascii_case("all") {
-            (0..presentation.slide_count()).collect()
-        } else {
-            vec![slide_number(which, presentation.slide_count())?]
-        };
-        // An object named first, unless the first word is a setting or reset.
-        let (object, settings) = match rest {
-            [first, more @ ..] if !first.contains('=') && !first.eq_ignore_ascii_case("reset") => {
-                (Some(first.as_str()), more)
-            }
-            _ => (None, rest),
-        };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let mut song = presentation.as_ref().clone();
-        let mut said = Vec::new();
-        for index in &slides {
-            let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
-            let mut changed = slide.clone();
-            let which = match find_object(&changed, object) {
-                Ok(which) => which,
-                // With all the slides, one without that object is passed over.
-                Err(_) if slides.len() > 1 => continue,
-                Err(problem) => return Err(problem),
-            };
-            let ObjectKind::Text { text, style, spans } = &mut changed.objects[which].kind else {
-                return Err(format!("Object {} has no words to style.", which + 1));
-            };
-            said = match chars {
-                Some((from, to)) => style_words(text.chars().count(), spans, from, to, settings)?,
-                None => apply_settings(style, settings)?,
-            };
-            song = song.with_slide(*index, changed).ok_or("No such slide.")?;
-        }
-        if said.is_empty() {
-            return Err("No slide has that object.".to_owned());
-        }
-        let place = if slides.len() > 1 { "every slide".to_owned() } else { format!("slide {}", slides[0] + 1) };
-        self.change_song(at, song);
-        Ok(Reply::done(format!("{}, {place}: {}.", presentation.title, said.join(", "))))
-    }
-
-    /// `slide frame SONG N|all OBJECT x=… y=… w=… h=…`: where an object sits, in the slide's
-    /// pixels; with `all`, on every slide that has that object.
-    fn ctl_slide_frame(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "slide frame SONG N|all OBJECT x=… y=… w=… h=…   (or reset, back to the theme's place)";
-        let [song, number, object, settings @ ..] = args else { return Err(usage.to_owned()) };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let every = number.eq_ignore_ascii_case("all");
-        let slides: Vec<usize> = if every {
-            (0..presentation.slide_count()).collect()
-        } else {
-            vec![slide_number(number, presentation.slide_count())?]
-        };
-        let theme = self.theme_of(at).clone();
-        let reset = settings.iter().any(|w| w.eq_ignore_ascii_case("reset"));
-        let mut song = presentation.as_ref().clone();
-        let mut last = None;
-        for index in &slides {
-            let (_, slide) = song.slide(*index).ok_or("No such slide.")?;
-            let which = match find_object(slide, Some(object)) {
-                Ok(which) => which,
-                // With all the slides, one without that object is passed over.
-                Err(_) if every => continue,
-                Err(problem) => return Err(problem),
-            };
-            let mut changed = slide.clone();
-            let placed = theme.place_on(slide, slide.objects[which].role.as_ref());
-            let target = &mut changed.objects[which];
-            target.frame = if reset { None } else { Some(set_frame(target.frame.unwrap_or(placed), settings)?) };
-            last = Some((object_name(target), target.frame.unwrap_or(placed), *index));
-            song = song.with_slide(*index, changed).ok_or("No such slide.")?;
-        }
-        let Some((name, frame, index)) = last else { return Err("No slide has that object.".to_owned()) };
-        self.change_song(at, song);
-        // Said, though not refused: a box partly or wholly off the slide.
-        let (slide_w, slide_h) = (sp_model::SLIDE_WIDTH, sp_model::SLIDE_HEIGHT);
-        let outside = frame.x + frame.w <= 0.0 || frame.y + frame.h <= 0.0 || frame.x >= slide_w || frame.y >= slide_h;
-        let partly = frame.x < 0.0 || frame.y < 0.0 || frame.x + frame.w > slide_w || frame.y + frame.h > slide_h;
-        let warning = if outside {
-            format!(" It is off the slide ({slide_w:.0} x {slide_h:.0}), so it won't show.")
-        } else if partly {
-            format!(" Part of it is off the slide ({slide_w:.0} x {slide_h:.0}).")
-        } else {
-            String::new()
-        };
-        let place = if every { "every slide".to_owned() } else { format!("slide {}", index + 1) };
-        Ok(Reply::done(format!(
-            "{}, {place}: {name} at x={:.0} y={:.0} w={:.0} h={:.0}.{warning}",
-            presentation.title, frame.x, frame.y, frame.w, frame.h
-        )))
-    }
-
-    /// `song text SONG [FILE]`: the song as song text, or its words replaced from a file. Its
-    /// slides keep their looks, labels and notes where they still match, as Reflow keeps them.
+    /// `song text SONG`: the song as song text. (Its words replaced from a file, `song text SONG
+    /// FILE`, is carried out by plan and apply: `commands::songs`.)
     pub(crate) fn ctl_song_text(&mut self, args: &[String]) -> Result<Reply, String> {
-        let usage = "song text SONG [FILE]";
-        let (song, file) = match args {
-            [song] => (song, None),
-            [song, file] => (song, Some(file)),
-            _ => return Err(usage.to_owned()),
-        };
+        let [song] = args else { return Err("song text SONG [FILE]".to_owned()) };
         let at = self.find_song(song)?;
         let presentation = self.show.presentations().get(at).cloned().ok_or("That song is gone.")?;
-        let Some(file) = file else {
-            let text = sp_model::to_song_text(&presentation);
-            return Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text})));
-        };
-        self.only_at_the_computer(crate::remote::policy::AtComputer::SongWordsFile)?;
-        // The file named by its name alone in replies (the client sends the whole path).
-        let shown =
-            std::path::Path::new(file).file_name().map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
-        let bytes = std::fs::read(file).map_err(|e| format!("Could not read {shown}: {e}"))?;
-        let text = sp_model::decode_text(&bytes);
-        let mut song = presentation.reflowed(&sp_model::decode_html_references(&text));
-        // Words replaced as text: the chorus is sung after each verse, as Edit Words does.
-        song.follow_parts_as_text(&crate::home::chorus_after_name());
-        if song.slide_count() == 0 {
-            return Err(format!("{shown} has no words in it; {} is unchanged.", presentation.title));
-        }
-        let count = song.slide_count();
-        self.change_song(at, song);
-        Ok(Reply::done(format!("{} now has the words from {shown}: {count} slides.", presentation.title)))
-    }
-
-    /// Puts a song changed from the command line in its place, as a change in the window is
-    /// put: it can be undone (from the Service view, or the Edit view's undo), it is saved, its
-    /// pictures are drawn again, an editor open on it shows it, and the screens show it at once.
-    pub(crate) fn change_song(&mut self, at: usize, song: Presentation) {
-        let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
-        self.remember_for_undo(at);
-        self.note_song_step();
-        self.show.replace_presentation(at, Arc::new(song));
-        if !self.unsaved.contains(&at) {
-            self.unsaved.push(at);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            let open = running.home_state.editing.as_ref().map(|draft| draft.at).filter(|open| open.presentation == at);
-            if let Some(open) = open {
-                running.home_state.editing = crate::editor::EditDraft::of(&self.show, open);
-            }
-            running.home_window.request_redraw();
-        }
-        self.refresh_output();
+        let text = sp_model::to_song_text(&presentation);
+        let rev = crate::control::revs::song_rev(&presentation);
+        Ok(Reply::with(text.clone(), serde_json::json!({"song": presentation.title, "text": text, "rev": rev})))
     }
 }
 
-const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=";
+const SLIDE_USAGE: &str = "slide SONG N [--json], slide text SONG N [OBJECT] WORDS, slide style SONG N|all [OBJECT] key=value…, slide frame SONG N OBJECT x= y= w= h=, slide link SONG N|all OBJECT fields|picture|fill|show-when|off …";
 
 /// The settings `slide style` takes.
 pub const STYLE_KEYS: &str = "\
@@ -558,16 +377,21 @@ Settings for slide style (key=value; key=reset goes back to the theme's; reset a
   italic=on|off        underline=on|off     strike=on|off        shadow=on|off   (yes|no too)
   color=#RRGGBB[AA]    outline=0-100        outline_color=#RRGGBB[AA]
   align=left|center|right|justify           valign=top|middle|bottom
-  caps=none|all_caps|small_caps|title_case|start_case
+  caps=none|all_caps|lowercase|title_case|start_case
   scaling=none|text_down|text_up|text_up_or_down|container_up_or_down
-  line_transform=none|remove_line_returns|line_returns_as_slashes
+  line_transform=none|remove_line_returns|replace_line_returns|one_word_per_line|one_character_per_line
   line_height=0.1-10   letter_spacing=-50-200  paragraph_spacing=0-500   baseline=-500-500
 ";
 
-/// A slide by its number (from 1).
-fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
+/// A slide of a song by its number (from 1), or by its id (`#3f2a`, as `slides` and `slide`
+/// give it), which names it wherever it has moved to.
+pub(crate) fn slide_number(typed: &str, song: &Presentation) -> Result<usize, String> {
+    let count = song.slide_count();
     if count == 0 {
         return Err("That song has no slides.".to_owned());
+    }
+    if let Some(at) = slide_by_id(song, typed)? {
+        return Ok(at);
     }
     match typed.trim().parse::<usize>() {
         Ok(n) if n >= 1 && n <= count => Ok(n - 1),
@@ -575,8 +399,20 @@ fn slide_number(typed: &str, count: usize) -> Result<usize, String> {
     }
 }
 
+/// The place of the slide of a song an id names (`commands::ids`): `None` when the words aren't
+/// an id; refused as `not_found` when no slide has it, and `ambiguous` when its start fits
+/// several.
+pub(crate) fn slide_by_id(song: &Presentation, typed: &str) -> Result<Option<usize>, String> {
+    if crate::commands::ids::id_typed(typed).is_none() {
+        return Ok(None);
+    }
+    let ids: Vec<sp_model::Uuid> = song.slides().map(|(_, slide)| slide.id).collect();
+    let id = crate::commands::ids::Pick::Id(typed.trim().to_owned());
+    crate::commands::ids::resolve("slide", &[], &ids, &[id]).map(|places| places.first().copied())
+}
+
 /// What an object is called: its name, or its role, or its kind.
-fn object_name(object: &Object) -> String {
+pub(crate) fn object_name(object: &Object) -> String {
     if !object.name.trim().is_empty() {
         return object.name.trim().to_owned();
     }
@@ -588,6 +424,125 @@ fn object_name(object: &Object) -> String {
         (None, ObjectKind::Mirror { .. }) => "AirPlay".to_owned(),
         (None, _) => "Object".to_owned(),
     }
+}
+
+/// The words after the object in `slide link`, `prop link` and `theme link`: what live values
+/// change on it.
+pub(crate) const LINK_WORDS: &str =
+    "fields | picture PATH | fill PATH [/ PATH] | show-when PATH | off [fields|picture|fill|show-when]";
+
+/// A live value link `slide link`, `prop link` or `theme link` puts on an object, or takes off:
+/// the one way all three do it.
+#[derive(Clone, Debug)]
+pub(crate) enum Link {
+    Fields,
+    Picture(String),
+    Fill(sp_model::FillLink),
+    ShowWhen(String),
+    /// One kind (by its word), or all.
+    Off(Option<String>),
+}
+
+impl Link {
+    /// The link the words after the object name (`what` and the rest), or `usage`.
+    pub(crate) fn parse(what: &str, rest: &[String], usage: &str) -> Result<Link, String> {
+        let what = what.to_ascii_lowercase();
+        let path = rest.join(" ");
+        Ok(match what.as_str() {
+            "fields" | "words" if rest.is_empty() => Link::Fields,
+            "picture" | "show-when" => {
+                sp_model::values::parse_path(&path)
+                    .map_err(|_| format!("{path:?} isn't a value's name or part (fundraiser.raised)."))?;
+                if what == "picture" { Link::Picture(path) } else { Link::ShowWhen(path) }
+            }
+            "fill" => Link::Fill(sp_model::FillLink::parse(&path).ok_or_else(|| {
+                format!("{path:?} isn't a value's part, or one out of another (fundraiser.raised / fundraiser.goal).")
+            })?),
+            "off" => match rest {
+                [] => Link::Off(None),
+                [one]
+                    if ["fields", "words", "picture", "fill", "show-when"]
+                        .contains(&one.to_ascii_lowercase().as_str()) =>
+                {
+                    Link::Off(Some(one.to_ascii_lowercase()))
+                }
+                _ => return Err(usage.to_owned()),
+            },
+            _ => return Err(usage.to_owned()),
+        })
+    }
+
+    /// Puts it on the object; an object of the wrong kind says so.
+    pub(crate) fn put_on(&self, object: &mut Object) -> Result<(), String> {
+        let mut links = object.value_links.take().map(|links| *links).unwrap_or_default();
+        let result = match self {
+            Link::Fields if matches!(object.kind, ObjectKind::Text { .. }) => {
+                object.link = Some(sp_model::TextLink::Fields);
+                Ok(())
+            }
+            Link::Fields => Err("Only a text box has fields.".to_owned()),
+            Link::Picture(path) if matches!(object.kind, ObjectKind::Image { .. }) => {
+                links.picture = Some(path.clone());
+                Ok(())
+            }
+            Link::Picture(_) => Err("Only a picture shows a picture value.".to_owned()),
+            Link::Fill(fill) if matches!(object.kind, ObjectKind::Shape { .. }) => {
+                links.fill = Some(fill.clone());
+                Ok(())
+            }
+            Link::Fill(_) => Err("Only a shape fills with a value.".to_owned()),
+            Link::ShowWhen(path) => {
+                links.show_when = Some(path.clone());
+                Ok(())
+            }
+            Link::Off(which) => {
+                let all = which.is_none();
+                let off = |word: &str| all || which.as_deref() == Some(word);
+                if (off("fields") || off("words")) && object.link == Some(sp_model::TextLink::Fields) {
+                    object.link = None;
+                }
+                if off("picture") {
+                    links.picture = None;
+                }
+                if off("fill") {
+                    links.fill = None;
+                }
+                if off("show-when") {
+                    links.show_when = None;
+                }
+                Ok(())
+            }
+        };
+        object.value_links = (!links.is_empty()).then(|| Box::new(links));
+        result
+    }
+}
+
+/// What a link command says of the object it changed: "Raised follows fields, fill …." (or "no
+/// live values").
+pub(crate) fn follows(name: &str, words: &[String]) -> String {
+    let links = if words.is_empty() { "no live values".to_owned() } else { words.join(", ") };
+    format!("{name} follows {links}.")
+}
+
+/// What live values an object follows, in words (`fields`, `picture testimonial.photo`…).
+pub(crate) fn link_words(object: &Object) -> Vec<String> {
+    let mut words = Vec::new();
+    if object.link == Some(sp_model::TextLink::Fields) {
+        words.push("fields".to_owned());
+    }
+    if let Some(links) = &object.value_links {
+        if let Some(path) = &links.picture {
+            words.push(format!("picture {path}"));
+        }
+        if let Some(fill) = &links.fill {
+            words.push(format!("fill {}", fill.words()));
+        }
+        if let Some(path) = &links.show_when {
+            words.push(format!("show-when {path}"));
+        }
+    }
+    words
 }
 
 /// An object of a slide by its number (from 1), its name or its role; with none named, the
@@ -602,31 +557,16 @@ pub fn find_object(slide: &Slide, typed: Option<&str>) -> Result<usize, String> 
             .or_else(|| slide.objects.iter().position(is_text))
             .ok_or_else(|| "The slide has no words.".to_owned());
     };
-    if let Ok(n) = typed.parse::<usize>() {
-        return if n >= 1 && n <= slide.objects.len() {
-            Ok(n - 1)
-        } else {
-            Err(format!("Object numbers on this slide go from 1 to {}.", slide.objects.len()))
-        };
+    crate::commands::objects::find(&slide.objects, typed, "This slide")
+}
+
+/// For a change made to every slide: the object on this one, `None` where it has none (the
+/// slide is passed over); a name that fits several objects is refused all the same.
+pub(crate) fn find_object_if_there(slide: &Slide, typed: Option<&str>) -> Result<Option<usize>, String> {
+    match typed.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(typed) => crate::commands::objects::find_if_there(&slide.objects, typed, "This slide"),
+        None => Ok(find_object(slide, None).ok()),
     }
-    let wanted = typed.to_lowercase();
-    let main_words = ["main", "primary"];
-    slide
-        .objects
-        .iter()
-        .position(|o| {
-            o.name.trim().to_lowercase() == wanted
-                || o.role.as_ref().is_some_and(|role| {
-                    role.0.to_lowercase() == wanted
-                        || role.label().to_lowercase() == wanted
-                        || (main_words.contains(&wanted.as_str()) && *role == sp_model::Role::primary())
-                })
-        })
-        .ok_or_else(|| {
-            let names: Vec<String> =
-                slide.objects.iter().enumerate().map(|(n, o)| format!("{} {}", n + 1, object_name(o))).collect();
-            format!("This slide has no object called {typed}. It has: {}.", names.join(", "))
-        })
 }
 
 /// A colour written #RGB, #RRGGBB or #RRGGBBAA.
@@ -646,9 +586,9 @@ pub fn parse_color(typed: &str) -> Option<Rgba> {
 
 /// Takes `--chars FROM-TO` (or `--chars=FROM-TO`) out of a command's words: the characters of
 /// the words to style, counted from 0 with TO not included, as the saved file counts them.
-type Chars = Option<(usize, usize)>;
+pub(crate) type Chars = Option<(usize, usize)>;
 
-fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
+pub(crate) fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
     let mut kept = Vec::new();
     let mut range = None;
     let mut words = words.iter();
@@ -677,7 +617,17 @@ fn take_chars(words: &[String]) -> Result<(Vec<String>, Chars), String> {
 /// Styles the characters from `from` to `to` of words `length` characters long: the settings
 /// a word can have (font, size, weight, italic, underline, strike, colour) go to a span there,
 /// `key=reset` clears one, and `reset` alone clears them all. Anything else is the box's.
-fn style_words(
+pub(crate) fn style_words(
+    length: usize,
+    spans: &mut Vec<sp_model::TextSpan>,
+    from: usize,
+    to: usize,
+    settings: &[String],
+) -> Result<Vec<String>, String> {
+    styled_words(length, spans, from, to, settings).inspect_err(|said| bad_setting(said))
+}
+
+fn styled_words(
     length: usize,
     spans: &mut Vec<sp_model::TextSpan>,
     from: usize,
@@ -754,6 +704,15 @@ fn style_words(
 /// Changes a text object's own look by settings written key=value (see [`STYLE_KEYS`]), or
 /// `reset` for the theme's look. Returns each change in words, or what is wrong.
 pub fn apply_settings(style: &mut TextStyle, settings: &[String]) -> Result<Vec<String>, String> {
+    settings_applied(style, settings).inspect_err(|said| bad_setting(said))
+}
+
+/// What is wrong with a look's settings is in what was sent: `bad_request`, not `failed`.
+fn bad_setting(said: &str) {
+    crate::control::note_refusal(said, crate::commands::codes::Code::BadRequest, serde_json::json!({}));
+}
+
+fn settings_applied(style: &mut TextStyle, settings: &[String]) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
     let mut fields = serde_json::to_value(&*style).map_err(|e| e.to_string())?;
     for setting in settings {
@@ -928,6 +887,7 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
     }
     let mut data = serde_json::json!({
         "object": number + 1,
+        "id": object.id.to_string(),
         "name": object.name,
         "role": role,
         "frame": {"x": place.x, "y": place.y, "w": place.w, "h": place.h, "own": object.frame.is_some()},
@@ -1011,6 +971,11 @@ fn describe(slide: &Slide, number: usize, object: &Object, theme: &Theme) -> (St
             ));
             data["kind"] = serde_json::json!("other");
         }
+    }
+    let links = link_words(object);
+    if !links.is_empty() {
+        text.push_str(&format!("\n    live values: {}", links.join(", ")));
+        data["live_values"] = serde_json::json!(links);
     }
     (text, data)
 }

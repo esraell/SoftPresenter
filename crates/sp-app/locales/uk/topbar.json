@@ -15,6 +15,8 @@
   "topbar.quick_help.on": "Швидку довідку ввімкнено: наведіть вказівник на будь-що, щоб дізнатися, що це робить. Це її вимикає. Усі клавіші — натисніть ?",
   "topbar.screens.audience": "Зал",
   "topbar.screens.audience.hint": "Екрани для залу: увімкнути або вимкнути",
+  "topbar.stop_assistants": "Стоп ШІ",
+  "topbar.stop_assistants.hint": "ШІ-помічники мають повне керування. Ця клавіша одразу припиняє його для всіх",
   "topbar.screens.stage": "Сцена",
   "topbar.screens.stage.hint": "Екрани для сцени: увімкнути або вимкнути",
   "topbar.screens.on": "Увімк",

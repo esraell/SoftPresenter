@@ -102,6 +102,8 @@ pub struct Show {
     output_enabled: bool,
     /// Changes each time a presentation is added or replaced; see [`Show::version`].
     version: u64,
+    /// Changes each time anything of the media list does; see [`Show::media_version`].
+    media_version: u64,
 }
 
 /// The next number a show's presentations are given when they change, shared by every show so
@@ -128,6 +130,7 @@ impl Show {
             live_media: None,
             output_enabled: true,
             version: next_version(),
+            media_version: next_version(),
         }
     }
 
@@ -192,6 +195,30 @@ impl Show {
         self.live.is_some() && self.build_step < self.build_steps()
     }
 
+    /// The show as it would be once `command` had been applied: for working out ahead what a step
+    /// puts on screen, with nothing changed. Its media are left out, so it is only for a command
+    /// about slides (a step, or going to a slide).
+    pub fn after(&self, command: Command) -> Show {
+        let mut after = Show {
+            presentations: self.presentations.clone(),
+            selected: self.selected,
+            live: self.live,
+            held_live: self.held_live.clone(),
+            cursor: self.cursor,
+            step: self.step,
+            build_step: self.build_step,
+            words_hidden: self.words_hidden,
+            taken_off: self.taken_off,
+            media: Vec::new(),
+            live_media: None,
+            output_enabled: self.output_enabled,
+            version: self.version,
+            media_version: self.media_version,
+        };
+        after.apply(command);
+        after
+    }
+
     /// Where the cursor is in its presentation's play order, when its place there is known.
     pub fn step(&self) -> Option<usize> {
         self.cursor.and(self.step)
@@ -233,6 +260,33 @@ impl Show {
         let cursor = self.cursor?;
         let (at, step) = self.previous_target()?;
         (at != cursor || step != self.step).then_some(at)
+    }
+
+    /// The slide `Previous` would put on screen, as `apply` does it, as [`Show::next_on_screen`]
+    /// says Next's: the one before the cursor in the play order. `None` when Previous would put
+    /// no slide on: it takes back the live slide's last build instead, or the slide on screen is
+    /// the first, or nothing has been shown. With the slide's words hidden, the same slide at
+    /// another place in the play order counts, since Previous brings the words back.
+    pub fn previous_on_screen(&self) -> Option<SlideRef> {
+        if self.live.is_some() && self.build_step > 0 {
+            return None;
+        }
+        let (at, step) = self.previous_target()?;
+        let words_back = self.words_hidden && step != self.step;
+        (self.can_show(at) && (self.live != Some(at) || words_back)).then_some(at)
+    }
+
+    /// The slide `First` (or `Last`, with `last`) puts on screen, as `apply` does it: the
+    /// selected presentation's first (or last) slide in its play order that isn't switched off,
+    /// the live slide again when it is that one; `None` when it has none.
+    pub fn edge_on_screen(&self, last: bool) -> Option<SlideRef> {
+        self.edge_of_selected(last).map(|(at, _)| at).filter(|at| self.can_show(*at))
+    }
+
+    /// Whether `GoTo` would put this slide on screen: a slide that is there and isn't switched
+    /// off.
+    pub fn can_show(&self, at: SlideRef) -> bool {
+        at.slide < self.slide_count(at.presentation) && self.enabled(at)
     }
 
     /// A presentation's slides, by their places, in the order they are played.
@@ -292,6 +346,12 @@ impl Show {
         &self.media
     }
 
+    /// A number that changes whenever the media list does (an item added, taken out, moved or
+    /// changed in any way), and only then: what [`Show::version`] is for the presentations.
+    pub fn media_version(&self) -> u64 {
+        self.media_version
+    }
+
     /// The index of the media item on screen, if any.
     pub fn live_media(&self) -> Option<usize> {
         self.live_media
@@ -307,12 +367,27 @@ impl Show {
     /// Adds a media item to the end of the list and returns its index. It is not shown.
     pub fn add_media(&mut self, item: MediaItem) -> usize {
         self.media.push(item);
+        self.media_version = next_version();
         self.media.len() - 1
     }
 
-    /// Changes how a media item is shown. If it is on screen, the screens show the change.
-    pub fn set_media_look(&mut self, index: usize, fit: sp_model::ImageFit, looping: bool) -> Changes {
+    /// Has a new video of this size as it is shown (turned as its file says, its pixels square) shown
+    /// whole if it is taller than it is wide: filling the screen would cut off most of its height.
+    /// `None` when its fit was chosen already.
+    pub fn fit_media_by_shape(&mut self, id: Uuid, (width, height): (u32, u32)) -> Option<Changes> {
+        let index = self.media.iter().position(|item| item.id == id && item.fit_by_shape)?;
+        let fit = if height > width { sp_model::ImageFit::Fit } else { self.media[index].fit };
+        Some(self.set_media_look(index, Some(fit), self.media[index].looping))
+    }
+
+    /// Changes how a media item is shown (its fit stays as it is, chosen or not, with `None`). If it is
+    /// on screen, the screens show the change.
+    pub fn set_media_look(&mut self, index: usize, fit: Option<sp_model::ImageFit>, looping: bool) -> Changes {
         let Some(item) = self.media.get_mut(index) else { return Changes::default() };
+        if fit.is_some() && std::mem::take(&mut item.fit_by_shape) {
+            self.media_version = next_version();
+        }
+        let fit = fit.unwrap_or(item.fit);
         if item.fit == fit && item.looping == looping {
             return Changes::default();
         }
@@ -321,6 +396,7 @@ impl Show {
             item.video.end_action = Some(sp_model::VideoEnd::from_looping(looping));
             item.looping = looping;
         }
+        self.media_version = next_version();
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
@@ -333,6 +409,7 @@ impl Show {
         }
         ndi.source = Some(source);
         item.name = name;
+        self.media_version = next_version();
         Changes { media: self.live_media == Some(index), ..Changes::default() }
     }
 
@@ -343,6 +420,7 @@ impl Show {
             return false;
         }
         item.name = name;
+        self.media_version = next_version();
         true
     }
 
@@ -355,6 +433,7 @@ impl Show {
             return false;
         }
         ndi.muted = muted;
+        self.media_version = next_version();
         true
     }
 
@@ -368,6 +447,7 @@ impl Show {
         if let Some(end) = video.end_action {
             item.looping = end == sp_model::VideoEnd::Loop;
         }
+        self.media_version = next_version();
         true
     }
 
@@ -378,6 +458,7 @@ impl Show {
         if let Some(item) = self.media.get_mut(index) {
             item.name = name;
             item.path = path;
+            self.media_version = next_version();
         }
     }
 
@@ -393,6 +474,7 @@ impl Show {
         }
         let mut items: Vec<Option<MediaItem>> = std::mem::take(&mut self.media).into_iter().map(Some).collect();
         self.media = order.iter().filter_map(|was| items[*was].take()).collect();
+        self.media_version = next_version();
         self.live_media = self.live_media.and_then(|live| order.iter().position(|was| *was == live));
         true
     }
@@ -403,6 +485,7 @@ impl Show {
             return Changes::default();
         }
         self.media.remove(index);
+        self.media_version = next_version();
         let was = self.live_media;
         self.live_media = match self.live_media {
             Some(live) if live == index => None,
@@ -461,11 +544,23 @@ impl Show {
                 self.held_live = self.presentations.get(index).map(|song| (song.clone(), at.slide));
             }
         }
-        let mut changes = self.replace_presentation(index, presentation);
+        let mut changes = self.put_presentation(index, presentation);
         if !live_edit && self.live.is_some() {
             changes.slides = false;
         }
         changes
+    }
+
+    /// Puts a changed presentation in place, what is live and the cursor staying on their slides by
+    /// id ([`Show::replace_presentation_following`]). A version made anew, whose slides all have
+    /// ids of their own, keeps them by place ([`Show::replace_presentation`]): no slide in it is
+    /// known to be the same.
+    pub fn put_presentation(&mut self, index: usize, presentation: Arc<Presentation>) -> Changes {
+        if self.presentations.get(index).is_some_and(|now| now.shares_slides(&presentation)) {
+            self.replace_presentation_following(index, presentation)
+        } else {
+            self.replace_presentation(index, presentation)
+        }
     }
 
     /// Puts an edited presentation in place of the one at `index`. A live slide stays live if
@@ -505,13 +600,10 @@ impl Show {
         let id_at = |place: Option<SlideRef>| {
             place
                 .filter(|here| here.presentation == index)
-                .and_then(|here| old.slide(here.slide))
-                .map(|(_, slide)| slide.id)
+                .and_then(|here| old.slide(here.slide).map(|(_, slide)| (slide.id, here.slide)))
         };
         let (live_id, cursor_id) = (id_at(self.live), id_at(self.cursor));
-        let place_of = |id: sp_model::Uuid| {
-            presentation.groups.iter().flat_map(|group| &group.slides).position(|slide| slide.id == id)
-        };
+        let place_of = |(id, was): (sp_model::Uuid, usize)| presentation.place_of_slide(id, was);
         let (live_at, cursor_at) = (live_id.map(place_of), cursor_id.map(place_of));
         let was = self.cursor_occurrence(index);
         let words_hidden = self.words_hidden;
@@ -563,49 +655,6 @@ impl Show {
         let places: Vec<usize> =
             order.iter().enumerate().filter(|(_, slide)| **slide == at.slide).map(|(step, _)| step).collect();
         places.get(occurrence.unwrap_or(0)).or(places.last()).copied()
-    }
-
-    /// Keeps what is live and the cursor on the same slides after a slide was removed from, or
-    /// added to, a song: `at` is where, `added` says which. A removed slide that was live is
-    /// taken off the screen.
-    /// After a presentation's slides were put in another order (`new_of_old[old]` is each
-    /// slide's new place), the slide on screen and the cursor follow their slides.
-    pub fn slides_reordered(&mut self, presentation: usize, new_of_old: &[usize]) {
-        for place in [&mut self.live, &mut self.cursor] {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation)
-                && let Some(new) = new_of_old.get(here.slide)
-            {
-                here.slide = *new;
-            }
-        }
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-    }
-
-    pub fn slides_shifted(&mut self, presentation: usize, at: usize, added: bool) -> Changes {
-        let shift = |place: &mut Option<SlideRef>| {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation) {
-                if added && here.slide >= at {
-                    here.slide += 1;
-                } else if !added && here.slide > at {
-                    here.slide -= 1;
-                } else if !added && here.slide == at {
-                    *place = None;
-                }
-            }
-        };
-        let was = self.live;
-        shift(&mut self.live);
-        if self.live.is_none() {
-            self.held_live = None;
-        }
-        self.words_hidden &= self.live.is_some();
-        shift(&mut self.cursor);
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-        Changes { slides: was.is_some() && self.live.is_none(), ..Changes::default() }
     }
 
     pub fn apply(&mut self, command: Command) -> Changes {
@@ -739,9 +788,21 @@ impl Show {
     /// holds it and it can be shown; otherwise nothing, and it is forgotten either way. Next then
     /// carries on from it.
     fn show_again(&mut self) -> Changes {
-        let Some(id) = self.taken_off.take() else { return Changes::default() };
-        let back = self.cursor.filter(|at| self.live.is_none() && self.slide_id(*at) == Some(id));
+        let back = self.shown_again();
+        if self.taken_off.take().is_none() {
+            return Changes::default();
+        }
         self.go_to(back.map(|at| (at, None)))
+    }
+
+    /// The slide Show Again would put on now, nothing changed: the one on screen, its words
+    /// hidden, or else the one the last clear took off, if its place still holds it.
+    pub fn shown_again(&self) -> Option<SlideRef> {
+        if self.words_hidden {
+            return self.live;
+        }
+        let id = self.taken_off?;
+        self.cursor.filter(|at| self.live.is_none() && self.slide_id(*at) == Some(id) && self.enabled(*at))
     }
 
     /// The id of the slide at a place, if there is one.
@@ -821,10 +882,5 @@ impl Show {
         let at = |step: usize| (SlideRef { presentation: self.selected, slide: order[step] }, Some(step));
         let enabled = |(at, _): &(SlideRef, Option<usize>)| self.enabled(*at);
         if last { (0..order.len()).rev().map(at).find(enabled) } else { (0..order.len()).map(at).find(enabled) }
-    }
-
-    /// Finds the cursor's place in the play order again, after its presentation changed.
-    fn refind_step(&mut self) {
-        self.step = self.cursor.and_then(|cursor| self.step_of(cursor));
     }
 }

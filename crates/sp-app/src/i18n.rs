@@ -163,6 +163,8 @@ static COMPUTER: AtomicU8 = AtomicU8::new(0);
 thread_local! {
     // A test's own language, for the thread it runs on, so tests never meet through the global.
     static OVERRIDE: Cell<Option<Language>> = const { Cell::new(None) };
+    // Whether this thread has set the global (looked at in tests alone).
+    static SETS_IT: Cell<bool> = const { Cell::new(false) };
 }
 
 fn number_of(language: Language) -> u8 {
@@ -185,12 +187,14 @@ pub fn set_choice(choice: Choice) {
         Choice::Is(language) => number_of(language),
     };
     CHOICE.store(number, Ordering::Relaxed);
+    SETS_IT.set(true);
 }
 
 /// The computer's preferred languages, as the system writes them (`es-ES`), once it has
 /// answered: the first is the computer's language. A language the app has no words in leaves
 /// English.
 pub fn set_computer<S: AsRef<str>>(preferred: &[S]) {
+    SETS_IT.set(true);
     let first = preferred.first().map_or("", AsRef::as_ref);
     COMPUTER.store(Language::from_tag(first).map_or(0, number_of), Ordering::Relaxed);
     *COMPUTER_TAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -226,10 +230,14 @@ pub fn computer() -> Option<Language> {
 }
 
 /// The language the app is in now: the one chosen, or with the choice left to the computer, the
-/// computer's, or English.
+/// computer's, or English. In a test it is English unless the test says otherwise, on this thread:
+/// never what another test, running at the same time, has set the global to.
 pub fn current() -> Language {
     if let Some(language) = OVERRIDE.with(Cell::get) {
         return language;
+    }
+    if cfg!(test) && !SETS_IT.get() {
+        return Language::English;
     }
     match choice() {
         Choice::Is(language) => language,
@@ -656,7 +664,12 @@ fn group_digits(digits: &str, format: &Format) -> String {
 
 /// A number with `places` decimals as the current language writes it: 0.4 or 0,4.
 pub fn number(value: f64, places: usize) -> String {
-    let format = format_of(current());
+    formatted_number(value, places, true, current())
+}
+
+/// A decimal in the chosen language, with optional grouping.
+pub(crate) fn formatted_number(value: f64, places: usize, grouping: bool, language: Language) -> String {
+    let format = format_of(language);
     let printed = format!("{:.*}", places, value.abs());
     let (whole, fraction) =
         printed.split_once('.').map_or((printed.as_str(), None), |(whole, rest)| (whole, Some(rest)));
@@ -664,7 +677,11 @@ pub fn number(value: f64, places: usize) -> String {
     if value < 0.0 && printed.chars().any(|c| c.is_ascii_digit() && c != '0') {
         out.push('\u{2212}');
     }
-    out.push_str(&group_digits(whole, format));
+    if grouping {
+        out.push_str(&group_digits(whole, format));
+    } else {
+        out.push_str(whole);
+    }
     if let Some(fraction) = fraction {
         out.push_str(format.decimal);
         out.push_str(fraction);
@@ -1011,12 +1028,14 @@ mod tests {
         }
     }
 
-    // The one test that sets the global setting; nothing else reads it without an override.
+    // The one test that sets the global setting.
     #[test]
     fn a_change_of_language_shows_at_once() {
         set_choice(Choice::Computer);
         set_computer(&["es-ES"]);
         assert_eq!(current(), Language::Spanish, "the computer's language");
+        let elsewhere = std::thread::spawn(current).join().expect("another test's thread");
+        assert_eq!(elsewhere, Language::English, "other tests go on in English");
         assert_eq!(t("right.clear_all", "Clear All"), "Borrar todo");
         set_choice(Choice::Is(Language::English));
         assert_eq!(current(), Language::English);
@@ -1081,6 +1100,7 @@ mod tests {
     // it and written its Spanish; from then on a string wrapped without Spanish fails here.
     const SPANISH_DONE: &[&str] = &[
         "topbar",
+        "room",
         "left",
         "right",
         "slides",
@@ -1118,6 +1138,8 @@ mod tests {
         "mediarow",
         "inputs",
         "install",
+        "sources",
+        "outputs",
     ];
 
     // Russian is translated in full too: every area Spanish has finished, Russian has, so a
@@ -1171,6 +1193,12 @@ mod tests {
             let map = value.as_object().unwrap_or_else(|| panic!("{code}/{area}.json is not an object"));
             if *area == "format" {
                 continue;
+            }
+            // A key given twice reads fine, and the later words show in the earlier's place.
+            let mut given = std::collections::HashSet::new();
+            let keys = text.lines().filter_map(|line| line.trim_start().strip_prefix('"')?.split_once("\":"));
+            for (key, _) in keys {
+                assert!(given.insert(key), "{code}/{area}.json: `{key}` is given twice");
             }
             for (key, value) in map.iter().filter(|(key, _)| !key.starts_with('_')) {
                 assert!(key.starts_with(&format!("{area}.")), "{code}/{area}.json: `{key}` must start with `{area}.`");

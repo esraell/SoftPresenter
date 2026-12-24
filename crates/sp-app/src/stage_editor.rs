@@ -70,29 +70,10 @@ pub fn prepare(state: &mut HomeState) {
     }
 }
 
-/// Carries out what the list of layouts asked for.
+/// Carries out what the list of layouts asked for: a layout made is opened.
 pub fn apply(state: &mut HomeState, request: ListRequest) {
-    let open = state.editing.as_ref().filter(|draft| is_stage(draft)).map_or(0, |draft| draft.at.slide);
     let to = match request {
         ListRequest::Open(index) => index,
-        ListRequest::New => {
-            let taken = |name: &str| state.stage_layouts.iter().any(|layout| layout.name == name);
-            let name = (1..)
-                .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
-                .find(|name| !taken(name))
-                .unwrap_or_default();
-            state.stage_layouts.push(crate::stage::new_layout(name));
-            state.stage_layouts_changed = true;
-            state.stage_layouts.len() - 1
-        }
-        ListRequest::Duplicate(index) => {
-            let Some(original) = state.stage_layouts.get(index) else { return };
-            let copy =
-                crate::stage::copy_of(original, tf("editor.layout.copy", "{name} copy", &[("name", &original.name)]));
-            state.stage_layouts.insert(index + 1, copy);
-            state.stage_layouts_changed = true;
-            index + 1
-        }
         // At once, asking nothing: Undo puts it back.
         ListRequest::Delete(index) => {
             if let Some(layout) = take_out(state, index) {
@@ -101,25 +82,111 @@ pub fn apply(state: &mut HomeState, request: ListRequest) {
             }
             return;
         }
+        request => match change_list(state, request) {
+            Some(made) => made,
+            None => return,
+        },
+    };
+    state.stage_edit = (to, None);
+    state.editing = draft(state, to);
+}
+
+/// The Stage editor's keys over the list of layouts, as `stage layout VERB …` names them.
+pub const LAYOUT_VERBS: &[&str] = &["new", "duplicate", "delete", "rename", "move"];
+
+/// The verb of `stage layout VERB …`, when the words are that shape rather than `stage layout
+/// SCREEN LAYOUT` (a screen called one of the verbs is reached by its number). The handler and
+/// the remote pages' policy both read the shape here.
+pub fn layout_verb(args: &[String]) -> Option<&'static str> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    if word(0) != "stage" || word(1) != "layout" {
+        return None;
+    }
+    let verb = word(2);
+    LAYOUT_VERBS.iter().copied().find(|have| *have == verb)
+}
+
+/// A stage layout's place, by its name, number or id, as `stage layouts` lists them.
+pub fn layout_named(state: &HomeState, typed: &str) -> Result<usize, String> {
+    let names: Vec<String> = state.stage_layouts.iter().map(|layout| layout.name.clone()).collect();
+    let ids: Vec<sp_model::Uuid> = state.stage_layouts.iter().map(|layout| layout.id).collect();
+    crate::commands::ids::find("stage layout", &names, &ids, typed)
+        .map_err(|problem| format!("{problem} The stage layouts: {}.", names.join(", ")))
+}
+
+/// What a new layout is called until it is given a name: the first "Layout N" none is called.
+pub fn new_name(layouts: &[sp_model::ThemeTemplate]) -> String {
+    (1..)
+        .map(|n: u32| tf("editor.layout.new", "Layout {n}", &[("n", &n.to_string())]))
+        .find(|name| !layouts.iter().any(|layout| layout.name == *name))
+        .unwrap_or_default()
+}
+
+/// What a layout's copy is called.
+pub fn copy_name(layout: &sp_model::ThemeTemplate) -> String {
+    tf("editor.layout.copy", "{name} copy", &[("name", &layout.name)])
+}
+
+/// Puts a changed layout in its place, to be saved; the Edit view, if it has the layout open,
+/// opens it again as it now is, with what is being typed there going on
+/// ([`EditDraft::going_on`](crate::editor::EditDraft::going_on)).
+pub fn put(state: &mut HomeState, at: usize, layout: sp_model::ThemeTemplate) {
+    state.stage_layouts[at] = layout;
+    state.stage_layouts_changed = true;
+    if open_layout(state) == Some(at) {
+        let open = state.editing.take();
+        state.editing = draft(state, at).map(|now| match &open {
+            Some(open) => now.going_on(open),
+            None => now,
+        });
+    }
+}
+
+/// Changes the list of layouts as the editor's keys and drags ask (New, Duplicate, a move), or
+/// the command line: a layout open in the editor stays open wherever it went, and one made is
+/// not opened here (see [`apply`]). Returns the place of the one made.
+pub fn change_list(state: &mut HomeState, request: ListRequest) -> Option<usize> {
+    let editing = state.editing.as_ref().filter(|draft| is_stage(draft)).map(|draft| draft.at.slide);
+    let open = editing.unwrap_or(state.stage_edit.0);
+    // The layout open, at its place after the change.
+    let keep_open = |state: &mut HomeState, now: usize| {
+        state.stage_edit = (now, None);
+        if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
+            draft.at.slide = now;
+        }
+    };
+    match request {
+        ListRequest::Open(_) | ListRequest::Delete(_) => None,
+        ListRequest::New => {
+            let name = new_name(&state.stage_layouts);
+            state.stage_layouts.push(crate::stage::new_layout(name));
+            state.stage_layouts_changed = true;
+            Some(state.stage_layouts.len() - 1)
+        }
+        ListRequest::Duplicate(index) => {
+            let original = state.stage_layouts.get(index)?;
+            let copy = crate::stage::copy_of(original, copy_name(original));
+            state.stage_layouts.insert(index + 1, copy);
+            state.stage_layouts_changed = true;
+            if open > index {
+                keep_open(state, open + 1);
+            }
+            Some(index + 1)
+        }
         ListRequest::MoveTo(from, to) => {
             if from >= state.stage_layouts.len() || to >= state.stage_layouts.len() {
-                return;
+                return None;
             }
             let layout = state.stage_layouts.remove(from);
             state.stage_layouts.insert(to, layout);
             state.stage_layouts_changed = true;
-            state.stage_rename = None;
-            let now = crate::home::place_after_move(open, from, to);
-            state.stage_edit = (now, None);
-            if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
-                draft.at.slide = now;
-            }
-            return;
+            keep_open(state, crate::home::place_after_move(open, from, to));
+            None
         }
         ListRequest::Move(index, up) => {
-            let Some(to) = (if up { index.checked_sub(1) } else { Some(index + 1) }) else { return };
+            let to = if up { index.checked_sub(1)? } else { index + 1 };
             if to >= state.stage_layouts.len() {
-                return;
+                return None;
             }
             state.stage_layouts.swap(index, to);
             state.stage_layouts_changed = true;
@@ -131,15 +198,10 @@ pub fn apply(state: &mut HomeState, request: ListRequest) {
             } else {
                 open
             };
-            state.stage_edit = (now, None);
-            if let Some(draft) = state.editing.as_mut().filter(|draft| is_stage(draft)) {
-                draft.at.slide = now;
-            }
-            return;
+            keep_open(state, now);
+            None
         }
-    };
-    state.stage_edit = (to, None);
-    state.editing = draft(state, to);
+    }
 }
 
 /// Takes a layout out of the list (never the last one; stage screens that use it show the first
@@ -152,10 +214,15 @@ pub fn take_out(state: &mut HomeState, index: usize) -> Option<sp_model::ThemeTe
     let open = open_layout(state);
     let layout = state.stage_layouts.remove(index);
     state.stage_layouts_changed = true;
+    state.stage_rename.take_if(|(id, _)| *id == layout.id);
     if let Some(open) = open {
         let to = if open > index { open - 1 } else { open.min(state.stage_layouts.len() - 1) };
         state.stage_edit = (to, None);
-        state.editing = draft(state, to);
+        if open == index {
+            state.editing = draft(state, to);
+        } else if let Some(draft) = state.editing.as_mut() {
+            draft.at.slide = to;
+        }
     }
     Some(layout)
 }
@@ -233,7 +300,7 @@ pub fn list(
             let mut renamed = None;
             let (mut rows, mut dragging, mut dropped) = (Vec::with_capacity(state.stage_layouts.len()), None, None);
             for (index, layout) in state.stage_layouts.iter().enumerate() {
-                let renaming = state.stage_rename.as_ref().is_some_and(|(at, _)| *at == index);
+                let renaming = state.stage_rename.as_ref().is_some_and(|(id, _)| *id == layout.id);
                 let look = ListPicture {
                     number: index + 1,
                     name: &layout.name,
@@ -244,7 +311,7 @@ pub fn list(
                     renaming,
                     hint: t("quickhelp.edit.stage_layout", "Edit this stage layout. Its menu is on a right-click."),
                 };
-                let (response, places) = crate::studio::list_picture(ui, list, index, &look);
+                let (response, places) = crate::studio::list_picture(ui, list, layout.id, &look);
                 rows.push(response.rect);
                 if response.dragged() {
                     dragging = Some(index);
@@ -258,22 +325,27 @@ pub fn list(
                 }
                 if renaming && let Some((_, typed)) = state.stage_rename.as_mut() {
                     let look = crate::studio::list_name_look(TEXT);
-                    let field = crate::studio::rename_field_at(ui, typed, &look, places.name, places.name_right);
-                    if std::mem::take(&mut state.stage_rename_started) {
-                        field.request_focus();
-                    }
+                    let field = crate::studio::rename_field_at(
+                        ui,
+                        "stage layout",
+                        std::mem::take(&mut state.stage_rename_started),
+                        typed,
+                        &look,
+                        places.name,
+                        places.name_right,
+                    );
                     let (enter, escape) =
                         ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
                     if escape {
                         renamed = Some(None);
                     } else if enter || field.lost_focus() {
-                        renamed = Some(Some((index, typed.clone())));
+                        renamed = Some(Some((layout.id, typed.clone())));
                     }
                 }
                 let mut chose = None;
                 response.context_menu(|ui| chose = layout_menu(ui, only_one).or(chose));
                 if response.double_clicked() || chose == Some(Choice::Rename) {
-                    state.stage_rename = Some((index, layout.name.clone()));
+                    state.stage_rename = Some((layout.id, layout.name.clone()));
                     state.stage_rename_started = true;
                 } else if chose == Some(Choice::Duplicate) {
                     asked = Some(ListRequest::Duplicate(index));
@@ -295,9 +367,9 @@ pub fn list(
                 asked = Some(ListRequest::MoveTo(from, to));
             }
             match renamed {
-                Some(Some((index, name))) => {
+                Some(Some((id, name))) => {
                     let name = name.trim();
-                    if let Some(layout) = state.stage_layouts.get_mut(index)
+                    if let Some(layout) = state.stage_layouts.iter_mut().find(|layout| layout.id == id)
                         && !name.is_empty()
                         && layout.name != name
                     {
@@ -575,6 +647,46 @@ mod tests {
         }
     }
 
+    /// While a layout's name is typed, commands move the list and delete, copy and rename others:
+    /// the name goes to the layout it was typed for, and the typing goes on. Its own deletion by the
+    /// operator, or its own rename, ends it.
+    #[test]
+    fn a_layouts_name_being_typed_stays_that_layouts() {
+        use egui::Event;
+
+        use crate::studio::tests::{drawn, key, styled};
+        let ctx = styled();
+        let mut state = crate::home::HomeState { stage_layouts: crate::stage::builtin_layouts(), ..Default::default() };
+        let list = |state: &mut crate::home::HomeState, events: Vec<Event>| {
+            let output = drawn(&ctx, events, |ui| {
+                super::list(ui, state, &super::StagePictures::default(), &mut |_| None);
+            });
+            output.drop_without_applying_deltas();
+        };
+        let (id, name) = (state.stage_layouts[1].id, state.stage_layouts[1].name.clone());
+        state.stage_rename = Some((id, name.clone()));
+        state.stage_rename_started = true;
+        list(&mut state, vec![]);
+        list(&mut state, vec![]);
+        super::change_list(&mut state, super::ListRequest::MoveTo(1, 2));
+        list(&mut state, vec![Event::Text(" Two".to_owned())]);
+        super::change_list(&mut state, super::ListRequest::Duplicate(0));
+        assert!(super::take_out(&mut state, 0).is_some_and(|gone| gone.id != id));
+        list(&mut state, vec![Event::Text("!".to_owned())]);
+        assert!(state.stage_rename.as_ref().is_some_and(|(of, _)| *of == id), "still typing");
+        list(&mut state, vec![key(egui::Key::Enter)]);
+        let called = |state: &crate::home::HomeState, id| {
+            state.stage_layouts.iter().find(|layout| layout.id == id).map(|layout| layout.name.clone())
+        };
+        assert_eq!(called(&state, id), Some(format!("{name} Two!")));
+        assert_eq!(state.stage_layouts.iter().filter(|layout| layout.name.contains("Two!")).count(), 1);
+
+        state.stage_rename = Some((id, "Half a na".to_owned()));
+        let at = state.stage_layouts.iter().position(|layout| layout.id == id).expect("there");
+        assert!(super::take_out(&mut state, at).is_some());
+        assert_eq!(state.stage_rename, None, "gone with its layout");
+    }
+
     #[test]
     fn a_stage_layout_renamed_in_the_list_keeps_its_name_where_and_as_it_was() {
         use egui::Event;
@@ -591,7 +703,7 @@ mod tests {
         // The strip under the picture shows the name in capitals, and so does the field.
         let shown = name.to_uppercase();
         let before = letters(list(&mut state, vec![]), &shown);
-        state.stage_rename = Some((0, name.clone()));
+        state.stage_rename = Some((state.stage_layouts[0].id, name.clone()));
         state.stage_rename_started = true;
         list(&mut state, vec![]).drop_without_applying_deltas();
         same_letters(&before, &letters(list(&mut state, vec![]), &shown), "stage layout");
@@ -704,7 +816,7 @@ mod tests {
         // Rename puts a field where the name is; Delete deletes that layout.
         click(&ctx, &mut state, "WORDS AND NEXT", Secondary).1.drop_without_applying_deltas();
         click(&ctx, &mut state, "Rename", Primary).1.drop_without_applying_deltas();
-        assert_eq!(state.stage_rename, Some((0, "Words and Next".to_owned())));
+        assert_eq!(state.stage_rename, Some((state.stage_layouts[0].id, "Words and Next".to_owned())));
         state.stage_rename = None;
         click(&ctx, &mut state, "WORDS AND NOTES", Secondary).1.drop_without_applying_deltas();
         let (asked, output) = click(&ctx, &mut state, "Delete", Primary);

@@ -1,0 +1,13 @@
+{
+  "fundraiser": { "raised": 15200, "goal": 50000, "percent": 30 },
+  "testimonial": {
+    "name": "Ann",
+    "photo": "ann.png",
+    "body": "The food bank kept my family going this winter."
+  },
+  "needs": [
+    { "text": "Healing for Sam after his operation" },
+    { "text": "A new job for Lee" },
+    { "text": "Safe travel for the youth team" }
+  ]
+}

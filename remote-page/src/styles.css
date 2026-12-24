@@ -3497,7 +3497,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="media"] .center { background: none; box-shadow: none; border: 0; border-radius: 0; }
   body.ph2[data-ph="media"] .media { padding-left: 0; padding-right: 0; background: none; box-shadow: none; border: 0; border-radius: 0; }
   body.ph2[data-ph="media"] .media-h > :not([data-a="menu:mediaSrc"]),
-  body.ph2[data-ph="media"] .bin .sh-addtile, body.ph2[data-ph="media"] .bin .sh-clipmore { display: none !important; }
+  body.ph2[data-ph="media"] .bin .sh-clipmore { display: none !important; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { flex: 1 1 auto; width: 100%; }
   body.ph2[data-ph="media"] .bin.rows { width: 100%; }
   body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) .program > .monitor, body.ph2[data-ph="media"]:not(.ph-strip):not(.ph-big) #pgFoot > .readout { display: none; }
@@ -3636,7 +3636,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-live .ph-layers { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   body.ph2 .ph-live .ph-layers .layer { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px; min-height: 52px; height: auto; padding: 4px 6px 4px 14px; border-radius: 12px; text-align: left; }
   body.ph2 .ph-live .ph-layers .layer .nm { flex: 1 1 auto; font: 600 16px/1.15 var(--font); letter-spacing: 0; text-transform: none; }
-  body.ph2 .ph-live .ph-layers .layer .ph-act { flex: none; display: grid; place-items: center; height: 44px; padding: 0 12px; border-radius: 10px; background: var(--hot); color: #fff; font: 700 14px/1 var(--font); letter-spacing: 0; text-transform: none; }
+  body.ph2 .ph-live .ph-layers .layer .ph-act { flex: none; display: grid; place-items: center; height: 44px; padding: 0 12px; border: 0; border-radius: 10px; background: var(--hot); color: #fff; font: 700 14px/1 var(--font); letter-spacing: 0; text-transform: none; }
+  body.ph2 .ph-live .ph-layers .layer:active { transform: none; }      /* only its Clear key is pressed, not the row */
   body.ph2 .ph-live .ph-layers .layer:not(.on) .led, body.ph2 .ph-live .ph-layers .layer:not(.on) .ph-act { opacity: .55; }      /* the name stays easy to read */
   body.ph2 .ph-live .ph-layers .layer:not(.on) .nm { color: var(--dim); opacity: 1; }
   body.ph2 .ph-live .ph-layers .layer:not(.on) .ph-act { background: var(--key-edge, #333); color: var(--dim); }
@@ -4065,20 +4066,10 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
 body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
 @media (--phone) {
-  /* Room: songs and passages already there, Next, Back, Clear */
-  body.ph2.role-room .top-right > :not(.ph-roomkey) { display: none !important; }
-  body.ph2.role-room .ph-roomkey { display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 2px; min-height: 44px; max-width: 56vw; padding: 0 14px; border: 0; border-radius: 12px; background: var(--key); color: var(--ink); }
-  body.ph2.role-room .ph-roomkey span { font: 700 15px/1.1 var(--font); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  body.ph2.role-room .ph-roomkey i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
-  body.ph2.role-room .ph-svc, body.ph2.role-room .ph-view .ph-edkey, body.ph2.role-room [data-a="phBAdd"], body.ph2.role-room #left .sh-panel .sect-h .iconbtn,
-  body.ph2.role-room #left .sh-src.lib:not(:has([data-a="src:lib,all"])), body.ph2.role-room #left .sh-src.cat, body.ph2.role-room #left .sect-h:has(+ .sh-src.cat) { display: none !important; }
-  body.ph2.role-room .ph-nav { grid-template-columns: repeat(3, minmax(max-content, 1fr)); }
-  body.ph2.role-room:not([data-room=""]) .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(var(--ph-bar) + 12px); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
+  /* Room: Control's page, less Settings */
+  body.ph2.role-room[data-room="desk"] .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(var(--ph-bar) + 12px); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
   body.ph2.role-room .ph-roomband b { font: 700 16px/1.25 var(--font); } body.ph2.role-room .ph-roomband span { font: 400 14px/1.4 var(--font); color: #e8cf9c; }
   /* without the room the keys do nothing, and look it; the page can still be read */
-  body.ph2.role-room[data-room="taken"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="taken"] .phr-next, body.ph2.role-room[data-room="desk"] .phr-next,
-  body.ph2.role-room[data-room="taken"] #slides .slide, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="taken"] .ph-b-v, body.ph2.role-room[data-room="desk"] .ph-b-v { pointer-events: none; opacity: .4; }
-  body.ph2.role-room[data-room="taken"] .ph-roomkey { opacity: .5; pointer-events: none; }
   body.ph2 #sheet .ph-hand { display: grid; justify-items: center; gap: 14px; padding: 6px 0; } body.ph2 #sheet .ph-qr { width: min(240px, 64vw); height: auto; border-radius: 12px; padding: 12px; background: #fff; box-sizing: content-box; }
   body.ph2 #sheet .ph-room-cards { display: grid; grid-template-columns: 1fr; gap: 8px; } body.ph2 #sheet .ph-room-cards .ui-card { min-height: 72px; text-align: left; padding: 14px 16px; }
   body.ph2 #sheet .ph-room-cards .ui-card b { font-size: 17px; } body.ph2 #sheet .ph-room-cards .ui-card span { font-size: 14px; text-align: left; }
@@ -4086,18 +4077,11 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 @media (--phone) { body.ph2[data-ph="slides"] #slides .sh-arr { display: none !important; } }      /* a library's song too: the arrangement strip is not on the phone */
 
 @media (--phone) {
-  body.ph2.role-room:not([data-room=""]) .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
-  body.ph2.role-room:not([data-room=""]) .mobilebar .tbtn, body.ph2.role-room:not([data-room=""]) .phr-next, body.ph2.role-room:not([data-room=""]) #slides .slide, body.ph2.role-room:not([data-room=""]) .ph-b-v { pointer-events: none; opacity: .4; }
-  body.ph2.role-room[data-room="left"] .ph-roomkey { opacity: .5; pointer-events: none; }
-  body.ph2.role-room[data-ph="bible"] .ph-back.ph-back-svc { display: none !important; }
-  body.ph2.role-room:not([data-room=""]) .ph-remote, body.ph2.role-room:not([data-room=""]) .left, body.ph2.role-room:not([data-room=""]) .center, body.ph2.role-room:not([data-room=""]) .ph-bible { padding-bottom: 110px; }
+  body.ph2.role-room[data-room="desk"] .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
+  body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .phr-next, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="desk"] .ph-b-v, body.ph2.role-room[data-room="desk"] .ph-b-show { pointer-events: none; opacity: .4; }
+  body.ph2.role-room[data-room="desk"] .ph-remote, body.ph2.role-room[data-room="desk"] .left, body.ph2.role-room[data-room="desk"] .center, body.ph2.role-room[data-room="desk"] .ph-bible { padding-bottom: 110px; }
 }
 
-@media (--phone) {
-  /* a long room name gives way to the back key and Find; the name key never pushes them */
-  body.ph2.role-room .top-right { min-width: 0; flex: 0 1 auto; } body.ph2.role-room .ph-roomkey { min-width: 64px; max-width: min(46vw, calc(100vw - 230px)); }
-  body.ph2.role-room .ph-roomkey span { display: block; }
-}
 /* The phone without the app (15 December): the notice sits above the bar where it covers nothing that is read first, its words wrap, and the
    phone's own places go grey as the computer's do. The check "without the app the page says so" failed at 390 px before this. */
 @media (--phone) {
@@ -4129,8 +4113,9 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2 .phr-words { min-width: 0; overflow-wrap: anywhere; }
   body.ph2 #left .sh-src, body.ph2 #left .sh-src .rowbtn { min-width: 0; max-width: 100%; box-sizing: border-box; overflow: hidden; } body.ph2 #left .sh-src .t { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2 #left .plbtn { min-width: 0; max-width: 100%; }
-  /* on the real page: nothing that adds media, and the cards do not look as if they open */
-  body.ph2.ph-app .sh-addtile, body.ph2.ph-app [data-a="addMedia"], body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
+  /* on the real page: the sample backgrounds are added at the computer, and the cards do not look as if they open (the Add
+     Media and Add Video Input tiles show, since 16 December) */
+  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
   /* keys a finger can hit: the sign-in page, and the cards' Off/On pair */
   /* Screen's small readout beside the preview: two short lines that are not cut at the top, and the words wrap */
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout { overflow: visible; gap: 2px; }
@@ -4184,6 +4169,37 @@ html { touch-action: manipulation; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
+/* PROPOSED, 15 December: the room phone, second drawing, and the page that takes the room's code (join.html) */
+.ph-roomout { display: grid; place-items: center; position: fixed; inset: 0; z-index: 90; padding: 18px; background: var(--bg, #0c0c0c); }      /* at any width: a signed-out page has nothing behind it to show */
+.ph-roomout .lg-card { width: min(360px, 100%); } .ph-roomout .lg-go { height: 48px; font-size: 16px; justify-content: center; }
+body.login .lg-h, .ph-roomout .lg-h { margin: 0 0 8px; font: 700 21px/1.2 var(--font); letter-spacing: -.02em; color: var(--ink); }
+body.login .lg-p, .ph-roomout .lg-p { margin: 0 0 18px; font-size: 15px; line-height: 1.45; color: var(--dim); }
+.lg-what .rm-content { text-transform: none; letter-spacing: 0; font: 600 14px/1.2 var(--font); color: var(--dim); }
+a.lg-go { display: flex; align-items: center; text-decoration: none; }
+.lg-code { height: 56px !important; font: 700 26px/1 var(--mono) !important; letter-spacing: .08em; text-align: center; text-transform: uppercase; }
+.lg-code::placeholder { color: var(--faint); opacity: .55; font-weight: 500; }
+.lg-hint { margin: 0; color: var(--faint); font-size: 13px; line-height: 1.4; }
+.lg-said.bad { color: var(--n-err, #ff6b5e); } .lg-said { font-size: 14px; line-height: 1.4; }
+.lg-note a { color: var(--dim); text-underline-offset: 3px; display: inline-flex; align-items: center; min-height: 44px; }      /* a 44 px tall touch area */
+.lg-go[disabled] { opacity: .45; }
+@media (--phone) {
+  body.ph2 .ph-roomrow { gap: 10px; } body.ph2 .ph-roomrow .rm-content { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+  body.ph2 .ph-roomrow i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
+  body.ph2 #sheet .ph-room-cards a.ui-card { text-decoration: none; color: inherit; display: grid; align-content: center; gap: 4px; }
+}
+/* a room device at a laptop's width: Settings is not on its page (the rest of the wide view is not drawn for the room yet) */
+body.role-room [data-a="mode:settings"] { display: none !important; }
+.room-key, body.dash .room-key { display: none; }      /* at a phone's width the room row on Screen is the way in (body.dash .nkey would show it) */
+@media (min-width: 721px) { body.role-room .room-key { display: inline-flex; align-items: center; gap: 8px; max-width: 260px; } .room-key .rm-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; letter-spacing: 0; font: 650 13px/1 var(--font); } .room-key b { color: var(--dim) !important; font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+  #sheet .ph-room-cards { display: grid; gap: 8px; } #sheet .ph-room-cards .ui-card { text-align: left; padding: 14px 16px; display: grid; gap: 4px; text-decoration: none; color: inherit; } }
+
+/* The app session's fourth pass on a real app (15 December): the empty line runs across the page, not one tile wide; and Media's
+   chooser key reads like Service's. */
+@media (--phone) {
+  body.ph2[data-ph="media"] .bin.rows > .ph-empty { grid-column: 1 / -1; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { font: 650 19px/1.2 var(--font); letter-spacing: -.02em; }
+  body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
 /* A phone held sideways (22 December): a touch phone that is at most 500 px high in landscape keeps the phone view whatever its
    width (the phone rules above hold for it too), laid out for the width: one row along the bottom with the tabs, Prev and Next, so
    they are always on the screen without scrolling, and on Remote what is on screen beside the big Next pad. When it holds is said at --phone-side, at the top. */
@@ -4199,7 +4215,8 @@ html { touch-action: manipulation; }
   body.ph2 .found { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
   body.ph2 #sheet { left: env(safe-area-inset-left); right: env(safe-area-inset-right); }
   body.ph2 #menu { left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)); }
-  body.ph2.role-room:not([data-room=""]) .ph-roomband { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
+  body.ph2.role-room[data-room="desk"] .ph-roomband { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
+  body.role-room .room-key { display: none; }      /* the wide page's way into the room: the phone has the room row on Screen, sideways too */
   body.ph2 .mobilebar { grid-template-columns: minmax(280px, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; gap: 8px; align-items: stretch;
     padding: 6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
   body.ph2 .mobilebar > .ph-nav { grid-column: 1; grid-row: 1; margin: 0; height: 52px; align-self: center; }

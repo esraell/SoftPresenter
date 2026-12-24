@@ -90,7 +90,7 @@
   "quickhelp.language.menu": "El idioma de los textos del propio SoftPresenter: botones, menús y mensajes.",
   "quickhelp.language.pick": "Los textos del propio SoftPresenter en este idioma.",
   "quickhelp.left.add_to_playlist": "Añadir a esta lista una presentación, un pasaje de la Biblia, un encabezado, un hueco o elementos multimedia.",
-  "quickhelp.left.filter": "Escribe para ver solo los elementos cuyo nombre contiene estas letras.",
+  "quickhelp.left.filter": "Escribe un número o palabras del título o de la letra, en cualquier orden. En una lista solo se busca en los títulos.",
   "quickhelp.left.item": "Abrir este elemento. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
   "quickhelp.left.song": "Abrir esta presentación. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
   "quickhelp.left.unreadable": "El archivo de esta presentación no se puede leer. Sigue en la lista para que no se pierda, y su archivo nunca se sobrescribe.",
@@ -98,6 +98,7 @@
   "quickhelp.mcp.off": "Ningún asistente de IA puede conectarse.",
   "quickhelp.mcp.prepare": "Un asistente puede buscar canciones y pasajes y preparar listas. No puede cambiar las pantallas.",
   "quickhelp.mcp.run": "Un asistente también puede cambiar lo que hay en pantalla, preguntándote cada vez.",
+  "quickhelp.mcp.full": "Un asistente puede manejar y cambiar casi todo en SoftPresenter sin preguntar. Se te pregunta una vez antes de activarlo.",
   "quickhelp.media.tile": "Mostrar esta imagen o este vídeo en la capa multimedia, detrás de la letra.",
   "quickhelp.media.locate": "Elegir dónde está ahora esta imagen o este vídeo. Las diapositivas y listas que lo muestran lo siguen mostrando.",
   "quickhelp.mirror.name": "El nombre que ven los teléfonos y los iPad cuando buscan una pantalla en la que duplicar la suya.",
@@ -236,7 +237,11 @@
   "quickhelp.backdrop.cancel": "Cierra esta ventana y deja el telón de fondo como está.",
   "quickhelp.backdrop.computer": "Elige un archivo de imagen de este ordenador. Pasa a ser el telón de fondo sin entrar en la bandeja multimedia.",
   "quickhelp.about.agree": "Instalar la nueva versión cuando SoftPresenter se cierre. Hasta entonces no cambia nada.",
+  "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir.",
+  "quickhelp.remote.overlays.local": "Servir las páginas de superposición solo a este ordenador.",
+  "quickhelp.remote.overlays.pair.close": "Cerrar el emparejamiento: el código deja de servir.",
+  "quickhelp.remote.overlays.pair": "Mostrar un código para escribirlo en una fuente de navegador de otro ordenador.",
+  "quickhelp.remote.overlays.copy": "Copiar la dirección, para abrirla en un navegador.",
   "quickhelp.about.clear_install": "Despejar las pantallas, instalar la nueva versión y volver a abrir SoftPresenter.",
-  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada.",
-  "quickhelp.about.disagree": "Quedarte con esta versión: la nueva no se instala al salir."
+  "quickhelp.about.keep_screens": "Dejar las pantallas como están. No se reinicia nada."
 }

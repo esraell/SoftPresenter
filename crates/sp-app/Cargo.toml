@@ -10,10 +10,16 @@ name = "softpresenter"
 path = "src/main.rs"
 
 [dependencies]
+# A box with no window system shows its screens through the display's own planes
+# (output/planes.rs, planes.rs), on Linux; a display's format (`sp_kms::plan::Format`) is read
+# and named in a screen's settings on every system.
+sp-kms.workspace = true
 sp-ndi.workspace = true
 sp-capture.workspace = true
 sp-decklink.workspace = true
 sp-bible.workspace = true
+# A Stream Deck plugged into this computer (src/streamdeck): found and spoken to on Linux.
+sp-streamdeck.workspace = true
 # Videos, and pictures in the system's own formats (HEIC, TIFF...).
 sp-video.workspace = true
 # Joining the console a command was typed in, and the screen area the taskbar leaves (Windows).
@@ -28,6 +34,11 @@ sp-render.workspace = true
 winit.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
+# The graphics library itself, for its device that does no work (`graphics_lost::stand_in`). The version
+# is the one Vello and egui-wgpu use.
+wgpu = { version = "30", default-features = false, features = ["noop"] }
+# Its lowest layer (our copy, already linked), only for the feature below.
+wgpu-hal = { version = "30", default-features = false, optional = true }
 egui-winit.workspace = true
 pollster.workspace = true
 png.workspace = true
@@ -60,10 +71,33 @@ argon2 = { version = "0.5", default-features = false, features = ["alloc", "pass
 # Random bytes, SHA-256 and HMAC (Remote Control's sign-ins, the assistants' tool calls): the
 # crypto library rustls uses.
 aws-lc-rs = "1.20"
+# A public certificate for a Room box's own name (src/remote/name.rs): its dates read with the
+# DER reader rcgen already uses, its name checked with the certificate checker rustls already
+# uses. Both already in Cargo.lock at these versions (the owner's yes, 15 Dec 2026).
+yasna = { version = "0.6.0", default-features = false, features = ["std", "time"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std"] }
+# The QR code on SoftPresenter Room's waiting screen (src/room_screen.rs): the address a phone
+# opens to join the room. Project Nayuki's QR Code generator, MIT licence, with no crates of its
+# own (docs/licences/room-screen.md).
+qrcodegen = "1.8"
+# The main desk's WebSocket client to a SoftPresenter Room box (src/room/link.rs): tungstenite's
+# own, through the crate the Remote Control tests already used (the owner's yes, 16 Dec 2026).
+# Its async client is not used, so futures-util stays a test-only crate.
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# Live values' sources (src/sources): a WebSocket client on a thread of its own, with the
+# tungstenite axum already brings (only its handshake), over the app's rustls, checked against
+# the same roots ureq uses (webpki-roots). Both were already in Cargo.lock; no crate is new.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
 # Remote Control announcing itself on the network while it listens there (remote/announce.rs),
 # so a program can list this computer: the same responder, at the same version, that
 # softpresenter-mirror uses, so no crate is new.
 mdns-sd = { version = "=0.23.0", default-features = false }
+
+[features]
+# For a test build only, never a released one: SOFTPRESENTER_LOSE_GPU has Windows itself remove
+# the device through DirectX 12 (`graphics_lost::aid`).
+remove-device = ["dep:wgpu-hal", "wgpu-hal/remove-device"]
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 # Get interface addresses and flags for NDI's network notice, using the nix already in Cargo.lock.
@@ -97,8 +131,7 @@ uds_windows = "1.2"
 [dev-dependencies]
 # `.pro` documents written for tests, to put in the song bundles the tests make.
 sp-model = { workspace = true, features = ["test-documents"] }
-# A WebSocket client for Remote Control's tests, the version axum serves with (no new crate).
-tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# The WebSocket client's async side for Remote Control's tests (tokio-tungstenite, above).
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [lints]

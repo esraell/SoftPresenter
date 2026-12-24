@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
+use crate::picture_reading::{self, Bounds, Refused, Wanted};
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -74,6 +75,10 @@ pub struct Entry {
     pub path: PathBuf,
     #[serde(default = "filled")]
     pub fit: sp_model::ImageFit,
+    /// A video's `MediaItem::fit_by_shape`: whether it is new and its size wasn't known yet. Missing
+    /// from a picture, and from a video saved by 1.0.1 or before (see [`from_before`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_by_shape: Option<bool>,
     #[serde(default = "yes")]
     pub looping: bool,
     #[serde(flatten)]
@@ -366,6 +371,130 @@ pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt
     others && (ended || timed || (wont_play && dwelt))
 }
 
+/// Files, each as it was when it was looked at (none: it wasn't there).
+type Stamped = Vec<(PathBuf, Option<crate::outside::Stamp>)>;
+
+/// The videos a media playlist going round on a layer has gone on from, one after the other, as they
+/// wouldn't play. A whole round of them stops it, on the last of them. Where the layer keeps the
+/// playlist then (the Announcements), it goes on again once the playlist or one of its files has
+/// changed ([`FailedRound::look`]).
+#[derive(Debug, Default)]
+pub struct FailedRound {
+    in_a_row: usize,
+    stopped: bool,
+    /// Its files, each as it was when last looked at.
+    files: Stamped,
+    /// The look under way. A drive that doesn't answer can keep it waiting for minutes, so nothing lets
+    /// go of it but its answer: there is never more than one for each layer.
+    look: Option<FilesLook>,
+    looked: Option<Instant>,
+}
+
+#[derive(Debug)]
+struct FilesLook {
+    answer: std::sync::mpsc::Receiver<Stamped>,
+    /// Asked for a playlist started before the one on the layer now: its answer tells nothing.
+    of_another: bool,
+}
+
+/// What [`FailedRound::done`] answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterItem {
+    GoesOn,
+    /// It stops on this item: to be said.
+    Stops,
+    /// It stopped before, and has nothing new to go on to.
+    Stopped,
+}
+
+impl FailedRound {
+    /// A playlist is started on the layer: nothing is counted yet, nor known of its files.
+    pub fn start_over(&mut self) {
+        (self.in_a_row, self.stopped, self.looked) = (0, false, None);
+        self.files.clear();
+        if let Some(look) = &mut self.look {
+            look.of_another = true;
+        }
+    }
+
+    /// The item shown is done with; `wont_play` when it is a video, on in the playlist, that wouldn't
+    /// play. The playlist has `items` that are on.
+    pub fn done(&mut self, wont_play: bool, items: usize) -> AfterItem {
+        if !wont_play {
+            (self.in_a_row, self.stopped) = (0, false);
+            return AfterItem::GoesOn;
+        }
+        if self.stopped {
+            return AfterItem::Stopped;
+        }
+        if !self.would_go_on(items) {
+            self.stopped = true;
+            return AfterItem::Stops;
+        }
+        self.in_a_row += 1;
+        AfterItem::GoesOn
+    }
+
+    /// Whether the playlist would go on from one more that won't play.
+    pub fn would_go_on(&self, items: usize) -> bool {
+        !self.stopped && self.in_a_row + 1 < items
+    }
+
+    pub fn has_stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Looks every few seconds, on a thread of its own (a drive or share can keep a look waiting a
+    /// long time), whether the playlist's files that are on are still those that wouldn't play. Says
+    /// when to look again, and which files are others than they were.
+    pub fn look(&mut self, files: impl FnOnce() -> Vec<PathBuf>) -> (Instant, Vec<PathBuf>) {
+        self.look_with(files, crate::outside::stamp)
+    }
+
+    /// The same, with what says how a file is now.
+    fn look_with(
+        &mut self,
+        files: impl FnOnce() -> Vec<PathBuf>,
+        stamp: impl Fn(&Path) -> Option<crate::outside::Stamp> + Send + 'static,
+    ) -> (Instant, Vec<PathBuf>) {
+        use std::sync::mpsc::TryRecvError;
+        let now = Instant::now();
+        let soon = now + Duration::from_secs(1);
+        let changed = match self.look.as_ref().map(|look| (look.answer.try_recv(), look.of_another)) {
+            Some((Err(TryRecvError::Empty), _)) => return (soon, Vec::new()),
+            Some((Ok(found), false)) => self.found(found),
+            Some((Ok(_), true) | (Err(TryRecvError::Disconnected), _)) | None => Vec::new(),
+        };
+        self.look = None;
+        if let Some(due) = self.looked.map(|at| at + MISSING_LOOK_EVERY).filter(|due| now < *due) {
+            return (due, changed);
+        }
+        self.looked = Some(now);
+        let files = files();
+        let (tx, answer) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("videos that won't play".to_owned()).spawn(move || {
+            let stamped = |path: PathBuf| {
+                let stamp = stamp(&path);
+                (path, stamp)
+            };
+            let _ = tx.send(files.into_iter().map(stamped).collect());
+        });
+        self.look = started.is_ok().then_some(FilesLook { answer, of_another: false });
+        (soon, changed)
+    }
+
+    /// The files as a look found them: counted anew when they aren't as they were. Returns those that
+    /// are others than they were.
+    fn found(&mut self, files: Stamped) -> Vec<PathBuf> {
+        let before = std::mem::replace(&mut self.files, files);
+        if before.is_empty() || before == self.files {
+            return Vec::new();
+        }
+        (self.in_a_row, self.stopped) = (0, false);
+        self.files.iter().filter(|file| !before.contains(file)).map(|(path, _)| path.clone()).collect()
+    }
+}
+
 /// Whether a video that has played for `played` (see [`VideoTime`]) has had the time it has
 /// of its own in its playlist (`seconds`; none: it plays to its end, and is never timed out).
 pub fn video_timed(played: Duration, seconds: Option<u32>) -> bool {
@@ -530,9 +659,17 @@ pub struct FolderNotes {
     pub refused: HashMap<PathBuf, SystemTime>,
     /// Files new to the bin being read, by the id they will have, with when each last changed.
     pub coming: HashMap<Uuid, (PathBuf, SystemTime)>,
+    /// Those of them this computer hadn't the memory for yet, which the operator was told.
+    pub short: HashSet<Uuid>,
 }
 
 impl FolderNotes {
+    /// Whether a file of a playlist is being read and will be there in a moment. (One there is no
+    /// memory for yet may never come: nothing is held up for it.)
+    pub fn brings_soon(&self, playlist: &Playlist) -> bool {
+        self.coming.iter().any(|(id, (path, _))| !self.short.contains(id) && playlist.has(path))
+    }
+
     /// Works out what a look at the followed folders changes. `bin` is the media bin's items,
     /// `brought` those a folder brought in, and `in_use` those used other than by a playlist (on
     /// a slide, in a playlist of the service, in a macro, or on screen). A folder that couldn't be
@@ -676,6 +813,7 @@ impl List {
                     id: item.id,
                     path: item.path.clone(),
                     fit: item.fit,
+                    fit_by_shape: is_video(&item.path).then_some(item.fit_by_shape),
                     looping: item.looping,
                     video: item.video,
                     followed: followed.contains(&item.id),
@@ -696,6 +834,7 @@ impl List {
                     id: sp_model::Uuid::new_v4(),
                     path,
                     fit: filled(),
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -712,6 +851,14 @@ impl List {
 /// kept aside (`whole_file`).
 pub fn load_list() -> (List, Option<crate::whole_file::Unread>) {
     list_file().map_or_else(|| (List::default(), None), |path| load_list_from(&path))
+}
+
+/// The files the media bin's list names, for a start that needs them before it has the bin. A
+/// list that can't be read names none here, and is left as it is for [`load_list`] to tell of.
+pub fn listed() -> Vec<PathBuf> {
+    let text = list_file().and_then(|path| std::fs::read_to_string(path).ok());
+    let list = text.and_then(|text| List::from_json(&text).ok()).unwrap_or_default();
+    list.entries.into_iter().map(|entry| entry.path).collect()
 }
 
 fn load_list_from(path: &Path) -> (List, Option<crate::whole_file::Unread>) {
@@ -736,9 +883,58 @@ fn list_to_save_at(path: PathBuf, list: &List) -> crate::writer::Save {
     save
 }
 
+/// Whether an item was last saved by 1.0.1 or before with the scaling every item had, and hasn't had
+/// one decided or chosen since (`settled`: 1.0.1 leaves out what it doesn't know as it saves).
+pub fn from_before(entry: &Entry, settled: &HashSet<sp_model::Uuid>) -> bool {
+    entry.fit_by_shape.is_none() && entry.fit == filled() && is_video(&entry.path) && !settled.contains(&entry.id)
+}
+
+/// Whether a video is upright as it is shown and all of it was on the screens with 1.0.1 and before, which
+/// drew a video as it is stored, whatever its file says of turning it: one filmed upright was squashed on
+/// Windows and Linux, and lay on its side on a Mac.
+/// One stored upright too was cropped there as here, and could be fitted: it keeps what it has.
+/// `None` for an upright one whose stored size isn't known: it can't be said yet.
+pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
+    if shown.1 <= shown.0 {
+        return Some(false);
+    }
+    stored.map(|(width, height)| width >= height)
+}
+
+/// The videos whose scaling was decided or chosen, by id. In a file of its own, which 1.0.1 leaves
+/// alone, so that going back to it and forward again changes none of them.
+fn settled_file() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|dir| dir.join("media-scaling.json"))
+}
+
+pub fn load_settled() -> HashSet<sp_model::Uuid> {
+    let text = settled_file().and_then(|path| std::fs::read_to_string(path).ok());
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
+
+/// The ids for that file: every video in the list but those still undecided.
+pub fn settled_in(list: &List) -> HashSet<sp_model::Uuid> {
+    list.entries.iter().filter(|entry| entry.fit_by_shape == Some(false)).map(|entry| entry.id).collect()
+}
+
+pub fn settled_to_save(settled: &HashSet<sp_model::Uuid>) -> Option<crate::writer::Save> {
+    let text = serde_json::to_string(settled).ok()?;
+    let kind = crate::writer::Kind::MediaScaling;
+    let mut save =
+        crate::writer::Save::new(settled_file()?, kind, crate::writer::Guard::Any, move || text.into_bytes());
+    save.make_folder = true;
+    Some(save)
+}
+
 /// What the window says when the media bin couldn't be written.
 pub fn list_not_saved(error: &std::io::Error) -> String {
     crate::whole_file::What::MediaList.not_saved(error)
+}
+
+/// The same for which videos' scaling was decided or chosen.
+pub fn scaling_not_saved(error: &std::io::Error) -> String {
+    let error = crate::notices::write_problem(error);
+    crate::i18n::tf("media.scaling_not_saved", "Could not save the videos' scaling: {error}", &[("error", &error)])
 }
 
 /// Videos by their names. macOS's own player plays MP4 and MOV; FFmpeg plays the rest (and any
@@ -752,11 +948,56 @@ fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
+/// The folder in the library's Media folder that pictures and videos sent from a page (Remote
+/// Control) are kept in. Only they are: nothing else the app brings in goes there (song packs,
+/// bundles, imported presentations and the samples put theirs in Media itself, where slides and
+/// themes may name them), and a picture put on a slide from the bin is copied (`images`), so a
+/// file there is the media bin's alone, and deleting its item from the bin deletes the file (see
+/// `App::delete_from_bin`). The one exception, a video placed on a slide, a theme, a prop or a
+/// stage layout, which is named where it is, keeps its file (`App::placed_somewhere`).
+pub const UPLOADS: &str = "Uploads";
+
+/// Where pictures and videos sent from a page are kept ([`UPLOADS`]), if there is a library.
+pub fn uploads_folder() -> Option<PathBuf> {
+    crate::bible_store::data_dir().map(|data| data.join("Media").join(UPLOADS))
+}
+
+/// The files in `uploads` that nothing uses: left by an earlier build, which kept the file of a
+/// video it couldn't read, or by a stop between placing a file and adding it. Plain files only,
+/// never a link nor a folder.
+pub fn left_in(uploads: &Path, used: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(uploads) else { return Vec::new() };
+    let mut left: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| is_media(path) && !used(path))
+        .collect();
+    left.sort();
+    left
+}
+
+/// Whether a bin item's file is one sent from a page: right in `uploads` ([`uploads_folder`]).
+pub fn is_sent(path: &Path, uploads: &Path) -> bool {
+    path.parent() == Some(uploads)
+}
+
+/// [`is_sent`], in this copy's own library.
+pub fn sent_here(path: &Path) -> bool {
+    uploads_folder().is_some_and(|folder| is_sent(path, &folder))
+}
+
 /// True for a file whose name says it is a picture or a video, so it belongs in the media bin
 /// and is not a song.
 pub fn is_media(path: &Path) -> bool {
     let ext = extension(path);
     PICTURES.contains(&ext.as_str()) || VIDEOS.contains(&ext.as_str())
+}
+
+/// True for a picture whose file can say that it is cut short ([`picture_reading::cut_short`]), by its
+/// name.
+pub fn says_if_cut(path: &Path) -> bool {
+    extension(path) == "png"
 }
 
 /// True for a video, which plays when it goes on screen.
@@ -766,7 +1007,9 @@ pub fn is_video(path: &Path) -> bool {
 
 /// How long a video is, in seconds, for its tile; `None` for a picture, or a video whose length
 /// can't be read. It reads the file, so it is for the media bin's readers, not the window.
+#[track_caller]
 pub fn video_length(path: &Path) -> Option<f64> {
+    crate::bringing::window_reads("a video's length read");
     is_video(path).then(|| sp_video::length(path)).flatten()
 }
 
@@ -786,8 +1029,11 @@ pub enum Unavailable {
     /// looked for again every few seconds, and comes back as soon as it is there.
     Missing,
     /// Its file is there but can't be read: not a picture or video any more, or a video while
-    /// FFmpeg isn't on this computer (read again once FFmpeg is ready).
+    /// FFmpeg isn't on this computer (read again once FFmpeg is ready). Of a video this is what its
+    /// tile's picture came to: what is the matter with it, if anything, its check says (`media_check`).
     Unreadable,
+    /// A video whose file is still being copied. Only its check says so, and says when it is over.
+    Copying,
 }
 
 impl Unavailable {
@@ -796,6 +1042,7 @@ impl Unavailable {
         match self {
             Unavailable::Missing => t("media.missing", "Missing"),
             Unavailable::Unreadable => t("media.unreadable", "Can't be read"),
+            Unavailable::Copying => t("media.copying", "Still being copied"),
         }
     }
 
@@ -814,12 +1061,31 @@ impl Unavailable {
                 "{name} can't be read, so it can't be shown. Locate… chooses another file for it.",
                 &[("name", &name)],
             ),
+            Unavailable::Copying => tf(
+                "notices.video.copying",
+                "{name} is still being copied, so it can't be shown yet.",
+                &[("name", &name)],
+            ),
         }
     }
 }
 
 /// How long the media bin waits between looks for the files of items that are missing.
 pub const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// When the bin is next to be gone through for its missing items' files; `None` while none is known to
+/// be `missing`. `looked` is when that was last done, and `out` says that that look hasn't answered (a
+/// drive or share that keeps it waiting past its time): it is asked about again a second from now, never
+/// at once over and over.
+pub fn missing_due(
+    missing: bool,
+    out: bool,
+    looked: std::time::Instant,
+    now: std::time::Instant,
+) -> Option<std::time::Instant> {
+    let due = looked + MISSING_LOOK_EVERY;
+    missing.then(|| if out { due.max(now + std::time::Duration::from_secs(1)) } else { due })
+}
 
 /// The notice for the media bin's items that can't be shown now: how many. Nothing for none.
 pub fn unavailable_told(count: usize) -> Option<String> {
@@ -832,6 +1098,17 @@ pub fn unavailable_told(count: usize) -> Option<String> {
             &[],
         )
     })
+}
+
+/// The notice for pictures that came with songs and can't be read, by their names.
+pub fn unread_with_songs_told(names: &[String]) -> String {
+    crate::i18n::tn(
+        "notices.media.unread_with_songs",
+        names.len() as u64,
+        "Can't be read: {list}. It came with the songs and stays in the media bin, marked, with Locate… to choose another file for it.",
+        "Can't be read: {list}. They came with the songs and stay in the media bin, marked, with Locate… to choose other files for them.",
+        &[("list", &crate::pro_media::named(names))],
+    )
 }
 
 /// The media playlists' files with one file's path changed to where it is now (an item located):
@@ -857,11 +1134,34 @@ pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path
     changed
 }
 
+/// Takes a file whose item is deleted from the media bin out of every media playlist arranged by hand,
+/// with what each keeps of it, so that another file of the same name isn't in them by itself. One that
+/// follows a folder holds what its folder does. Which it left (by their ids), and the place it had in each.
+pub fn leave_playlists(playlists: &mut [Playlist], file: &Path) -> HashMap<Uuid, usize> {
+    let mut left = HashMap::new();
+    for playlist in playlists.iter_mut().filter(|playlist| playlist.arranged_by_hand()) {
+        if let Some(at) = playlist.files.iter().position(|have| have == file) {
+            playlist.toggle(file);
+            left.insert(playlist.id, at);
+        }
+    }
+    left
+}
+
 /// True for a video this computer can't play because FFmpeg isn't here: any video, except on a
 /// Mac, where the system's own player plays MP4 and MOV.
 pub fn needs_missing_ffmpeg(path: &Path) -> bool {
     let system = cfg!(target_os = "macos") && ["mp4", "mov", "m4v", "3gp"].contains(&extension(path).as_str());
     is_video(path) && !system && !sp_video::ffmpeg_found()
+}
+
+/// What a player says is wrong with a video, in the operator's language where the app has the words:
+/// the check's own, so that a video told of by both is told of once.
+pub(crate) fn player_problem(problem: String) -> String {
+    match problem.strip_suffix(sp_video::NO_AV1).and_then(|start| start.strip_suffix(": ")) {
+        Some(name) => crate::media_check::Cant::NoDecoder("AV1".to_owned()).said(name),
+        None => problem,
+    }
 }
 
 /// How to get FFmpeg on this system, for the end of a sentence about a video that needs it;
@@ -874,7 +1174,7 @@ pub fn ffmpeg_advice() -> String {
             &[("size", &crate::ffmpeg_fetch::planned_size())],
         )
     } else if cfg!(target_os = "macos") {
-        t("media.ffmpeg.mac", "MP4 and MOV videos play without it.").to_owned()
+        t("media.ffmpeg.mac", "Most MP4 and MOV videos play without it.").to_owned()
     } else if cfg!(windows) {
         t("media.ffmpeg.windows", "Put ffmpeg.exe in the same folder as the program.").to_owned()
     } else {
@@ -893,15 +1193,47 @@ pub fn ffmpeg_advice_kept() -> String {
 }
 
 /// Reads and decodes a picture file for the screens (no larger than [`screen_side`]); for a
-/// video, a still from it. The error is a plain sentence for the operator.
+/// video, a still from it. The error is a plain sentence for the operator. Never on the window's
+/// thread, as none of the readers below (`bringing`).
+#[track_caller]
 pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    load_picture_at(path, screen_side())
+    read_for_screens(path, &Wanted::default()).map_err(|unread| unread.said)
+}
+
+/// Why a picture wasn't read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    /// The sentence for the operator.
+    pub said: String,
+    /// Nothing is wrong with it: this computer hadn't the memory just then. It is tried again.
+    pub passing: bool,
+}
+
+impl From<String> for Unread {
+    fn from(said: String) -> Unread {
+        Unread { said, passing: false }
+    }
+}
+
+/// How long after a picture couldn't be read for want of memory it is tried again.
+pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// Reads a picture as [`load_picture`] does, before those that aren't for the screens, while it
+/// is `wanted`.
+#[track_caller]
+pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread> {
+    read_picture(path, screen_side(), true, wanted)
 }
 
 /// Reads a picture file no larger than `max_side` on its longer side, turned the way the camera
 /// held it; for a video, a still from it. On a Mac the picture is decoded straight to that size
-/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged.
-pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
+/// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged. A large one
+/// waits for its turn, `first` before those that aren't (`picture_reading::turn`). One no longer
+/// `wanted` is given up, with an error for nobody.
+#[track_caller]
+pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) -> Result<Picture, Unread> {
+    crate::bringing::window_reads("a picture or a video's still read");
+    let bounds = Bounds { first, wanted: wanted.clone(), ..bounds_of(path, uploads_folder().as_deref()) };
     let name = shown_name(path);
     let ext = extension(path);
     let from_system = |frame: Result<sp_video::Frame, String>| {
@@ -910,87 +1242,140 @@ pub fn load_picture_at(path: &Path, max_side: u32) -> Result<Picture, String> {
             .ok_or_else(|| tf("media.picture_empty", "{name}: the picture is empty.", &[("name", &name)]))
     };
     if VIDEOS.contains(&ext.as_str()) {
-        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE)));
+        picture_reading::read_start(path);
+        return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))).map_err(Unread::from);
     }
-    if SYSTEM_PICTURES.contains(&ext.as_str()) {
-        return from_system(sp_video::picture(path, max_side));
-    }
-    if !OWN_PICTURES.contains(&ext.as_str()) {
-        return Err(tf(
-            "media.not_media",
-            "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
-            &[("name", &name)],
-        ));
+    let system = SYSTEM_PICTURES.contains(&ext.as_str());
+    if !system && !OWN_PICTURES.contains(&ext.as_str()) {
+        return Err(not_media(path).into());
     }
     // The Mac's system first; the decoders here are the way on other systems, and the way left
-    // when the system can't read a file.
-    #[cfg(target_os = "macos")]
-    if let Ok(picture) = from_system(sp_video::picture(path, max_side)) {
-        return Ok(picture);
+    // when the system can't read a file. What it will take is reckoned first.
+    if cfg!(target_os = "macos") {
+        let read = system_need(path, &bounds).and_then(|needs| {
+            if picture_reading::holds_nothing(path) {
+                return Err(Refused::Damaged.said(&name));
+            }
+            picture_reading::read_through(path, wanted).map_err(|refused| refused.said(&name))?;
+            // (A Mac makes room for it: nothing is refused for what is free now.)
+            let _turn = picture_reading::turn(needs, &bounds);
+            if !wanted.still() {
+                return Err(Refused::LetGo.said(&name));
+            }
+            from_system(sp_video::picture(path, max_side))
+        });
+        if system || read.is_ok() || !wanted.still() {
+            return read.map_err(Unread::from);
+        }
+    } else if system {
+        return Err(only_on_a_mac(&name).into());
     }
-    decode_here(path, max_side).map_err(|e| {
-        tf("media.not_opened", "{name}: could not be opened ({error}).", &[("name", &name), ("error", &e)])
-    })
+    decode_here(path, max_side, &bounds)
+}
+
+/// An iPhone's own kind of photo and others the computer's system reads, on one where none does.
+fn only_on_a_mac(name: &str) -> String {
+    tf(
+        "media.mac_only",
+        "{name}: this kind of picture opens on a Mac only, for now. Save it as a JPEG or PNG and add that.",
+        &[("name", name)],
+    )
+}
+
+/// What is said of a file that is neither a picture nor a video, by its name.
+pub fn not_media(path: &Path) -> String {
+    tf(
+        "media.not_media",
+        "{name}: not a picture or video SoftPresenter can open (such as PNG, JPEG, HEIC, TIFF, MP4 or MOV).",
+        &[("name", &shown_name(path))],
+    )
+}
+
+/// Whether a picture that comes with a song may go in the bin: its start says that it is one, and
+/// not too large. Quick: it is unpacked later, by the bin's readers.
+#[track_caller]
+pub fn picture_opens_here(path: &Path) -> bool {
+    picture_size(path).is_ok()
 }
 
 fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Decodes a picture with the `image` crate, scaled to no more than `max_side` the moment it is
-/// whole (so the full-size pixels are let go before anything else is made from them), and turned
-/// as its metadata says.
-fn decode_here(path: &Path, max_side: u32) -> Result<Picture, String> {
-    use image::ImageDecoder as _;
-    let mut decoder = image::ImageReader::open(path)
-        .and_then(image::ImageReader::with_guessed_format)
-        .map_err(|e| e.to_string())?
-        .into_decoder()
-        .map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    let mut small = shrink(decoded, max_side);
-    small.apply_orientation(orientation);
-    let rgba = small.into_rgba8();
-    let (width, height) = rgba.dimensions();
-    Picture::from_rgba(width, height, rgba.into_raw())
-        .ok_or_else(|| t("media.empty_inside", "the picture is empty").to_owned())
+/// What a picture may be: one sent from a page (into `uploads`) no more than a phone makes, since
+/// whoever sends it isn't at the computer that would work on it.
+fn bounds_of(path: &Path, uploads: Option<&Path>) -> Bounds {
+    let sent = uploads.is_some_and(|folder| is_sent(path, folder));
+    let pixels = if sent { picture_reading::MOST_SENT } else { picture_reading::MOST_PIXELS };
+    Bounds { pixels, ..Bounds::default() }
 }
 
-/// A picture scaled to no more than `max_side` on its longer side; one that is not larger is
-/// handed back as it is. Takes the picture, so the original is dropped as soon as the copy is
-/// made.
-fn shrink(picture: image::DynamicImage, max_side: u32) -> image::DynamicImage {
-    if max_side > 0 && picture.width().max(picture.height()) > max_side {
-        picture.resize(max_side, max_side, image::imageops::FilterType::Triangle)
-    } else {
-        picture
-    }
+/// Reads a picture with the decoders here (`picture_reading`), scaled to no more than `max_side`
+/// and turned as its metadata says.
+fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, Unread> {
+    picture_reading::decode_file(path, max_side, bounds).map_err(|refused| Unread {
+        said: refused.said(&shown_name(path)),
+        passing: matches!(refused, Refused::NoMemory { .. }),
+    })
 }
 
-/// How big a picture is on screen, in pixels, the way up the camera held it. Reads only the
-/// file's start when the `image` crate knows the format; otherwise the system decodes a copy.
+/// What a Mac's own reader will take for a picture, or why it may not be asked for it.
+fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
+    let need = match picture_reading::system_need(path, bounds) {
+        // Another kind than those read here: the system says how large it is.
+        Err(refused @ (Refused::Unknown | Refused::Damaged)) => {
+            systems_own(path, sp_video::picture_size(path)?, refused == Refused::Damaged, bounds)
+        }
+        // The system reads the file for itself, and may find another size in it than was reckoned with.
+        Ok(needs) => {
+            let system = sp_video::picture_size(path).ok();
+            match system.and_then(|size| picture_reading::sized_otherwise(path, size)) {
+                Some(size) => systems_own(path, size, true, bounds).map(|need| need.max(needs)),
+                None => Ok(needs),
+            }
+        }
+        refused => refused,
+    };
+    need.map_err(|refused| refused.said(&shown_name(path)))
+}
+
+/// What a Mac's own reader will take for a picture of a kind only it reads, or one `misread` here, by what
+/// it says of it itself.
+fn systems_own(path: &Path, size: (u32, u32), misread: bool, bounds: &Bounds) -> Result<u64, Refused> {
+    let whole = picture_reading::whole_pixel(sp_video::picture_depth(path), misread);
+    picture_reading::system_need_for(size, picture_reading::strips_of(path, size), whole, bounds)
+}
+
+/// How big a picture is on screen, in pixels, the way up the camera held it: read from the
+/// file's start, by the decoders here or, on a Mac, the system. One too large to be shown is an
+/// error, which says so.
+#[track_caller]
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
-    use image::ImageDecoder as _;
-    use image::metadata::Orientation::{Rotate90, Rotate90FlipH, Rotate270, Rotate270FlipH};
-    let known =
-        image::ImageReader::open(path).and_then(image::ImageReader::with_guessed_format).ok().and_then(|reader| {
-            let mut decoder = reader.into_decoder().ok()?;
-            let (width, height) = decoder.dimensions();
-            let turned = matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH));
-            Some(if turned { (height, width) } else { (width, height) })
+    crate::bringing::window_reads("a picture measured");
+    let name = shown_name(path);
+    let bounds = bounds_of(path, uploads_folder().as_deref());
+    let refused = match picture_reading::size_of_file(path, &bounds) {
+        Ok(size) => return Ok(size),
+        Err(refused) => refused,
+    };
+    if matches!(refused, Refused::TooLarge { .. } | Refused::TooLargeToSend { .. }) || !cfg!(target_os = "macos") {
+        return Err(match refused {
+            Refused::Unknown if SYSTEM_PICTURES.contains(&extension(path).as_str()) => only_on_a_mac(&name),
+            refused => refused.said(&name),
         });
-    match known {
-        Some(size) => Ok(size),
-        None => load_picture(path).map(|picture| (picture.width(), picture.height())),
     }
+    let size = sp_video::picture_size(path)?;
+    systems_own(path, size, refused == Refused::Damaged, &bounds).map_err(|refused| refused.said(&name))?;
+    Ok(size)
 }
 
 /// Reads a picture file, or a video's still, as the small copy the media bin keeps. True with
 /// it when the copy is the whole picture (it was no larger), or a video's still (shown on the
 /// screens only until the video's first picture comes), so the screens can show it as it is.
-pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
-    let picture = load_picture_at(path, SMALL_SIDE)?;
+/// One asked for on the screens takes its turn `first`.
+#[track_caller]
+pub fn read_small(path: &Path, first: bool, wanted: &Wanted) -> Result<(Picture, bool), Unread> {
+    let picture = read_picture(path, SMALL_SIDE, first, wanted)?;
     // A video's still is shown on the screens only until its first picture comes, so it counts
     // as whole; a picture smaller than the copy asked for is whole too.
     let whole = is_video(path) || picture.width().max(picture.height()) < SMALL_SIDE;
@@ -1001,6 +1386,46 @@ pub fn load_small(path: &Path) -> Result<(Picture, bool), String> {
 mod tests {
 
     use super::*;
+
+    /// The bin is gone through for its missing items once in five seconds while there are any, and never
+    /// while there are none, however often the window's loop passes (25 times a second with a mixer on).
+    #[test]
+    fn the_bin_is_gone_through_for_missing_files_only_when_some_are_and_its_time_has_come() {
+        let start = std::time::Instant::now();
+        let walks = |missing: bool, out: bool| {
+            let mut looked = start;
+            let passes = (1..=500).map(|pass| start + std::time::Duration::from_millis(40 * pass));
+            passes
+                .filter(|now| {
+                    let walk = missing_due(missing, out, looked, *now).is_some_and(|due| due <= *now);
+                    if walk {
+                        looked = *now;
+                    }
+                    walk
+                })
+                .count()
+        };
+        assert_eq!(walks(false, false), 0, "none missing: 20 seconds, 500 passes");
+        assert_eq!(walks(true, false), 4);
+        assert_eq!(walks(true, true), 0, "a look that hasn't answered isn't begun again");
+    }
+
+    /// Files sent from pages that nothing uses are found, and nothing else is: no other kind of
+    /// file, no folder, and no link, which would name a file somewhere else.
+    #[test]
+    fn files_left_in_uploads_are_found() {
+        let folder = std::env::temp_dir().join(format!("sp-left-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("Folder.mp4")).expect("a folder");
+        for name in ["Broken.mp4", "Used.mp4", "Notes.txt"] {
+            std::fs::write(folder.join(name), b"x").expect("a file");
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(folder.join("Notes.txt"), folder.join("Link.mp4")).expect("a link");
+        let left = left_in(&folder, |path| path.ends_with("Used.mp4"));
+        assert_eq!(left, [folder.join("Broken.mp4")]);
+        assert!(left_in(&folder.join("Nowhere"), |_| false).is_empty());
+        std::fs::remove_dir_all(&folder).expect("cleared");
+    }
 
     #[test]
     fn picture_countdown_uses_the_playlists_time_or_its_own_show_for() {
@@ -1071,6 +1496,71 @@ mod tests {
             VideoSettings { end_action: Some(VideoEnd::Clear), starts_at: Some(2.0), ends_at: None }
         );
         assert!(!serde_json::to_string(&list).unwrap().contains("volume"));
+    }
+
+    #[test]
+    fn a_round_of_videos_that_wont_play_stops_until_one_of_them_has_changed() {
+        let mut round = FailedRound::default();
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(false, 3), AfterItem::GoesOn, "one that plays: counted anew");
+        assert_eq!(round.done(true, 2), AfterItem::GoesOn);
+        assert_eq!(round.done(true, 2), AfterItem::Stops);
+        assert_eq!(round.done(true, 2), AfterItem::Stopped, "said once");
+        let file =
+            |name: &str, size| (PathBuf::from(name), Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH, size)));
+        round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
+        round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
+        assert!(round.has_stopped(), "nothing has changed");
+        assert_eq!(round.found(vec![file("a.mp4", 1), file("b.mp4", 2)]), [PathBuf::from("b.mp4")]);
+        assert_eq!(round.done(true, 2), AfterItem::GoesOn, "one was put in place of another: it is tried");
+        assert_eq!(round.done(true, 2), AfterItem::Stops);
+        round.found(vec![file("a.mp4", 1), file("c.mp4", 2)]);
+        assert!(!round.has_stopped(), "another file, as many as before");
+    }
+
+    /// A drive that doesn't answer has one look waiting for it, however many items that play come in
+    /// between and however often a playlist is started; and what it answers in the end says nothing of
+    /// the playlist started since.
+    #[test]
+    fn a_drive_that_doesnt_answer_has_one_look_waiting_for_it() {
+        use std::sync::{Arc, Mutex, mpsc::channel};
+        let (let_go, held) = channel::<()>();
+        let held = Arc::new(Mutex::new(held));
+        let asked = std::cell::Cell::new(0);
+        let mut round = FailedRound::default();
+        let look = |round: &mut FailedRound, file: &str| {
+            let held = held.clone();
+            let files = || {
+                asked.set(asked.get() + 1);
+                vec![PathBuf::from(file)]
+            };
+            // Each file takes until it is let go, or the test is over (a minute at most).
+            let stamp = move |_: &Path| {
+                let _ = held.lock().ok()?.recv_timeout(Duration::from_secs(60));
+                Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH, 1))
+            };
+            round.look_with(files, stamp).1
+        };
+        look(&mut round, "a.mp4");
+        assert_eq!(round.done(true, 3), AfterItem::GoesOn);
+        assert_eq!(round.done(false, 3), AfterItem::GoesOn, "one that plays");
+        look(&mut round, "a.mp4");
+        assert_eq!(asked.get(), 1, "the look under way is waited for");
+        round.start_over();
+        look(&mut round, "b.mp4");
+        assert_eq!(asked.get(), 1, "for another playlist too");
+        assert!(!round.has_stopped() && round.would_go_on(2), "counted anew");
+
+        let_go.send(()).expect("the look under way");
+        let began = Instant::now();
+        while asked.get() == 1 {
+            assert!(began.elapsed() < Duration::from_secs(60), "the look never ended");
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(look(&mut round, "b.mp4"), Vec::<PathBuf>::new());
+        }
+        assert!(round.files.is_empty(), "nothing was taken from the other playlist's");
+        assert_eq!(asked.get(), 2, "once it has ended, the next is made");
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never
@@ -1149,6 +1639,44 @@ mod tests {
         assert!(relocated_in_playlists(&mut playlists, old, new));
         assert!(playlists[0].is_off(new) && playlists[0].own_seconds(new) == Some(5));
         assert_eq!(playlists[0].own.len(), 1);
+    }
+
+    /// An item deleted from the bin leaves every playlist arranged by hand, with its settings there, and a
+    /// round playing goes on: the same item is shown and the right one is next, wherever the one deleted
+    /// was. A playlist that follows a folder keeps its files.
+    #[test]
+    fn an_item_deleted_from_the_bin_leaves_the_media_playlists_and_the_round_goes_on() {
+        let playlist = |files: &[&str], folder: Option<&str>| Playlist {
+            files: files.iter().map(PathBuf::from).collect(),
+            folder: folder.map(PathBuf::from),
+            ..Playlist::new("Loop".to_owned())
+        };
+        let gone = Path::new("/u/b.png");
+        let mut playlists = vec![
+            playlist(&["/a.png", "/u/b.png", "/c.png"], None),
+            playlist(&["/u/b.png"], None),
+            playlist(&["/a.png"], None),
+            playlist(&["/u/b.png"], Some("/u")),
+        ];
+        assert!(playlists[0].set_off(gone, true));
+        let left = leave_playlists(&mut playlists, gone);
+        assert_eq!(left, HashMap::from([(playlists[0].id, 1), (playlists[1].id, 0)]));
+        assert_eq!(playlists[0].files, [PathBuf::from("/a.png"), "/c.png".into()]);
+        assert!(playlists[0].own.is_empty() && playlists[1].files.is_empty());
+        assert_eq!(playlists[2].files, [PathBuf::from("/a.png")]);
+        assert_eq!(playlists[3].files, [gone.to_owned()], "the folder says what is in it");
+        // Another file of that name, sent later, is in none of them.
+        let bin = ["/a.png", "/c.png", "/u/b.png"].map(|path| sp_model::MediaItem::new(path.to_owned(), path.into()));
+        let items = playlist_places(&playlists[0].files, &bin);
+        assert_eq!(items, [0, 1]);
+        assert!(playlist_places(&playlists[1].files, &bin).is_empty());
+        // The last is shown, which was the third: round to the first, and counted. One alone stays up.
+        let round = Round { items: &items, all: &items, at: 2, shown: 1 };
+        assert!(round.others() && round.counts_toward_round());
+        assert_eq!(round.next(), 0);
+        assert!(leave_playlists(&mut playlists, Path::new("/c.png")).contains_key(&playlists[0].id));
+        let items = playlist_places(&playlists[0].files, &bin);
+        assert!(!Round { items: &items, all: &items, at: 0, shown: 0 }.others());
     }
 
     /// Canva Sync's new video takes the old one's place in each media playlist as an item
@@ -1525,6 +2053,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Sky.png".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -1645,6 +2174,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/a/sky.png".into(),
                     fit: sp_model::ImageFit::Fit,
+                    fit_by_shape: None,
                     looping: false,
                     video: Default::default(),
                     followed: false,
@@ -1654,6 +2184,7 @@ mod tests {
                     id: sp_model::Uuid::new_v4(),
                     path: "/notices/week.png".into(),
                     fit: sp_model::ImageFit::Fill,
+                    fit_by_shape: None,
                     looping: true,
                     video: Default::default(),
                     followed: true,
@@ -1675,6 +2206,65 @@ mod tests {
         assert!(List::from_json(old_playlist).is_ok_and(|list| !list.playlists[0].sample));
     }
 
+    /// A new video whose size isn't known yet is saved as that, and read back so; one saved without it, by an
+    /// earlier version, has the fit it was saved with, or fills the screen.
+    #[test]
+    fn a_video_whose_size_is_not_known_yet_is_saved_as_that() {
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["New.mp4", "Set.mp4", "Sky.png"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(1, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let text = serde_json::to_string(&list).unwrap();
+        let back = List::from_json(&text).unwrap();
+        assert_eq!(back, list);
+        assert_eq!(
+            back.entries.iter().map(|entry| entry.fit_by_shape).collect::<Vec<_>>(),
+            [Some(true), Some(false), None]
+        );
+        let old = List::from_json(r#"{"entries":[{"path":"Old.mp4"}]}"#).unwrap();
+        assert_eq!((old.entries[0].fit, old.entries[0].fit_by_shape), (sp_model::ImageFit::Fill, None));
+    }
+
+    /// Only a video 1.0.1 left with the usual scaling is looked at again, once: not one whose scaling was
+    /// chosen or decided since, also when 1.0.1 has saved the list again and left that out.
+    #[test]
+    fn a_video_from_before_is_known_from_one_whose_scaling_was_chosen_since() {
+        let saved = |text: &str| List::from_json(text).unwrap();
+        let old = saved(
+            r#"{"entries":[{"path":"Old.mp4","fit":"fill"},{"path":"Fitted.mp4","fit":"fit"},
+                {"path":"Stretched.mp4","fit":"stretch"},{"path":"Sky.png","fit":"fill"}]}"#,
+        );
+        let before = |list: &List, settled: &HashSet<_>| -> Vec<bool> {
+            list.entries.iter().map(|entry| from_before(entry, settled)).collect()
+        };
+        assert_eq!(before(&old, &HashSet::new()), [true, false, false, false]);
+        let mut show = sp_engine::Show::new(Vec::new());
+        for file in ["Chosen.mp4", "New.mp4"] {
+            show.add_media(sp_model::MediaItem::new(file.into(), file.into()));
+        }
+        show.set_media_look(0, Some(sp_model::ImageFit::Fill), true);
+        let list = List::from_bin(show.media(), Vec::new(), &HashSet::new());
+        let settled = settled_in(&list);
+        assert_eq!(settled, HashSet::from([show.media()[0].id]));
+        assert_eq!(before(&list, &HashSet::new()), [false, false], "the list says so itself");
+        // As 1.0.1 saves it.
+        let mut again = list;
+        again.entries.iter_mut().for_each(|entry| entry.fit_by_shape = None);
+        assert_eq!(before(&again, &settled), [false, true]);
+    }
+
+    #[test]
+    fn only_an_upright_video_that_was_squashed_changes() {
+        let (upright, lying) = ((1080, 1920), (1920, 1080));
+        assert_eq!(squashed_upright(upright, Some(lying)), Some(true), "filmed upright on a phone");
+        assert_eq!(squashed_upright(upright, Some(upright)), Some(false), "stored upright: cropped before too");
+        assert_eq!(squashed_upright(lying, Some(upright)), Some(false), "lying");
+        assert_eq!(squashed_upright(lying, None), Some(false), "lying, however it is stored");
+        assert_eq!(squashed_upright(upright, None), None, "not decided until its stored size is known");
+    }
+
     #[test]
     fn which_sample_an_item_is_and_which_playlist_is_theirs_are_saved_and_read_back() {
         let mut theirs = Playlist::new("Sample Backgrounds".to_owned());
@@ -1684,6 +2274,7 @@ mod tests {
             id: sp_model::Uuid::new_v4(),
             path: "/media/Chapel.jpg".into(),
             fit: sp_model::ImageFit::Fill,
+            fit_by_shape: None,
             looping: true,
             video: Default::default(),
             followed: false,
@@ -1784,6 +2375,17 @@ mod tests {
         // A file being read isn't asked for twice.
         notes.coming.insert(Uuid::new_v4(), (file("f.png"), at(2)));
         assert!(notes.look(&listings, &bin, &playlists, &brought, &HashSet::new()).read_new.is_empty());
+    }
+
+    #[test]
+    fn a_picture_there_is_no_memory_for_isnt_waited_for_in_a_followed_folder() {
+        let mut playlist = Playlist::new("Notices".to_owned());
+        playlist.files = vec![PathBuf::from("/notices/large.png")];
+        let (id, mut notes) = (Uuid::new_v4(), FolderNotes::default());
+        notes.coming.insert(id, (playlist.files[0].clone(), SystemTime::UNIX_EPOCH));
+        assert!(notes.brings_soon(&playlist), "being read");
+        notes.short.insert(id);
+        assert!(!notes.brings_soon(&playlist), "refused for now");
     }
 
     #[test]
@@ -1896,7 +2498,7 @@ mod tests {
             let (big, small) = (temp(&format!("ask.{ending}")), temp(&format!("ask-small.{ending}")));
             image::RgbImage::from_pixel(3000, 1000, image::Rgb([10, 200, 30])).save(&big).unwrap();
             image::RgbImage::from_pixel(64, 36, image::Rgb([10, 200, 30])).save(&small).unwrap();
-            for load in [load_picture_at, decode_here_as_load] {
+            for load in [load_picture_at, decode_here] {
                 let picture = load(&big, 800).unwrap();
                 assert_eq!((picture.width(), picture.height()), (800, 267), "{ending}: scaled to the side asked for");
                 let picture = load(&small, 2560).unwrap();
@@ -1905,8 +2507,91 @@ mod tests {
         }
     }
 
-    fn decode_here_as_load(path: &Path, side: u32) -> Result<Picture, String> {
-        decode_here(path, side)
+    fn load_picture_at(path: &Path, side: u32) -> Result<Picture, String> {
+        read_picture(path, side, false, &Wanted::default()).map_err(|unread| unread.said)
+    }
+
+    fn load_small(path: &Path) -> Result<(Picture, bool), String> {
+        read_small(path, false, &Wanted::default()).map_err(|unread| unread.said)
+    }
+
+    fn decode_here(path: &Path, side: u32) -> Result<Picture, String> {
+        super::decode_here(path, side, &Bounds::default()).map_err(|unread| unread.said)
+    }
+
+    /// The files whose size can be told in two ways open as any other: a photo turned by its
+    /// camera, one with another after it (as phones keep a second picture in a photo), a TIFF of several
+    /// pages, a GIF whose first picture is a part of it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn good_files_with_a_turn_or_several_pictures_go_to_the_systems_reader() {
+        let taken = |path: &Path| super::system_need(path, &Bounds::default()).unwrap_or_else(|e| panic!("{e}"));
+        let opens = |path: &Path, size: (u32, u32)| {
+            taken(path);
+            let picture = load_picture(path).unwrap();
+            assert_eq!((picture.width(), picture.height()), size, "{}", path.display());
+        };
+        let turned = temp("two-ways-turned.jpg");
+        write_jpeg(&turned, 40, 20, 6);
+        opens(&turned, (20, 40));
+        // A photo with a larger one after it, and the list of both that such files have.
+        let (first, second) = (temp("two-ways-first.jpg"), temp("two-ways-second.jpg"));
+        write_jpeg(&first, 40, 20, 6);
+        write_jpeg(&second, 400, 200, 1);
+        let (first, second) = (std::fs::read(first).unwrap(), std::fs::read(second).unwrap());
+        let mut list = b"MPF\0MM\0*\0\0\0\x08\0\x03".to_vec();
+        list.extend(b"\xB0\0\0\x07\0\0\0\x040100\xB0\x01\0\x04\0\0\0\x01\0\0\0\x02");
+        list.extend(b"\xB0\x02\0\x07\0\0\0\x20\0\0\0\x32\0\0\0\0");
+        let main = (first.len() + 4 + list.len() + 32) as u32;
+        // (Where the second is, is counted from the list's own start, ten bytes into the file.)
+        for (kind, length, at) in [(0x0003_0000_u32, main, 0), (0, second.len() as u32, main - 10)] {
+            list.extend([kind, length, at, 0].iter().flat_map(|value| value.to_be_bytes()));
+        }
+        let mut both = first[..2].to_vec();
+        both.extend([0xFF, 0xE2]);
+        both.extend((list.len() as u16 + 2).to_be_bytes());
+        both.extend(list);
+        both.extend(&first[2..]);
+        assert_eq!(both.len() as u32, main);
+        both.extend(second);
+        let path = temp("two-ways-both.jpg");
+        std::fs::write(&path, both).unwrap();
+        opens(&path, (20, 40));
+        // Two pages, grey, the second larger.
+        let mut tiff = b"II*\0\x08\0\0\0".to_vec();
+        for (width, height, last) in [(30_u32, 10_u32, false), (300, 100, true)] {
+            let pixels = tiff.len() as u32 + 2 + 12 * 7 + 4;
+            let grey = width * height;
+            tiff.extend(7_u16.to_le_bytes());
+            for (tag, value) in
+                [(256_u16, width), (257, height), (258, 8), (262, 1), (273, pixels), (278, height), (279, grey)]
+            {
+                tiff.extend(tag.to_le_bytes());
+                tiff.extend(4_u16.to_le_bytes());
+                tiff.extend(1_u32.to_le_bytes());
+                tiff.extend(value.to_le_bytes());
+            }
+            tiff.extend(if last { 0 } else { pixels + grey }.to_le_bytes());
+            tiff.extend(std::iter::repeat_n(120, grey as usize));
+        }
+        let path = temp("two-ways-pages.tiff");
+        std::fs::write(&path, tiff).unwrap();
+        opens(&path, (30, 10));
+        // Forty by thirty, its first picture ten by ten.
+        let part = image::RgbaImage::from_pixel(10, 10, image::Rgba([200, 30, 30, 255]));
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif).encode_frame(image::Frame::new(part)).unwrap();
+        gif[6..10].copy_from_slice(&[40, 0, 30, 0]);
+        let path = temp("two-ways-part.gif");
+        std::fs::write(&path, gif).unwrap();
+        taken(&path);
+        load_picture(&path).unwrap();
+        // One of the photos of several pictures that come with a Mac, where there is one.
+        let shipped = std::fs::read_dir("/System/Library/Desktop Pictures").into_iter().flatten().flatten();
+        if let Some(path) = shipped.map(|file| file.path()).find(|path| extension(path) == "heic") {
+            taken(&path);
+            read_picture(&path, 640, false, &Wanted::default()).unwrap();
+        }
     }
 
     #[test]
@@ -1927,6 +2612,21 @@ mod tests {
             assert!(at(5)[0] > 150 && at(5)[2] < 100, "top is red: {:?}", at(5));
             assert!(at(35)[2] > 150 && at(35)[0] < 100, "bottom is blue: {:?}", at(35));
         }
+    }
+
+    /// The largest photo a phone makes (16320 by 12240) may be sent from a page, and no larger one;
+    /// one added at the computer may be ten times that.
+    #[test]
+    fn a_picture_sent_from_a_page_is_no_larger_than_a_phones() {
+        let uploads = Path::new("/library/Media/Uploads");
+        let most = |path: &str| bounds_of(Path::new(path), Some(uploads)).pixels;
+        assert!((16_320 * 12_240..210_000_000).contains(&most("/library/Media/Uploads/a.jpg")));
+        assert_eq!(most("/library/Media/a.jpg"), picture_reading::MOST_PIXELS);
+        assert_eq!(bounds_of(Path::new("/a.jpg"), None).pixels, picture_reading::MOST_PIXELS);
+        let sent = bounds_of(&uploads.join("a.tif"), Some(uploads));
+        let refused = picture_reading::system_need_for((20_000, 12_000), None, 4, &sent);
+        let said = refused.unwrap_err().said("a.tif");
+        assert!(said.contains("sent from a page") && said.contains("200 million"), "{said}");
     }
 
     #[test]
@@ -1964,6 +2664,33 @@ mod tests {
         assert!(load_picture(Path::new("/x/notes.txt")).unwrap_err().contains("not a picture"));
         assert!(load_picture(Path::new("/x/no-extension")).unwrap_err().contains("not a picture"));
         assert!(is_video(Path::new("a/Clip.MOV")) && !is_video(Path::new("a/photo.heic")));
+    }
+
+    /// A tiny file that says it holds a gigapixel is refused for its size, by the decoders here,
+    /// by the way every picture comes in, and when it is measured; nothing of it is unpacked.
+    #[test]
+    fn a_tiny_file_of_a_huge_picture_is_refused_for_its_size() {
+        // A PNG's start and one byte of its pixels: 60000 by 50000, one byte a pixel.
+        let start =
+            b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\xea\x60\0\0\xc3\x50\x08\0\0\0\0\xfb\xe6\x51\x7c\0\0\0\x01IDAT\x78";
+        let path = temp("huge-other.png");
+        std::fs::write(&path, start).unwrap();
+        let said = decode_here(&path, SMALL_SIDE).unwrap_err();
+        assert!(said.contains("too large") && said.contains("60000 × 50000"), "{said}");
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("too large"), "{said}");
+        }
+    }
+
+    /// A photo in a kind only a Mac reads is refused elsewhere saying what to do.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_phones_own_kind_of_photo_says_it_needs_a_mac() {
+        let path = temp("photo.heic");
+        std::fs::write(&path, b"\0\0\0\x18ftypheic\0\0\0\0heicmif1").unwrap();
+        for said in [load_small(&path).map(|_| ()).unwrap_err(), picture_size(&path).map(|_| ()).unwrap_err()] {
+            assert!(said.contains("JPEG or PNG"), "{said}");
+        }
     }
 
     #[cfg(target_os = "macos")]

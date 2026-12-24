@@ -5,7 +5,7 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-The Remote Control page on a phone can look up a Bible passage and show it, and it keeps the phone view when the phone is held sideways.
+If the graphics chip drops out during a service, SoftPresenter goes on by itself. The Remote Control page on a phone can look up a Bible passage and show it, and it keeps the phone view when the phone is held sideways.
 
 ### New
 
@@ -14,6 +14,67 @@ The Remote Control page on a phone can look up a Bible passage and show it, and 
 ### Better
 
 - **A phone held sideways.** On the Remote Control page, a phone turned sideways keeps the phone view, also when it is wider than 720 px (most phones are), instead of getting the computer layout with Prev and Next below the edge of the screen. Sideways, the tabs, Prev and Next share one row along the bottom, so they are always on the screen, and on Remote what is on screen sits beside the big Next pad, with a playing video's keys under it. Turning the phone keeps the tab and sends nothing. Tablets are unchanged.
+- **Video in a box on a slide.** On Windows and Linux SoftPresenter uses the same graphics memory again for each picture of the video, instead of making new memory for every one.
+- **Notices in the window.** A notice, a finished download and an answered question show in the window the moment they come, not up to a second later.
+- **Pictures on slides.** Computers with 1 or 2 GB of memory keep fewer pictures ready, which leaves more memory free. After about 60 large pictures, the one on the screens is no longer the first to be let go.
+- **Large song libraries.** With thousands of songs, SoftPresenter does less work while nothing happens; a song that another program changed on this computer's own disk may take a few seconds longer to be noticed.
+- **The clock at the top of the window.** It shows hours and minutes, so the window is drawn once a minute instead of once a second when nothing moves.
+
+### Fixed
+
+- **The end of a video.** Skipping or dragging to the very end of a video that isn't set to loop no longer says that it can't be played and takes it off the screens: it goes to its last picture, and what you chose for its end is done.
+- **Moving the end point of a video that has ended.** The video no longer plays its last moment again, and what is to happen at its end isn't done a second time.
+- **A video on a busy computer.** When the computer can't start FFmpeg for a moment as you skip in a video, the video tries once more instead of being taken off the screens.
+- **When the graphics chip drops out.** If its driver restarts, for example, SoftPresenter makes the graphics ready again by itself, and its window and the screens go on with what they showed. NDI keeps sending its last picture until then. Before, nothing more was drawn until SoftPresenter was started again.
+- **Deleted pictures and videos in media playlists.** A picture or video deleted from the media bin now leaves its media playlists too.
+- **Removing a songbook with a command.** A songbook removed with a command leaves the list in Settings at once.
+- **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
+- **Updates.** If you chose Update When I Quit and the computer was shut down or SoftPresenter crashed or was forced to quit, it forgot your choice. Nothing is put in at such a moment, but your choice is now kept: the next time it runs, SoftPresenter checks the version again, says that it is ready, and puts it in when you quit.
+- **A new name goes to the right song.** If a phone or another program opened another song or playlist while you typed a song's title or a header's name, the name could go to the wrong one. It now stays with the one you were naming.
+- **Typing a name that is taken away.** If a phone or another program deleted a header, an audio track or a picture while you typed its name, or opened another song while you typed a title, the next keys went to the show and could change the slide on the screens. Those keys now do nothing until you stop typing for a second, or for four seconds at most. Page Up, Page Down, Escape and the F keys always work.
+
+## 1.0.2 — 23 December 2026
+
+SoftPresenter now checks each video you add and tells you of any this computer can't play, with the reason. On a Mac, some MP4 and MOV videos that stayed black now play. Adding many pictures no longer holds up the window.
+
+### Better
+
+- **Videos are checked as you add them.** One this computer can't play is named in a notice, with why and what to do, and its tile in the media bin is marked, for example "Can't play here". The file and its place in your playlists are kept, as another computer may play it. The videos you already have are checked too, after SoftPresenter opens, so a notice may name an older one. While a video or an NDI source is on the screens, most checks wait until it is off. A tile can also say "No sound here", or "May stutter" for a video this computer has trouble with (on Windows, only once it has stuttered on the screens). Both can still be shown. When several can't play, one notice says how many, and each tile says why when you point at it.
+- **Videos too heavy for the computer.** When a video shows very few pictures a second for a while, or falls seconds behind its sound, a notice names it and says what to do, such as saving it at 1080p.
+- **Adding many pictures to the media bin.** They are read in the background. Adding 30 used to stop the window for 1.4 seconds on an M1 iMac and 1.7 on a Windows PC, and Next waited too. Now you can go on working. `sp media add` answers once the pictures have been read, after 12 seconds at most, and says why one couldn't be added. If you show a picture before it has been read, the screens keep what they show until it is ready. A notice says so after 10 seconds, or if it can't be read. Meanwhile Next goes on with the words on the screens, and the picture still comes once it has been read.
+- **AV1 videos on more Macs.** AV1 videos now play on Macs whose video hardware can't decode them: Intel Macs, and Apple silicon before M3. SoftPresenter decodes them on the processor there.
+- **AV1 videos on Linux.** AV1 videos now play on Linux computers whose graphics chip can't decode them. SoftPresenter decodes them on the processor there. This is in the Linux package for Intel and AMD computers.
+- **Videos in the editor.** Adding a video from the media bin to a slide no longer holds up the window while its file is read.
+- **PNG pictures that are cut short.** A PNG file that ends too early, as when it wasn't copied whole, is now named in a notice. On a Mac, which still shows the part that is there, its tile says "Looks cut off". Once the whole file is there, SoftPresenter reads it again by itself. Other kinds, such as JPEG, aren't checked for this.
+- **Anonymous reports say more about slow drawing.** They now include which step took longest, why pictures weren't shown, and how the screens and graphics cards are set up. Titles, words and file names are never sent. PRIVACY.md lists everything.
+
+### Fixed
+
+- **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these with the FFmpeg it comes with: VP9 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV, and on an Intel iMac 4:2:2 H.264 too.
+- **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
+- **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
+- **Upright videos.** A video filmed upright on a phone lay on its side on a Mac, and was squashed to the screen's shape on Windows and Linux. It now stands upright and keeps its shape. On Windows and Linux, a video whose pixels aren't square is no longer stretched either. On every system, a video you add from now on that is taller than it is wide is shown whole. To fill the screen with it, open its ⋯ menu and choose Scaling, then Scale to Fill. Videos already in your media bin that were filmed upright and set to Scale to Fill are now shown whole too, even if you chose Scale to Fill yourself, because the older version didn't save that difference. Choose it again to fill the screen, and that choice stays. The others keep the scaling they have.
+- **A video could end too soon.** A video could go off the screens, or give way to the next item, before its end: when SoftPresenter had to change over to another way of decoding it in the middle, for example because the graphics chip could not go on. It now plays on.
+- **Looping videos no longer get stuck repeating their first part.** If the graphics chip stopped decoding a looping video partway through, SoftPresenter could play the part before that over and over. It now goes on from there on the processor.
+- **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses fewer pictures while SoftPresenter's window shows its preview. A 2015 iMac lost about half of them before.
+- **Sound follows Windows' sound output.** When you change the computer's sound output, or the one in use goes away, music and videos move to the new one. Before, they stayed on the old one.
+- **Graphics memory for large pictures.** Large pictures on slides take less of it. On one Windows PC, showing eight 4K pictures one after another added 277 MB before and 85 MB now.
+- **A cleared slide could stay on one screen.** If the computer was late in taking a screen's next picture just as the slide was cleared or changed, that screen could go on showing the old one until something else was shown. SoftPresenter now tries that screen again.
+- **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
+- **Very large pictures.** SoftPresenter used to open a picture of any size, whatever memory that took. One that needs more than this computer can spare, or has more than 2,000 megapixels, is now refused, and a notice names a size that works. This is about huge scans and posters. Ordinary photos open as before.
+- **Sound of videos that should be silent.** A video in a box on a slide that plays on only on the stage, after its slide has gone, is now silent. A muted announcement video stays muted when it starts again. A video in a stage layout stays silent when SoftPresenter has to play it with FFmpeg.
+- **Fades over NDI or DeckLink.** With an audience screen that goes out only over NDI or DeckLink, and a stage screen open on a display, each fade kept one processor core fully busy. It no longer does.
+- **Clearing on a phone.** On a phone, only the Clear key clears. A tap on the name of Slide, Media or Announcements no longer takes it off the screens.
+- **Typing a name while a phone is in use.** If a phone or another program changed the list while you typed the name of a header, a placeholder, a playlist or a library, your next keys could go to the show, and Space could change the slide on the screens. The name you are typing now keeps the keyboard when the list changes.
+- **A screen switched off on NDI or DeckLink.** With two or more screens on NDI or DeckLink and one of them switched off, the ones still on could go black, or the one switched off could go on sending the slides. Now it sends black and the others go on with the slides.
+- **When the computer shuts down.** On Linux, if the system told SoftPresenter to stop, changes of the last moment could be lost. It now saves them and closes properly. If something could not be saved, the next start names it.
+- **Videos on Windows after an update.** If the FFmpeg SoftPresenter plays videos with was in use while a newer one was put in, part of it could be deleted, and videos could stop working. The older one now stays until the newer can take its place.
+- **Changes made outside SoftPresenter.** If another program changed a song or theme within a moment of SoftPresenter saving it, and the file stayed the same size, SoftPresenter could miss the change and save over it. It now notices.
+- **Song files.** A song file can no longer point SoftPresenter at files elsewhere: a picture or video that isn't on this computer shows as missing, and the import names it.
+- **Songbook files and song documents that take too much memory.** A file that would fill the computer's memory when it is found or imported is refused now, and SoftPresenter goes on running.
+- **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
+- **Turning anonymous reports off.** The answer to Turn off on the notice no longer says that nothing was sent, as a report could already have gone. `sp reports off` and `sp reports on` no longer answer "try again" when the choice was saved.
+- **What a background job says.** When a job was started at the computer, a remote page or an AI assistant is told only whether it is done and whether it went well. `job N` used to give them the names of its files and folders too.
 
 ## 1.0.1 — 23 December 2026
 
@@ -37,7 +98,7 @@ On Windows, SoftPresenter shows at once that it is starting, and slow starts wit
 - **A Bible passage shown from a phone.** Showing a passage from a phone, a button, an assistant or `sp` no longer changes the view, the playlist, the passage on the Bible page, what is typed there or an open editor at the computer. Next and Previous go through the passage verse by verse. In the Service view, at the end of the passage or once it is cleared, Next starts the item open in the playlist. On 1.0.0 it stayed in a passage that isn't in the playlist, and went on to the item after one that is. A button that should stay in the reading can send the verse it wants, such as `bible John 3:17 --show`.
 - **The window stays where you are.** When a phone, a button, an assistant or `sp` puts a song or a playlist's Bible passage on screen, itself or with a macro, the window keeps your playlist, open item, song, Bible page and editor. Next goes on from what is on screen. At the end of a song that isn't in the playlist, Next starts the item you have open, also with Continuous off. If you open another item meanwhile, a slide that goes on by itself doesn't take you off it. A macro you start in the window still opens its song. `menu EditView`, `menu NewSlide` and the other window commands therefore work on the song open in the window, not on the one `go` put on screen: a script or button that edits a song runs `select SONG` first.
 - **Next finishes what a phone started.** With another item open at the computer, Next there used to start that item in the middle of a song or passage a phone had put on screen from the playlist. It now goes on to the next slide, also after the phone pressed Next or Previous in that song.
-- **Next from a phone that is behind.** Pressing Next or Previous on a phone that is a moment behind (a slow connection, two phones at once, a connection just lost) goes on from what is on screen instead of starting the song just left again. With the screens clear, Next on a phone starts the same item as at the computer.
+- **Next from a phone that is behind.** Pressing Next or Previous on a phone that is a moment behind (a slow connection, two phones at once, a connection just lost) goes on from what is on screen instead of starting the song just left again. When the page is opened on a phone with the screens clear, its first Next starts the same item as at the computer; after that, Next goes on from the item open on the phone.
 - **Late taps from a phone.** When a phone's Wi-Fi goes silent, a tap can reach the computer up to a minute later. SoftPresenter now refuses one that is more than three seconds old, Clear too, and the page says that it came too late. After six seconds without an answer the page says that it is waiting and sends nothing more but Clear. If the page was open on a phone during this update, reload it once.
 - **Disconnecting a phone on bad Wi-Fi.** A phone you disconnect at the computer while its network is silent now stays disconnected when it comes back within an hour. It used to connect again by itself. Loading the page again or Connect Again still connects it.
 - **Next goes on from a picture.** With a picture, video or media playlist of the playlist opened and already on screen, Next and Previous put it on again at every press. Now the first Next puts it on, and the next one goes on: in the words on screen, or with none, to the next song or Bible passage when Continuous is on. If you clear or hide a song's words while the picture is up, for an instrumental, Next goes on in that song, also once a video has ended.

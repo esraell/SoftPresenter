@@ -11,6 +11,8 @@
 
 use serde_json::{Map, Value};
 
+use super::drawing::{PRESENT_MODES, STEPS};
+
 pub const DISPLAYS: usize = 16;
 pub const MINUTES: usize = 30;
 pub const EVENTS: usize = 200;
@@ -18,6 +20,8 @@ pub const FEATURES: usize = 100;
 pub const PROBLEMS: usize = 20;
 pub const PROBLEM_LENGTH: usize = 300;
 pub const SCENE_CODES: usize = 12;
+/// The most graphics adapters of one type.
+pub const ADAPTERS: u32 = 16;
 pub const CRASH_MESSAGE: usize = 500;
 pub const CRASH_BACKTRACE: usize = 16_000;
 /// The longest a hardware name may be.
@@ -453,7 +457,7 @@ fn minute(value: &Value, path: &str) -> Checked {
     let row = closed(
         value,
         path,
-        &["at", "up_s", "ticks", "cpu", "mem_mb", "ui", "screens", "scene", "actions", "outputs_on"],
+        &["at", "up_s", "ticks", "cpu", "mem_mb", "ui", "screens", "scene", "actions", "outputs_on", "windows_on"],
     )?;
     required_number(row, "at", &format!("{path}.at"), true, 1e11, 0.0)?;
     number(row, "up_s", &format!("{path}.up_s"), true, 1e8)?;
@@ -480,13 +484,20 @@ fn minute(value: &Value, path: &str) -> Checked {
             number(ui, key, &format!("{path}.ui.{key}"), false, MS)?;
         }
     }
-    let screens_keys = ["passes", "p50", "p95", "max", "over50", "over100", "shown", "not_shown"];
+    let screens_keys = ["passes", "p50", "p95", "max", "over50", "over100", "shown", "not_shown", "not_shown_by"];
     if let Some(screens) = closed_in(row, "screens", &format!("{path}.screens"), &screens_keys, false)? {
         for key in ["passes", "over50", "over100", "shown", "not_shown"] {
             number(screens, key, &format!("{path}.screens.{key}"), true, COUNT)?;
         }
         for key in ["p50", "p95", "max"] {
             number(screens, key, &format!("{path}.screens.{key}"), false, MS)?;
+        }
+        let by = format!("{path}.screens.not_shown_by");
+        let reasons = ["late", "timed_out", "covered", "set_up"];
+        if let Some(why) = closed_in(screens, "not_shown_by", &by, &reasons, false)? {
+            for key in reasons {
+                number(why, key, &format!("{by}.{key}"), true, COUNT)?;
+            }
         }
     }
     for (i, code) in array(row, "scene", &format!("{path}.scene"), SCENE_CODES)?.iter().enumerate() {
@@ -500,19 +511,42 @@ fn minute(value: &Value, path: &str) -> Checked {
             number(actions, key, &format!("{path}.actions.{key}"), true, COUNT)?;
         }
     }
+    if let Some(on) = closed_in(row, "windows_on", &format!("{path}.windows_on"), &["full", "window"], false)? {
+        for key in ["full", "window"] {
+            number(on, key, &format!("{path}.windows_on.{key}"), true, 64.0)?;
+        }
+    }
     number(row, "outputs_on", &format!("{path}.outputs_on"), true, 64.0)
 }
 
 fn event(value: &Value, path: &str) -> Checked {
-    let event = closed(value, path, &["t", "kind", "id", "n", "ms"])?;
+    let event = closed(value, path, &["t", "kind", "id", "n", "ms", "step", "step_ms"])?;
     required_number(event, "t", &format!("{path}.t"), false, 1e8, 0.0)?;
     text(event, "kind", &format!("{path}.kind"), is_code, true)?;
     text(event, "id", &format!("{path}.id"), |id| id.len() <= 64 && is_id(id), false)?;
     number(event, "n", &format!("{path}.n"), false, COUNT)?;
+    one_of(event, "step", &format!("{path}.step"), &STEPS, false)?;
+    number(event, "step_ms", &format!("{path}.step_ms"), false, MS)?;
     number(event, "ms", &format!("{path}.ms"), false, MS)
 }
 
-const TOP: [&str; 21] = [
+/// How the windows are drawn: codes from fixed lists, and counts.
+fn drawing(top: &Map<String, Value>) -> Checked {
+    let keys = ["window_present", "screen_present", "adapters"];
+    let Some(drawing) = closed_in(top, "drawing", "drawing", &keys, false)? else { return Ok(()) };
+    for key in ["window_present", "screen_present"] {
+        one_of(drawing, key, &format!("drawing.{key}"), &PRESENT_MODES, false)?;
+    }
+    let types = ["integrated", "discrete", "virtual", "cpu", "other"];
+    if let Some(adapters) = closed_in(drawing, "adapters", "drawing.adapters", &types, false)? {
+        for key in types {
+            number(adapters, key, &format!("drawing.adapters.{key}"), true, f64::from(ADAPTERS))?;
+        }
+    }
+    Ok(())
+}
+
+const TOP: [&str; 22] = [
     "v",
     "kind",
     "install_id",
@@ -534,6 +568,7 @@ const TOP: [&str; 21] = [
     "problems",
     "crash",
     "dropped",
+    "drawing",
 ];
 
 /// Checks a whole report. An error says which field is wrong and how, never what it held.
@@ -594,6 +629,7 @@ pub fn report(report: &Value) -> Checked {
     }
     text(top, "language", "language", |language| language.len() <= 12 && is_language(language), false)?;
     number(top, "uptime_s", "uptime_s", true, 1e8)?;
+    drawing(top)?;
 
     for (i, row) in array(top, "minutes", "minutes", MINUTES)?.iter().enumerate() {
         minute(row, &format!("minutes[{i}]"))?;

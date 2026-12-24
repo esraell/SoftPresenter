@@ -27,14 +27,40 @@ use std::sync::Arc;
 
 use sp_model::{Presentation, SplitWhy, Tidied, TidyOptions, TitleFix, WholeWhy};
 
+use crate::commands::perform::{Outcome, Plan, Refusal, Run, Step};
+use crate::commands::resolve::Parsed;
 use crate::control::Reply;
+use crate::i18n::{t, tf, tn};
+use crate::put_song::{Change, Kind, Who};
 
 /// The start of the name of the folder the files are kept in before a tidy, in the data folder.
 pub const BACKUP_FOLDER: &str = "Backup before tidying";
 
 const USAGE: &str = "library tidy [--apply] [--keep-numbers] [--titles-from FOLDER]";
 
+/// The two halves of `library tidy --apply` (`commands::perform`).
+pub const RUN: Run = Run { plan, apply };
+
+/// `library tidy --apply` as planned: the library looked over, each song as it would be put, and
+/// those that would be left as they are, with why.
+#[derive(Clone, Debug)]
+pub struct Planned(Box<LookedOver>);
+
+/// The library's songs looked over: what a tidy would do to each.
+#[derive(Clone, Debug)]
+struct LookedOver {
+    /// Whether `--apply` was given.
+    apply: bool,
+    looked: Vec<Looked>,
+    /// The songs in the library, and those of them kept in step with an outside source.
+    listed: usize,
+    kept_in_step: usize,
+    /// With `--titles-from`: the song documents read there, and those that couldn't be.
+    folder: Option<(usize, usize)>,
+}
+
 /// A song the tidy looked at, and what it would do to it.
+#[derive(Clone, Debug)]
 struct Looked {
     at: usize,
     before: Arc<Presentation>,
@@ -151,8 +177,143 @@ impl Looked {
     }
 }
 
+/// The songs a tidy would change and not leave as they are, each at its place as it would be.
+fn put_right(looked: &[Looked]) -> impl Iterator<Item = &Looked> {
+    looked.iter().filter(|one| one.changes() && one.not_done.is_none())
+}
+
+impl LookedOver {
+    fn summary<'a>(&self, applied: bool, backup: Option<&'a str>) -> Summary<'a> {
+        Summary { listed: self.listed, kept_in_step: self.kept_in_step, applied, backup, folder: self.folder }
+    }
+
+    /// The report of the songs looked over, `applied` or not.
+    fn reply(&self, applied: bool, backup: Option<&str>) -> Reply {
+        let duplicates = duplicates(&self.looked);
+        let summary = self.summary(applied, backup);
+        Reply::with(report_text(&self.looked, &duplicates, &summary), report_data(&self.looked, &duplicates, &summary))
+    }
+}
+
+impl Planned {
+    /// What it would do, for a person.
+    pub fn words(&self) -> String {
+        let (done, left) = (put_right(&self.0.looked).count(), self.left());
+        if done + left == 0 {
+            return t(
+                "control.plan.library.tidy_nothing",
+                "Tidy the library: its songs are as an import leaves them, so nothing changes.",
+            )
+            .to_owned();
+        }
+        let mut words = Vec::new();
+        if done > 0 {
+            words.push(tn(
+                "control.plan.library.tidy",
+                done as u64,
+                "Put the titles and words of {n} song right, keeping a copy of its file.",
+                "Put the titles and words of {n} songs right, keeping a copy of each one's file.",
+                &[],
+            ));
+        }
+        if left > 0 {
+            words.push(tf(
+                "control.plan.library.tidy_left",
+                "Left as they are, changed outside SoftPresenter: {n}.",
+                &[("n", &left.to_string())],
+            ));
+        }
+        words.join(" ")
+    }
+
+    /// How many songs it would change if their files hadn't changed outside the app.
+    fn left(&self) -> usize {
+        self.0.looked.iter().filter(|one| one.changes() && one.not_done.is_some()).count()
+    }
+
+    /// The same for a program: the report `library tidy` gives, with why a song would be left as
+    /// it is (`not_done`).
+    pub fn data(&self) -> serde_json::Value {
+        self.0.reply(false, None).data
+    }
+
+    /// What it would change, as the real call's reply names it in `data.changed`: each song it
+    /// puts right, with the revision it would have unless a slide is parted (the new slide's id
+    /// is known once it is made), then each playlist that has one whose title changes.
+    pub(crate) fn changed(&self, app: &crate::App) -> Vec<serde_json::Value> {
+        let state = app.running.as_ref().map(|running| &running.home_state);
+        changed(&self.0.looked, state, &app.show)
+    }
+}
+
+fn changed(
+    looked: &[Looked],
+    state: Option<&crate::home::HomeState>,
+    show: &sp_engine::Show,
+) -> Vec<serde_json::Value> {
+    let mut songs = Vec::new();
+    let mut changed = Vec::new();
+    for one in put_right(looked) {
+        let after = Arc::new(one.tidied.song.clone());
+        let mut song = serde_json::json!({"kind": "song", "id": after.id.to_string(), "title": after.title});
+        if one.tidied.splits.is_empty() {
+            song["rev"] = crate::control::song_rev(&after).into();
+        }
+        changed.push(song);
+        songs.push((one.at, after));
+    }
+    if let Some(state) = state {
+        changed.extend(crate::commands::songs::playlists_once(state, show, &songs, None));
+    }
+    changed
+}
+
+/// `library tidy --apply`: its words read and refused as ever, and the library looked over.
+fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
+    let looked = app.look_over(parsed.rest()).map_err(|text| Refusal::of(text, "library"))?;
+    Ok(Plan { id: parsed.spec.id, step: Step::Tidy(Planned(Box::new(looked))) })
+}
+
+/// The songs put as they were planned, and the report; refused, with nothing changed, when one
+/// of them isn't as it was looked over.
+fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
+    let refused = |text: String| Refusal::of(text, "library");
+    let Step::Tidy(Planned(looked)) = plan.step else {
+        return Err(refused(format!("{} isn't a tidy.", plan.id)));
+    };
+    let removed = app.running.as_ref().map(|running| running.home_state.removed_songs.as_slice()).unwrap_or_default();
+    if let Some(moved) = moved(&looked.looked, app.show.presentations(), removed) {
+        return Err(Refusal::moved("song", moved));
+    }
+    app.carry_out_tidy(*looked).map_err(refused)
+}
+
+/// The title of a song a tidy would change that isn't as it was looked over.
+fn moved<'a>(looked: &'a [Looked], songs: &[Arc<Presentation>], removed: &[usize]) -> Option<&'a str> {
+    let as_it_was = |one: &Looked| {
+        let now = songs.get(one.at).filter(|_| !removed.contains(&one.at));
+        now.is_some_and(|now| Arc::ptr_eq(now, &one.before) || **now == *one.before)
+    };
+    looked.iter().find(|one| one.changes() && !as_it_was(one)).map(|one| one.before.title.as_str())
+}
+
 impl crate::App {
+    /// `library tidy`, for the words the row of `--apply` doesn't take: the list alone, and words
+    /// refused. Both are the same look over the library.
     pub(crate) fn ctl_library_tidy(&mut self, words: &[String]) -> Result<Reply, String> {
+        let looked = self.look_over(words)?;
+        if looked.apply { self.carry_out_tidy(looked) } else { Ok(looked.reply(false, None)) }
+    }
+
+    /// The songs looked over put in place and saved, and the report.
+    fn carry_out_tidy(&mut self, mut over: LookedOver) -> Result<Reply, String> {
+        let backup = self.apply_tidy(&mut over.looked)?;
+        let shown = backup.as_deref().map(|folder| folder.display().to_string());
+        Ok(over.reply(true, shown.as_deref()))
+    }
+
+    /// The words of `library tidy` read, and the library's songs looked over: nothing is changed.
+    fn look_over(&self, words: &[String]) -> Result<LookedOver, String> {
         self.only_at_the_computer(crate::remote::policy::AtComputer::TidyLibrary)?;
         let mut apply = false;
         let mut options = TidyOptions::default();
@@ -219,22 +380,34 @@ impl crate::App {
                 rules_fixes,
             });
         }
-        let duplicates = duplicates(&looked);
-        let mut backup = None;
+        // Said before it is done, for `--apply`: the list alone says what a tidy finds.
         if apply {
-            backup = self.apply_tidy(&mut looked)?;
+            for one in looked.iter_mut().filter(|one| one.changes()) {
+                one.not_done = self.why_not_tidied(one.at).map(str::to_owned);
+            }
         }
-        let shown = backup.as_deref().map(|folder| folder.display().to_string());
-        let summary = Summary {
+        Ok(LookedOver {
+            apply,
+            looked,
             listed: listed.len(),
             kept_in_step,
-            applied: apply,
-            backup: shown.as_deref(),
             folder: folder.as_ref().map(|found| (found.documents.len(), found.unread)),
-        };
-        let text = report_text(&looked, &duplicates, &summary);
-        let data = report_data(&looked, &duplicates, &summary);
-        Ok(Reply::with(text, data))
+        })
+    }
+
+    /// The file a song is saved in, when it is there or on its way.
+    fn file_there(&self, at: usize) -> Option<PathBuf> {
+        let file = self.sources.get(at).cloned().flatten().map(|path| crate::load::song_file_for(&path));
+        file.filter(|file| file.is_file() || self.stamps.is_writing(file))
+    }
+
+    /// Why a tidy leaves the song at `at` as it is, if it does: its file changed outside the app.
+    fn why_not_tidied(&self, at: usize) -> Option<&'static str> {
+        if self.held_songs.contains(&at) {
+            return Some("it waits on Reload or Keep mine");
+        }
+        let changed = self.file_there(at).is_some_and(|file| self.stamps.check(&file) != crate::outside::Now::Same);
+        changed.then_some("its file changed outside SoftPresenter")
     }
 
     /// The names of the libraries a song is in.
@@ -250,49 +423,34 @@ impl crate::App {
     /// folder the copies go in, if any are made.
     fn apply_tidy(&mut self, looked: &mut [Looked]) -> Result<Option<PathBuf>, String> {
         let folder = crate::bible_store::data_dir().ok_or("Could not find the library folder.")?;
-        let backup = backup_folder(&folder, &crate::when::now().strftime("%Y-%m-%d").to_string());
+        let backup = backup_folder(&folder, BACKUP_FOLDER, &crate::when::now().strftime("%Y-%m-%d").to_string());
         let mut made_backup = false;
-        let mut changed = Vec::new();
         for one in looked.iter_mut().filter(|one| one.changes()) {
             let at = one.at;
-            if self.held_songs.contains(&at) {
-                one.not_done = Some("it waits on Reload or Keep mine".to_owned());
+            // Looked at again as it is put: a file can change at any time.
+            one.not_done = self.why_not_tidied(at).map(str::to_owned);
+            if one.not_done.is_some() {
                 continue;
             }
-            let file = self.sources.get(at).cloned().flatten().map(|path| crate::load::song_file_for(&path));
-            if let Some(file) = file.filter(|file| file.is_file() || self.stamps.is_writing(file)) {
-                if self.stamps.check(&file) != crate::outside::Now::Same {
-                    one.not_done = Some("its file changed outside SoftPresenter".to_owned());
-                    continue;
-                }
-                made_backup = true;
+            let had_a_file = self.file_there(at).is_some();
+            // Changed at the computer since it was looked at, or being edited there.
+            let as_looked = self.show.presentations().get(at).is_some_and(|now| **now == *one.before);
+            let put = if as_looked {
+                self.put_song(&Change::new(at, one.tidied.song.clone(), Kind::Tidied), Who::Command)
+            } else {
+                Err("it was changed meanwhile".to_owned())
+            };
+            if let Err(why) = put {
+                one.not_done = Some(why);
+                continue;
             }
-            let old_ids: Vec<sp_model::Uuid> = one.before.slides().map(|(_, slide)| slide.id).collect();
-            self.history.forget(at);
-            self.show.replace_presentation_following(at, Arc::new(one.tidied.song.clone()));
+            made_backup |= had_a_file;
             self.unsaved.retain(|have| *have != at);
             self.save_song_file(at, Some(backup.clone()));
-            if let Some(running) = self.running.as_mut() {
-                for id in old_ids {
-                    running.thumbs.forget(id);
-                }
-            }
-            changed.push(at);
         }
-        if let Some(running) = self.running.as_mut() {
-            // An editor open on a song tidied shows the slide it had, wherever it now is.
-            let open = running.home_state.editing.as_ref().map(|draft| (draft.at, draft.slide.id));
-            if let Some((at, id)) = open.filter(|(at, _)| changed.contains(&at.presentation)) {
-                let place = self.show.presentations().get(at.presentation).and_then(|song| {
-                    song.groups.iter().flat_map(|group| &group.slides).position(|slide| slide.id == id)
-                });
-                running.home_state.editing = place
-                    .and_then(|slide| crate::editor::EditDraft::of(&self.show, sp_engine::SlideRef { slide, ..at }));
-            }
-            running.home_window.request_redraw();
-        }
+        // Once for all: one of them may be on the screens, or come next on the stage's.
         self.refresh_output();
-        let saved = looked.iter().filter(|one| one.changes() && one.not_done.is_none()).count();
+        let saved = put_right(looked).count();
         crate::applog::event(
             "library",
             &format!(
@@ -308,10 +466,11 @@ impl crate::App {
     }
 }
 
-/// The folder a tidy keeps copies in: "Backup before tidying 2026-11-25" in the data folder, or
-/// the same with a number when that is there already.
-fn backup_folder(data: &Path, date: &str) -> PathBuf {
-    let name = format!("{BACKUP_FOLDER} {date}");
+/// The folder songs' files are copied into before they are written over: "Backup before tidying
+/// 2026-11-25" (`what` and the date) in the data folder, or the same with a number when that is
+/// there already.
+pub(crate) fn backup_folder(data: &Path, what: &str, date: &str) -> PathBuf {
+    let name = format!("{what} {date}");
     std::iter::once(data.join(&name))
         .chain((2..).map(|n| data.join(format!("{name} {n}"))))
         .find(|path| std::fs::symlink_metadata(path).is_err())
@@ -683,7 +842,7 @@ fn report_data(looked: &[Looked], duplicates: &[Vec<usize>], summary: &Summary) 
         "applied": applied,
         "songs_looked_at": listed,
         "songs_changing": changing,
-        "songs_done": if applied { Some(looked.iter().filter(|one| one.changes() && one.not_done.is_none()).count()) } else { None },
+        "songs_done": if applied { Some(put_right(looked).count()) } else { None },
         "kept_in_step": kept_in_step,
         "backup": backup,
         "counts": {
@@ -721,10 +880,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sp-tidy-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let first = backup_folder(&dir, "2026-11-25");
+        let first = backup_folder(&dir, BACKUP_FOLDER, "2026-11-25");
         assert_eq!(first, dir.join("Backup before tidying 2026-11-25"));
         std::fs::create_dir_all(&first).unwrap();
-        assert_eq!(backup_folder(&dir, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
+        assert_eq!(backup_folder(&dir, BACKUP_FOLDER, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
         // Each song's file is copied in by the library's writer before the tidied song is written
         // over it, never over a copy there.
         let song = dir.join("song.sppres");
@@ -744,6 +903,63 @@ mod tests {
         assert_eq!(std::fs::read_to_string(first.join("song 2.sppres")).unwrap(), "two");
         assert_eq!(std::fs::read_to_string(&song).unwrap(), "three");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A song looked at, as `library tidy` looks at it.
+    fn looked(at: usize, title: &str, words: &str) -> Looked {
+        let before = Arc::new(sp_model::parse_song_text(title, words));
+        let tidied = sp_model::tidy_song(&before, TidyOptions::default());
+        Looked {
+            at,
+            before,
+            tidied,
+            libraries: Vec::new(),
+            not_done: None,
+            from_file: FromFile::NotLooked,
+            named_from_file: false,
+            rules_fixes: Vec::new(),
+        }
+    }
+
+    /// A tidy's plan names the songs it puts right, and not one left as it is; with the revision
+    /// each would have, unless a slide is parted. It is refused once a song it would change isn't
+    /// as it was looked over, but not for one it leaves alone.
+    #[test]
+    fn a_tidys_plan_names_what_it_puts_right_and_holds_to_it() {
+        let long = (1..=14).map(|n| format!("Line {n} of the words")).collect::<Vec<_>>().join("\n");
+        let mut songs = vec![
+            looked(0, "River,", "[Verse 1]\nOne"),
+            looked(1, "Morning", "[Verse 1]\nTwo"),
+            looked(2, "Evening,", "[Verse 1]\nThree"),
+            looked(3, "Noon", &format!("[Verse 1]\n{long}")),
+        ];
+        songs[2].not_done = Some("its file changed outside SoftPresenter".to_owned());
+        assert!(!songs[3].tidied.splits.is_empty(), "the long slide is parted: {:?}", songs[3].tidied);
+        let mut show = sp_engine::Show::new(songs.iter().map(|one| one.before.clone()).collect());
+        let named = changed(&songs, None, &show);
+        let titles: Vec<_> = named.iter().map(|song| song["title"].as_str().unwrap_or_default()).collect();
+        assert_eq!(titles, ["River", "Noon"], "{named:?}");
+        let after = Arc::new(songs[0].tidied.song.clone());
+        assert_eq!(named[0]["rev"], crate::control::song_rev(&after));
+        assert!(named[1].get("rev").is_none(), "the new slide's id is known once it is made: {named:?}");
+
+        let plan =
+            Planned(Box::new(LookedOver { apply: true, looked: songs, listed: 4, kept_in_step: 0, folder: None }));
+        assert_eq!(
+            plan.words(),
+            "Put the titles and words of 2 songs right, keeping a copy of each one's file. Left as they are, changed \
+             outside SoftPresenter: 1."
+        );
+        let data = plan.data();
+        assert_eq!((&data["applied"], &data["songs_changing"]), (&false.into(), &3.into()), "{data}");
+
+        let over = &plan.0.looked;
+        assert_eq!(moved(over, show.presentations(), &[]), None);
+        assert_eq!(moved(over, show.presentations(), &[3]), Some("Noon"), "deleted since");
+        show.replace_presentation(1, Arc::new(sp_model::parse_song_text("Morning", "Else")));
+        assert_eq!(moved(over, show.presentations(), &[]), None, "a song it leaves alone may change");
+        show.replace_presentation(0, Arc::new(sp_model::parse_song_text("River,", "Else")));
+        assert_eq!(moved(over, show.presentations(), &[]), Some("River,"));
     }
 
     #[test]

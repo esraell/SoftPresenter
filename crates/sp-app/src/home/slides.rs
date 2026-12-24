@@ -403,6 +403,20 @@ impl RowHeights {
     }
 }
 
+/// Tells a song's tiles apart by their slides: each is its slide's id, and how many tiles of that
+/// slide stand before it (a slide sung again).
+#[derive(Default)]
+pub(super) struct Earlier(HashMap<Uuid, usize>);
+
+impl Earlier {
+    /// The next tile, of the slide `id`.
+    pub(super) fn next(&mut self, id: Uuid) -> (Uuid, usize) {
+        let count = self.0.entry(id).or_default();
+        *count += 1;
+        (id, *count - 1)
+    }
+}
+
 /// One tile (or row) of a song in the scroll: which slide; with an arrangement, its place in
 /// the order sung and whether it is sung again there, or that the arrangement leaves it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1539,12 +1553,14 @@ fn draw_slides(
     let landed = landed_now(ui, state);
     let mut last_group = None;
     let mut was_out = false;
+    let mut earlier = Earlier::default();
     // A Bible passage's slides are named as its first Bible names verses; the bar under each
     // reads in the language the operator reads in (the Аа button), as the keypad and lists do.
     let bible_names = deck.bible.then(|| (state.bible.bibles_in_use(), state.bible.names_language()));
     for (at, entry) in order.iter().enumerate() {
         let index = entry.slide;
         let Some((group, slide)) = song.slide(index) else { continue };
+        let which = earlier.next(slide.id);
         // A group's name is heavier on its first slide (the first left out starts afresh).
         if entry.out && !was_out {
             last_group = None;
@@ -1557,7 +1573,10 @@ fn draw_slides(
             continue;
         }
         let here = deck.slide_ref(index);
-        let id = ui.scope_id().with(("slide", deck.item, deck.at, at));
+        // By its slide, so a menu open on it, or a drag, stays on it when a command moves it. (By
+        // its place where the app makes the slides, which get new ids each time they are made.)
+        let tile = ui.scope_id().with(("slide", deck.item, deck.at));
+        let id = if here.is_some() && !deck.made { tile.with(which) } else { tile.with(at) };
         let response = ui.interact(rect, id, Sense::click_and_drag());
         if moving.as_ref().is_some_and(|drag| drag.slides.contains(&index)) {
             moving_rects.push(rect);
@@ -2453,19 +2472,27 @@ fn item_bar(
     // The name; for the song chosen a double click turns it into a field to retype it.
     let mut name_response = None;
     let font = crate::studio::title(14.0);
-    let renaming = state.renaming_song.is_some()
-        && song.is_some_and(|(at, _)| at == show.selected())
+    let renaming = state
+        .renaming_song
+        .as_ref()
+        .is_some_and(|(id, _)| song.is_some_and(|(at, song)| at == show.selected() && song.id == *id))
         && slides.is_none_or(|slides| slides.lead);
-    if renaming && let (Some(typed), Some((at, song))) = (state.renaming_song.as_mut(), song) {
+    if renaming && let (Some((_, typed)), Some((at, song))) = (state.renaming_song.as_mut(), song) {
         // The field takes the room the title had, so the tools after it stay where they were;
         // a longer title scrolls inside it.
         let shown = if song.title.is_empty() { t("left.untitled", "Untitled") } else { song.title.as_str() };
         let wide = painter.layout_no_wrap(shown.to_owned(), font.clone(), TEXT).size().x;
         let look = crate::studio::Lettering::plain(font, TEXT);
-        let field = crate::studio::rename_field_at(ui, typed, &look, pos2(x, middle), (x + wide).min(right));
-        if std::mem::take(&mut state.rename_started) {
-            field.request_focus();
-        }
+        let field = crate::studio::rename_field_at(
+            ui,
+            "song",
+            std::mem::take(&mut state.rename_started),
+            typed,
+            &look,
+            pos2(x, middle),
+            (x + wide).min(right),
+        );
+        crate::studio::name_typed(&field);
         let (enter, escape) =
             ui.input(|input| (input.key_pressed(egui::Key::Enter), input.key_pressed(egui::Key::Escape)));
         if escape {
@@ -2491,7 +2518,7 @@ fn item_bar(
                 &[],
             ));
             if name.double_clicked() {
-                state.renaming_song = Some(song.title.clone());
+                state.renaming_song = Some((song.id, song.title.clone()));
                 state.rename_started = true;
                 if at != show.selected() {
                     commands.push(Command::Select(at));
@@ -3426,8 +3453,7 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                     let name = t("left.add.header.name", "Header");
                     state.services.add(Item::Header { name: name.to_owned() });
                     let at = state.services.front().items.len() - 1;
-                    state.renaming_header = Some((at, name.to_owned()));
-                    state.rename_started = true;
+                    state.rename_item(at);
                 }
             } else if ui
                 .button(t("left.new_presentation", "New presentation"))
@@ -4689,6 +4715,7 @@ mod tests {
 
     /// Songs deleted as the app deletes them (`delete_songs` in `main.rs`).
     fn delete(show: &mut Show, state: &mut HomeState, gone: &[usize]) {
+        use crate::removed::Gone;
         let opens = state.take_songs_away(show, gone, |show, state| {
             let places = crate::removed::GoneSongs::new(show, state, gone).places_in(&state.services);
             state.delete_songs(gone, &places);

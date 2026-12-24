@@ -11,6 +11,10 @@ name: Linux package
 # build doesn't need that repository; that it is live before a release goes out is a release
 # step (AGENTS.md, Releases).
 #
+# Each run makes two: amd64 (PCs) and arm64 (a Raspberry Pi with a 64-bit system, for
+# SoftPresenter Room), each on a machine of its own kind. The release takes only the amd64 one
+# for now, and a failed arm64 one doesn't fail the run.
+#
 # The release workflow (release.yml) runs it for a pushed tag v0.9.0-dev.18, with that version
 # and the tagged commit, and puts the .deb in the draft release. Run it by hand (Actions ›
 # Linux package › Run workflow) to try a package: with a version such as 0.9.0-dev.18, or empty
@@ -46,8 +50,19 @@ permissions:
 
 jobs:
   package:
-    name: Build, check, install and remove the .deb
-    runs-on: ubuntu-22.04
+    name: Build, check, install and remove the .deb (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-22.04
+            artifact: softpresenter-linux-deb
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+            artifact: softpresenter-linux-deb-arm64
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.arch == 'arm64' }}
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: always
@@ -76,7 +91,8 @@ jobs:
           echo "APP_VERSION=$app" >>"$GITHUB_ENV"
           echo "Building SoftPresenter $app"
       # To build: a C compiler, nasm (FFmpeg's assembly), zlib and bzip2 (FFmpeg), libva and
-      # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh), the
+      # libdrm (FFmpeg's VA-API decoder; NVIDIA's headers are fetched by build-ffmpeg.sh, and so
+      # are dav1d, its AV1 decoder, and what builds that, which needs python3), the
       # libraries the app is built against (sound, fonts, the window system's headers), and
       # the packaging tools; to check: lintian, AppStream's and the menu entry's validators,
       # and a virtual X display for the installed app.
@@ -84,13 +100,20 @@ jobs:
         run: >-
           sudo apt-get update &&
           sudo apt-get install -y --no-install-recommends
-          build-essential pkg-config nasm zlib1g-dev libbz2-dev libva-dev libdrm-dev
+          build-essential pkg-config nasm python3 zlib1g-dev libbz2-dev libva-dev libdrm-dev
           libasound2-dev libfontconfig-dev libwayland-dev libxkbcommon-dev
           libx11-dev libxcursor-dev libxrandr-dev libxi-dev libwebkit2gtk-4.1-dev
           dpkg-dev librsvg2-bin lintian appstream desktop-file-utils
           xvfb xauth
+      # The arm64 machines may come without rustup.
       - name: Install the Rust version in rust-toolchain.toml
-        run: rustup toolchain install
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
       # A clean build, with no cache from other runs: it is what people will install.
       - name: Build the .deb
         run: scripts/linux-deb.sh
@@ -136,7 +159,7 @@ jobs:
           left=0
           while IFS= read -r path; do
             case "$path" in
-              /usr/lib/softpresenter* | /usr/share/softpresenter* | /usr/share/doc/softpresenter* | */softpresenter.* | */softpresenter | */sp | */sp.1.gz | */com.softpresenter.app.*)
+              /usr/lib/softpresenter* | /usr/share/softpresenter* | /usr/share/doc/softpresenter* | */softpresenter.* | */70-softpresenter-streamdeck.rules | */softpresenter | */sp | */sp.1.gz | */com.softpresenter.app.*)
                 if [ -e "$path" ] || [ -L "$path" ]; then echo "left behind: $path"; left=1; fi ;;
             esac
           done <target/linux-deb/installed-files.txt
@@ -144,6 +167,6 @@ jobs:
           echo "nothing of the package is left"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: softpresenter-linux-deb
+          name: ${{ matrix.artifact }}
           path: target/linux-deb/softpresenter_*.deb
           if-no-files-found: error

@@ -3,9 +3,115 @@
 //! renaming, deleting) and songs' arrangements. Each changes what the window changes, through
 //! its requests where it has them, and says what it did.
 
-use sp_model::{Arrangement, Role, Uuid};
+use sp_model::Uuid;
 
+use crate::commands::ids::find as find_by_id;
 use crate::control::{Reply, find, numbered};
+
+/// The Theme Editor's keys over a theme's templates, as `theme template VERB …` names them.
+pub const TEMPLATE_VERBS: &[&str] = &["add", "duplicate", "delete", "rename", "move"];
+
+/// The verb of `theme template VERB …`, when the words are that shape: not `theme template THEME
+/// TEMPLATE for=…`, which always has its `for=` (so a theme called Add is still reached by it).
+/// The handler and the remote pages' policy both read the shape here.
+pub fn template_verb(args: &[String]) -> Option<&'static str> {
+    let word = |at: usize| args.get(at).map(|w| w.to_lowercase()).unwrap_or_default();
+    if word(0) != "theme" || word(1) != "template" {
+        return None;
+    }
+    if args.iter().skip(3).any(|w| w.to_lowercase().starts_with("for=")) {
+        return None;
+    }
+    let verb = word(2);
+    TEMPLATE_VERBS.iter().copied().find(|have| *have == verb)
+}
+
+/// What `theme template VERB …` takes, after the verb.
+pub(crate) fn template_usage(verb: &str) -> String {
+    let rest = match verb {
+        "add" => "THEME [after TEMPLATE] [in VERSION] [as NAME]",
+        "duplicate" => "THEME TEMPLATE [in VERSION] [as NAME] | theme template duplicate THEME TEMPLATE to VERSION",
+        "delete" => "THEME TEMPLATE [in VERSION]",
+        "rename" => "THEME TEMPLATE [in VERSION] to NAME",
+        _ => "THEME TEMPLATE [in VERSION] up|down|N",
+    };
+    format!("theme template {verb} {rest}")
+}
+
+/// The words of `theme template VERB …` after the verb, read: the theme, the template (all but
+/// `add`), and what follows them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct TemplateWords {
+    pub theme: String,
+    pub template: Option<String>,
+    /// `in VERSION`: one of the theme's versions, whose templates these are.
+    pub version: Option<String>,
+    /// `after TEMPLATE`, for `add`.
+    pub after: Option<String>,
+    /// `as NAME` (`add`, `duplicate`) or `to NAME` (`rename`).
+    pub name: Option<String>,
+    /// `to VERSION`, for `duplicate`: the version's Add a Copy Of.
+    pub to_version: Option<String>,
+    /// `up`, `down` or a number, for `move`.
+    pub place: Option<String>,
+}
+
+pub(crate) fn template_words(verb: &str, words: &[String]) -> Result<TemplateWords, String> {
+    let usage = || template_usage(verb);
+    let (theme, mut rest) = words.split_first().ok_or_else(usage)?;
+    let mut read = TemplateWords { theme: theme.clone(), ..TemplateWords::default() };
+    if verb != "add" {
+        let (template, more) = rest.split_first().ok_or_else(usage)?;
+        read.template = Some(template.clone());
+        rest = more;
+    }
+    while let Some((key, more)) = rest.split_first() {
+        let next = more.first().cloned();
+        match (key.to_lowercase().as_str(), next) {
+            ("in", Some(version)) if read.version.is_none() => {
+                read.version = Some(version);
+                rest = &more[1..];
+            }
+            ("after", Some(template)) if verb == "add" && read.after.is_none() => {
+                read.after = Some(template);
+                rest = &more[1..];
+            }
+            ("as", Some(_)) if matches!(verb, "add" | "duplicate") => {
+                read.name = Some(more.join(" "));
+                rest = &[];
+            }
+            ("to", Some(_)) if verb == "rename" => {
+                read.name = Some(more.join(" "));
+                rest = &[];
+            }
+            ("to", Some(_)) if verb == "duplicate" => {
+                read.to_version = Some(more.join(" "));
+                rest = &[];
+            }
+            _ if verb == "move" && read.place.is_none() => {
+                read.place = Some(key.to_lowercase());
+                rest = more;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    let wanted = match verb {
+        "rename" => read.name.is_some(),
+        "move" => read.place.is_some(),
+        "duplicate" => !(read.to_version.is_some() && (read.version.is_some() || read.name.is_some())),
+        _ => true,
+    };
+    if !wanted || read.name.as_ref().is_some_and(|name| name.trim().is_empty()) {
+        return Err(usage());
+    }
+    Ok(read)
+}
+
+/// Whether `theme template duplicate …` (`words` after `duplicate`) copies the template into one
+/// of the theme's versions (`to VERSION`), read as the command reads it.
+pub fn duplicates_to_a_version(words: &[String]) -> bool {
+    template_words("duplicate", words).is_ok_and(|read| read.to_version.is_some())
+}
 
 fn on_off(value: &str) -> Result<bool, String> {
     match value.to_lowercase().as_str() {
@@ -40,18 +146,19 @@ fn offered_lines(offered: &[(bool, &crate::bible::Offered)], busy: impl Fn(&str)
 
 impl crate::App {
     /// `bible text|search|rows|options|history|install|remove …` and `bibles`; `None` for a
-    /// passage to look up.
+    /// passage to look up. What sets the page's rows and looks, installs a Bible offered or
+    /// removes one is carried out by plan and apply before it comes here (`commands::bible`),
+    /// but for the words only these handlers take (`bible books keys`).
     pub(crate) fn ctl_bible_more(&mut self, args: &[String]) -> Option<Result<Reply, String>> {
         let word = args.get(1)?.to_lowercase();
         let words = args.get(2..).unwrap_or_default();
         let result = match word.as_str() {
             "text" => self.bible_text(&words.join(" ")),
             "search" => self.bible_search(&words.join(" ")),
-            "rows" => self.bible_rows(words),
+            "rows" => self.bible_rows(),
             "options" => self.bible_options(words),
             "history" => self.bible_history(),
             "install" => self.bible_install(words),
-            "remove" => self.bible_remove(words),
             "view" | "books" | "language" => self.bible_look(&word, words.first().map(String::as_str)),
             _ => return None,
         };
@@ -63,58 +170,11 @@ impl crate::App {
     /// language the operator reads it in, as its switches set them (kept with the preferences).
     /// Without a value, says which. None of them changes the slides on screen.
     fn bible_look(&mut self, what: &str, value: Option<&str>) -> Result<Reply, String> {
-        use crate::home::{BibleView, BookPicker};
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let page = &mut state.bible;
-        let value = value.map(str::to_lowercase);
-        match (what, value.as_deref()) {
-            ("view", Some("page")) => page.view = BibleView::Page,
-            ("view", Some("slides")) => page.view = BibleView::Slides,
-            ("books", Some("keypad" | "keys")) => page.books = BookPicker::Keypad,
-            ("books", Some("lists" | "list")) => page.books = BookPicker::Lists,
-            ("language", Some(said)) => {
-                let chosen = match said {
-                    "auto" => None,
-                    "en" | "english" => Some("en"),
-                    "ru" | "russian" | "русский" => Some("ru"),
-                    "uk" | "ukrainian" | "українська" => Some("uk"),
-                    "de" | "german" | "deutsch" => Some("de"),
-                    "es" | "spanish" | "español" | "espanol" => Some("es"),
-                    other => return Err(format!("The language is auto, en, ru, uk, de or es, not {other}.")),
-                };
-                if let Some(language) = chosen
-                    && !page.languages_in_use().iter().any(|have| have == language)
-                {
-                    let name = crate::bible::language_name(language);
-                    return Err(format!("No Bible in use is in {name}: add one to the translations first."));
-                }
-                page.set_read_in(chosen.map(str::to_owned));
-            }
-            ("view", Some(other)) => return Err(format!("The view is page or slides, not {other}.")),
-            ("books", Some(other)) => return Err(format!("The books are keypad or lists, not {other}.")),
-            _ => {}
+        let page = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state.bible;
+        if let Some(value) = value {
+            crate::commands::bible::set_look(page, what, value)?;
         }
-        let said = match what {
-            "view" => match page.view {
-                BibleView::Page => "The Bible page shows the chapter as a page.".to_owned(),
-                BibleView::Slides => "The Bible page shows the slides, the passage's among its chapter's.".to_owned(),
-            },
-            "books" => match page.books {
-                BookPicker::Keypad => "The books are a keypad.".to_owned(),
-                BookPicker::Lists => "The books are lists.".to_owned(),
-            },
-            _ => {
-                let in_use = page.languages_in_use();
-                match page.read_in.as_deref().filter(|language| in_use.iter().any(|have| have == language)) {
-                    Some(language) => format!("The Bible page reads in {}.", crate::bible::language_name(language)),
-                    None => format!(
-                        "The Bible page reads in the language typed (Auto: {} now).",
-                        crate::bible::language_name(&page.auto_language())
-                    ),
-                }
-            }
-        };
-        Ok(Reply::done(said))
+        Ok(Reply::done(crate::commands::bible::look_said(page, what)))
     }
 
     /// `bible text REFERENCE`: a passage's verses, made with the Bible page's translations and
@@ -173,40 +233,23 @@ impl crate::App {
         Ok(Reply::with(numbered(&lines), serde_json::json!(data)))
     }
 
-    /// `bible rows BIBLE…`: the translations shown, first to last (the first in the main box with
-    /// its reference, the second in the translation box), as choosing them on the page does.
-    fn bible_rows(&mut self, words: &[String]) -> Result<Reply, String> {
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let shelf: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.short.clone()).collect();
-        if words.is_empty() {
-            let lines: Vec<String> = state
-                .bible
-                .rows
-                .iter()
-                .map(|row| {
-                    let name = row.bible.and_then(|at| shelf.get(at)).cloned().unwrap_or_else(|| "(none)".to_owned());
-                    let into =
-                        row.verse.as_ref().map_or("not shown".to_owned(), |role| format!("words in {}", role.label()));
-                    format!("{name}: {into}")
-                })
-                .collect();
-            return Ok(Reply::with(numbered(&lines), serde_json::json!(lines)));
-        }
-        let names: Vec<String> = state.bible.shelf.bibles.iter().map(|b| b.name.clone()).collect();
-        let mut chosen = Vec::new();
-        for typed in words {
-            // By the short name (KJV) or the whole name.
-            let at = shelf
-                .iter()
-                .position(|short| short.eq_ignore_ascii_case(typed))
-                .map_or_else(|| find("Bible", &names, typed), Ok)?;
-            chosen.push(at);
-        }
-        state.bible.rows =
-            chosen.iter().map(|at| crate::home::BibleRow { bible: Some(*at), verse: None, reference: None }).collect();
-        state.bible.assign_boxes();
-        let said: Vec<&str> = chosen.iter().map(|at| shelf[*at].as_str()).collect();
-        Ok(Reply::done(format!("The Bible page shows {}.", said.join(", then "))))
+    /// `bible rows`: the translations the page shows, first to last, with where each one's words
+    /// go. (`bible rows BIBLE…`, which sets them, is `commands::bible`'s.)
+    fn bible_rows(&self) -> Result<Reply, String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        let shelf = &state.bible.shelf.bibles;
+        let lines: Vec<String> = state
+            .bible
+            .rows
+            .iter()
+            .map(|row| {
+                let name = row.bible.and_then(|at| shelf.get(at)).map_or("(none)", |bible| bible.short.as_str());
+                let into =
+                    row.verse.as_ref().map_or("not shown".to_owned(), |role| format!("words in {}", role.label()));
+                format!("{name}: {into}")
+            })
+            .collect();
+        Ok(Reply::with(numbered(&lines), serde_json::json!(lines)))
     }
 
     /// `bible options key=value…`: verses=on|off, break=on|off, translation=on|off,
@@ -346,83 +389,66 @@ impl crate::App {
             let said = self.start_bible_work(work, Some(job));
             return Ok(Reply::with(said, serde_json::json!({"wait": true})));
         }
-        let ctx = self.running.as_ref().ok_or("The app isn't ready.")?.egui_ctx.clone();
-        let waker = self.waker.clone();
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let offered: Vec<&crate::bible::Offered> = crate::bible::OFFERED.iter().collect();
+        self.running.as_ref().ok_or("The app isn't ready.")?;
+        let offered = crate::bible::OFFERED;
         let names: Vec<String> = offered.iter().map(|b| format!("{} ({})", b.name, b.short)).collect();
-        let at = crate::bible::offered_named(typed)
-            .and_then(|named| offered.iter().position(|b| b.id == named.id))
-            .map_or_else(|| find("Bible offered", &names, typed), Ok)
-            .map_err(|problem| format!("{problem} Those offered: {}.", names.join(", ")))?;
-        let bible = offered[at];
-        if state.bible.shelf.position(bible.id).is_some() {
-            return Err(format!("The {} is installed already.", bible.name));
-        }
-        if state.bible.downloads.is_busy(bible.id) {
-            return Ok(Reply::done(format!("The {} is downloading already.", bible.name)));
-        }
+        let bible = match crate::bible::offered_named(typed) {
+            Some(named) => named,
+            None => {
+                let at = find("Bible offered", &names, typed)
+                    .map_err(|problem| format!("{problem} Those offered: {}.", names.join(", ")))?;
+                &offered[at]
+            }
+        };
+        crate::commands::bible::install_offered(self, bible)
+    }
+
+    /// Fetches a Bible offered, in the background, and says so: a job, so `--wait` and `job N`
+    /// cover it as they cover song packs.
+    pub(crate) fn fetch_bible(&mut self, bible: &'static crate::bible::Offered) -> Reply {
+        let waker = self.waker.clone();
+        let Some(running) = self.running.as_mut() else { return Reply::failed("The app isn't ready.") };
+        let ctx = running.egui_ctx.clone();
         // Its end wakes the app's loop, as a songbook's does: the window's next drawing takes the
-        // download in and the job ends then (`--wait`, `job N`). The toolkit alone wakes nothing
-        // here, and a look at the job (which changes nothing shown) has the window drawn no more.
-        state.bible.downloads.start(bible.id, bible.checksum, move || {
+        // download in and the job ends then (`--wait`, `job N`). (The toolkit asks the loop only
+        // for the first drawing wanted since the window was last laid out, and a screens-only copy
+        // never lays it out: so the event is sent too.)
+        running.home_state.bible.downloads.start(bible.id, bible.checksum, move || {
             ctx.request_repaint();
             if let Some(waker) = waker {
                 let _ = waker.send_event(crate::AppEvent::BibleDownloaded);
             }
         });
-        // A job number, so `--wait` and `job N` cover it as they cover song packs.
         let job = self.start_job();
         self.bible_jobs.push((job, bible.id.to_owned(), bible.name.to_owned()));
-        Ok(Reply::done(format!("Downloading the {}; bibles lists it once it is installed.", bible.name)))
+        Reply::done(format!("Downloading the {}; bibles lists it once it is installed.", bible.name))
     }
 
-    fn bible_remove(&mut self, words: &[String]) -> Result<Reply, String> {
-        let yes = words.iter().any(|w| w == "--yes");
-        let typed = words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" ");
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let shelf = &state.bible.shelf;
-        let names: Vec<String> = shelf.bibles.iter().map(|b| b.name.clone()).collect();
-        let at = shelf
-            .bibles
-            .iter()
-            .position(|b| b.short.eq_ignore_ascii_case(&typed))
-            .map_or_else(|| find("Bible", &names, &typed), Ok)?;
-        if shelf.bibles[at].shipped {
-            return Err(format!("The {} comes with the app and stays.", names[at]));
-        }
-        if !yes {
-            return Err(format!("This removes the {} (its file goes to the Trash). Add --yes to do it.", names[at]));
-        }
-        state.bible.options.problem = None;
-        state.bible.remove_bible(at);
-        if let Some(problem) = state.bible.options.problem.take() {
-            return Err(problem);
-        }
-        Ok(Reply::done(format!("Removed the {}; its file is in the Trash.", names[at])))
-    }
-
-    /// `theme templates|main|duplicate|rename|delete|box|template …`.
+    /// `theme templates|main|duplicate|rename|delete|box|link|template …`.
     pub(crate) fn ctl_theme(&mut self, args: &[String]) -> Result<Reply, String> {
         let usage = "theme templates THEME | theme main THEME | theme duplicate THEME [as NAME] | theme rename THEME to NAME | \
-                     theme delete THEME --yes | theme box THEME TEMPLATE BOX key=value… | theme template THEME TEMPLATE for=songs|bible|both|none";
+                     theme delete THEME --yes | theme box THEME TEMPLATE BOX key=value… | theme template THEME TEMPLATE for=songs|bible|both|none | \
+                     theme template add|duplicate|delete|rename|move THEME … | \
+                     theme link THEME TEMPLATE OBJECT fields|picture|fill|show-when|off …";
         let word = args.get(1).map(|w| w.to_lowercase()).unwrap_or_default();
         let words = args.get(2..).unwrap_or_default();
         let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let theme_at = |typed: &str| find("theme", &names, typed);
+        let ids: Vec<Uuid> = self.themes.iter().map(|t| t.id).collect();
+        let theme_at = |typed: &str| find_by_id("theme", &names, &ids, typed);
         match word.as_str() {
             "templates" => {
                 let at = theme_at(&words.join(" "))?;
                 let theme = &self.themes[at];
                 let mut lines = vec![theme.name.clone()];
                 let mut data = Vec::new();
+                let used_for = |template: &sp_model::ThemeTemplate| match (template.songs, template.bible) {
+                    (true, true) => "songs and Bible",
+                    (true, false) => "songs",
+                    (false, true) => "Bible",
+                    (false, false) => "neither",
+                };
                 for (number, template) in theme.templates.iter().enumerate() {
-                    let used = match (template.songs, template.bible) {
-                        (true, true) => "songs and Bible",
-                        (true, false) => "songs",
-                        (false, true) => "Bible",
-                        (false, false) => "neither",
-                    };
+                    let used = used_for(template);
                     lines.push(format!("  {}. {} (for {used})", number + 1, template.name));
                     let mut boxes = Vec::new();
                     for (n, look) in template.boxes.iter().enumerate() {
@@ -439,174 +465,49 @@ impl crate::App {
                         ));
                         boxes.push(serde_json::json!({"name": name, "role": look.role.label(), "font": look.font_family, "size": look.size, "frame": look.rect}));
                     }
-                    data.push(serde_json::json!({"name": template.name, "songs": template.songs, "bible": template.bible, "boxes": boxes}));
+                    data.push(serde_json::json!({"id": template.id, "name": template.name, "songs": template.songs, "bible": template.bible, "boxes": boxes}));
+                }
+                // Each version's own templates, as the Theme Editor's switch shows them.
+                let mut versions = Vec::new();
+                for version in theme.versions.iter().filter(|version| !version.templates.is_empty()) {
+                    lines.push(format!("  The version {}:", version.name));
+                    let mut templates = Vec::new();
+                    for (number, template) in version.templates.iter().enumerate() {
+                        lines.push(format!("    {}. {} (for {})", number + 1, template.name, used_for(template)));
+                        templates.push(serde_json::json!({"name": template.name, "songs": template.songs, "bible": template.bible}));
+                    }
+                    versions.push(serde_json::json!({"name": version.name, "templates": templates}));
                 }
                 Ok(Reply::with(
                     lines.join("\n"),
-                    serde_json::json!({"theme": theme.name, "main": at == self.songs_theme, "templates": data}),
+                    serde_json::json!({"theme": theme.name, "main": at == self.songs_theme, "templates": data, "versions": versions}),
                 ))
             }
-            "main" => {
-                let at = theme_at(&words.join(" "))?;
-                if at == self.songs_theme {
-                    return Ok(Reply::done(format!("{} is the main theme already.", names[at])));
-                }
-                self.with_state(|state| state.theme_request = Some(crate::home::ThemeRequest::UseForSongs(at)));
-                self.handle_themes();
-                Ok(Reply::done(format!("{} is the main theme: songs that don't set their own use it.", names[at])))
+            // Carried out by plan and apply (`commands::themes`): only words that fit none of
+            // their rows come here.
+            "main" | "duplicate" | "rename" | "delete" | "box" | "template" => {
+                crate::commands::themes::without_a_row(self, args)
             }
-            "duplicate" => {
-                let (from, as_name) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("as")) {
-                    Some(i) if i + 1 < words.len() => (words[..i].join(" "), Some(words[i + 1..].join(" "))),
-                    _ => (words.join(" "), None),
-                };
-                let at = theme_at(&from)?;
-                let mut copy = self.themes[at].clone();
-                copy.id = Uuid::new_v4();
-                let base = as_name.unwrap_or_else(|| format!("{} copy", copy.name));
-                copy.name = base.clone();
-                let mut n = 2;
-                while self.themes.iter().any(|t| t.name == copy.name) {
-                    copy.name = format!("{base} {n}");
-                    n += 1;
-                }
-                let name = copy.name.clone();
-                self.themes.push(copy);
-                // Written by the library's writer; one that can't be is said in the notices.
-                self.write_theme(self.themes.len() - 1, false);
-                self.themes_changed();
-                Ok(Reply::done(format!("Copied {} as {name}.", names[at])))
-            }
-            "rename" => {
-                let (from, to) = match words.iter().rposition(|w| w.eq_ignore_ascii_case("to")) {
-                    Some(i) if i + 1 < words.len() => (words[..i].join(" "), words[i + 1..].join(" ")),
-                    _ => return Err("theme rename THEME to NAME".to_owned()),
-                };
-                let at = theme_at(&from)?;
-                if self.themes.iter().enumerate().any(|(i, t)| i != at && t.name.eq_ignore_ascii_case(to.trim())) {
-                    return Err(format!("There is a theme called {} already.", to.trim()));
-                }
-                self.themes[at].name = to.trim().to_owned();
-                self.theme_saved_and_shown(at);
-                Ok(Reply::done(format!("Renamed the theme {} to {}.", names[at], to.trim())))
-            }
-            "delete" => {
-                let yes = words.iter().any(|w| w == "--yes");
-                let at = theme_at(&words.iter().filter(|w| *w != "--yes").cloned().collect::<Vec<_>>().join(" "))?;
-                if self.themes[at].id.is_nil() {
-                    return Err("The Built-in theme stays; it can be changed but not deleted.".to_owned());
-                }
-                if at == self.songs_theme {
-                    return Err(format!("{} is the main theme; make another theme the main one first.", names[at]));
-                }
-                if !yes {
-                    return Err(format!(
-                        "This deletes the theme {} for good; songs that use it go back to the main theme. Add --yes to do it.",
-                        names[at]
-                    ));
-                }
-                self.with_state(|state| state.theme_request = Some(crate::home::ThemeRequest::Delete(at)));
-                self.handle_themes();
-                Ok(Reply::done(format!("Deleted the theme {}.", names[at])))
-            }
-            "box" => self.theme_box(words),
-            "template" => self.theme_template(words),
             _ => Err(usage.to_owned()),
         }
     }
 
-    /// After a theme was changed here: saved (unless its file changed outside the app), and
-    /// everything drawn with it brought up to date.
-    fn theme_saved_and_shown(&mut self, at: usize) {
+    /// After a theme was changed here: saved (unless its file changed outside the app), the Theme
+    /// Editor's copy of it brought up to date, so the operator's next change there doesn't put the
+    /// old theme back, and everything drawn with it too.
+    pub(crate) fn theme_saved_and_shown(&mut self, at: usize) {
         if !self.themes_unsaved.contains(&at) {
             self.themes_unsaved.push(at);
+        }
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.theme_edit.as_ref().is_some_and(|edit| edit.index == at)
+            && let Some(theme) = self.themes.get(at)
+        {
+            running.home_state.theme_editor_takes(theme, None);
         }
         self.themes_changed();
         self.refresh_output();
         self.save_unsaved();
-    }
-
-    /// The template of a theme a name (or number) stands for.
-    fn template_of(&self, theme: usize, typed: &str) -> Result<usize, String> {
-        let names: Vec<String> = self.themes[theme].templates.iter().map(|t| t.name.clone()).collect();
-        find("template", &names, typed)
-            .map_err(|problem| format!("{problem} {} has: {}.", self.themes[theme].name, names.join(", ")))
-    }
-
-    /// `theme box THEME TEMPLATE BOX key=value…`: a template box's look (the `slide style`
-    /// keys) and place (x= y= w= h=). Theme, template and box are each one word, or quoted.
-    fn theme_box(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage =
-            "theme box THEME TEMPLATE BOX key=value…   (quote names with spaces; keys as slide style, and x= y= w= h=)";
-        let [theme, template, which, settings @ ..] = words else { return Err(usage.to_owned()) };
-        if settings.is_empty() {
-            return Err(usage.to_owned());
-        }
-        let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let at = find("theme", &names, theme)?;
-        let t = self.template_of(at, template)?;
-        let boxes = &self.themes[at].templates[t].boxes;
-        let labels: Vec<String> = boxes.iter().map(|b| b.name.clone().unwrap_or_else(|| b.role.label())).collect();
-        let b = labels
-            .iter()
-            .position(|label| label.eq_ignore_ascii_case(which))
-            .or_else(|| boxes.iter().position(|look| look.role == Role(which.to_lowercase())))
-            .map_or_else(|| find("box", &labels, which), Ok)
-            .map_err(|problem| format!("{problem} The template's boxes: {}.", labels.join(", ")))?;
-        let (place, look): (Vec<String>, Vec<String>) = settings.iter().cloned().partition(|s| {
-            matches!(
-                s.split('=').next().unwrap_or("").to_lowercase().as_str(),
-                "x" | "y" | "w" | "h" | "width" | "height"
-            )
-        });
-        let mut changed = self.themes[at].templates[t].boxes[b].clone();
-        let mut said = Vec::new();
-        if !look.is_empty() {
-            let mut style = sp_model::TextStyle::default();
-            said = crate::slide_cli::apply_settings(&mut style, &look)?;
-            let rect = changed.rect;
-            changed = style.over(&changed);
-            changed.rect = rect;
-        }
-        if !place.is_empty() {
-            changed.rect = crate::slide_cli::set_frame(changed.rect, &place)?;
-            said.push(format!(
-                "at x={:.0} y={:.0} w={:.0} h={:.0}",
-                changed.rect.x, changed.rect.y, changed.rect.w, changed.rect.h
-            ));
-        }
-        self.themes[at].templates[t].boxes[b] = changed;
-        self.theme_saved_and_shown(at);
-        let template_name = self.themes[at].templates[t].name.clone();
-        Ok(Reply::done(format!("{}, {template_name}, {}: {}.", names[at], labels[b], said.join(", "))))
-    }
-
-    /// `theme template THEME TEMPLATE for=songs|bible|both|none`: what a template is for.
-    fn theme_template(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "theme template THEME TEMPLATE for=songs|bible|both|none";
-        let [theme, template, setting] = words else { return Err(usage.to_owned()) };
-        let names: Vec<String> = self.themes.iter().map(|t| t.name.clone()).collect();
-        let at = find("theme", &names, theme)?;
-        let t = self.template_of(at, template)?;
-        let wanted = setting.strip_prefix("for=").ok_or(usage)?.to_lowercase();
-        let (songs, bible) = match wanted.as_str() {
-            "songs" => (true, false),
-            "bible" => (false, true),
-            "both" => (true, true),
-            "none" | "neither" => (false, false),
-            _ => return Err(usage.to_owned()),
-        };
-        let theme_ref = &mut self.themes[at];
-        theme_ref.templates[t].songs = songs;
-        if bible {
-            // One template of a theme is the one Bible slides use.
-            theme_ref.set_bible_template(t);
-        } else {
-            theme_ref.templates[t].bible = false;
-        }
-        let name = theme_ref.templates[t].name.clone();
-        self.theme_saved_and_shown(at);
-        Ok(Reply::done(format!("{}, {name}: for {wanted}.", names[at])))
     }
 
     /// `song arrangements SONG`, `song arrangement SONG use NAME|none`, `song arrangement SONG
@@ -656,84 +557,14 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), serde_json::json!(data)))
     }
 
+    /// `song arrangement SONG VERB …` for a verb none of its rows has, or too few words: the
+    /// usage, once the song is found. `use`, `set`, `delete` and `chorus-after` are carried out
+    /// by plan and apply (`commands::songs`).
     fn song_arrangement(&mut self, words: &[String]) -> Result<Reply, String> {
-        let usage = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
-        let [song, verb, rest @ ..] = words else { return Err(usage.to_owned()) };
-        let at = self.find_song(song)?;
-        let presentation = self.show.presentations()[at].clone();
-        let mut changed = presentation.as_ref().clone();
-        let names: Vec<String> = changed.arrangements.iter().map(|a| a.name.clone()).collect();
-        let said = match verb.to_lowercase().as_str() {
-            "use" => {
-                let typed = rest.join(" ");
-                if typed.eq_ignore_ascii_case("none") {
-                    changed.arrangement = None;
-                    "plays its groups in order".to_owned()
-                } else {
-                    let which = find("arrangement", &names, &typed)?;
-                    changed.arrangement = Some(changed.arrangements[which].id);
-                    format!("uses the arrangement {}", names[which])
-                }
-            }
-            "set" => {
-                let [name, groups @ ..] = rest else { return Err(usage.to_owned()) };
-                if groups.is_empty() {
-                    return Err(usage.to_owned());
-                }
-                let group_names: Vec<String> = changed.groups.iter().map(|g| g.name.clone()).collect();
-                let mut order = Vec::new();
-                for typed in groups {
-                    // A name several groups have (a song with two Chorus groups) is the first of them.
-                    let g = group_names
-                        .iter()
-                        .position(|name| name.eq_ignore_ascii_case(typed))
-                        .map_or_else(|| find("group", &group_names, typed), Ok)
-                        .map_err(|problem| {
-                            format!("{problem} {}'s groups: {}.", changed.title, group_names.join(", "))
-                        })?;
-                    order.push(changed.groups[g].id);
-                }
-                match changed.arrangements.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
-                    // Set by hand, it no longer follows the song's parts.
-                    Some(have) => {
-                        have.groups = order;
-                        have.auto = false;
-                    }
-                    None => {
-                        let made = Arrangement { id: Uuid::new_v4(), name: name.clone(), groups: order, auto: false };
-                        changed.arrangement = Some(made.id);
-                        changed.arrangements.push(made);
-                    }
-                }
-                format!("arrangement {name}: {}", groups.join(", "))
-            }
-            "delete" => {
-                let which = find("arrangement", &names, &rest.join(" "))?;
-                let gone = changed.arrangements.remove(which);
-                if changed.arrangement == Some(gone.id) {
-                    changed.arrangement = None;
-                }
-                format!("deleted the arrangement {}", gone.name)
-            }
-            // Chorus After Each Verse in the window's arrangement menu.
-            "chorus-after" if rest.is_empty() => {
-                if !changed.sing_chorus_after_each_verse(&crate::home::chorus_after_name()) {
-                    return Err(format!(
-                        "{} has no verse and chorus to sing that way (its groups: {}).",
-                        presentation.title,
-                        presentation.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>().join(", ")
-                    ));
-                }
-                let made = changed.active_arrangement().ok_or("The arrangement could not be made.")?;
-                let group_name =
-                    |id: &Uuid| changed.groups.iter().find(|g| g.id == *id).map_or("?", |g| g.name.as_str());
-                let order: Vec<&str> = made.groups.iter().map(group_name).collect();
-                format!("sings the chorus after each verse, in the arrangement {}: {}", made.name, order.join(", "))
-            }
-            _ => return Err(usage.to_owned()),
-        };
-        self.change_song(at, changed);
-        Ok(Reply::done(format!("{}: {said}.", presentation.title)))
+        let usage = crate::commands::songs::ARRANGEMENT_USAGE;
+        let [song, _verb, ..] = words else { return Err(usage.to_owned()) };
+        self.find_song(song)?;
+        Err(usage.to_owned())
     }
 }
 
@@ -759,5 +590,54 @@ mod tests {
         assert!(lines[1..].iter().all(|line| line.starts_with("  ") && !line.starts_with("   ")));
         // Nothing to download: nothing said.
         assert!(offered_lines(&[], |_| false).is_empty());
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_owned).collect()
+    }
+
+    /// `theme template VERB …` is told from `theme template THEME TEMPLATE for=…` by its `for=`,
+    /// so a theme called Add is still reached by the old shape; and its words are read as the
+    /// usage says, a wrong shape refused with the usage.
+    #[test]
+    fn a_template_change_is_told_from_a_templates_use_and_read() {
+        assert_eq!(template_verb(&words("theme template add Classic")), Some("add"));
+        assert_eq!(template_verb(&words("THEME Template MOVE Classic Lyrics up")), Some("move"));
+        assert_eq!(template_verb(&words("theme template Add Lyrics for=songs")), None);
+        assert_eq!(template_verb(&words("theme template Classic Lyrics for=both")), None);
+        assert_eq!(template_verb(&words("theme templates add")), None);
+        let read = template_words("add", &words("Classic after Lyrics in Offering as Big words")).expect("add");
+        assert_eq!(
+            read,
+            TemplateWords {
+                theme: "Classic".into(),
+                after: Some("Lyrics".into()),
+                version: Some("Offering".into()),
+                name: Some("Big words".into()),
+                ..TemplateWords::default()
+            }
+        );
+        let copy = template_words("duplicate", &words("Classic Lyrics to Offering")).expect("a copy to a version");
+        assert_eq!(copy.to_version.as_deref(), Some("Offering"));
+        assert_eq!(
+            template_words("move", &words("Classic Lyrics in Offering 2")).expect("move").place.as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            template_words("rename", &words("Classic Lyrics to Words")).expect("rename").name.as_deref(),
+            Some("Words")
+        );
+        for (verb, line) in [
+            ("rename", "Classic Lyrics"),
+            ("move", "Classic Lyrics"),
+            ("move", "Classic Lyrics up down"),
+            ("delete", "Classic"),
+            ("delete", "Classic Lyrics extra"),
+            ("add", "Classic after"),
+            ("duplicate", "Classic Lyrics in Offering to Evening"),
+        ] {
+            let refused = template_words(verb, &words(line)).expect_err(line);
+            assert!(refused.starts_with(&format!("theme template {verb} ")), "{verb} {line}: {refused}");
+        }
     }
 }

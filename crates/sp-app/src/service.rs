@@ -691,15 +691,24 @@ impl Services {
     /// now is (`sp playlist header … at N`). Returns where it went, or `None` when there is no such
     /// playlist.
     pub fn place_in(&mut self, playlist: usize, slot: usize, item: Item) -> Option<usize> {
-        let at = self.list.get_mut(playlist)?.insert_item(slot, item);
+        Some(self.place_all_in(playlist, slot, vec![item])?.start)
+    }
+
+    /// The same for several, one after another in their order. Returns the places they went to.
+    pub fn place_all_in(&mut self, playlist: usize, slot: usize, items: Vec<Item>) -> Option<Range<usize>> {
+        let list = self.list.get_mut(playlist)?;
+        let (first, count) = (slot.min(list.items.len()), items.len());
+        list.edit(|have| {
+            have.splice(first..first, items.into_iter().map(|item| (item, Uuid::new_v4())));
+        });
         self.changed = true;
         if playlist == self.front_at()
             && let Some(open) = self.chosen.as_mut()
-            && *open >= at
+            && *open >= first
         {
-            *open += 1;
+            *open += count;
         }
-        Some(at)
+        Some(first..first + count)
     }
 
     /// Moves the item at `from` of a playlist (by its place among the playlists) to the place
@@ -717,6 +726,31 @@ impl Services {
             list.reorder(&order);
             if playlist == front {
                 self.chosen = self.chosen.map(|open| moved_place(open, from, to));
+            }
+        }
+        self.changed = true;
+        true
+    }
+
+    /// Moves several items of a playlist (by its place, whichever it is) together, in their
+    /// order, so the first of them is at `to` and the rest follow it; false, changing nothing,
+    /// when a place is past the end or the block would run past it.
+    pub fn move_block_to(&mut self, playlist: usize, places: &[usize], to: usize) -> bool {
+        let front = self.front_at();
+        let Some(list) = self.list.get_mut(playlist) else { return false };
+        let count = list.items.len();
+        let mut moving = places.to_vec();
+        moving.sort_unstable();
+        moving.dedup();
+        if moving.is_empty() || moving.iter().any(|at| *at >= count) || to + moving.len() > count {
+            return false;
+        }
+        let staying: Vec<usize> = (0..count).filter(|at| moving.binary_search(at).is_err()).collect();
+        let order: Vec<usize> = staying[..to].iter().chain(&moving).chain(&staying[to..]).copied().collect();
+        if !order.iter().copied().eq(0..count) {
+            list.reorder(&order);
+            if playlist == front {
+                self.chosen = self.chosen.and_then(|open| order.iter().position(|was| *was == open));
             }
         }
         self.changed = true;
@@ -898,15 +932,18 @@ impl Services {
         true
     }
 
-    /// Renames a header or a placeholder in the service shown.
-    pub fn rename_header(&mut self, index: usize, name: &str) {
+    /// Renames the header or placeholder with this id ([`Service::uids`]), whichever playlist it is in.
+    pub fn rename_header(&mut self, uid: Uuid, name: &str) {
         let name = name.trim();
+        let mut lists = self.list.iter().enumerate();
+        let Some((list, index)) = lists.find_map(|(at, list)| Some((at, list.place_of_uid(uid)?))) else { return };
         let renames = matches!(
-            self.front().items.get(index),
+            self.list[list].items.get(index),
             Some(Item::Header { name: have } | Item::Placeholder { name: have }) if have != name
         );
         if renames && !name.is_empty() {
-            self.front_mut().edit(|items| {
+            self.changed = true;
+            self.list[list].edit(|items| {
                 if let Item::Header { name: have } | Item::Placeholder { name: have } = &mut items[index].0 {
                     name.clone_into(have);
                 }
@@ -1108,6 +1145,10 @@ pub struct Prefs {
     pub copyright_show: CopyrightShow,
     /// The church's CCLI licence number, for the copyright line.
     pub ccli_licence: String,
+    /// The room's name, on the waiting screen of a copy that runs its screens only
+    /// (`room_screen`); empty until one is set, and the computer's name is shown.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub room_name: String,
     /// From before start-up was a macro: true to start with the audience screens off. Read once,
     /// to put the step in the start-up macro (`macros::from_audience_off`); no longer written.
     #[serde(skip_serializing)]
@@ -1209,6 +1250,27 @@ pub struct Prefs {
     /// and in one whose backdrop was removed, which then says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<crate::backdrop::Backdrop>,
+    /// The pictures still being copied when the app quit, by name: said at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures_lost: Vec<String>,
+    /// The free songbooks whose songs were still coming in when the app ended, by id: Install brings
+    /// the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songbooks_part_in: Vec<String>,
+    /// The song packs to be kept beside what is here whose songs were still coming in when the app
+    /// ended: Keep both again brings the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs_part_in: Vec<PackPartIn>,
+}
+
+/// A song pack not all of whose songs are in the library yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackPartIn {
+    /// Made from what the pack's songs hold.
+    pub pack: sp_model::Uuid,
+    /// Those of its songs that weren't in the library before it, by id: one that is there now is the
+    /// pack's own, come in already.
+    pub new: Vec<sp_model::Uuid>,
 }
 
 /// When a song's copyright line is shown.
@@ -1259,6 +1321,7 @@ impl Default for Prefs {
             stage_off: false,
             copyright_show: CopyrightShow::Never,
             ccli_licence: String::new(),
+            room_name: String::new(),
             start_audience_off: false,
             continuous: false,
             updates_daily: true,
@@ -1286,6 +1349,9 @@ impl Default for Prefs {
             recent_fonts: Vec::new(),
             own_songs: Vec::new(),
             backdrop: None,
+            pictures_lost: Vec::new(),
+            songbooks_part_in: Vec::new(),
+            packs_part_in: Vec::new(),
         }
     }
 }
@@ -1448,6 +1514,30 @@ mod tests {
     use crate::whole_file::tests::{TestDir, written};
     use crate::writer::{Done, SAVE_AFTER, Writer};
     use std::time::Duration;
+
+    #[test]
+    fn several_items_move_together_in_their_order_and_the_open_one_follows() {
+        let mut services = Services::default();
+        for name in ["a", "b", "c", "d", "e"] {
+            services.add(song(name));
+        }
+        let uids = services.front().uids();
+        services.chosen = Some(3);
+        // d and b (given out of order) go to the front, b first, each keeping its id.
+        assert!(services.move_block_to(0, &[3, 1, 3], 0));
+        assert_eq!(services.front().items, [song("b"), song("d"), song("a"), song("c"), song("e")]);
+        assert_eq!(services.front().uids(), [uids[1], uids[3], uids[0], uids[2], uids[4]]);
+        assert_eq!(services.chosen, Some(1));
+        // To the end: the block's first lands at the last place it fits.
+        assert!(services.move_block_to(0, &[0, 1], 3));
+        assert_eq!(services.front().items, [song("a"), song("c"), song("e"), song("b"), song("d")]);
+        assert_eq!(services.chosen, Some(4));
+        // Past the end, or a place that isn't there: nothing changes.
+        assert!(!services.move_block_to(0, &[0, 1], 4));
+        assert!(!services.move_block_to(0, &[5], 0));
+        assert!(!services.move_block_to(0, &[], 0));
+        assert_eq!(services.front().items, [song("a"), song("c"), song("e"), song("b"), song("d")]);
+    }
 
     #[test]
     fn moving_a_whole_playlist_keeps_the_front_and_writes_once() {
@@ -1997,7 +2087,7 @@ mod tests {
         assert_eq!(services.front().items.len(), 2);
         // Headers are kept, renamed, and items are dragged to a new place.
         services.add(Item::Header { name: "Worship".to_owned() });
-        services.rename_header(2, "Sermon");
+        services.rename_header(services.front().uids()[2], "Sermon");
         assert!(services.move_item(2, 0));
         assert_eq!(services.front().items.iter().map(Item::title).collect::<Vec<_>>(), ["Sermon", "A", "B"]);
         assert!(!services.move_item(0, 0));

@@ -43,53 +43,92 @@ A.nav = () => document.body.classList.toggle('nav-open');
 const phApp = () => document.body.classList.contains('ph-app') && document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches;
 const PH3 = !/[?&]phonenav=four/.test(location.search) && !/[?&]phone=old/.test(location.search);
 // PROPOSED, 15 December (the owner: "lets work on the room role and other roles"). The app has three roles (remote/policy.rs):
-// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that scanned a
-// room's code: songs and Bible passages already there, Next, Back, Clear). The sample takes the role from ?role=room|buttons;
-// the real page must be told it by the app. A role only ever hides: what a role may not send is not on its page.
-const ROLE = (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control', ROOM = ROLE === 'room';
-const ROOM_NAME = decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
-const PH_TABS = ROOM ? [['remote', 'Remote'], ['playlist', 'Songs'], ['bible', 'Bible']] : PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
-const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : ROOM && t === 'bible' ? 'bible' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
+// Control (the password: everything the page can do), Buttons (runs the show and keeps nothing) and Room (a phone that typed or
+// scanned a room's code). Room was narrow at first; the owner widened it the same day: "i think it should be able to display
+// media and so on, only i think it shouldnt be able to edit the settings but everything else people need for presentation i
+// think it should be avalible". So a room phone has Control's page, less Settings; deleting what is kept on the box needs the
+// password too. A role only hides. Served by the app, the page is told its role and the room's name by the snapshot (you.role,
+// you.room); the sample takes them from ?role=room|buttons and ?room=. Both are read at each drawing, so the page follows the
+// app's word when it comes.
+const pageRole = () => REMOTE_MODE === 'app' ? (REMOTE.you && /^(room|buttons)$/.test(REMOTE.you.role) ? REMOTE.you.role : 'control')
+  : (/[?&]role=(room|buttons)\b/.exec(location.search) || [])[1] || 'control';
+const isRoom = () => pageRole() === 'room';
+const roomName = () => REMOTE_MODE === 'app' ? (REMOTE.you && typeof REMOTE.you.room === 'string' ? REMOTE.you.room.trim() : '')
+  : decodeURIComponent((/[?&]room=([^&]+)/.exec(location.search) || [])[1] || 'Youth Room');
+// Where the room's two ways lead: the app's own addresses, or the sample's pages.
+const roomJoinAt = () => REMOTE_MODE === 'app' ? '/join' : 'join.html?room=' + encodeURIComponent(roomName());
+const roomLoginAt = () => REMOTE_MODE === 'app' ? '/login' : 'login.html';
+const PH_TABS = PH3 ? [['remote', 'Remote'], ['playlist', 'Service'], ['live', 'Screen']] : [['slides', 'Slides'], ['playlist', 'Playlist'], ['media', 'Media'], ['live', 'Live']];
+const phNavOf = t => document.body.classList.contains('ph-set') ? 'live' : PH3 && (t === 'slides' || t === 'media' || t === 'import' || t === 'bible') ? 'playlist' : t;
 const PH_HOME = PH3 ? 'remote' : 'slides';
 const phGo = t => { if (t !== 'slides' && typeof phWordsOff === 'function') phWordsOff(); requestAnimationFrame(() => { if (typeof phFree === 'function') phFree(); }); state.phTab = t; document.body.dataset.ph = t; document.body.classList.remove('nav-open'); for (const b of document.querySelectorAll('.ph-nav button')) { const on = b.dataset.a === 'phTab:' + phNavOf(t); b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); } };
-A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (ROOM && (t === 'live' || t === 'media')) return; if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
+A.phTab = ([t]) => { if (document.body.classList.contains('ph-set')) phSetLeave(); if (t === 'bible') return A.phBible(); if (t === 'live' && state.phTab === 'live' && state.phSec) return A.phBack(); phGo(t); };
 // PROPOSED, 15 December (the owner, asked what the phone still lacked to run a Room box by itself: "ok add those fix them").
 // Reordering and removing a service's items, editing a slide's words, and the Bible, each as a phone page of its own. None of
 // it is offered on the remote page until the app takes these from a page: there each key says so at once.
 const phAtComputer = why => typeof REMOTE !== 'undefined' && REMOTE.on ? (refuse(why || 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.'), true) : false;
-// The Room phone. Its top row names the room where the screen switches are for the others (it may not switch screens); the
-// name is a key: Hand Over to Another Phone (this phone shows a code the next one scans, so a song need not be cleared to change
-// hands) and Leave This Room. Two states take the keys away and say why: another phone took the room; the main desk has it.
-//   ?role=room&roomstate=taken|desk shows each.
+// The Room phone (PROPOSED, 15 December, second drawing; not approved). It is Control's page with two differences. On Screen,
+// where Control has Settings and This Device, it has one row with the room's name: Leave This Room, and the way to the password
+// for whoever needs settings. And when this phone stops being the room's phone, the page says so on one plain card and offers
+// the one way back, the room's code. Why it stopped is said as the app tells it (remote.js, remoteRoomOut); in the sample:
+//   ?role=room&roomstate=taken     another phone joined (the app closes the connection with 4409)
+//   ?role=room&roomstate=released  the room's admin let the room go (4410)
+//   ?role=room&roomstate=away      the app refused this phone on its return, after more than ten minutes away
+//   ?role=room&roomstate=left      this phone left (it asked, and the app closed it with 4401)
+//   ?role=room&roomstate=kept      this phone left while the main computer had the room: the screens stay the main's
+//   ?role=room&roomstate=out       the app said only that this phone is signed out (4401, or refused on a return within ten minutes)
+//   ?role=room&roomstate=desk      the main desk has the room (not built in the app yet): the keys rest under a band
+const ROOM_OUT = {
+  taken: ['Another phone is running this room now', 'This phone was signed out when it joined. To run the room again, ask them to leave first: the room’s code comes back on its screen once nobody is running it.'],
+  released: ['This phone was signed out of the room', 'The room’s admin let the room go. Its code is on the room’s screen again.'],
+  away: ['The room was let go', 'This phone was away for more than 10 minutes, so another phone could join with the room’s code.'],
+  left: ['You left the room', 'To come back, use the code on the room’s screen.'],
+  kept: ['You left the room', 'The main computer keeps the screens. To run the room again, use the room’s code once it is back on the screen.'],
+  out: ['This phone isn’t running the room any more', 'To run it again, use the code on the room’s screen.'] };
 function phRoomDraw() {
-  if (!ROOM) return; document.body.classList.add('role-room');
-  let k = $('phRoomKey'); if (!k) { k = document.createElement('button'); k.id = 'phRoomKey'; k.className = 'ph-roomkey'; k.dataset.a = 'phRoom'; document.querySelector('.top-right').append(k); }
-  put(k, html`<span class="rm-content">${ROOM_NAME}</span><i>Room</i>`);
-  const st = state.roomState || (/[?&]roomstate=(taken|desk|left)/.exec(location.search) || [])[1] || ''; document.body.dataset.room = st;
+  const room = isRoom(), name = roomName(); document.body.classList.toggle('role-room', room);
+  if (!room) { for (const id of ['phRoomOut', 'roomKeyWide']) { const e = $(id); if (e) e.remove(); } return; }
+  const st = state.roomState || (REMOTE_MODE === 'app' ? '' : (/[?&]roomstate=(taken|released|away|left|kept|out|desk)/.exec(location.search) || [])[1] || ''); document.body.dataset.room = st;
   let band = $('phRoomBand'); if (!band) { band = document.createElement('div'); band.id = 'phRoomBand'; band.className = 'ph-roomband'; band.setAttribute('role', 'status'); document.querySelector('.main').prepend(band); }
-  put(band, st === 'taken' ? html`<b>Another phone has this room now</b><span>To take it back, scan the code on the room’s screen when nothing is showing, or ask for a hand-over.</span>`
-    : st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>`
-    : st === 'left' ? html`<b>You left this room</b><span>To come back, scan the code on the room’s screen when nothing is showing.</span>` : '');
+  put(band, st === 'desk' ? html`<b>The main desk has this room</b><span>You can watch. The keys come back when the desk lets go.</span>` : '');
+  // at a laptop's width the room's name is a key in the top bar, where Settings is for Control; it opens the same sheet
+  { let k = $('roomKeyWide'); const home = document.querySelector('.top-right'); if (!k && home) { k = document.createElement('button'); k.id = 'roomKeyWide'; k.className = 'nbtn nkey room-key'; k.dataset.a = 'phRoom'; home.append(k); } if (k) put(k, html`<span class="rm-content">${name}</span><b class="mono">Room</b>`); }
+  let out = $('phRoomOut'); const said = ROOM_OUT[st];
+  if (!said) { if (out) out.remove(); return; }
+  if (!out) { out = document.createElement('div'); out.id = 'phRoomOut'; out.className = 'ph-roomout'; out.setAttribute('role', 'alertdialog'); out.setAttribute('aria-labelledby', 'phRoomOutT'); document.body.append(out); }
+  put(out, html`<main class="lg-card"><div class="lg-brand"><span class="mark"></span><b>SoftPresenter</b></div><p class="lg-what"><span class="rm-content">${name}</span></p>
+    <h1 id="phRoomOutT" class="lg-h">${said[0]}</h1><p class="lg-p">${said[1]}</p>
+    <a class="btn primary lg-go" href="${roomJoinAt()}">Type the Room’s Code</a></main>`);
 }
-A.phRoom = () => openSheet({ title: ROOM_NAME, body: html`<div class="ui-cards ph-room-cards">
-    <button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>Shows a code for the next phone to scan. Yours stops when theirs starts</span></button>
-    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This phone forgets the room. What is on the screen stays</span></button></div>`, buttons: [{ t: 'Close' }] });
-// a stand-in for the code: the app draws the real one (a one-time join code, dead once it is used)
-const phRoomCode = () => { let seed = 7; const bit = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) & 0x10000; const n = 21, eye = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex && x < ex + 7 && y >= ey && y < ey + 7 && (x === ex || x === ex + 6 || y === ey || y === ey + 6 || (x > ex + 1 && x < ex + 5 && y > ey + 1 && y < ey + 5)));
-  const near = (x, y) => [[0, 0], [n - 7, 0], [0, n - 7]].some(([ex, ey]) => x >= ex - 1 && x < ex + 8 && y >= ey - 1 && y < ey + 8);
-  return html`<svg class="ph-qr" viewBox="0 0 ${n} ${n}" role="img" aria-label="A code to scan (a sample)"><rect width="${n}" height="${n}" fill="#fff"/>${Array.from({ length: n * n }, (_, i) => { const x = i % n, y = (i / n) | 0, on = near(x, y) ? eye(x, y) : !!bit(); return on ? html`<rect x="${x}" y="${y}" width="1" height="1" fill="#000"/>` : ''; })}</svg>`; };
-A.phRoomHand = () => openSheet({ title: 'Hand Over', body: html`<div class="ph-hand">${phRoomCode()}<p class="ui-p">The next phone scans this with its camera. The code works once. Your phone keeps the room until theirs has it.</p></div>`, buttons: [{ t: 'Cancel' }] });
-// Leaving with something showing would lock the room: its code shows only on a clear screen. So the phone clears first, or hands over.
-const phRoomShowing = () => anythingOn();
-A.phRoomLeave = () => { const go = () => { state.roomState = 'left'; phRoomDraw(); };
-  if (!phRoomShowing()) { closeSheet(); return go(); }
-  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">The room’s code shows only when the screen is clear. If you leave now, nobody can take the room until someone clears it.</p>
-    <div class="ui-cards ph-room-cards"><button class="ui-card" data-a="phRoomHand"><b>Hand Over to Another Phone</b><span>What is on the screen stays</span></button></div>`,
-    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => { A.clear(['all']); go(); } }] }); };
+A.phRoom = () => openSheet({ title: roomName(), body: html`<p class="ui-p">This device is running this room’s screens. Settings, and deleting what is kept on the box, need the password.</p><div class="ui-cards ph-room-cards">
+    <button class="ui-card" data-a="phRoomLeave"><b>Leave This Room</b><span>This device stops running the room, and the room’s code comes back on its screen</span></button>
+    <a class="ui-card" href="${roomLoginAt()}"><b>Sign In with the Password</b><span>For the room’s admin: everything, with settings</span></a></div>`, buttons: [{ t: 'Close' }] });
+// Leaving with something showing would lock the room: the app lets a phone join only while nothing is on the screens, so nobody
+// could take the room until an admin clears it (or the phone has been gone ten minutes). So the phone asks, and can clear first.
+// What counts is what the app counts as it lets a phone join (remote.js, remoteOnAudience); the sample counts its own layers.
+const phRoomShowing = () => REMOTE_MODE === 'app' ? remoteOnAudience() : anythingOn();
+// While the main computer has the room (`status`'s room part: connected), its screens are the main's: this phone leaves without
+// clearing, and without the question, since the app refuses a room phone's changes then and nothing of this phone's is on them.
+// The card says the main keeps the screens (the owner, 16 December: "Clear All and Leave" is how hands change). The sample: ?roomstate=desk.
+// Asked with a short wait: an app that doesn't answer within it counts as not driven by a main, and the usual question follows.
+const phRoomMainHas = () => REMOTE_MODE === 'app'
+  ? Promise.race([remoteSend(['status'], true).then(r => !!(r.ok && r.data && r.data.room && r.data.room.connected)), new Promise(done => setTimeout(() => done(false), 1500))])
+  : Promise.resolve(document.body.dataset.room === 'desk');
+A.phRoomLeave = () => { const go = kept => { closeSheet(); if (REMOTE_MODE === 'app') return remoteRoomLeave(kept); state.roomState = kept ? 'kept' : 'left'; phRoomDraw(); };
+  if (state.roomAsking) return; state.roomAsking = true;      // a second tap while the app is asked does nothing
+  phRoomMainHas().then(kept => { state.roomAsking = false;
+  if (kept) return go(true);
+  if (!phRoomShowing()) return go(false);
+  openSheet({ title: 'Something is on the screen', body: html`<p class="ui-p">Nobody can join this room while something is showing. If you leave now, the screen stays as it is until an admin clears it.</p>`,
+    buttons: [{ t: 'Cancel' }, { t: 'Clear All and Leave', primary: true, f: () => {
+      if (REMOTE_MODE !== 'app') { A.clear(['all']); go(false); return; }
+      // the page's usual Clear All, and its answer waited for: a phone leaves only once the screens are clear, or at once when the
+      // main computer took the room meanwhile (the refusal says so in its data), leaving the screens to it
+      remoteSend(['clear', 'all'], true).then(r => { if (r.ok) return go(false); if (r.data && r.data.main_in_control) return go(true); refuse(r.text || 'SoftPresenter said no.'); }); } }] }); }); };
 // Settings on the phone: the sections as a list (reached from Screen), each opening as a page, with a way back in the top row.
 // The pages are the computer's own, laid out for a narrow screen.
 function phSetBackKey() { const b = document.querySelector('.ph-back-svc button'); if (!b) return; const set = document.body.classList.contains('ph-set'), page = set && state.phTab === 'slides';
-  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? (ROOM ? 'Songs' : 'Service') : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
+  b.dataset.a = set ? 'phSetBack' : 'phTab:playlist'; const nm = !set ? 'Service' : page ? 'Settings' : 'Screen'; b.setAttribute('aria-label', 'Back to ' + nm); put(b, html`${I.prev}<b>${nm}</b>`); b.dataset.drawn = '1'; }
 function phSetLeave() { document.body.classList.remove('ph-set'); if (state.mode === 'settings') { state.mode = 'show'; render(); } phSetBackKey(); }
 A.phSettings = () => { if (phAtComputer()) return; state.mode = 'settings'; document.body.classList.add('ph-set'); render(); phGo('playlist'); phSetBackKey(); };
 // Only what a phone can sensibly set is listed there. The rest is the computer's business (its keyboard, its terminal, its
@@ -180,7 +219,7 @@ A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? p
 // passage, and is aimed as before if it wasn't put up.
 A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.why = ''; phBibleDraw(); state.cue = null; remoteOpen('shown');
   return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
-    if (r.data && r.data.changed && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
+    if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
 A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
@@ -323,7 +362,7 @@ function phFree() { const first = [document.querySelector('.top-mid .findwrap'),
 addEventListener('resize', phFree);
 function phRemoteDraw() {
   phFree();
-  phRoomDraw(); document.body.classList.toggle('role-buttons', ROLE === 'buttons');
+  phRoomDraw(); document.body.classList.toggle('role-buttons', pageRole() === 'buttons');
   document.body.classList.toggle('ph-app', typeof REMOTE !== 'undefined' && !!REMOTE.on);      // on the remote page what the app cannot take from a page yet is not shown at all
   if (document.body.classList.contains('ph-set')) phSetMark();
   if (state.phTab === 'bible' && $('phBible') && (phBRemote() || !$('phBible').contains(document.activeElement))) phBibleDraw();
@@ -334,7 +373,7 @@ function phRemoteDraw() {
   if (!$('phSvc')) { const more = document.createElement('div'); more.id = 'phSvc'; more.className = 'ph-svc'; $('left').append(more); }      // the list is drawn again with the service, and this goes with it
   put('phSvc', html`<button class="ph-row-key" data-a="phTab:media"><span>Media</span>${I.next}</button><button class="ph-row-key" data-a="phBible"><span>Bible</span>${I.next}</button><button class="ph-row-key" data-a="menu:addItem"><span>Add to the Service…</span></button><button class="ph-row-key" data-a="phImport"><span>Import…</span>${I.next}</button>${state.src.type === 'pl' ? html`<button class="ph-row-key" data-a="phEdit"><span>Reorder or Remove…</span></button>` : ''}`);
   phEditDraw();
-  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>${ROOM ? 'Songs' : 'Service'}</b>`); if (ROOM) b.setAttribute('aria-label', 'Back to Songs'); } }
+  { const b = document.querySelector('.ph-back-svc button'); if (b && !b.dataset.drawn) { b.dataset.drawn = '1'; put(b, html`${I.prev}<b>Service</b>`); } }
   // Drawn from what the page knows, never from the order of the list: the slide on screen, and what Next will put on as step() has it.
   const on = state.on, nx = nextPeek();
   const line = ((document.querySelector('#pgFoot .readout .l1') || {}).textContent || '').trim(), other = !on && line && !/^(Nothing|Backdrop)/.test(line) && (state.mediaOn || state.ann) ? line : '';
@@ -367,14 +406,15 @@ function phLiveDraw() {
   document.body.classList.toggle('ph-sec', !!state.phSec);
   if (state.phSec) return put('phLiveRest', html`<div class="ph-back"><button data-a="phBack" aria-label="Back to Screen">${I.prev}<b>${tabName(state.phSec)}</b></button></div>`);
   const lit = { Messages: !!state.message || !!state.stageMsg, VoxLive: !!state.vox };      // a row lights for what is on a screen and can be cleared; a running timer is neither
-  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; a tap
-  // clears it; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
+  // two kinds of thing, two looks: what only comes off the screen is a row each with a Clear key (lit while it is on; only
+  // the key clears, as the rows under them open on a tap; dimmed while nothing is on, but still a key, as a phone a moment behind may not know yet), and what opens is a
   // list of rows with an arrow
-  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<button class="layer ${layerOn(k) ? 'on' : ''}" data-a="clear:${k}"><i class="led"></i><span class="nm">${nm}</span><span class="ph-act">Clear</span></button>`)}</div><div class="cap ph-cap">Open</div>`,
+  put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
-    html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
-    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
+    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+    isRoom() ? html`<button class="ph-row-key ph-device ph-roomrow" data-a="phRoom"><span class="rm-content">${roomName()}</span><i>Room</i>${I.next}</button>`
+    : [html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
+    typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '']);
 }
 A.phSec = ([t]) => { state.phSec = t; state.tab = t; renderRight(); const r = document.querySelector('.right'); if (r) r.scrollTop = 0; };
 A.phBack = () => { state.phSec = null; renderRight(); };
@@ -802,7 +842,7 @@ function renderFind() {
   let n = 0;
   for (const s of DOC.songs) for (let k = 0; k < s.slides.length && n < 6; k++) if ([s.title, s.slides[k].group, allWords(s.slides[k])].join('\n').toLowerCase().includes(want)) { rows.push(row(`findSong:${s.id},${k}`, s.title, s.slides[k].group ? `Song · ${s.slides[k].group}` : 'Song', slideWords(s.slides[k]).split('\n')[0])); n++; }
   if (/^\d+$/.test(want)) for (const s of DOC.songs) if (s.from && s.from.no === +want) { rows.push(row(`findSong:${s.id},0`, s.title, `Song · № ${s.from.no}`, slideWords(s.slides[0]).split('\n')[0])); n++; }      // a song from the catalog, by the catalog's number for it
-  if (!ROOM) rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
+  rows.push(...catFind(want, Math.max(2, 6 - n)));      // then the downloaded songbooks' songs, before Bible verses
   if (!ref && !noBible && want.length >= 3) { let b = 0; const src = BIBLE_DATA.text[bib]; for (const book in src) for (const ch in src[book]) for (const v in src[book][ch]) if (b < 3 && src[book][ch][v].toLowerCase().includes(want)) { rows.push(row(`bibleOpen:${book},${ch},${v},${v}`, refTitle({ book, chapter: +ch, from: +v, to: +v }, bib), `Bible · ${short}`, src[book][ch][v])); b++; } }
   if (askRow && !asks[1]) rows.push(askRow);
   // The list has a line at its foot saying what the keys do. After a drop the box rests: it has given the keyboard back to
@@ -982,7 +1022,7 @@ if (!q.get('dashold') && !q.get('tabs')) { state.tabLook = 'd'; state.tabLit = '
   if (q.get('media') !== 'old') { state.mediaLook = 3; document.body.classList.add('md1', 'md2', 'md3'); }
   if (q.get('list') !== 'old') { state.listLook = 'i'; document.body.classList.add('li'); }
   { const vq = q.get('video'); state.vidLook = vq === 'old' ? null : /^[bc]$/.test(vq || '') ? vq : 'a'; state.vidMore = q.get('more') ? +q.get('more') : state.vidLook === 'a' ? 2 : 0; if (state.vidLook) document.body.classList.add('vid-' + state.vidLook); if (q.get('open')) state.vidOpen = true;
-    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
+    if (vq) { const m = DOC.media.find(x => x.video); if (m) { state.mediaOn = m.id; state.video.pos = 52; state.video.loop = false; m.end = 'stop'; } } } if (q.get('link')) document.body.classList.add('showlink'); /* ?keychain=3|2|1 shows the one notice for saved sign-ins macOS kept back: Try Again brings all but the last back, then the last */ if (q.get('keychain')) keychainNote(['VoxLive', 'TimelyChurch', 'Canva Sync'].slice(0, Math.max(1, Math.min(3, +q.get('keychain') || 3)))); /* ?notice=error|warn|update|new puts one sample notice of that kind in the list, to see the Notices key's lamp */ if (q.get('notice')) { const k = { error: ['trouble', 'The second screen stopped answering'], warn: ['warn', 'The disk is nearly full'], update: ['update', 'SoftPresenter 0.9.1 is ready to install'], new: ['info', 'Added to Sunday morning'] }[q.get('notice')]; if (k) NOTES.unshift({ kind: k[0], text: k[1], time: new Date() }); } /* the Sample data key is the prototype's own, not the product's: hidden unless ?link=1 */ }
 render();      // the first drawing came before these were read
 if (/^[abcd]$/.test(q.get('tabs') || '')) state.tabLook = q.get('tabs'); if (/^(a|b|c)$/.test(q.get('lit') || '')) state.tabLit = q.get('lit'); if (/^(fade|slide|rise)$/.test(q.get('page') || '')) state.pageAnim = q.get('page');      // the tab row's three looks, to choose from
 if (q.get('mediarow')) state.mediaRowsOff = true; if (q.get('boxold')) state.boxNew = false; if (q.get('animold')) state.animNew = false;      // the Box tab as it was, for comparison
@@ -1192,4 +1232,8 @@ for (const k of ['messageOpen', 'propOpen', 'timerOpen', 'macroOpen']) { const o
 // The Service page's own rows live in the list's box, which is drawn again whenever the list changes: put them back each time.
 { const left = document.getElementById('left'); if (left && typeof MutationObserver === 'function') new MutationObserver(() => { if (document.body.classList.contains('ph2') && !document.getElementById('phSvc')) requestAnimationFrame(() => { try { phRemoteDraw(); } catch (e) { console.error(e); } }); }).observe(left, { childList: true }); }
 // A playlist or library picked on the phone closes the chooser, as picking from a list does.
+
+// Try Again on the saved sign-ins notice: the app asks macOS for each one again. Here, to show a part coming back: all but the last
+// return at the first press, and the last at the second.
+A.keychainRetry = () => { const left = state.keychain || []; keychainNote(left.length > 1 ? left.slice(-1) : []); };
 { const src = A.src; A.src = a => { const r = src(a); if (document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches && state.srcMenu) { state.srcMenu = false; render(); } return r; }; }

@@ -3,7 +3,7 @@
 //! text, no real person or path.
 
 use super::*;
-use crate::reports::facts::{DisplayFact, OutputCounts};
+use crate::reports::facts::{DisplayFact, OutputCounts, WindowsOn};
 
 /// A made-up person's home and account.
 fn scrubber() -> Scrubber {
@@ -30,6 +30,7 @@ fn seen() -> Seen {
                 DisplayFact { w: 1920, h: 1080, scale: 1.0, hz: Some(59.94), main: false },
             ],
             outputs: OutputCounts { audience: 1, stage: 1, on: 2, display: 1, window: 0, ndi: 1, decklink: 0 },
+            windows_on: WindowsOn { full: 2, window: 0 },
             ndi: true,
             decklink: false,
             language: "ru",
@@ -409,5 +410,23 @@ fn a_whole_gathering_from_a_log_full_of_private_words_leaks_none_of_them() {
         assert!(!shown.contains(never), "{never} is shown: {shown}");
     }
     assert_eq!(attachment.log, ["+3.0s [video] stopped", "+3.0s [gpu] Device lost"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The assistants' log (`agent-actions.jsonl`, with the files moved aside from it) may sit in the
+/// same folder as the app's log (the data folder, on Windows and Linux or with
+/// `SOFTPRESENTER_DATA`): it holds song titles and words, and no report ever carries it.
+#[test]
+fn the_assistants_log_never_goes_with_a_report() {
+    let dir = folder("agents");
+    let line = logged("1.0", "mcp", "agent-actions-line-kept-here");
+    for name in [crate::mcp::audit::FILE, "agent-actions.1.jsonl", "agent-actions.2.jsonl"] {
+        std::fs::write(dir.join(name), format!("{line}\n")).unwrap();
+    }
+    assert!(recent_log(&dir, &scrubber()).is_empty());
+    std::fs::write(dir.join("SoftPresenter.log"), format!("{}\n", logged("2.0", "gpu", "Device lost"))).unwrap();
+    let log = recent_log(&dir, &scrubber());
+    assert_eq!(log, ["+2.0s [gpu] Device lost"]);
+    assert!(!Attachment::made(demo_details(), log).text().contains("agent-actions-line-kept-here"));
     let _ = std::fs::remove_dir_all(&dir);
 }

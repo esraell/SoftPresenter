@@ -16,6 +16,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use sp_model::Uuid;
+
 /// How long the screens keep what they showed for a new video's first picture.
 ///
 /// On the Windows PC the first picture of a first video came 0.4 to 0.7 s after it was asked
@@ -133,6 +135,102 @@ impl FirstPicture {
     }
 }
 
+/// Whether the screens are told at once what a look at the video playing changed: its scaling was chosen
+/// by its shape (`fitted`), or their wait for its first picture is over (`settled`). Not when its media
+/// playlist `goes_on` from it, never having started: they go to the next item, not to its still first.
+pub fn tells_screens(fitted: bool, settled: bool, goes_on: bool) -> bool {
+    !goes_on && (fitted || settled)
+}
+
+/// A picture asked for on the Media layer that is still being read (or that this computer hadn't the
+/// memory for just then, and tries again). What is live there stays live, and in the operator's hands,
+/// until it is there: it goes up then, however late, unless something else was asked for or the layer
+/// was cleared meanwhile. The limit costs it only its silence: the operator is told once, a media
+/// playlist with others goes on to its next, and an ended video is taken off.
+///
+/// The one record of it (`HomeState::asked_picture`): there is one as long as the picture is to go up.
+/// Videos (live at once, held by `App::video_wait`), NDI sources (`App::ndi_show_kept`), the
+/// Announcements layer's pictures and the slides' own have waits of their own.
+#[derive(Clone, Debug)]
+pub struct AskedPicture {
+    /// The media bin's item.
+    pub id: Uuid,
+    pub wait: FirstPicture,
+    /// The video on the screens has come to its end since, and was to be taken off then: it is, if
+    /// this picture can't be read or is late.
+    pub clear_after: bool,
+    /// The media playlist that asked for it, as its next.
+    pub playlist: Option<Uuid>,
+}
+
+impl AskedPicture {
+    pub fn new(id: Uuid, clear_after: bool, playlist: Option<Uuid>) -> AskedPicture {
+        AskedPicture { id, wait: FirstPicture::new(Instant::now(), limit()), clear_after, playlist }
+    }
+
+    /// Whether it is waited for past the limit: the operator has been told.
+    pub fn late(&self) -> bool {
+        self.wait.overdue()
+    }
+
+    /// When the limit is up; none once it is (a reader says when the picture is there).
+    pub fn due(&self) -> Option<Instant> {
+        self.wait.due(Instant::now()).filter(|_| self.wait.keeps())
+    }
+}
+
+/// What the operator is told, naming the picture (or the `video` just added, whose tile has none yet),
+/// when it is still being read after `limit`.
+pub fn not_read(name: &str, limit: Duration, video: bool) -> String {
+    use crate::i18n::tn;
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read",
+            seconds,
+            "this video is still being read after {n} second. It will show as soon as it has been read.",
+            "this video is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+        false => tn(
+            "notices.media.picture_not_read",
+            seconds,
+            "this picture is still being read after {n} second. It will show as soon as it has been read.",
+            "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
+            &[],
+        ),
+    };
+    format!("{name}: {why}")
+}
+
+/// The same when the media playlist that asked for it goes on without it.
+pub fn not_read_skipped(name: &str, limit: Duration, video: bool, playlist: &str) -> String {
+    use crate::i18n::tn;
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let list = &[("playlist", playlist)];
+    let why = match video {
+        true => tn(
+            "notices.media.video_not_read_skipped",
+            seconds,
+            "this video is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this video is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+        false => tn(
+            "notices.media.picture_not_read_skipped",
+            seconds,
+            "this picture is still being read after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            "this picture is still being read after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+             goes on to its next item.",
+            list,
+        ),
+    };
+    format!("{name}: {why}")
+}
+
 /// The wait for a web page box's first picture as it goes on the screens: VoxLive's captions,
 /// whose live page (it can start a paid translation) is opened anew each time they go on (it is
 /// closed as they leave every screen). Until the page has drawn, the screens keep what they
@@ -141,6 +239,33 @@ impl FirstPicture {
 /// `None`, no wait, for a page that has drawn already.
 pub fn web_page_going_on(has_picture: bool, now: Instant, limit: Duration) -> Option<FirstPicture> {
     (!has_picture).then(|| FirstPicture::new(now, limit))
+}
+
+/// What the operator is told of a video the screens steadily fall behind on, and the copy of it
+/// that would play.
+pub fn behind(name: &str, easier: sp_video::Easier) -> String {
+    use crate::i18n::tf;
+    let name = &[("name", name)];
+    match easier {
+        sp_video::Easier::At1080p => tf(
+            "notices.media.video_behind_large",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it at 1080p and add it again.",
+            name,
+        ),
+        sp_video::Easier::AsH264 => tf(
+            "notices.media.video_behind_format",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it as H.264 (.mp4) and add it again.",
+            name,
+        ),
+        sp_video::Easier::Smaller => tf(
+            "notices.media.video_behind_smaller",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Close other programs, or use a smaller video.",
+            name,
+        ),
+    }
 }
 
 /// What the operator is told, naming the video, when its first picture hasn't come within
@@ -170,6 +295,22 @@ pub fn not_started(name: &str, limit: Duration) -> String {
         ));
     }
     text
+}
+
+/// What the operator is told, naming the video, when a media playlist goes on from it as its first
+/// picture hasn't come within `limit`.
+pub fn skipped(name: &str, playlist: &str, limit: Duration) -> String {
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let said = crate::i18n::tn(
+        "notices.media.video_not_started_skipped",
+        seconds,
+        "this video hasn\u{2019}t started after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
+         goes on to its next item.",
+        "this video hasn\u{2019}t started after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
+         goes on to its next item.",
+        &[("playlist", playlist)],
+    );
+    format!("{name}: {said}")
 }
 
 /// Whether a web page box's wait is over before the limit: it has drawn, or it couldn't be
@@ -289,6 +430,17 @@ mod tests {
         assert_eq!(after[0].1, Change::Came);
         assert!(!wait.keeps() && !wait.overdue());
         assert_eq!(wait.due(began + 5 * SECOND), None, "nothing more to look for");
+    }
+
+    /// A video whose size comes at the very look that gives up on it is passed over by its media
+    /// playlist: the screens aren't told of it, which would show its still for a moment.
+    #[test]
+    fn a_video_passed_over_as_its_size_comes_is_not_shown_first() {
+        for (fitted, settled) in [(true, true), (true, false), (false, true)] {
+            assert!(!tells_screens(fitted, settled, true), "{fitted} {settled}: the playlist goes on");
+            assert!(tells_screens(fitted, settled, false), "{fitted} {settled}: it stays up");
+        }
+        assert!(!tells_screens(false, false, false), "nothing changed");
     }
 
     /// VoxLive's captions put on screen, their live page just opened: the screens keep what they

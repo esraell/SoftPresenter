@@ -26,7 +26,8 @@ here.
 ## What was changed
 
 Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
-and in the OpenGL layer (`src/gles`), under its own heading below. Removed from the published
+in the OpenGL layer (`src/gles`), and in how long a window's next picture is waited for,
+each under its own heading below. Removed from the published
 crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
 repository's settings say, and it is otherwise unchanged.
@@ -108,6 +109,50 @@ the changes add none.
   end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
   this copy.
 
+## The wait for a window's next picture
+
+- **`src/patience.rs` (new), `src/dx12/mod.rs`, `src/vulkan/swapchain/native.rs`:** wgpu-core
+  gives every surface a second to come with its next picture, and nothing above it can say less.
+  SoftPresenter's window is drawn on the thread that takes the keys, so each late picture kept
+  them, and with them the change of the audience's screens, for up to that second. A thread can
+  now say how long it can wait (`patience::with`), for its own askings only. Vulkan then waits
+  that long for its two waits together, and its "not ready", said when it was not to wait at all,
+  is a wait that ran out and not a surface to set up again. DirectX 12, whose published layer
+  goes on with the next picture when its wait runs out, gives up instead unless told to go on.
+  Either way nothing has been taken when the wait runs out, and the surface can be asked again.
+  On Windows the Vulkan layer takes the picture first and then waits for its fence. When that
+  wait ran out, the published crate called it an unexpected error, after which wgpu-core counts
+  the whole graphics device as lost: one picture over a second late ended all drawing, in every
+  window. Now the picture taken is kept, the asking ends with a timeout, and the next one waits
+  for the same picture. This holds for every thread. It is wgpu's issue 9029
+  (<https://github.com/gfx-rs/wgpu/issues/9029>), mended in its pull request 11000
+  (<https://github.com/gfx-rs/wgpu/pull/11000>, merged on 6 December 2026, in no release on
+  23 December: 31.0.1 is older).
+- **`src/vulkan/instance.rs`, `src/vulkan/swapchain/mod.rs`, `src/vulkan/swapchain/native.rs`:**
+  such a picture has its fence, its semaphore and its swapchain in use by the window system, and
+  Vulkan allows none of them to be destroyed then; the published crate destroyed them (after the
+  device was lost, as above). A surface set up again meanwhile now looks for the fence for 50 ms at
+  most (`picture_came`), and otherwise answers with a timeout and changes nothing: SoftPresenter
+  sets it up again a little later. A surface let go for good waits a second, and if the picture
+  still hasn't come, leaves the swapchain, what belongs to it, the surface and the device
+  undestroyed until the program ends, and says so (`patience::tell_left_behind`, which
+  SoftPresenter writes in its log). A lost device has nothing in use, so all of it goes then.
+  What a wait for the picture came to is judged by two small functions, `taken` and `let_go`, which
+  have tests.
+- Otherwise a thread that says nothing waits as with the published crate, but that DirectX 12 and
+  Vulkan look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and
+  is left as it was.
+- **A testing aid:** `patience::next_picture_late` has the next picture a thread takes through
+  Vulkan on Windows or DirectX 12 be ready so much later, for SoftPresenter's
+  `SOFTPRESENTER_LATE_FENCE`. It only sleeps; nothing else calls it.
+
+## A testing aid: the device removed (DirectX 12)
+
+- `src/dx12/mod.rs`: `remove_device_at_next_submit` has the next submission ask the system to
+  remove the device (`ID3D12Device5::RemoveDevice`), for the app's `SOFTPRESENTER_LOSE_GPU`.
+  Nothing else calls it, and it is only in a build with the feature `remove-device`, which no
+  released build has.
+
 ## Checked
 
 On the Mac mini of 2014 (Intel Iris 5100, macOS 11.6, build 20G165): the device is made, every compute
@@ -137,10 +182,27 @@ each 5 s that it was waiting, went ahead at 60 s with the problem saying so, wai
 the context, and the start finished. A start with no testing aid waited 0.3 s each way. Not run
 on an Intel HD Graphics 5500 itself.
 
+## One call at a time on the queue (Vulkan)
+
+- **`src/vulkan/mod.rs`, `adapter.rs`, `swapchain/native.rs`:** a lock of the device's own
+  (`queue_order`) is held for each submit, each present, and each wait for the queue or the device
+  to come idle, and for nothing else. Vulkan forbids any two of them at once on one queue. The
+  published crate keeps submits and presents apart, but as a surface is set up or let go it waits
+  for the device (`vkDeviceWaitIdle`) beside another thread's submit.
+
+wgpu mended this in wgpu-core, by AdrianEddy with Claude Code
+(<https://github.com/gfx-rs/wgpu/pull/10675>, merged as 64bd5d5ab974ff64efe504dfed1ac8771bc72693, in
+31.0.0; MIT OR Apache-2.0, as this copy). Its author had the published code crash in 14 of 16 runs
+on an NVIDIA RTX 5090 with Vulkan on Windows, one thread setting a surface up while another
+submitted without a pause, and in none of 8 with the change. wgpu-core isn't copied here, so
+the lock is here, and it isn't held while a swapchain is made or let go, as theirs is. Their figures
+are for their change: this smaller one was not run on an NVIDIA card. The change adds no `unsafe`.
+It goes with wgpu 31.0.0 or later.
+
 ## Updating
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
 once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`) and
-can tell of a long wait; or with these changes carried over to it. The testing aid goes with
-the copy, and with it the end-to-end tests that use it; the app's call to
+can tell of a long wait, and has pull request 11000 (a late picture, above); or with
+these changes carried over to it. The testing aid goes with the copy, and with it the end-to-end tests that use it; the app's call to
 `tell_long_context_waits` goes too, or is moved to what wgpu gives instead.
