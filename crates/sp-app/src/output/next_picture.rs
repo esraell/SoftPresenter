@@ -282,8 +282,10 @@ impl<T: Send + 'static> Asker<T> {
         let told = tell.clone();
         let started = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
             for () in asked {
+                // (What the system leaves in this thread's pool meanwhile goes with each: `main_pool`.)
+                let came_now = crate::main_pool::pass(|| theirs());
                 // Given back, when the asker has gone, and let go of here, at once.
-                if give.send(theirs()).is_err() {
+                if give.send(came_now).is_err() {
                     break;
                 }
                 // Looked at after it is given: an asker that stops waiting at this very moment

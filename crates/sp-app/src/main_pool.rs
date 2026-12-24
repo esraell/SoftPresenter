@@ -1,5 +1,5 @@
-//! What the system hands the window's thread "to be let go of later" is let go of at the end of
-//! each pass, on a Mac.
+//! What the system hands a thread "to be let go of later" is let go of at the end of each pass, on
+//! a Mac: the window's thread's, and those of the screens' threads.
 //!
 //! macOS's frameworks put many of the objects they make or hand over in the thread's autorelease
 //! pool, which holds them until it is emptied. The system's own loop empties the window's
@@ -19,7 +19,14 @@
 //! panic that unwinds through a pass empties its pool on the way.
 //!
 //! What the system runs on this thread outside these calls (its own blocks and notifications) is
-//! not covered. Windows and Linux have no such pools, and there the calls go straight through.
+//! not covered.
+//!
+//! A thread of the app's own has no loop of the system's at all: its pool is emptied only as it
+//! ends. The screens' thread (`output::serve`) and the one that asks for each window's next picture
+//! (`output::next_picture`) live as long as the app or the window, so each of their passes is a
+//! [`pass`] too, which ends before the thread waits.
+//!
+//! Windows and Linux have no such pools, and there the calls go straight through.
 
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
@@ -32,7 +39,7 @@ pub(crate) struct Drained<'a, A>(pub(crate) &'a mut A);
 
 impl<T: 'static, A: ApplicationHandler<T>> ApplicationHandler<T> for Drained<'_, A> {
     fn new_events(&mut self, el: &ActiveEventLoop, cause: StartCause) {
-        pass(|| self.0.new_events(el, cause));
+        window_pass(|| self.0.new_events(el, cause));
     }
 
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -40,23 +47,23 @@ impl<T: 'static, A: ApplicationHandler<T>> ApplicationHandler<T> for Drained<'_,
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: T) {
-        pass(|| self.0.user_event(el, event));
+        window_pass(|| self.0.user_event(el, event));
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        pass(|| self.0.window_event(el, id, event));
+        window_pass(|| self.0.window_event(el, id, event));
     }
 
     fn device_event(&mut self, el: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
-        pass(|| self.0.device_event(el, id, event));
+        window_pass(|| self.0.device_event(el, id, event));
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        pass(|| self.0.about_to_wait(el));
+        window_pass(|| self.0.about_to_wait(el));
     }
 
     fn suspended(&mut self, el: &ActiveEventLoop) {
-        pass(|| self.0.suspended(el));
+        window_pass(|| self.0.suspended(el));
     }
 
     fn exiting(&mut self, el: &ActiveEventLoop) {
@@ -64,18 +71,28 @@ impl<T: 'static, A: ApplicationHandler<T>> ApplicationHandler<T> for Drained<'_,
     }
 
     fn memory_warning(&mut self, el: &ActiveEventLoop) {
-        pass(|| self.0.memory_warning(el));
+        window_pass(|| self.0.memory_warning(el));
     }
+}
+
+/// One pass of the window's thread. What emptying the pool takes is the app's own work: it counts in
+/// the mark a stall is told by ([`crate::stall`]), which would else call it the system's. Not for the
+/// start and the quit, which set their own marks where they want them: the start may wait for a
+/// person to answer a message, which is no stall.
+fn window_pass<R>(work: impl FnOnce() -> R) -> R {
+    #[cfg(target_os = "macos")]
+    let _stall = crate::stall::busy();
+    pass(work)
 }
 
 /// Does one pass's work, with what the system autoreleases meanwhile let go of at its end.
 #[cfg(target_os = "macos")]
-fn pass<R>(work: impl FnOnce() -> R) -> R {
+pub(crate) fn pass<R>(work: impl FnOnce() -> R) -> R {
     objc2::rc::autoreleasepool(|_| work())
 }
 
 #[cfg(not(target_os = "macos"))]
-fn pass<R>(work: impl FnOnce() -> R) -> R {
+pub(crate) fn pass<R>(work: impl FnOnce() -> R) -> R {
     work()
 }
 

@@ -332,7 +332,8 @@ const RETRY: Duration = Duration::from_secs(1);
 /// Asks the system with what it autoreleases meanwhile let go of at the end. The finder and
 /// each receiver ask on a thread of their own, and macOS empties such a thread's own pool only
 /// when the thread ends: a finder asking once a second kept every list the system made it, a
-/// few kilobytes a look, for as long as sources were looked for.
+/// few kilobytes a look, for as long as sources were looked for. A receiver reads each of its
+/// pictures in this way too.
 #[cfg(target_os = "macos")]
 fn drained<T>(ask: impl FnOnce() -> T) -> T {
     objc2::rc::autoreleasepool(|_| ask())
@@ -428,7 +429,7 @@ impl Incoming {
                 own.set(State::Open);
                 // Let go between the open and the stopper being there: the read below would wait.
                 while !own.stopped() {
-                    match source.read(&mut on_video) {
+                    match drained(|| source.read(&mut on_video)) {
                         Read::Picture => {
                             own.pictures.fetch_add(1, Ordering::Relaxed);
                             own.set(State::Receiving);

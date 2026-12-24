@@ -4254,6 +4254,9 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
 /// doesn't keep every player the system made for them. The system lets go of some things only as it
 /// handles an event (the mouse, a key), and with none 160 finished players of 200 were still in
 /// memory. (An event of the system's own, just before the last video, would hide the fault.)
+///
+/// Seen to need the cure only on macOS 11.6. Newer systems (seen on 27.3) don't keep the players
+/// even without it, so that it passes there proves nothing: the line it says names the system.
 #[cfg(target_os = "macos")]
 #[test]
 fn finished_videos_leave_no_players_behind_with_nobody_at_the_computer() {
@@ -4276,7 +4279,9 @@ fn finished_videos_leave_no_players_behind_with_nobody_at_the_computer() {
         copy.ok(&["clear", "media"]);
     }
     let counted = players_in_memory(&run.log());
-    say(&format!("{name}: players in memory as each was made: {counted:?}"));
+    let system = Command::new("sw_vers").arg("-productVersion").output().expect("sw_vers");
+    let system = String::from_utf8_lossy(&system.stdout);
+    say(&format!("{name}: macOS {}, players in memory as each was made: {counted:?}", system.trim()));
     assert!(
         counted.last().is_some_and(|last| *last <= MOST_IN_MEMORY),
         "finished players stayed in memory; as each was made there were {counted:?}{}",
