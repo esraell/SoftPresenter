@@ -136,6 +136,7 @@ mod unfinished_start;
 mod updates;
 mod versions;
 mod video_inputs;
+mod video_sound;
 mod video_wait;
 mod voxlive;
 mod web_notices;
@@ -645,15 +646,6 @@ fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
     sp_video::PlaybackRange { starts_at: settings.starts_at, ends_at: settings.ends_at }
 }
 
-fn open_slide_box_video(path: &std::path::Path, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
-    let begin = sp_video::Begin { looping: true, ..Default::default() };
-    if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(path, sp_video::Lend::Planes, begin)
-    } else {
-        sp_video::Player::open(path, sp_video::Lend::Planes, begin)
-    }
-}
-
 /// Settings › Sound shows the video's level: open, it is drawn again when the sound changes.
 fn redraw_video_sound(running: &Running) {
     if running.home_state.preferences_open && running.home_state.preferences_pane == home::Pane::Sound {
@@ -661,26 +653,20 @@ fn redraw_video_sound(running: &Running) {
     }
 }
 
-/// Gives a video player `volume` (0 to 100: how loud every video plays), or silence.
-fn set_video_volume(player: &mut sp_video::Player, volume: u8, silent: bool) {
-    player.set_volume(if silent { 0.0 } else { f32::from(volume.min(100)) / 100.0 });
-}
-
 /// Plays a video that is up already from `from` again, as loud as `volume` says.
-fn start_video_again(player: &mut sp_video::Player, from: f64, volume: u8, silent: bool) {
-    set_video_volume(player, volume, silent);
+fn start_video_again(player: &mut sp_video::Player, from: f64, volume: f32) {
+    player.set_volume(volume);
     player.seek(from);
     player.play();
 }
 
 /// Does what the operator asked of a playing video (on the media layer or the Announcements
-/// layer), returning settings to save with its item when changed. `level` is how loud every
-/// video plays, for its sound coming back on.
+/// layer), returning settings to save with its item when changed. How loud it plays then
+/// (muted, or not) is for the caller to give it (`video_sound::volume`).
 fn ask_of_video(
     player: &mut sp_video::Player,
     live: &mut home::VideoLive,
     request: home::VideoRequest,
-    (level, quiet): (u8, bool),
 ) -> Option<sp_model::VideoSettings> {
     use home::VideoRequest;
     let before = live.settings;
@@ -717,9 +703,6 @@ fn ask_of_video(
         VideoRequest::Seek(to) => player.seek(to),
         VideoRequest::Scrub(to) if !player.uses_ffmpeg() => player.seek(to),
         VideoRequest::Scrub(_) => {}
-    }
-    if matches!(request, VideoRequest::Muted(_)) {
-        set_video_volume(player, level, quiet || live.muted);
     }
     live.playing = player.playing();
     live.position = player.position();
@@ -4075,8 +4058,8 @@ struct App {
     /// keep what they showed until it comes, for at most `video_wait::LIMIT` (`None` for a video
     /// ready at once, or none).
     video_wait: Option<video_wait::FirstPicture>,
-    /// A video in a box on the slide on screen, by the file the box names, playing.
-    slide_videos: Vec<(String, sp_video::Player)>,
+    /// The videos playing in boxes, on the slide on screen or a stage screen's layout.
+    slide_videos: Vec<video_sound::BoxVideo>,
     /// Box videos neither the system nor FFmpeg could play, so they aren't tried again.
     slide_video_refused: std::collections::HashSet<String>,
     /// The library's copies of the pictures and videos song documents brought in this run, by
@@ -5726,10 +5709,8 @@ impl App {
             // Up still, as the one between couldn't be shown: a video starts again, with the sound its
             // own time in the playlist may have ended.
             let state = self.running.as_ref().map(|running| &running.home_state);
-            let muted = state.and_then(|state| state.video_live.as_ref()).is_some_and(|live| live.muted);
-            let level = state.map_or(100, |state| state.video_level);
             let from = self.show.media()[shown].video.starts_at.unwrap_or(0.0);
-            start_video_again(player, from, level, quiet || muted);
+            start_video_again(player, from, video_sound::volume(state, quiet, video_sound::Place::Media));
         }
         self.read_ahead_in_cycle();
     }
@@ -6015,9 +5996,9 @@ impl App {
         used
     }
 
-    /// How loud every video plays, 0 to 100 (`HomeState::video_level`).
-    fn video_level(&self) -> u8 {
-        self.running.as_ref().map_or(100, |running| running.home_state.video_level)
+    /// How loud a video in `place` plays now (see [`video_sound::volume`]).
+    fn video_volume(&self, place: video_sound::Place) -> f32 {
+        video_sound::volume(self.running.as_ref().map(|running| &running.home_state), self.quiet(), place)
     }
 
     /// Whether the video on the media layer loops now (see [`video_loops`]).
@@ -6149,7 +6130,7 @@ impl App {
         let loops = self.loops_now(&item);
         let end_action = self.media_end_action(&item);
         let in_playlist = self.media_cycle.is_some();
-        let quiet = self.quiet();
+        let volume = self.video_volume(video_sound::Place::Media);
         let Some(running) = self.running.as_mut() else { return };
         // The video behind the slide goes to the GPU from this thread only (the screens'), so
         // FFmpeg may give its pictures as planes the GPU turns into colours. A video is never
@@ -6157,11 +6138,10 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match sp_video::Player::open(&item.path, sp_video::Lend::Planes, begin) {
+        match video_sound::open(&item.path, false, begin, volume) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
-                set_video_volume(&mut player, running.home_state.video_level, quiet);
                 player.play();
                 running.home_state.video_live = Some(home::VideoLive {
                     name: item.name.clone(),
@@ -6224,52 +6204,39 @@ impl App {
                 }
             }
         };
-        let mut wanted: Vec<String> = Vec::new();
+        let mut on_slide: Vec<String> = Vec::new();
         if let Some((_, slide)) = self.show.live_slide() {
-            videos_in(&slide.objects, &mut wanted);
+            videos_in(&slide.objects, &mut on_slide);
             if let Some(behind) = self.live_layout_objects() {
-                videos_in(&behind.objects, &mut wanted);
+                videos_in(&behind.objects, &mut on_slide);
             }
         }
-        // A video on a stage screen's layout plays too, without its sound (the room hears the
-        // slide's).
-        let for_the_room = wanted.clone();
-        let on_stage = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
-        videos_in(&on_stage.unwrap_or_default(), &mut wanted);
-        let playing: Vec<&String> = self.slide_videos.iter().map(|(file, _)| file).collect();
-        if playing.len() == wanted.len() && playing.iter().zip(&wanted).all(|(have, want)| *have == want) {
-            return;
-        }
-        // Those no longer wanted stop; those still wanted go on from where they are.
-        let before = self.slide_videos.len();
-        self.slide_videos.retain(|(file, _)| wanted.contains(file));
-        if self.slide_videos.len() < before {
-            applog::event("video", "stopped a video on the slide");
-        }
+        // A video on a stage screen's layout plays too.
+        let mut on_stage: Vec<String> = Vec::new();
+        let layouts = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
+        videos_in(&layouts.unwrap_or_default(), &mut on_stage);
         let quiet = self.quiet();
-        let mut kept = std::mem::take(&mut self.slide_videos);
-        for file in wanted {
-            if let Some(at) = kept.iter().position(|(have, _)| *have == file) {
-                self.slide_videos.push(kept.remove(at));
-                continue;
-            }
-            let Some(path) = images::resolve(&file) else { continue };
-            match open_slide_box_video(&path, false) {
-                Ok(mut player) => {
+        let mut playing = std::mem::take(&mut self.slide_videos);
+        let wanted = video_sound::boxes(on_slide, on_stage);
+        let stopped = video_sound::bring_to(&mut playing, wanted, quiet, |file, place| {
+            let path = images::resolve(&file)?;
+            match video_sound::BoxVideo::play(file, &path, place, quiet) {
+                Ok(video) => {
                     applog::event("video", &format!("playing {} in a box on the slide", path.display()));
-                    if quiet || !for_the_room.contains(&file) {
-                        player.set_volume(0.0);
-                    }
-                    player.play();
-                    self.slide_videos.push((file, player));
+                    Some(video)
                 }
                 Err(problem) => {
                     let problem = self.video_problem(&path, problem);
                     if let Some(running) = self.running.as_mut() {
                         running.home_state.notices.trouble(problem);
                     }
+                    None
                 }
             }
+        });
+        self.slide_videos = playing;
+        if stopped {
+            applog::event("video", "stopped a video on the slide");
         }
     }
 
@@ -7257,7 +7224,8 @@ impl App {
         let mut wait = Duration::from_secs(1);
         let mut switched = false;
         let mut troubles: Vec<(String, String)> = Vec::new();
-        for (file, player) in &mut self.slide_videos {
+        for video in &mut self.slide_videos {
+            let video_sound::BoxVideo { file, player, .. } = &mut *video;
             wait = wait.min(player.tick());
             while let Some(note) = player.take_note() {
                 applog::event("video", &note);
@@ -7274,20 +7242,13 @@ impl App {
             if player.problem().is_none() || player.uses_ffmpeg() || self.slide_video_refused.contains(file) {
                 continue;
             }
-            let fallback = images::resolve(file).map(|path| (open_slide_box_video(&path, true), path));
-            let Some((Ok(mut fallback), path)) = fallback else {
-                self.slide_video_refused.insert(file.clone());
+            let path = images::resolve(file);
+            let Some(path) = path.filter(|path| video.go_to_ffmpeg(path, quiet).is_ok()) else {
+                self.slide_video_refused.insert(video.file.clone());
                 continue;
             };
-            {
-                applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
-                if quiet {
-                    fallback.set_volume(0.0);
-                }
-                fallback.play();
-                *player = fallback;
-                switched = true;
-            }
+            applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
+            switched = true;
         }
         for (file, problem) in troubles {
             applog::event("video", &format!("could not play {file} in a box on the slide: {problem}"));
@@ -7520,14 +7481,12 @@ impl App {
             {
                 say_video_pace(&mut failed, true);
                 let loops = self.loops_now(&item);
-                let quiet = self.quiet();
+                let volume = self.video_volume(video_sound::Place::Media);
                 let running = self.running.as_mut()?;
                 let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match sp_video::Player::open_with_ffmpeg(&item.path, sp_video::Lend::Planes, begin) {
+                match video_sound::open(&item.path, true, begin, volume) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
-                        let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
-                        set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
                         fallback.play();
                         self.end_video_wait();
                         self.video_wait = (!fallback.ready())
@@ -7615,7 +7574,10 @@ impl App {
             return;
         };
         let id = *id;
-        let settings = ask_of_video(player, live, request, (running.home_state.video_level, quiet));
+        let settings = ask_of_video(player, live, request);
+        if matches!(request, home::VideoRequest::Muted(_)) {
+            player.set_volume(video_sound::volume(Some(&running.home_state), quiet, video_sound::Place::Media));
+        }
         running.home_window.request_redraw();
         redraw_video_sound(running);
         // Started over in a media playlist playing: the time it has of its own starts again.
@@ -7641,15 +7603,12 @@ impl App {
             return;
         }
         if let Some((_, player)) = self.video.as_mut() {
-            let muted = state.video_live.as_ref().is_some_and(|live| live.muted);
-            set_video_volume(player, state.video_level, quiet || muted);
+            player.set_volume(video_sound::volume(Some(state), quiet, video_sound::Place::Media));
         }
         if let Some(on) = self.announcing.as_mut()
-            && let Some(player) = on.video.as_mut()
+            && let (Some(player), Some(item)) = (on.video.as_mut(), on.item)
         {
-            let shown = state.announcement_media.as_ref().filter(|shown| Some(shown.item) == on.item);
-            let muted = shown.and_then(|shown| shown.video.as_ref()).is_some_and(|live| live.muted);
-            set_video_volume(player, state.video_level, quiet || muted);
+            player.set_volume(video_sound::volume(Some(state), quiet, video_sound::Place::Announcements(item)));
         }
         running.home_window.request_redraw();
         redraw_video_sound(running);
@@ -8751,7 +8710,7 @@ impl App {
         let slide_video: Vec<(String, sp_video::Frames)> = self
             .slide_videos
             .iter()
-            .map(|(file, player)| (file.clone(), player.frames()))
+            .map(|video| (video.file.clone(), video.player.frames()))
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
@@ -15108,9 +15067,9 @@ impl App {
         }
         // A video put on (or taken off) a stage layout starts (or stops) at once.
         if stage_changed {
-            let before: Vec<String> = self.slide_videos.iter().map(|(file, _)| file.clone()).collect();
+            let before: Vec<String> = self.slide_videos.iter().map(|video| video.file.clone()).collect();
             self.sync_slide_video();
-            if !self.slide_videos.iter().map(|(file, _)| file).eq(before.iter()) {
+            if !self.slide_videos.iter().map(|video| &video.file).eq(before.iter()) {
                 self.refresh_output();
             }
         }
@@ -20583,11 +20542,6 @@ mod tests {
         assert_eq!(wanted(&state, true, true, true), network_only, "both leave the slide layer out");
     }
 
-    #[test]
-    fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
-        assert_box_video_formats("slide-box", super::open_slide_box_video);
-    }
-
     pub(super) fn assert_box_video_formats(
         name: &str,
         open: impl Fn(&std::path::Path, bool) -> Result<sp_video::Player, String>,
@@ -25284,9 +25238,9 @@ mod tests {
             return;
         };
         player.set_volume(0.0);
-        start_video_again(&mut player, 0.0, 80, false);
+        start_video_again(&mut player, 0.0, 0.8);
         assert!((player.volume() - 0.8).abs() < 0.001, "{}", player.volume());
-        start_video_again(&mut player, 0.0, 80, true);
+        start_video_again(&mut player, 0.0, 0.0);
         assert!(player.volume() < 0.001, "a muted one stays silent");
     }
 
