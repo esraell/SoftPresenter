@@ -185,6 +185,41 @@ pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid,
     Reply::done(text)
 }
 
+/// `prop set` carried out, `object` giving what a picture chosen is drawn as (it is copied in only
+/// once nothing stands in the way). Refused, with nothing changed, when the picture would take away
+/// what is typed in, picked or renamed of the prop in the editor.
+fn prop_set_on<P>(
+    state: &mut crate::home::HomeState,
+    (index, name, clears, picture): PropSettings<P>,
+    object: impl FnOnce(P) -> Result<sp_model::Object, String>,
+) -> Result<Reply, String> {
+    let prop = state.props.get(index).ok_or("That prop is gone.")?;
+    let (id, was) = (prop.id, prop.name.clone());
+    let picture = match picture {
+        Some(picture) => {
+            // The picture becomes all the prop shows: every object it has now goes.
+            state.keeps_box_of_item(id, &was, &sp_model::Slide::new(Vec::new()))?;
+            Some(sp_model::Slide::new(vec![object(picture)?]))
+        }
+        None => None,
+    };
+    let mut said = prop_settled(state, index, name, clears);
+    if let Some(slide) = picture {
+        // A picture chosen is one step for Undo, as the tab's Picture is.
+        let prop = &state.props[index];
+        let step = crate::removed::Removed::PropDesign {
+            prop: id,
+            name: prop.name.clone(),
+            was: Box::new(prop.slide.clone()),
+            now: Box::new(slide.clone()),
+        };
+        state.removed.push(step);
+        state.redesign_prop(index, slide, false);
+        said.push("shows the picture".to_owned());
+    }
+    Ok(prop_set_reply(state, id, &was, &said))
+}
+
 /// The first words of the steps `macro add` and `macro step` take.
 const STEP_WORDS: [&str; 12] =
     ["clear", "show", "hide", "start", "stop", "reset", "audience", "song", "media", "announce", "canva", "version"];
@@ -349,40 +384,16 @@ impl crate::App {
     /// changed when one setting is wrong. A prop on screen shows the change when it is next shown.
     fn prop_set(&mut self, words: &[String]) -> Result<Reply, String> {
         let named = |typed: &str| self.prop_named(typed);
-        let (index, name, clears, picture) = prop_settings(words, named, |typed| {
+        let settings = prop_settings(words, named, |typed| {
             let media = self.show.media();
             let item = crate::control::find_media(media, typed)?;
             if crate::media::is_video(&media[item].path) {
                 return Err(format!("{} is a video: a prop's picture is a picture.", media[item].name));
             }
-            crate::images::import_from_bin(&media[item])
+            Ok(media[item].clone())
         })?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.props.get(index).ok_or("That prop is gone.")?.name.clone();
-        let mut said = prop_settled(state, index, name, clears);
-        let prop = &mut state.props[index];
-        let id = prop.id;
-        if let Some(picture) = picture {
-            // A picture chosen is one step for Undo, as the tab's Picture is.
-            let was_slide = std::mem::replace(&mut prop.slide, sp_model::Slide::new(vec![picture.object()]));
-            let (name, now) = (prop.name.clone(), prop.slide.clone());
-            state.removed.push(crate::removed::Removed::PropDesign {
-                prop: id,
-                name,
-                was: Box::new(was_slide),
-                now: Box::new(now),
-            });
-            said.push("shows the picture".to_owned());
-            // The editor open on it opens it again as it now is.
-            let open_there = state
-                .editing
-                .as_ref()
-                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == index);
-            if open_there {
-                state.editing = crate::studio::prop_draft(state, index);
-            }
-        }
-        Ok(prop_set_reply(state, id, &was, &said))
+        prop_set_on(state, settings, |item| Ok(crate::images::import_from_bin(&item)?.object()))
     }
 
     fn prop_new(&mut self, words: &[String]) -> Result<Reply, String> {
@@ -664,6 +675,43 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_owned).collect()
+    }
+
+    /// A picture given to the prop open in the editor would take away the box typed in there: it
+    /// is refused before anything changes, its name included. With nothing held the picture is what
+    /// the editor shows, and other settings go on beside the typing.
+    #[test]
+    fn a_props_picture_never_takes_the_box_typed_in() {
+        use crate::props::Prop;
+        let mut state = crate::home::HomeState {
+            props: ["Logo", "Banner"].into_iter().map(|name| Prop::new(name.to_owned())).collect(),
+            ..Default::default()
+        };
+        let typed = state.props[1].slide.objects[0].id;
+        let picture = || sp_model::Object::text(sp_model::Role::primary(), "The picture");
+        let given = |name: &str| (1, Some(name.to_owned()), None, Some(()));
+        let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
+        (draft.selected, draft.typing) = (Some(typed), Some(typed));
+        state.editing = Some(draft);
+        let before = state.props.clone();
+        let why = prop_set_on(&mut state, given("Sign"), |()| panic!("the picture is copied in")).expect_err("typing");
+        assert!(why.contains("is being edited at the computer"), "{why}");
+        assert_eq!((&state.props, state.removed.len()), (&before, 0), "nothing changed, the name neither");
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        let named: PropSettings<()> = (1, Some("Sign".to_owned()), None, None);
+        assert!(prop_set_on(&mut state, named, |()| Ok(picture())).is_ok());
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed), "still typing");
+
+        if let Some(draft) = state.editing.as_mut() {
+            (draft.selected, draft.typing) = (None, None);
+        }
+        assert!(prop_set_on(&mut state, given("Sign"), |()| Err("no such file".to_owned())).is_err());
+        assert_eq!(state.props[1].slide, before[1].slide, "a picture that can't be read changes nothing");
+        assert!(prop_set_on(&mut state, given("Sign"), |()| Ok(picture())).is_ok());
+        let shown = state.editing.as_ref().map(|draft| draft.slide.objects.len());
+        assert_eq!((shown, state.removed.len()), (Some(1), 1));
+        assert_ne!(state.props[1].slide.objects[0].id, typed);
     }
 
     #[test]
