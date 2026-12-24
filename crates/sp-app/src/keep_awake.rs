@@ -70,6 +70,13 @@ pub fn any_on(shows: &[bool], on: &[bool]) -> bool {
     shows.iter().zip(on).any(|(shows, on)| *shows && *on)
 }
 
+/// Whether the computer is to be kept awake: while a screen is on ([`any_on`]), and in a copy that
+/// runs its screens only (`room`, `screens_only`) always. With its TV off for the week no screen is
+/// on, and a box asleep would neither see the TV come back nor hear a phone, with nobody to wake it.
+pub fn wanted(room: bool, shows: &[bool], on: &[bool]) -> bool {
+    room || any_on(shows, on)
+}
+
 /// How a system is asked to keep the display awake. Each call is quick and never waits; the
 /// state ([`KeepAwake`]) decides when each is made.
 pub trait Hold {
@@ -692,7 +699,7 @@ mod tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use super::{FIRST_LOOK, Hold, KeepAwake, LOOK_EVERY, TRY_AGAIN_AFTER, any_on, shows};
+    use super::{FIRST_LOOK, Hold, KeepAwake, LOOK_EVERY, TRY_AGAIN_AFTER, any_on, shows, wanted};
     use crate::screens::{DeckLinkOut, Keyer, Placed};
 
     /// What a made-up hold was asked, and what it gives next (it holds, as "fake", when told
@@ -892,5 +899,7 @@ mod tests {
         assert!(any_on(&[false, true], &[true, true]));
         assert!(!any_on(&[true, false], &[false, true]), "switched off, or its kind is");
         assert!(!any_on(&[], &[]));
+        assert!(!wanted(false, &[false], &[true]) && wanted(false, &[true], &[true]));
+        assert!(wanted(true, &[false], &[true]) && wanted(true, &[], &[]), "a room box, with its TV off");
     }
 }

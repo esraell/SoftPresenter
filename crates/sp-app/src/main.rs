@@ -16239,6 +16239,16 @@ impl App {
             running.home_state.screens_changed = true;
             differs = true;
         }
+        // A box that runs its screens only fills every TV plugged into it: one with no screen gets
+        // one. (Never in a quiet run, whose computer's displays are somebody's.)
+        if screens_only::on() && !quiet {
+            let added = screens::fill_a_room(&mut running.home_state.screens, &displays);
+            if added > 0 {
+                applog::event("screens", &format!("displays no screen filled: {added} more, added for them"));
+                running.home_state.screens_changed = true;
+                differs = true;
+            }
+        }
         if running.home_state.operator_displays != operator {
             running.home_state.operator_displays.clone_from(&operator);
             differs = true;
@@ -16322,7 +16332,8 @@ impl App {
         // The display is kept awake while a screen is on: asked of the system only when that
         // changes (the call is quick, and never made on the screens' thread). Never again once
         // the quit has begun, though the screens are still brought in line while it waits.
-        let screens_on = !quitting && running.output.is_some() && keep_awake::any_on(&would_show, &on_flags);
+        let screens_on =
+            !quitting && running.output.is_some() && keep_awake::wanted(screens_only::on(), &would_show, &on_flags);
         if self.keep_awake.set(screens_on, Instant::now()).is_some() {
             running.home_state.notices.trouble(keep_awake::notice_words());
         }
@@ -16336,8 +16347,11 @@ impl App {
             }
         }
         running.retired.retain(|(_, since)| since.elapsed() < Duration::from_secs(2));
-        // Which screens' displays are away (said once, and taken back when they return).
-        let now_away = window_plan::away(&list, &on_flags, &displays);
+        // Which screens' displays are away (said once, and taken back when they return). Not one
+        // that has another display meanwhile, as at a box that runs its screens only.
+        let nowhere: Vec<bool> =
+            on_flags.iter().zip(&placed).map(|(on, place)| *on && matches!(place, Placed::Nothing(_))).collect();
+        let now_away = window_plan::away(&list, &nowhere, &displays);
         let (said, over) = window_plan::notice_changes(&running.away, &now_away);
         for text in said {
             applog::event("screens", &text);
