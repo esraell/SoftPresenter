@@ -10685,6 +10685,83 @@ fn slides_changed_over_a_playing_video_dissolve_from_their_textures() {
     }
 }
 
+/// A slide changed over a playing video is laid out once for each place that shows it, the window,
+/// the live preview and an NDI picture, whether it cuts or dissolves. It was laid out twice: whole, and again as
+/// the part kept over the video (in a cut, for the video's next picture). While that went on no
+/// picture of the video was shown.
+#[test]
+fn a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place() {
+    let name = "a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place";
+    let Some(run) = Run::new(name) else { return };
+    let Some(ffmpeg) = sp_video::ffmpeg_program() else {
+        say_skipped(name, "FFmpeg isn't on this computer");
+        return;
+    };
+    let video = run.file("Moving.mkv");
+    let made = Command::new(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=40", "-c:v", "ffv1"])
+        .arg(&video)
+        .stdin(Stdio::null())
+        .status();
+    if !made.is_ok_and(|status| status.success()) {
+        say_skipped(name, "this computer's FFmpeg can't make a test video");
+        return;
+    }
+    let words = song_text(&[
+        ("Verse 1", "Morning light on the hill"),
+        ("Verse 2", "We walk the quiet road"),
+        ("Verse 3", "Evening comes with gentle rain"),
+        ("Verse 4", "Night falls soft on the town"),
+        ("Verse 5", "A lamp is lit in every home"),
+    ]);
+    let file = run.file("Hill Road.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    // (Where slides are painted on the processor, a cut in a window is still painted whole first.)
+    let trace = [("SOFTPRESENTER_TRACE_LIVE", "1"), ("SOFTPRESENTER_SLIDE_PAINTER", "gpu")];
+    let ndi = [("SOFTPRESENTER_PRETEND_NDI", "2"), ("SOFTPRESENTER_NDI", "Stream")];
+    // (A cut's NDI picture that finds the one before still on its way back is drawn after it, whole:
+    // only the dissolves are counted with NDI on.)
+    for (at, (look, on_ndi)) in
+        [("cut", false), ("dissolve:0.4", false), ("dissolve:0.4", true)].into_iter().enumerate()
+    {
+        let switches: Vec<_> = trace.into_iter().chain(ndi.into_iter().filter(|_| on_ndi)).collect();
+        let copy = run.start(&switches);
+        if draws_in_software(&copy) {
+            say_skipped(name, "this computer draws in software, too slowly for a fade's pictures");
+            copy.quit().assert_clean(&run);
+            return;
+        }
+        if at == 0 {
+            copy.ok(&["song", "import", &file.to_string_lossy()]);
+            copy.ok(&["media", "add", &video.to_string_lossy()]);
+        }
+        copy.ok(&["settings", "set", "transition=cut"]);
+        copy.ok(&["media", "show", "Moving.mkv"]);
+        std::thread::sleep(Duration::from_millis(2500));
+        copy.ok(&["go", "Hill Road"]);
+        std::thread::sleep(Duration::from_millis(1500));
+        copy.ok(&["settings", "set", &format!("transition={look}")]);
+        std::thread::sleep(Duration::from_millis(500));
+        for _ in 0..2 {
+            let from = run.log().len();
+            copy.ok(&["next"]);
+            std::thread::sleep(Duration::from_millis(1500));
+            let log = run.log();
+            let laid =
+                |line: &str| line.split_once("was laid out (")?.1.split_once(')').map(|(size, _)| size.to_owned());
+            let mut sizes: Vec<String> = log.get(from..).unwrap_or_default().lines().filter_map(laid).collect();
+            sizes.sort_unstable();
+            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}"));
+            let mut places = sizes.clone();
+            places.dedup();
+            assert!(places.len() >= 2, "the window and the live preview: {sizes:?}{}", run.context());
+            assert!(!on_ndi || places.iter().any(|size| size == "1920 x 1080"), "NDI's: {sizes:?}{}", run.context());
+            assert_eq!(sizes, places, "{look}: each once{}", run.context());
+        }
+        copy.quit().assert_clean(&run);
+    }
+}
+
 /// A screen's window uncovered while a fade is under way (another window going from over it, as
 /// over a quiet copy's, behind everything, on a computer running other tests) lets the fade go on
 /// to its end, in the windows and on NDI. It used to have every screen drawn again at once, which
