@@ -1763,7 +1763,8 @@ fn a_settings_file_whose_save_fails_is_tried_again_and_kept_in_not_saved_at_quit
 }
 
 /// Which videos' scaling was chosen is a file of its own beside the media list: a save of it that
-/// fails is told as its own, tried again, and kept under its own name at quit.
+/// fails is told as its own, tried again, and kept under its own name at quit. It is written only once
+/// the list is: else a scaling whose list was lost would count as decided.
 #[test]
 fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
     // Not kept on a Mac (`media::SQUASHED_BEFORE`).
@@ -1784,18 +1785,26 @@ fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
     };
     let scaling = run.data.join("media-scaling.json");
     let saving = run.data.join("media-scaling.json.part");
-    std::fs::create_dir_all(&saving).expect("a folder where the save is written");
+    let list = run.data.join("media.json");
+    let saving_list = run.data.join("media.json.part");
+    wait_until(&run, "both in the list", Duration::from_secs(15), || {
+        std::fs::read_to_string(&list).is_ok_and(|text| text.contains("Second.mp4"))
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    std::fs::create_dir_all(&saving_list).expect("a folder where the list's save is written");
     copy.ok(&["media", "set", "first", "scaling=fill"]);
+    wait_until(&run, "the list's failure said", Duration::from_secs(15), || told("Could not save the media list") == 1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!scaling.exists(), "not before the list is written{}", run.context());
+    std::fs::create_dir_all(&saving).expect("a folder where the save is written");
+    std::fs::remove_dir(&saving_list).expect("the folder taken away");
     wait_until(&run, "the failure said", Duration::from_secs(15), || told("Could not save the videos' scaling") == 1);
-    assert_eq!(told("Could not save the media list"), 0, "the list was saved{}", run.context());
+    assert_eq!(told("Could not save the media list"), 1, "the list was saved{}", run.context());
     std::fs::remove_dir(&saving).expect("the folder taken away");
     wait_until(&run, "it written on a later try", Duration::from_secs(15), || ids(&scaling) == 1);
-    // Still failing at quit.
-    let failures = || run.log().matches("[saving] could not write").count();
-    let before = failures();
+    // Failing at quit, which writes it after the list all the same.
     std::fs::create_dir_all(&saving).expect("a folder where the save is written");
     copy.ok(&["media", "set", "second", "scaling=fill"]);
-    wait_until(&run, "the second failure", Duration::from_secs(15), || failures() > before);
     copy.quit().assert_clean(&run);
     let kept = std::fs::read_dir(run.data.join("Not saved")).into_iter().flatten().flatten();
     let kept: Vec<_> = kept.filter(|e| e.file_name().to_string_lossy().starts_with("media-scaling ")).collect();

@@ -4148,6 +4148,9 @@ struct App {
     /// those whose scaling was decided or chosen, as last saved.
     fits_before: std::collections::HashSet<Uuid>,
     fits_settled: std::collections::HashSet<Uuid>,
+    /// Those of the media list last handed to the library's writer, with its save's number: kept once
+    /// the list is written.
+    fits_handed: Option<(u64, std::collections::HashSet<Uuid>)>,
     /// What the media layer, and the Announcements layer, playing from a followed folder
     /// remember between looks (see `followed`).
     following: [followed::Following; 2],
@@ -9990,8 +9993,8 @@ impl App {
         }
         match self.media_list_save() {
             Ok(save) => {
-                self.writer.write(save);
-                self.save_settled_fits();
+                let seq = self.writer.write(save);
+                self.note_settled_fits(seq);
             }
             Err(problem) => {
                 if let Some(running) = self.running.as_mut() {
@@ -10018,18 +10021,32 @@ impl App {
         list
     }
 
-    /// Keeps which videos' scaling was decided or chosen, when that has changed, where a later start
-    /// goes by it.
-    fn save_settled_fits(&mut self) {
-        if !media::SQUASHED_BEFORE {
-            return;
+    /// The media list was handed over to be written, as save `seq`: which videos' scaling is decided or
+    /// chosen in it is kept once it is written, never before (`save_settled_fits`).
+    fn note_settled_fits(&mut self, seq: u64) {
+        if media::SQUASHED_BEFORE {
+            self.fits_handed = Some((seq, media::settled_in(&self.media_list(Vec::new()))));
         }
-        let settled = media::settled_in(&self.media_list(Vec::new()));
+    }
+
+    /// The media list is written: which videos' scaling was decided or chosen in it is kept, when that
+    /// has changed, where a later start goes by it. Kept before the list, one whose list then couldn't be
+    /// written would count as decided with the scaling it had.
+    fn save_settled_fits(&mut self, settled: std::collections::HashSet<Uuid>) {
         if settled != self.fits_settled
             && let Some(save) = media::settled_to_save(&settled)
         {
             self.writer.write(save);
             self.fits_settled = settled;
+        }
+    }
+
+    /// Waits for everything handed to the library's writer and takes in how it went: twice, as the media
+    /// list written has one more file written after it (`save_settled_fits`).
+    fn wait_for_saves(&mut self) {
+        for _ in 0..2 {
+            self.writer.drain();
+            self.finish_saves();
         }
     }
 
@@ -10890,6 +10907,9 @@ impl App {
                         {
                             self.playlists_handed = Some((seq, running.home_state.services.for_log()));
                         }
+                        if kind == writer::Kind::MediaList {
+                            self.note_settled_fits(seq);
+                        }
                     }
                 }
                 _ => {
@@ -11072,6 +11092,9 @@ impl App {
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
                         applog::event("saving", &format!("playlists written: {said}"));
                         self.timelychurch.playlists_written();
+                    }
+                    if let Some((_, settled)) = self.fits_handed.take_if(|(handed, _)| *handed == seq) {
+                        self.save_settled_fits(settled);
                     }
                     // Saved at last, after saves of it failed: said, as their failure was.
                     if let Some(tries) = self.retries.done(&path) {
@@ -17668,8 +17691,7 @@ impl App {
         self.hand_over_all();
         self.say_saving_to_windows();
         self.finish_saves();
-        self.writer.drain();
-        self.finish_saves();
+        self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
             "quit",
@@ -17818,8 +17840,7 @@ impl App {
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
         self.finish_saves();
-        self.writer.drain();
-        self.finish_saves();
+        self.wait_for_saves();
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -17954,7 +17975,8 @@ impl App {
         // never missed between the two.
         let idle = self.writer.is_idle();
         self.finish_saves();
-        if !idle {
+        // (Taking it in may have handed over one more: `save_settled_fits`.)
+        if !idle || !self.writer.is_idle() {
             static SAVING_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let waited = self.quitting.map_or(Duration::ZERO, |since| since.elapsed());
             if waited >= Duration::from_secs(1)
@@ -19164,10 +19186,9 @@ impl ApplicationHandler<AppEvent> for App {
             self.hand_over_choices(Instant::now(), true);
             self.hand_over_lists(true);
             self.paced.flush(&self.writer);
-            self.writer.drain();
-            // What the writer did meanwhile: a song or theme whose save failed is kept in Not
+            // With what the writer did meanwhile: a song or theme whose save failed is kept in Not
             // saved (after the app's Quit), never left unread.
-            self.finish_saves();
+            self.wait_for_saves();
         } else {
             self.leave_at_once();
         }
@@ -20380,6 +20401,7 @@ fn main() -> ExitCode {
         followed_items: std::collections::HashSet::new(),
         fits_before: std::collections::HashSet::new(),
         fits_settled: std::collections::HashSet::new(),
+        fits_handed: None,
         following: Default::default(),
         lined_up_wait: Default::default(),
         video_refused: None,
