@@ -3616,7 +3616,9 @@ impl Output {
             timing: crate::applog::Timing::new("screen drawings"),
             video_pictures: 0,
             ticked_second: 0,
-            held: Held::new(Instant::now()),
+            // A tester's switch: SOFTPRESENTER_HELD_PASSES=<ms> has shorter passes written too.
+            held: Held::new(Instant::now())
+                .writing_from(held::written_from_asked(std::env::var("SOFTPRESENTER_HELD_PASSES").ok().as_deref())),
             fine_timer: sp_winapi::FineTimer::new(),
             fine_timer_said: false,
             adapter: None,
@@ -4430,8 +4432,12 @@ impl Output {
         }
         crate::applog::event("output", &line);
         // Whether the graphics library took a block of GPU memory meanwhile, which holds every
-        // thread that draws (see `output/gpu_memory.rs`).
-        self.look_at_gpu_memory();
+        // thread that draws (see `output/gpu_memory.rs`). Not after a shorter pass a tester
+        // asked to have written (SOFTPRESENTER_HELD_PASSES): the look takes the library's lock,
+        // and would be made many times a minute.
+        if took >= held::HELD {
+            self.look_at_gpu_memory();
+        }
     }
 
     /// Looks at the graphics library's blocks of GPU memory, and says in the log when they are
