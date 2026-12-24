@@ -4512,6 +4512,43 @@ fn an_announcement_loop_stays_on_a_video_ffmpeg_takes_over_late() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video on the Announcements layer whose still can't be read (its file went meanwhile) plays on there,
+/// by itself and from a media playlist (it was taken off as its item was marked).
+/// (Not on Windows, which doesn't let a file go that is being played.)
+#[cfg(not(windows))]
+#[test]
+fn an_announcements_video_plays_on_when_its_still_cant_be_read() {
+    let name = "an_announcements_video_plays_on_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow grey", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for (what, shown) in
+        [(["media", "Slow grey"], "Slow grey.mkv"), (["media-playlist", "Loop"], "Loop (Slow grey.mkv)")]
+    {
+        std::fs::write(&video, &whole).expect("the video");
+        // Testing aid: the bin's readers take 8 s for its still.
+        let from = run.log().len();
+        let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slow")]);
+        copy.ok(&["announce", what[0], what[1]]);
+        let place =
+            || copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64().unwrap_or(0.0);
+        wait_until(&run, "it playing", Duration::from_secs(7), || place() > 0.2);
+        std::fs::remove_file(&video).expect("the video's file");
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+        let before = place();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(copy.status()["announcements"], shown, "it stays{}", run.context());
+        assert!(place() > before + 1.0, "and plays on from {before}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
 /// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
 /// clock runs, and no picture comes): lossless video, which no Mac's own player decodes.
 #[cfg(target_os = "macos")]

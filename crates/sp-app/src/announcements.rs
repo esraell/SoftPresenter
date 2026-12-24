@@ -915,10 +915,11 @@ impl crate::App {
             Announce::Media(id) => {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
-                // was found not to be there).
+                // was found not to be there). A video on the screens plays on from the file it has open.
+                let shown = self.layer_shows_video(crate::followed::OnLayer::Announcements, id);
                 let there = self.running.as_ref().is_some_and(|running| {
                     let item = self.show.media().iter().find(|have| have.id == id);
-                    item.is_some_and(|item| running.home_state.files.unavailable(&item.path).is_none())
+                    item.is_some_and(|item| shown || running.home_state.files.unavailable(&item.path).is_none())
                 });
                 if !there {
                     self.apply(vec![sp_engine::Command::Clear(sp_engine::Layer::Announcements)]);

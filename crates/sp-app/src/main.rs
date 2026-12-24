@@ -5571,13 +5571,28 @@ impl App {
         }
     }
 
-    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read, or
-    /// playing it failed and the layer doesn't play it. (One that failed on the Media layer itself is
-    /// still the item shown until the playlist goes on from it: a whole round of those stops it.)
+    /// Whether `layer`'s own player for this media bin item has given a picture: it plays on from the
+    /// file it has open, though the file has gone or its still can't be read.
+    fn layer_shows_video(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        match layer {
+            followed::OnLayer::Media => {
+                self.video.as_ref().is_some_and(|(id, player)| *id == item && player.gave_picture())
+            }
+            followed::OnLayer::Announcements => (self.announcing.as_ref())
+                .filter(|on| on.item == Some(item))
+                .and_then(|on| on.video.as_ref())
+                .is_some_and(sp_video::Player::gave_picture),
+        }
+    }
+
+    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read
+    /// and the layer doesn't show its video already, or playing it failed and the layer doesn't play it.
+    /// (One that failed on the Media layer itself is still the item shown until the playlist goes on from
+    /// it: a whole round of those stops it.)
     fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
         let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
         let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
-        state.files.unavailable(&item.path).is_some()
+        state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
             || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
     }
 
