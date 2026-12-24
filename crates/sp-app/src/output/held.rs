@@ -25,17 +25,21 @@ use sp_render::vello;
 /// audience would have seen the picture stand still for three pictures of a 30 fps video.
 pub(super) const HELD: Duration = Duration::from_millis(100);
 
-/// Testing aid: SOFTPRESENTER_HELD_MS writes every pass held that many milliseconds or more to
-/// the log, with where its time went, in place of [`HELD`]: to find what holds a picture up for
-/// less (a 30 fps video loses one at 33 ms). Read once.
-fn held_from() -> Duration {
-    static FROM: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| {
-        std::env::var("SOFTPRESENTER_HELD_MS")
-            .ok()
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .map_or(HELD, Duration::from_millis)
-    })
+/// The shortest pass SOFTPRESENTER_HELD_PASSES can have written: shorter ones are most passes
+/// of a playing video, and writing each would itself hold the thread.
+const WRITTEN_FROM_AT_LEAST: Duration = Duration::from_millis(10);
+
+/// How long a pass must be held to be written to the log, as SOFTPRESENTER_HELD_PASSES asks:
+/// a whole number of milliseconds from [`WRITTEN_FROM_AT_LEAST`] up to [`HELD`], to see where
+/// the time of passes shorter than [`HELD`] goes (a slide's first drawing under a playing
+/// video, which costs it a picture or two). [`HELD`] for anything else: the switch only ever
+/// has more written, never less.
+pub(super) fn written_from_asked(asked: Option<&str>) -> Duration {
+    asked
+        .and_then(|asked| asked.trim().parse::<u64>().ok())
+        .map(Duration::from_millis)
+        .filter(|from| (WRITTEN_FROM_AT_LEAST..=HELD).contains(from))
+        .unwrap_or(HELD)
 }
 
 /// A pass this long already costs a 30 fps video a picture or so. Counted each minute, not
@@ -232,6 +236,9 @@ pub(super) struct Held {
     /// The last few other things that can hold a picture up, with when, and the next place.
     happened: [Option<(Instant, Happened)>; HAPPENINGS],
     next_happened: usize,
+    /// A pass held this long or longer is written to the log: [`HELD`], unless a tester asked
+    /// for shorter ones too (see [`written_from_asked`]).
+    written_from: Duration,
 }
 
 /// What the per-minute line says of the passes and the windows.
@@ -410,7 +417,15 @@ impl Held {
             next_kept: 0,
             happened: [None; HAPPENINGS],
             next_happened: 0,
+            written_from: HELD,
         }
+    }
+
+    /// The same, with passes held `from` or longer written to the log (see
+    /// [`written_from_asked`]); the minute's counts stay as they are.
+    pub(super) fn writing_from(mut self, from: Duration) -> Held {
+        self.written_from = from;
+        self
     }
 
     /// A pass begins, with the running totals as they stand.
@@ -568,8 +583,9 @@ impl Held {
         self.minute.waits.add(asked, waited);
     }
 
-    /// The pass ends now. Its length when it was held for [`HELD`] or more (it should then be
-    /// written, with [`Held::words`]); counted for the minute either way.
+    /// The pass ends now. Its length when it was held for [`HELD`] or more, or for as long as a
+    /// tester asked to have written (it should then be written, with [`Held::words`]); counted
+    /// for the minute either way, a held one only from [`HELD`].
     pub(super) fn end(&mut self, now: Instant) -> Option<Duration> {
         let took = now.saturating_duration_since(self.pass.began);
         crate::reports::stats::screens_pass(took);
@@ -578,11 +594,10 @@ impl Held {
             self.minute.slow += 1;
         }
         self.minute.longest = self.minute.longest.max(took);
-        if took < held_from() {
-            return None;
+        if took >= HELD {
+            self.minute.held += 1;
         }
-        self.minute.held += 1;
-        Some(took)
+        (took >= self.written_from).then_some(took)
     }
 
     /// The line for the pass under way, held `took` (see `Pass::words`).
@@ -599,7 +614,7 @@ impl Held {
             minute.slow,
             SLOW.as_millis(),
             minute.held,
-            held_from().as_millis(),
+            HELD.as_millis(),
             minute.shown,
             minute.not_shown,
         );
@@ -685,6 +700,34 @@ mod tests {
         // What no part covers is said, so the parts add up to the whole.
         assert!(line.contains("other 7.0 ms."), "{line}");
         assert!(!line.contains("scene build"), "parts that did not happen are left out: {line}");
+    }
+
+    /// SOFTPRESENTER_HELD_PASSES has shorter passes written too, never fewer, and counts no
+    /// more of them as held.
+    #[test]
+    fn a_tester_can_have_passes_shorter_than_held_written_too() {
+        let ms = Duration::from_millis;
+        assert_eq!(written_from_asked(None), HELD);
+        assert_eq!(written_from_asked(Some("30")), ms(30));
+        assert_eq!(written_from_asked(Some(" 10 ")), ms(10));
+        assert_eq!(written_from_asked(Some("100")), HELD);
+        for other in ["", "0", "9", "101", "5000", "-30", "30ms", "on"] {
+            assert_eq!(written_from_asked(Some(other)), HELD, "{other:?} changes nothing");
+        }
+
+        let start = Instant::now();
+        let mut held = Held::new(start);
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(40)), None, "40 ms is not written as it is");
+        let mut held = Held::new(start).writing_from(ms(30));
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(29)), None);
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(40)), Some(ms(40)), "written when asked from 30 ms");
+        assert_eq!(held.minute.held, 0, "and still not counted as held over 100 ms");
+        held.begin(start, Totals::default());
+        assert_eq!(held.end(start + ms(140)), Some(ms(140)));
+        assert_eq!(held.minute.held, 1);
     }
 
     #[test]

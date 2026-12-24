@@ -986,6 +986,12 @@ impl WgpuEngine {
         std::mem::take(&mut self.pool.destroyed)
     }
 
+    /// SoftPresenter: says something other than a buffer was let go that the GPU may still hold
+    /// (the picture atlas), for [`WgpuEngine::take_destroyed`].
+    pub(crate) fn note_destroyed(&mut self) {
+        self.pool.destroyed = true;
+    }
+
     /// SoftPresenter: lets go of everything a recording still holds: its buffers, the clears
     /// owed to buffers not made yet, and its textures. For a recording that was stopped
     /// part-way (a stage run on the processor panicked), whose own commands to free them

@@ -148,7 +148,7 @@ pub mod close {
     /// program's). Attach again.
     pub const NOT_MAIN: u16 = 4403;
     /// On `/api/room`: a message over its limit, or one the box can't read. A fault of the main's:
-    /// it doesn't reconnect by itself.
+    /// it waits a while before it tries again (`room::link`).
     pub const TOO_MUCH: u16 = 4413;
     /// On `/api/room`: the main's protocol version isn't this box's. Update one of them.
     pub const PROTOCOL: u16 = 4426;
@@ -2960,6 +2960,11 @@ impl Bucket {
             false
         }
     }
+
+    /// How long until [`Bucket::take`] lets one more in, as of its last look.
+    fn wait(&self) -> Duration {
+        Duration::from_secs_f64((1.0 - self.tokens).max(0.0) / self.rate).saturating_sub(self.at.elapsed())
+    }
 }
 
 /// A reply to a command: the page's id for it, and the reply exactly as `sp` gets it.
@@ -2979,15 +2984,28 @@ fn too_late(message: &serde_json::Value, now: u64) -> Option<Duration> {
     Some(Duration::from_millis(now.saturating_sub(sent))).filter(|late| *late > LATE_AFTER)
 }
 
-/// Whether a command takes something off the screens. Those have places of their own among a
-/// page's commands waiting for the app, so that a Clear isn't refused for what waits before it.
-fn takes_off(args: &[String]) -> bool {
-    let word = |n: usize| args.get(n).map(String::as_str);
+/// Whether a command, by its words, takes something off the screens. Those have a limit and
+/// places of their own among a page's commands, so that a Clear isn't refused for what else is
+/// sent.
+fn takes_off<'a>(word: impl Fn(usize) -> Option<&'a str>) -> bool {
     match word(0) {
         Some("clear") => true,
         Some("message" | "prop") => word(1) == Some("hide"),
         Some("stage") => word(1) == Some("message") && word(2) == Some("clear"),
         _ => false,
+    }
+}
+
+/// Whether a page's message is a command that takes something off the screens ([`takes_off`]), in
+/// words or by its id (`stage.message-clear`): read before the message is counted, so without
+/// making its words.
+fn is_clear(message: &serde_json::Value) -> bool {
+    if message.get("type").and_then(serde_json::Value::as_str) != Some("command") {
+        return false;
+    }
+    match message.get("cmd").and_then(serde_json::Value::as_str) {
+        Some(id) => takes_off(|n| id.split(['.', '-']).nth(n)),
+        None => takes_off(|n| message.get("args")?.get(n)?.as_str()),
     }
 }
 
@@ -3166,11 +3184,13 @@ struct PageState {
     events_due: bool,
     seen: Seen,
     bucket: Bucket,
+    /// What takes something off the screens, counted apart ([`is_clear`]).
+    clear_bucket: Bucket,
     expects: ExpectLimit,
     waiting: Arc<Semaphore>,
     /// When its device was last noted as seen ([`SEEN_EVERY`]).
     noted: Instant,
-    /// The commands waiting that take something off the screens ([`takes_off`]).
+    /// The commands waiting that take something off the screens ([`is_clear`]).
     clears: Arc<Semaphore>,
 }
 
@@ -3201,6 +3221,7 @@ async fn page(shared: Arc<Shared>, mut socket: WebSocket, caller: Caller) {
         events_due: false,
         seen: Seen::default(),
         bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
+        clear_bucket: Bucket::new(COMMANDS_A_SECOND, COMMANDS_A_SECOND * 2.0),
         expects: ExpectLimit::default(),
         waiting: Arc::new(Semaphore::new(MOST_WAITING_COMMANDS)),
         // Seen as it connected (the WebSocket's own request).
@@ -3525,9 +3546,12 @@ async fn take_message(
     let came = now_ms();
     // Every message counts, whatever it is, before anything else is done for it: a page sending
     // too many gets a refusal only for a command (with its id); anything else is not answered,
-    // and nothing is locked.
-    let allowed = state.bucket.take();
-    let Ok(message) = serde_json::from_str::<serde_json::Value>(text) else {
+    // and nothing is locked. What takes something off the screens counts apart, by a limit of
+    // its own: nothing else sent, by this page or another, keeps a Clear from the app.
+    let message = serde_json::from_str::<serde_json::Value>(text);
+    let clears = message.as_ref().is_ok_and(is_clear);
+    let allowed = if clears { state.clear_bucket.take() } else { state.bucket.take() };
+    let Ok(message) = message else {
         return allowed
             .then(|| error_message(Code::BadRequest, shared.said(|| t("remote.error.not_json", "That isn't JSON."))));
     };
@@ -3732,8 +3756,9 @@ async fn take_message(
             if let Some(Err(shape)) = if_rev.as_ref().map(crate::control::revs::if_rev_of) {
                 return Some(reply_message(&id, &Reply::refused(Code::BadRequest, shape)));
             }
-            // Every page's commands together are counted too: the app carries each out.
-            if !shared.commands.lock().is_ok_and(|mut all| all.take()) {
+            // Every page's commands together are counted too: the app carries each out. (Not what
+            // takes something off the screens: its places below are few enough.)
+            if !clears && !shared.commands.lock().is_ok_and(|mut all| all.take()) {
                 return Some(refused(
                     Code::Busy,
                     shared.said(|| {
@@ -3744,7 +3769,7 @@ async fn take_message(
                     }),
                 ));
             }
-            let places = if takes_off(&args) { &state.clears } else { &state.waiting };
+            let places = if clears { &state.clears } else { &state.waiting };
             let Ok(permit) = places.clone().try_acquire_owned() else {
                 return Some(refused(
                     Code::Busy,

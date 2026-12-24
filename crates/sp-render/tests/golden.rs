@@ -1104,6 +1104,136 @@ fn shared_box_planes_match_rows_in_two_painters() {
     assert_eq!(on_processor.take_left_to_gpu(), Some(sp_render::NotDrawn::OnGpu));
 }
 
+/// A slide with one picture box in its middle that shows the picture kept under `file`, for the
+/// tests of a video playing in a box.
+fn box_slide(file: &str) -> Slide {
+    let mut object = Object::image(file.to_owned(), "Video".to_owned(), 16, 9);
+    object.frame = Some(sp_model::SlideRect { x: 400.0, y: 160.0, w: 700.0, h: 700.0 });
+    object.kind = ObjectKind::image(file.to_owned(), None, sp_model::ImageFit::Fill);
+    Slide::new(vec![object])
+}
+
+/// The pixel in the middle of [`box_slide`]'s box as this painter draws the slide now, small.
+fn seen_in_box(painter: &mut Painter, slide: &Slide) -> [u8; 4] {
+    let (device, queue) = gpu();
+    let (w, h) = (192, 108);
+    let target = target_texture(device, w, h);
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let scene = build_scene(&mut Fonts::bundled_only(), Some(slide), &Theme::builtin(), w, h).scene;
+    painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+    pixel(&read_pixels(device, queue, &target).expect("read back"), w, 75, 51)
+}
+
+/// One picture of a video, all of one grey, as planes, made the picture a box shows: written
+/// into `last`'s texture when it fits it (`Painter::picture_from_planes_again`).
+fn grey_box_picture(
+    painter: &mut Painter,
+    (width, height): (u32, u32),
+    grey: u8,
+    last: Option<&sp_render::Picture>,
+) -> sp_render::Picture {
+    use sp_render::{YuvChroma, YuvColours, YuvMatrix, YuvPlanes};
+    let (device, queue) = gpu();
+    let (cw, ch) = YuvPlanes::chroma_size(width, height);
+    let luma = vec![grey; width as usize * height as usize];
+    let chroma = vec![128u8; cw as usize * ch as usize * 2];
+    let planes = YuvPlanes {
+        width,
+        height,
+        luma: &luma,
+        luma_row: width as usize,
+        chroma: YuvChroma::Interleaved(&chroma),
+        chroma_row: cw as usize * 2,
+        colours: YuvColours { matrix: YuvMatrix::Bt709, full_range: false },
+    };
+    painter.picture_from_planes_again(device, queue, &planes, last).expect("a picture")
+}
+
+/// Whether a pixel drawn is that grey of a video, as the GPU turns it into colours.
+fn is_video_grey(seen: [u8; 4], grey: u8) -> bool {
+    let colours = sp_render::YuvColours { matrix: sp_render::YuvMatrix::Bt709, full_range: false };
+    seen[..3].iter().zip(colours.rgb(grey, 128, 128)).all(|(seen, want)| seen.abs_diff(want) <= 2)
+}
+
+/// A video playing in a box: a hundred pictures of it go into one texture, each of two boxes
+/// has its own, every painter on the device draws the newest each time, and a picture of
+/// another size gets a texture of its own without touching the one before.
+#[test]
+fn a_box_videos_pictures_go_into_one_texture_and_the_newest_is_drawn() {
+    let (device, _) = gpu();
+    let mut output = Painter::new(device).expect("output painter");
+    let mut thumbs = Painter::new(device).expect("thumbnail painter");
+    let (one, two) = ("box-again-one.mkv", "box-again-two.mkv");
+    let (slide_one, slide_two) = (box_slide(one), box_slide(two));
+    let size = (8, 4);
+
+    let first = grey_box_picture(&mut output, size, 40, None);
+    let other_first = grey_box_picture(&mut output, size, 240, None);
+    assert!(!first.same_as(&other_first), "two boxes never share a picture");
+    let (mut last, mut other) = (first.clone(), other_first.clone());
+    for picture in 1..=100u8 {
+        let (grey, other_grey) = (40 + picture, 240 - picture);
+        last = grey_box_picture(&mut output, size, grey, Some(&last));
+        other = grey_box_picture(&mut output, size, other_grey, Some(&other));
+        assert!(last.same_as(&first), "picture {picture} of the first box went into another texture");
+        assert!(other.same_as(&other_first), "picture {picture} of the second box went into another texture");
+        if picture % 25 == 0 {
+            sp_render::show_picture(one, last.clone());
+            sp_render::show_picture(two, other.clone());
+            for painter in [&mut output, &mut thumbs] {
+                let (seen_one, seen_two) = (seen_in_box(painter, &slide_one), seen_in_box(painter, &slide_two));
+                assert!(is_video_grey(seen_one, grey), "picture {picture}: the first box shows {seen_one:?}");
+                assert!(is_video_grey(seen_two, other_grey), "picture {picture}: the second box shows {seen_two:?}");
+            }
+        }
+    }
+
+    // The video's size changes as it plays: a texture of its own, and the picture before goes
+    // on showing its own last pixels.
+    let smaller = grey_box_picture(&mut output, (4, 2), 90, Some(&last));
+    assert!(!smaller.same_as(&last));
+    sp_render::show_picture(one, smaller.clone());
+    assert!(is_video_grey(seen_in_box(&mut output, &slide_one), 90));
+    assert!(is_video_grey(seen_in_box(&mut thumbs, &slide_one), 90));
+    sp_render::show_picture(one, last.clone());
+    assert!(is_video_grey(seen_in_box(&mut thumbs, &slide_one), 140), "the picture before kept its pixels");
+    // And back: the smaller picture's texture is the one written now.
+    let back = grey_box_picture(&mut output, (4, 2), 100, Some(&smaller));
+    assert!(back.same_as(&smaller));
+
+    // A picture of copied pixels has no texture to write into: a new picture is made.
+    let rows = sp_render::Picture::from_rgba(8, 4, vec![255; 8 * 4 * 4]).expect("a picture");
+    assert!(!grey_box_picture(&mut output, size, 60, Some(&rows)).same_as(&rows));
+    sp_render::forget_picture(one);
+    sp_render::forget_picture(two);
+}
+
+/// What writing a box video's pictures into one texture saves the renderer: with a new picture
+/// for each, it keeps the ones before until its texture of pictures has no room, which grows
+/// for them; with one picture written again and again it stays as small as one picture needs, in
+/// a painter that has drawn nothing else (two other large pictures make it grow just the same).
+#[test]
+fn a_box_videos_pictures_leave_the_texture_of_pictures_no_larger_than_one_needs() {
+    let (device, _) = gpu();
+    let size = (1920, 1080);
+    let side_after = |file: &str, again: bool| {
+        let mut painter = Painter::new(device).expect("painter");
+        let slide = box_slide(file);
+        let mut last: Option<sp_render::Picture> = None;
+        for picture in 0..8u8 {
+            let made = grey_box_picture(&mut painter, size, 60 + picture, last.as_ref().filter(|_| again));
+            sp_render::show_picture(file, made.clone());
+            assert!(is_video_grey(seen_in_box(&mut painter, &slide), 60 + picture), "picture {picture}");
+            last = Some(made);
+        }
+        sp_render::forget_picture(file);
+        painter.pictures_texture_side()
+    };
+    let (each_new, written_again) = (side_after("box-side-new.mkv", false), side_after("box-side-again.mkv", true));
+    assert!(written_again <= 2048, "one 1920 x 1080 picture needs 2048, not {written_again}");
+    assert!(each_new > written_again, "a new picture each time grew it to {each_new}; written again, {written_again}");
+}
+
 #[test]
 fn a_text_background_is_drawn_behind_the_lines_or_across_the_box() {
     use sp_model::{LineFill, ObjectKind, Rgba};
@@ -3605,6 +3735,253 @@ fn say_step(
     );
 }
 
+/// What two screens show of a slide over a picture: a wide screen and a smaller one of another
+/// shape.
+fn on_two_screens(picture: &sp_render::Picture) -> [(sp_render::vello::Scene, u32, u32); 2] {
+    let (theme, slide) = (outlined_theme(), slide("Words over a picture", None));
+    [(1920, 1080), (1024, 768)].map(|(w, h)| {
+        let mut fonts = Fonts::bundled_only();
+        (sp_render::build_layers(&mut fonts, &layers_of(picture, &slide), &theme, w, h).scene, w, h)
+    })
+}
+
+/// A large picture unlike any other number's, so one drawn in place of another is seen.
+fn numbered_picture(number: u8) -> sp_render::Picture {
+    let (w, h) = (2560_u32, 1440_u32);
+    let size = 60 + u32::from(number) * 30;
+    let rgba = (0..w * h)
+        .flat_map(|at| {
+            let odd = (at % w / size + at / w / size) % 2 == 0;
+            if odd { [40 + number * 40, 60, 200 - number * 40, 255] } else { [90, 200 - number * 30, 30, 255] }
+        })
+        .collect();
+    sp_render::Picture::from_rgba(w, h, rgba).expect("picture")
+}
+
+/// Passes when two drawings are the same picture but for the last digits: where a picture sits in
+/// the renderer's texture of pictures changes how the scaling rounds.
+fn assert_same_but_for_rounding(name: &str, drawn: &[u8], right: &[u8]) {
+    assert_eq!(drawn.len(), right.len(), "{name}");
+    let most = drawn.iter().zip(right).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(most <= 3, "{name}: a colour is {most} steps from what it should be");
+}
+
+/// What each picture looks like on both screens, drawn by a painter that draws nothing else.
+fn drawn_alone(easel: &Easel, pictures: &[sp_render::Picture]) -> Vec<[Vec<u8>; 2]> {
+    pictures
+        .iter()
+        .map(|picture| {
+            let mut alone = Easel::sharing_the_device_of(easel);
+            on_two_screens(picture).map(|(scene, w, h)| alone.paint(&scene, w, h).expect("drawn alone"))
+        })
+        .collect()
+}
+
+/// Large pictures one after another, each a change, leave the renderer's texture of pictures at its
+/// ordinary size, where it used to grow to 256 MB at the third and stay (as it does here when it
+/// is not told of the changes). Each is drawn as a painter that draws nothing else draws it, one
+/// that comes back too: on one screen, and on two.
+#[test]
+fn large_pictures_one_after_another_do_not_outgrow_the_texture_and_are_drawn_right() {
+    let pictures: Vec<_> = (0..4).map(numbered_picture).collect();
+    let right = drawn_alone(&Easel::new(), &pictures);
+    for (screens, told, side) in [(1, true, 4096), (2, true, 4096), (1, false, 8192)] {
+        let mut easel = Easel::new();
+        for at in [0, 1, 2, 3, 0, 3, 1, 2] {
+            if told {
+                easel.painter.something_new();
+            }
+            for (screen, (scene, w, h)) in on_two_screens(&pictures[at]).into_iter().take(screens).enumerate() {
+                let drawn = easel.paint(&scene, w, h).expect("drawn");
+                let name = format!("picture {at} at {w} x {h}, {screens} screens, told {told}");
+                assert_same_but_for_rounding(&name, &drawn, &right[at][screen]);
+            }
+        }
+        assert_eq!(easel.painter.pictures_texture_side(), side, "{screens} screens, told of the changes: {told}");
+        assert_eq!(easel.painter.pictures_outgrown(), !told);
+    }
+}
+
+/// Pictures that are on a screen together get the room they need: three large ones on one slide.
+/// Once nothing moves that room is given back, and everything after is drawn right: what was on
+/// the screens, a new picture, words alone, and the three together again.
+#[test]
+fn the_texture_of_pictures_is_made_small_while_nothing_moves_and_what_comes_next_is_drawn_right() {
+    let mut easel = Easel::new();
+    let (w, h) = (1920, 1080);
+    let pictures: Vec<_> = (0..4).map(numbered_picture).collect();
+    let right = drawn_alone(&easel, &pictures);
+    let mut together = sp_render::vello::Scene::new();
+    for (at, picture) in pictures[..3].iter().enumerate() {
+        let place = sp_render::vello::kurbo::Affine::translate((at as f64 * 640.0, 0.0));
+        together.append(&media_scene(picture, 640, 1080), Some(place));
+    }
+    let three = Easel::sharing_the_device_of(&easel).paint(&together, w, h).expect("drawn alone");
+    let words = sp_render::build_scene(
+        &mut Fonts::bundled_only(),
+        Some(&slide("Words with no picture", None)),
+        &outlined_theme(),
+        w,
+        h,
+    )
+    .scene;
+    let words_right = Easel::sharing_the_device_of(&easel).paint(&words, w, h).expect("drawn alone");
+    let shrink = |easel: &mut Easel| easel.painter.shrink_pictures(&easel.device, &easel.queue).expect("asked");
+    // Nothing to give back before anything is drawn.
+    assert!(!shrink(&mut easel));
+    for round in 0..2 {
+        easel.painter.something_new();
+        let drawn = easel.paint(&together, w, h).expect("drawn");
+        assert_same_but_for_rounding(&format!("three together, round {round}"), &drawn, &three);
+        assert_eq!(easel.painter.pictures_texture_side(), 8192);
+        assert!(easel.painter.pictures_outgrown());
+        assert!(shrink(&mut easel));
+        assert_eq!(easel.painter.pictures_texture_side(), 4096);
+        assert!(!easel.painter.rest(&easel.device, &easel.queue), "the GPU is still to let the old one go");
+        easel.rest();
+        assert!(!shrink(&mut easel), "small already");
+        // What was on the screens is drawn again (a window uncovered, a message over it), then
+        // something new, then words alone, then the first again.
+        for (at, new) in [(2, false), (3, true), (2, true)] {
+            if new {
+                easel.painter.something_new();
+            }
+            for (screen, (scene, w, h)) in on_two_screens(&pictures[at]).into_iter().enumerate() {
+                let drawn = easel.paint(&scene, w, h).expect("drawn");
+                let name = format!("picture {at} at {w} x {h} after a rest, round {round}");
+                assert_same_but_for_rounding(&name, &drawn, &right[at][screen]);
+            }
+        }
+        assert_eq!(easel.painter.pictures_texture_side(), 4096);
+        let drawn = easel.paint(&words, w, h).expect("drawn");
+        assert_same_but_for_rounding("words alone", &drawn, &words_right);
+    }
+}
+
+/// Pictures as the app reads them for a 4K screen, two of which the small texture has no room for:
+/// the operator's preview draws both sides of a fade between them, so the texture grows. It then
+/// stays, however long the screens stand still, until words alone or smaller pictures are up. Made
+/// small meanwhile, it grew again at every change, with both pictures sent anew.
+#[test]
+fn the_texture_of_pictures_is_kept_for_a_4k_screens_pictures_and_given_back_for_words() {
+    let mut easel = Easel::new();
+    let (w, h) = (1280, 720);
+    let picture = |number: u8, w: u32, h: u32| {
+        let rgba = (0..w * h).flat_map(|at| [number * 60, (at % 251) as u8, 90, 255]).collect();
+        media_scene(&sp_render::Picture::from_rgba(w, h, rgba).expect("picture"), 1280, 720)
+    };
+    let large: Vec<_> = (0..3).map(|number| picture(number, 3840, 2160)).collect();
+    let (small, tall) = (picture(3, 2560, 1440), picture(3, 1440, 2560));
+    let words = slide("Words with no picture", None);
+    let words = sp_render::build_scene(&mut Fonts::bundled_only(), Some(&words), &outlined_theme(), w, h).scene;
+    // What the app does once the screens have stood still with `shown` up.
+    let stood_still = |easel: &mut Easel, shown: &sp_render::vello::Scene| {
+        if Painter::may_shrink_pictures([shown]) {
+            easel.painter.shrink_pictures(&easel.device, &easel.queue).expect("asked");
+        }
+        easel.rest();
+    };
+    easel.paint(&large[0], w, h).expect("drawn");
+    let mut sides = Vec::new();
+    for change in [1, 2, 0] {
+        let before = &large[(change + 2) % 3];
+        easel.painter.something_new();
+        // The screen's window draws the new picture, and the preview both sides of its fade.
+        for scene in [&large[change], before, &large[change]] {
+            sides.push(easel.painter.pictures_texture_side());
+            easel.paint(scene, w, h).expect("drawn");
+        }
+        stood_still(&mut easel, &large[change]);
+    }
+    let grew = sides.windows(2).filter(|pair| pair[1] > pair[0]).count();
+    assert!(grew <= 1, "it grew {grew} times: {sides:?}");
+    assert_eq!(easel.painter.pictures_texture_side(), 8192, "kept while such a picture is up");
+    easel.painter.something_new();
+    easel.paint(&words, w, h).expect("drawn");
+    stood_still(&mut easel, &words);
+    assert_eq!(easel.painter.pictures_texture_side(), 4096, "given back for words");
+    // Two of these have room side by side, whichever way they lie.
+    assert!(Painter::may_shrink_pictures([&small, &tall, &words]));
+    assert!(!Painter::may_shrink_pictures([&words, &large[0]]), "one of several screens is enough");
+}
+
+/// Not a check: what each change costs the thread that draws the screens, with 2560 x 1440
+/// pictures on a 1920 x 1080 screen, as it was (nothing said of a change) and as it is; and what
+/// making the texture small costs, and the first change after it. Run it by name, in a release build:
+/// `cargo test --release -p sp-render --test golden picture_changes_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a timing, not a check: run with --ignored --nocapture"]
+fn picture_changes_cost() {
+    use std::time::Instant;
+    let (w, h) = (1920, 1080);
+    let (device, queue) = gpu();
+    let mut fonts = Fonts::bundled_only();
+    let (theme, words) = (outlined_theme(), slide("Glory to God in the highest", Some("Слава Богу в вышних")));
+    let texture = target_texture(device, w, h);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    for round in 0..3 {
+        for (way, says) in [("as it was", false), ("as it is", true)] {
+            eprintln!("Round {round}, {way}:");
+            let mut painter = Painter::new(device).expect("painter");
+            painter.prepare_video(device, queue, 1920, 1080).expect("readied");
+            let pictures: Vec<_> = (0..8).map(|_| busy_picture(2560, 1440)).collect();
+            let mut change = |painter: &mut Painter, name: &str, at: usize| {
+                let scene = sp_render::build_layers(&mut fonts, &layers_of(&pictures[at], &words), &theme, w, h).scene;
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
+                if says {
+                    painter.something_new();
+                }
+                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                say_step(&format!("{name} {at}"), painter, began, before, waited);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+            };
+            for at in 0..6 {
+                change(&mut painter, "picture", at);
+            }
+            change(&mut painter, "back to picture", 0);
+            if says {
+                // Grown as three pictures on one slide would have it, to be made small.
+                let mut together = sp_render::vello::Scene::new();
+                pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
+                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let began = Instant::now();
+                assert!(painter.shrink_pictures(device, queue).expect("made small"));
+                eprintln!("  making the texture small: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+                while !painter.rest(device, queue) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            change(&mut painter, "after a rest, picture", 6);
+            change(&mut painter, "then picture", 7);
+            // A transition that moves its pictures draws the old one again with the new: the first
+            // step sends both after a rest, and otherwise only the new.
+            if says {
+                let mut together = sp_render::vello::Scene::new();
+                pictures[..3].iter().for_each(|picture| together.append(&media_scene(picture, w, h), None));
+                painter.paint(device, queue, &together, &view, w, h).expect("paint");
+                assert!(painter.shrink_pictures(device, queue).expect("made small"));
+                while !painter.rest(device, queue) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                painter.something_new();
+            }
+            let (old, new) = (media_scene(&pictures[7], w, h), media_scene(&pictures[0], w, h));
+            let (push, side) = (sp_model::TransitionKind::Push, sp_model::Direction::FromLeft);
+            for step in [0.1_f32, 0.2, 0.3] {
+                let scene = sp_render::transition(push, side, &old, &new, step, w, h);
+                let (began, before, waited) = (Instant::now(), painter.work(), painter.gpu_waited());
+                painter.paint(device, queue, &scene, &view, w, h).expect("paint");
+                say_step(&format!("a push, at {step}"), &painter, began, before, waited);
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                eprintln!("      until the GPU had finished it: {:.2} ms", began.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+    }
+}
+
 /// Not a check: what the first drawing of a big picture costs the thread that draws it, part by
 /// part, at 3840 by 2160 with a 3840 by 2160 picture behind words, from the state the screens'
 /// painter is in when the app has started (readied for a 1080p video). Then the same slide again
@@ -3789,6 +4166,31 @@ fn the_early_stages_on_the_processor_draw_the_same_pictures() {
         assert!(now <= kept, "no more memory after more pictures: {now} bytes, {kept} before");
     }
     eprintln!("kept between pictures with the early stages on the processor: {} MB", kept >> 20);
+}
+
+/// The graphics stand still with two pictures: a third is waited for and given up, but one
+/// painted aside (the operator's preview) is drawn at once; and one of those unfinished holds up
+/// nobody else, only the next painted aside.
+#[test]
+fn a_picture_painted_aside_waits_for_nothing_and_nothing_waits_for_it() {
+    let mut easel = easel_with_early_stages_on_processor();
+    let (_, scene) = heavy_scenes(640, 360, 1).swap_remove(0);
+    let expected = easel.paint(&scene, 640, 360).expect("paint");
+    easel.painter.wait_at_most(Some(std::time::Duration::from_millis(50)));
+    let stuck = easel.painter.pretend_unfinished(2, 0);
+    assert!(matches!(easel.paint(&scene, 640, 360), Err(sp_render::PaintError::NotNow(_))));
+    assert!(easel.painter.room_aside(&easel.device));
+    assert!(!easel.painter.set_aside(true));
+    let aside = easel.paint(&scene, 640, 360).expect("paint aside");
+    assert_same_picture("painted aside", &aside, &expected);
+    assert!(easel.painter.set_aside(false));
+    drop(stuck);
+    let stuck = easel.painter.pretend_unfinished(0, 1);
+    assert!(!easel.painter.room_aside(&easel.device));
+    easel.paint(&scene, 640, 360).expect("nothing waits for one painted aside");
+    drop(stuck);
+    easel.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    assert!(easel.painter.room_aside(&easel.device));
 }
 
 /// The painter keeps the stages' large working buffers from one picture to the next there, made

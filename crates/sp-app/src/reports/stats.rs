@@ -82,9 +82,14 @@ pub enum Count {
     Keys,
     Clicks,
     RemoteActions,
+    /// Why each picture that did not reach a window didn't (`drawing::NotShown`).
+    NotShownLate,
+    NotShownTimedOut,
+    NotShownCovered,
+    NotShownSetUp,
 }
 
-pub const COUNTS: usize = 11;
+pub const COUNTS: usize = 15;
 static COUNTERS: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 /// Counts one.
@@ -211,8 +216,9 @@ fn round1(value: f32) -> f32 {
     (value * 10.0).round() / 10.0
 }
 
-/// The operator's window drew once, taking this long.
-pub fn ui_frame(took: Duration) {
+/// The operator's window drew once, taking this long, spent in these steps. The steps are looked
+/// at only for a slow drawing, which is an event with the step it spent longest in.
+pub fn ui_frame(took: Duration, steps: &super::drawing::Steps) {
     if !is_on() {
         return;
     }
@@ -225,7 +231,9 @@ pub fn ui_frame(took: Duration) {
         bump(Count::UiOver100);
         static LAST: AtomicU64 = AtomicU64::new(0);
         if once_a_second(&LAST) {
-            event_ms("slow_frame", took.as_secs_f64() * 1000.0);
+            let (step, spent) = steps.slowest(took);
+            let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+            note("slow_frame", None, Some(ms(took)), Some((step, ms(spent))));
         }
     }
 }
@@ -418,48 +426,56 @@ pub struct Event {
     pub kind: &'static str,
     pub n: Option<f64>,
     pub ms: Option<f64>,
+    /// The step a slow frame spent longest in (`drawing::STEPS`), and for how long.
+    pub step: Option<(&'static str, f64)>,
 }
 
 const EVENTS_KEPT: usize = 400;
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 
-fn note(kind: &'static str, n: Option<f64>, ms: Option<f64>) {
+fn note(kind: &'static str, n: Option<f64>, ms: Option<f64>, step: Option<(&'static str, f64)>) {
     if !is_on() {
         return;
     }
     // A lock someone holds is not waited for: the event is lost rather than the caller held up.
     if let Ok(mut events) = EVENTS.try_lock() {
-        push(&mut events, kind, n, ms);
+        push(&mut events, kind, n, ms, step);
     }
 }
 
-fn push(events: &mut Vec<Event>, kind: &'static str, n: Option<f64>, ms: Option<f64>) {
+fn push(
+    events: &mut Vec<Event>,
+    kind: &'static str,
+    n: Option<f64>,
+    ms: Option<f64>,
+    step: Option<(&'static str, f64)>,
+) {
     if events.len() >= EVENTS_KEPT {
         events.remove(0);
     }
-    events.push(Event { t: reported_ms() as f64 / 1000.0, kind, n, ms });
+    events.push(Event { t: reported_ms() as f64 / 1000.0, kind, n, ms, step });
 }
 
 /// Notes that something happened.
 pub fn event(kind: &'static str) {
-    note(kind, None, None);
+    note(kind, None, None, None);
 }
 
 /// Notes that something happened, with a count.
 pub fn event_n(kind: &'static str, n: f64) {
-    note(kind, Some(n), None);
+    note(kind, Some(n), None, None);
 }
 
 /// Notes that something happened, with how long it took.
 pub fn event_ms(kind: &'static str, ms: f64) {
-    note(kind, None, Some(ms));
+    note(kind, None, Some(ms), None);
 }
 
 /// The same for the watchdog, whose thread draws nothing: it waits for the lock (held for a moment
 /// at a time), so a freeze is never lost to the reporter reading the events just then.
 pub fn event_surely(kind: &'static str, n: Option<f64>, ms: Option<f64>) {
     if is_on() {
-        push(&mut EVENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), kind, n, ms);
+        push(&mut EVENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner), kind, n, ms, None);
     }
 }
 

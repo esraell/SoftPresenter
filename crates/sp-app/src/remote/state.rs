@@ -188,8 +188,8 @@ impl Cadence {
     /// What happened is published as soon as the loop has done it, at most every
     /// [`PUBLISH_EVERY`]: something that comes sooner is published when that time comes. A
     /// command's change goes at once, whatever the pace ([`Pass::Command`]). The
-    /// seldom-changing parts go with any publish from a little before their time, so the drawing
-    /// of the window each second for its clock carries them, with no wake of their own. When
+    /// seldom-changing parts go with any publish from a little before their time, so whatever
+    /// happens then (a running timer's second, say) carries them, with no wake of their own. When
     /// nothing happens, the loop wakes for the state only a little after their time, a backstop
     /// for anything changed without stirring the loop, never at the rate of [`PUBLISH_EVERY`]: a
     /// loop that woke for nothing once kept publishing twenty times a second, and woke more than
@@ -710,11 +710,16 @@ impl crate::App {
             .iter()
             .map(|item| uploads.as_deref().is_some_and(|folder| crate::media::is_sent(&item.path, folder)))
             .collect();
+        // Why a picture or video can't be shown now, as a tap on it is told. (An input says how it
+        // stands itself.)
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let files = self.show.media().iter().map(|item| state.filter(|_| item.ndi.is_none()).zip(Some(item)));
+        let refused: Vec<Option<String>> = files.map(|file| file.and_then(|(s, item)| s.media_refusal(item))).collect();
         let entries: Vec<Value> = items
             .into_iter()
-            .zip(sent)
+            .zip(sent.into_iter().zip(refused))
             .enumerate()
-            .map(|(at, ((id, name, fit, looping, video, input), sent))| {
+            .map(|(at, ((id, name, fit, looping, video, input), (sent, refused)))| {
                 let poster = input.is_none().then(|| format!("/thumb/{id}/usual/{}.jpg", self.media_look(id)));
                 let input = input.map(|source| {
                     json!({"id": crate::ndi_in::page_id(&source), "name": sp_model::ndi_short_name(&source),
@@ -722,7 +727,7 @@ impl crate::App {
                 });
                 json!({"number": at + 1, "id": id, "name": name, "kind": if video { "video" } else { "picture" },
                        "fit": format!("{fit:?}").to_lowercase(), "loop": looping, "poster": poster, "input": input,
-                       "sent": sent})
+                       "sent": sent, "refused": refused})
             })
             .collect();
         // Membership comes from files. The per-file settings only hold exceptions, such as
@@ -756,6 +761,7 @@ impl crate::App {
         let state = self.running.as_ref().map(|r| &r.home_state);
         let showing =
             self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| (item.id, item.name.clone()));
+        let coming = self.media_coming().map(|item| json!({"id": item.id, "name": item.name}));
         let level = state.map_or(100, |s| s.video_level);
         let video = state.and_then(|s| s.video_live.clone());
         let set_to_go_on =
@@ -792,6 +798,7 @@ impl crate::App {
         });
         json!({
             "showing": showing.map(|(id, name)| json!({"id": id, "name": name})),
+            "coming": coming,
             "video": video,
             "ndi_muted": self.live_ndi_item().and_then(|item| item.ndi.as_ref()).map(|ndi| ndi.muted),
             "media_playlist": media_playlist,

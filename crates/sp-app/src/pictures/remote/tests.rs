@@ -272,6 +272,16 @@ fn a_picture_too_big_is_refused() {
     }
 }
 
+/// A picture there is too little memory for now says that, not that it has too many pixels.
+#[test]
+fn a_picture_with_no_memory_for_it_says_so() {
+    let fits = (1920, 1080);
+    let why = |refused: Refused| Failure::from(refused).code();
+    assert_eq!(why(Refused::NoMemory { needs: 1 << 30, fits }), "no_memory");
+    assert_eq!(why(Refused::TooLarge { width: 9000, height: 9000, fits }), "too_many_pixels");
+    assert_eq!(why(Refused::Damaged), "damaged");
+}
+
 /// Bytes that aren't a picture of a type this build reads are refused, whatever the server
 /// says they are; an address that isn't a web address is refused without asking anyone.
 #[test]

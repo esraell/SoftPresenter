@@ -12,6 +12,12 @@ fn at(presentation: usize, slide: usize) -> Option<SlideRef> {
     Some(SlideRef { presentation, slide })
 }
 
+/// Puts the presentation in without one of its slides.
+fn delete(show: &mut Show, presentation: usize, slide: usize) -> Changes {
+    let fewer = show.presentations()[presentation].without_slide(slide).expect("the slide");
+    show.put_presentation(presentation, Arc::new(fewer))
+}
+
 #[test]
 fn starts_with_nothing_live() {
     let s = show();
@@ -140,7 +146,7 @@ fn hidden_words_come_back_with_any_slide_put_on_screen_and_go_with_the_slide() {
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     s.apply(Command::GoTo(SlideRef { presentation: 1, slide: 1 }));
     hide(&mut s);
-    s.slides_shifted(1, 1, false);
+    delete(&mut s, 1, 1);
     assert_eq!((s.live(), s.words_hidden()), (None, false));
     assert_eq!(s.apply(Command::ShowAgain), Changes::default());
     let mut s = show();
@@ -587,15 +593,16 @@ fn disabled_slides_are_stepped_over_and_cannot_be_shown() {
 fn removing_or_adding_a_slide_before_the_live_one_keeps_it_live() {
     let mut s = show();
     s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
-    s.slides_shifted(0, 0, false);
+    let whole = s.presentations()[0].clone();
+    delete(&mut s, 0, 0);
     assert_eq!(s.live(), at(0, 1));
-    s.slides_shifted(0, 0, true);
+    s.put_presentation(0, whole);
     assert_eq!(s.live(), at(0, 2));
     // Another song's slides do not move it.
-    s.slides_shifted(1, 0, false);
+    delete(&mut s, 1, 0);
     assert_eq!(s.live(), at(0, 2));
     // Removing the live slide takes it off the screen.
-    assert!(s.slides_shifted(0, 2, false).slides);
+    assert!(delete(&mut s, 0, 2).slides);
     assert_eq!(s.live(), None);
 }
 
@@ -793,10 +800,17 @@ fn the_slide_on_screen_follows_its_slide_when_slides_are_moved() {
     let mut show = show();
     show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
     // Slide 0 went to place 2; the others moved up.
-    show.slides_reordered(0, &[2, 0, 1]);
+    let turned = |show: &Show, presentation: usize| {
+        let mut song = (*show.presentations()[presentation]).clone();
+        song.groups[0].slides.rotate_left(1);
+        Arc::new(song)
+    };
+    let moved = turned(&show, 0);
+    show.put_presentation(0, moved);
     assert_eq!(show.live(), at(0, 2));
     // Another presentation's slides moving leaves it alone.
-    show.slides_reordered(1, &[1, 0]);
+    let moved = turned(&show, 1);
+    show.put_presentation(1, moved);
     assert_eq!(show.live(), at(0, 2));
 }
 
@@ -810,6 +824,27 @@ fn preceding_is_the_slide_previous_would_show_and_none_at_the_start() {
     assert_eq!(s.preceding(), None, "the start of the song");
     s.apply(Command::ClearAll);
     assert_eq!(s.preceding(), None, "still the start after a clear");
+}
+
+#[test]
+fn the_show_after_a_step_is_what_the_step_makes_and_the_show_itself_stays() {
+    let state =
+        |s: &Show| (s.live(), s.position(), s.build_step(), s.words_hidden(), s.live_slide().map(|(_, on)| on.id));
+    let to = |step| Command::GoToStep { presentation: 0, step };
+    // Nothing shown yet, on a slide, its words hidden, and cleared: each step from there.
+    for so_far in [&[][..], &[to(1)], &[to(1), Command::HideWords], &[to(1), Command::ClearAll]] {
+        for step in [Command::Next, Command::Previous, Command::GoToStep { presentation: 1, step: 0 }] {
+            let mut s = show();
+            for command in so_far {
+                s.apply(*command);
+            }
+            let before = state(&s);
+            let after = state(&s.after(step));
+            assert_eq!(state(&s), before, "{so_far:?}, {step:?}: nothing is changed");
+            s.apply(step);
+            assert_eq!(after, state(&s), "{so_far:?}, {step:?}");
+        }
+    }
 }
 
 #[test]
@@ -974,4 +1009,16 @@ fn a_song_let_go_of_is_neither_chosen_nor_gone_on_in() {
     // On screen still, it stays there.
     s.let_go_of(1);
     assert_eq!((s.live(), s.cursor()), (at(1, 0), at(1, 0)));
+}
+
+#[test]
+fn two_slides_of_one_id_stay_apart_when_their_song_changes() {
+    // A file made elsewhere can have the same slide twice.
+    let mut song = parse_song_text("Twice", "One\n\nTwo\n\nThree\n");
+    song.groups[0].slides[2].id = song.groups[0].slides[0].id;
+    let mut s = Show::new(vec![Arc::new(song.clone())]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    song.title = "Twice over".to_owned();
+    s.put_presentation(0, Arc::new(song));
+    assert_eq!((s.live(), s.cursor()), (at(0, 2), at(0, 2)));
 }

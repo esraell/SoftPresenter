@@ -325,7 +325,8 @@ pub enum Reach {
     Everyone,
     /// A page with Control (the password, or paired with editing), not Buttons.
     NotButtons,
-    /// The computer, and agents given Full control (later an Admin role); no page today.
+    /// The computer, and agents given Full control where their own decision lets them
+    /// (`mcp::policy::decide_full`: not one that finishes later, say); no page today.
     Admin,
     /// The computer's own user only: never a page, never an agent.
     Computer,
@@ -1973,6 +1974,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["audio pause"]),
     // `on` and `off` say which, and one already so changes nothing.
     row("audio.pause-set", Media, &["audio", "pause"], Live, Everyone).beside().runs(&MEDIA_ROWS)
+        .room()
         .params(&[ON_OFF])
         .since(UNRELEASED)
         .says("Pause the track (on), or play it on (off).")
@@ -2288,13 +2290,13 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Hold the desk's control connection, now and at each start.")
         .ex(&["mixer connect 192.168.1.20", "mixer connect"]),
-    row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Admin)
+    row("mixer.disconnect", Settings, &["mixer", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .params(&[YES])
         .touches(&[])
         .since(UNRELEASED)
         .says("Let the desk's control connection go, and stay off; its address is kept.")
-        .ex(&["mixer disconnect --yes"]).seen(Seen::Never),
+        .ex(&["mixer disconnect --yes"]),
     row("mixer.mute", Settings, &["mixer", "mute"], Live, Everyone)
         .params(&[STRIPS])
         .touches(&[])
@@ -2326,7 +2328,9 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Where a channel sits between left and right in a mix.")
         .ex(&["mixer pan 1 main left", "mixer pan 2 out1 -40"]),
-    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Admin)
+    // What a soft key does is set at the desk, and a scene brings its own mutes and levels: either
+    // may change Main LR, so both are the computer's.
+    row("mixer.softkey", Settings, &["mixer", "softkey"], Live, Computer)
         .params(&[
             Param::Number { key: "key", min: 1.0, max: f64::MAX, unit: Unit::Place },
             Param::Optional(&Param::Choice { key: "press", values: &["tap", "press", "release"] }),
@@ -2336,7 +2340,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Press one of the desk's soft keys.")
         .ex(&["mixer softkey 1", "mixer softkey 2 press"]),
     // Replaces the desk's gains, mutes, sends, FX and soft keys with the scene's.
-    row("mixer.scene", Settings, &["mixer", "scene"], Live, Admin)
+    row("mixer.scene", Settings, &["mixer", "scene"], Live, Computer)
         .params(&[Param::Number { key: "scene", min: 1.0, max: f64::MAX, unit: Unit::Place }, YES])
         .undo(Irreversible)
         .touches(&[])
@@ -2433,21 +2437,21 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Connect to the switcher, now and at each start; it is only read until an action is allowed.")
         .ex(&["atem connect 192.168.1.240"]),
-    // To the address kept.
-    row("atem.switch", Settings, &["atem"], Configure, Admin)
+    // To the address kept. Whether this computer holds the link is a person's choice at it.
+    row("atem.switch", Settings, &["atem"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .params(&[ON_OFF])
         .touches(&[])
         .finishes(Connection)
         .since(UNRELEASED)
         .says("Connect to nothing, keeping its address, or connect again.")
-        .ex(&["atem off", "atem on"]).seen(Seen::Never),
-    row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Admin)
+        .ex(&["atem off", "atem on"]),
+    row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Disconnect from the switcher and forget its address.")
-        .ex(&["atem disconnect"]).seen(Seen::Never),
+        .ex(&["atem disconnect"]),
     row("atem.check", Settings, &["atem", "check"], Read, Admin)
         .since(UNRELEASED)
         .says("Whether the switcher's video standard and keyer suit SoftPresenter's fill and key.")
@@ -3433,6 +3437,7 @@ pub const CATALOG: &[Spec] = &[
         .song_as_is()
         .room()
         .params(&[SONG])
+        .undo(Irreversible)
         .says("Save SoftPresenter's version over a file changed outside it.")
         .ex(&["song keep \"Amazing Grace\""]).seen(Seen::Never),
     row("song.export", Import, &["song", "export"], Prepare, Computer)
@@ -4069,6 +4074,18 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("Read the saved sign-ins macOS kept from SoftPresenter again, as the entry's Try Again does.")
         .ex(&["notices answer 1 keychain:try-again"]),
+    // The computer's own settings open there, and restarting is the person's to choose.
+    row("notices.answer-camera", Settings, &["notices", "answer"], Machine, Computer)
+        .params(&[
+            Param::Name { key: "notice", of: Kind::Notice },
+            Param::Choice {
+                key: "answer",
+                values: &["camera:settings", "camera:restart", "camera:clear-restart", "camera:cancel"],
+            },
+        ])
+        .since(UNRELEASED)
+        .says("Open the computer's camera settings, or restart SoftPresenter, as the notice's keys do.")
+        .ex(&["notices answer 1 camera:settings", "notices answer 1 camera:restart"]),
     // Whether this computer sends anonymous reports is decided at the computer.
     row("notices.answer-reports", Settings, &["notices", "answer"], Configure, Computer)
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
@@ -4254,8 +4271,11 @@ pub const CATALOG: &[Spec] = &[
         .says("Take control of a room let go: it follows this computer's screens again.")
         .ex(&["room take Hall"])
         .seen(Seen::Always),
+    // Attaching again takes the code and key check the box shows, so somebody at the box: no
+    // assistant's (`mcp::policy`). `room release` and `room take` need nobody there.
     row("room.detach", Remote, &["room", "detach"], Configure, Admin)
         .runs(&REMOTE_ROWS)
+        .undo(Irreversible)
         .params(&[Param::Name { key: "room", of: Kind::Room }])
         .since(UNRELEASED)
         .says("Let a room go; the box forgets this computer if it is connected.")

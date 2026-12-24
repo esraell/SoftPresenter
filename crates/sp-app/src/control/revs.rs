@@ -12,7 +12,7 @@
 //! its id, a playlist by its name (playlists have no other).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
@@ -137,6 +137,20 @@ pub(crate) struct Before {
     layouts: Vec<sp_model::ThemeTemplate>,
 }
 
+impl Before {
+    /// As if the songs at these places weren't there: they came in a while before the command's
+    /// end, while others changed things too, and are its own doing.
+    pub(crate) fn without(mut self, songs: &[usize]) -> Before {
+        let none = Arc::new(sp_model::parse_song_text("", ""));
+        for at in songs {
+            if let Some(song) = self.songs.get_mut(*at) {
+                *song = Arc::clone(&none);
+            }
+        }
+        self
+    }
+}
+
 /// What `data.changed` says of one thing: changed or made (with its new revision), or removed.
 pub(crate) fn entry(kind: Kind, id: &str, name: &str, rev: Option<String>) -> Value {
     let label = if kind == Kind::Song { "title" } else { "name" };
@@ -224,16 +238,15 @@ pub(crate) fn songs_compared(
 /// Puts what was found in `data.changed`, after what the command named itself, leaving out what
 /// it named already (the same kind and id).
 fn add_changes(reply: &mut Reply, found: Vec<Value>) {
-    for thing in found {
-        let named = reply
-            .data
-            .get("changed")
-            .and_then(Value::as_array)
-            .is_some_and(|list| list.iter().any(|have| have["kind"] == thing["kind"] && have["id"] == thing["id"]));
-        if !named {
-            reply.changed(thing);
-        }
+    if found.is_empty() {
+        return;
     }
+    let mut list = reply.data.get("changed").and_then(Value::as_array).cloned().unwrap_or_default();
+    // (An import can have made thousands.)
+    let of = |thing: &Value| (thing["kind"].to_string(), thing["id"].to_string());
+    let mut named: HashSet<(String, String)> = list.iter().map(of).collect();
+    list.extend(found.into_iter().filter(|thing| named.insert(of(thing))));
+    reply.put("changed", Value::Array(list));
 }
 
 /// What a request's `if_rev` asks: each thing, as `KIND:ID`, and the revision it was read at.

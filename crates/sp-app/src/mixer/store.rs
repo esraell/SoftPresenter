@@ -1,4 +1,5 @@
-//! What the app keeps of the mixer, in the data folder's `mixer.json`: the desk's address, which
+//! What the app keeps of the mixer, each computer its own (`gear::here`; the data folder's
+//! `mixer.json` has the last saved at any, for a computer with none yet): the desk's address, which
 //! kinds of step it may send (all off until turned on), the level ceiling, how long a change made
 //! on the desk is left alone by rules, the channels' names, the stereo-linked pairs, and the
 //! follow rule's rows. Nothing in it is secret: the desk's MIDI connection has no password.
@@ -15,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use super::Strip;
 use super::follow::Row;
 use super::guard::Switch;
+use crate::gear::here;
+use crate::whole_file::{Unread, What};
 
 /// The file's name in the data folder.
 pub const FILE: &str = "mixer.json";
@@ -69,7 +72,9 @@ pub struct Settings {
     /// Its address on the studio's network, as typed (an IP address, or a `.local` name).
     pub address: String,
     pub port: u16,
-    /// Connects as the app starts, until someone disconnects.
+    /// Connects as the app starts, until someone disconnects. This and `automations` are this
+    /// computer's alone: neither is offered to another (`gear::here`).
+    #[serde(skip)]
     pub connect: bool,
     pub allow: Allow,
     /// The highest level sent, in dB.
@@ -85,7 +90,12 @@ pub struct Settings {
     pub follow: Vec<Row>,
     /// Mixer automations (the follow rule, and steps of macros and slides) were left on: they are
     /// on again as the app starts. Off until someone turns them on.
+    #[serde(skip)]
     pub automations: bool,
+    /// The mixer is set up with this library and nobody has switched it on or off at this computer:
+    /// it is left alone, and the notices say so.
+    #[serde(skip)]
+    pub never_here: bool,
 }
 
 impl Default for Settings {
@@ -102,6 +112,7 @@ impl Default for Settings {
             links: Vec::new(),
             follow: Vec::new(),
             automations: false,
+            never_here: false,
         }
     }
 }
@@ -124,6 +135,21 @@ impl Settings {
         self.links.dedup();
         self
     }
+
+    /// The address as its page shows it, and as it can be typed back: with the port when that isn't
+    /// the desk's own, so that a changed one is seen.
+    pub fn address_shown(&self) -> String {
+        if self.port == super::cq::PORT { self.address.clone() } else { self.where_to() }
+    }
+
+    /// The address and port, as `sp mixer connect` takes them; empty while no mixer is set up.
+    pub fn where_to(&self) -> String {
+        match (self.address.is_empty(), self.address.contains(':')) {
+            (true, _) => String::new(),
+            (_, true) => format!("[{}]:{}", self.address, self.port),
+            (_, false) => format!("{}:{}", self.address, self.port),
+        }
+    }
 }
 
 /// The data folder's file, for the app (none in a run with no data folder).
@@ -131,25 +157,35 @@ pub fn file() -> Option<PathBuf> {
     crate::bible_store::data_dir().map(|dir| dir.join(FILE))
 }
 
-/// What was kept. Nothing kept, or a file that can't be read, is the default: not connecting, and
-/// nothing allowed.
-pub fn load(path: Option<&Path>) -> Settings {
-    path.and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
-        .unwrap_or_default()
-        .fit()
+impl here::Gear for Settings {
+    fn set_up(&self) -> bool {
+        !self.address.is_empty()
+    }
+
+    fn offered(self) -> Settings {
+        let Settings { allow, ceiling_db, .. } = Settings::default();
+        Settings { allow, ceiling_db, ..self }
+    }
 }
 
-/// Keeps the settings. The error is a sentence.
-pub fn save(path: Option<&Path>, settings: &Settings) -> Result<(), String> {
+/// What `computer` goes by: its own settings, or the library's with everything off and nothing
+/// allowed (`gear::here`).
+/// Nothing kept, or a file that can't be read, is the default: not connecting, and nothing allowed.
+/// A file that can't be read is kept beside itself, and is the second given, for the operator to be
+/// told (`whole_file`).
+pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Unread>) {
+    let Some(path) = path else { return (Settings::default(), None) };
+    let kept = here::settings::<Settings>(path, What::Mixer, computer);
+    let mut settings = kept.settings.fit();
+    (settings.connect, settings.automations) = (kept.connect, kept.automations);
+    settings.never_here = kept.never_here;
+    (settings, kept.unread)
+}
+
+/// Keeps the settings as `computer`'s own. The error is a sentence.
+pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) -> Result<(), String> {
     let Some(path) = path else { return Ok(()) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| crate::notices::write_problem(&e))?;
-    }
-    let partial = path.with_extension("json.part");
-    std::fs::write(&partial, serde_json::to_string_pretty(settings).unwrap_or_default())
-        .and_then(|()| std::fs::rename(&partial, path))
-        .map_err(|e| crate::notices::write_problem(&e))
+    here::save(path, What::Mixer, computer, settings, (settings.connect, settings.automations))
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.
@@ -235,18 +271,36 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join(FILE);
         std::fs::write(&path, "{ not json").expect("write");
-        assert_eq!(load(Some(&path)), Settings::default());
+        let (settings, unread) = load(Some(&path), None);
+        assert_eq!(settings, Settings::default());
+        assert!(unread.is_some_and(|unread| unread.kept.is_ok()), "kept beside itself, and told");
         std::fs::write(&path, r#"{"ceiling_db": 40.0, "port": 0}"#).expect("write");
-        let fitted = load(Some(&path));
+        let fitted = load(Some(&path), None).0;
         assert_eq!((fitted.ceiling_db, fitted.port), (0.0, 51325), "a ceiling above +10 dB isn't kept");
         let mut settings = Settings { address: "192.168.1.20".to_owned(), ..Settings::default() };
         settings.allow.mutes = true;
         settings.names.insert(Strip::Input(1), "Pastor".to_owned());
-        save(Some(&path), &settings).expect("save");
-        assert_eq!(load(Some(&path)), settings);
+        save(Some(&path), &settings, Some("here")).expect("save");
+        assert_eq!(load(Some(&path), Some("here")), (settings, None));
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("\"ch1\": \"Pastor\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Channel names, camera rows and the address typed over an afternoon aren't lost to one
+    /// start that couldn't read them.
+    #[test]
+    fn a_damaged_file_is_kept_aside_told_and_never_saved_over() {
+        let mut settings = Settings { address: "192.168.1.20".to_owned(), ..Settings::default() };
+        settings.names.insert(Strip::Input(1), "Pastor".to_owned());
+        let good = serde_json::to_vec_pretty(&settings).expect("json");
+        crate::whole_file::tests::check_loader(
+            FILE,
+            What::Mixer,
+            &good,
+            |path| load(Some(path), None).1,
+            |path| save(Some(path), &Settings::default(), None).expect("saved"),
+        );
     }
 
     #[test]

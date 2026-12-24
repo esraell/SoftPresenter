@@ -470,6 +470,11 @@ impl View {
         self.asks.take_ended(now)
     }
 
+    /// When the first of the open questions runs out of time.
+    pub fn next_ask_end(&self) -> Option<Instant> {
+        self.asks.next_end()
+    }
+
     /// The sessions held now, with the time each has left (`sp agents status`).
     pub fn sessions(&mut self, now: Instant) -> Vec<Holder> {
         self.grants.holders(now)
@@ -533,7 +538,7 @@ impl View {
     }
 
     /// The notices to take out of the window's list: those that said an assistant has full
-    /// control, once it is over. Asked every time the top bar is drawn.
+    /// control, once it is over (`confirm::settle_notices`).
     pub fn take_withdrawn(&mut self) -> Vec<String> {
         std::mem::take(&mut self.withdrawn)
     }

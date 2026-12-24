@@ -63,6 +63,8 @@ fn main() {
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         let wall = began.elapsed().as_secs_f64();
         let sound = played.load(Ordering::Relaxed) as f64 / f64::from(rate);
-        println!("{wall:6.2} s: played {sound:7.3} s, behind {:+.3} s", wall - sound);
+        let unheard =
+            output.gone().map_or_else(String::new, |gone| format!(", with no output for {:.1} s", gone.as_secs_f64()));
+        println!("{wall:6.2} s: played {sound:7.3} s, behind {:+.3} s{unheard}", wall - sound);
     }
 }

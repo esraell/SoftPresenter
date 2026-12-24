@@ -1192,6 +1192,53 @@ fn a_clear_is_taken_whatever_else_of_the_page_waits() {
     });
 }
 
+/// Nor is a Clear refused for how much was sent before it, by its page or by all of them
+/// together, in words or by its id; Next is, straight after. Clears have a limit of their own.
+#[test]
+fn a_clear_is_taken_whatever_was_sent_before_it() {
+    let test = start_test("clear-limits");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let clears = [
+            serde_json::json!({"args": ["clear", "all"]}),
+            serde_json::json!({"args": ["prop", "hide"]}),
+            serde_json::json!({"cmd": "message.hide"}),
+            serde_json::json!({"cmd": "stage.message-clear"}),
+        ];
+        let next = serde_json::json!({"args": ["next"]});
+        for (which, shared) in [("the page's own limit", false), ("every page's together", true)] {
+            let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+            if shared {
+                *test.shared.commands.lock().unwrap() = Bucket::new(0.0, 0.0);
+            } else {
+                for _ in 0..60 {
+                    page.send(tungstenite::Message::text(r#"{"type":"preview","on":false}"#)).await.expect("sent");
+                }
+            }
+            // (Of two Nexts the first may still get the last place.)
+            for (id, command) in [&next, &next].into_iter().chain(&clears).enumerate() {
+                let mut command = command.clone();
+                command["type"] = "command".into();
+                command["id"] = id.into();
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                let reply = next_json(&mut page).await;
+                assert_eq!(reply["id"], id);
+                if id > 0 {
+                    assert_eq!(reply["reply"]["ok"], id > 1, "{which}: {reply}");
+                }
+            }
+            // Without end they aren't let in either.
+            let mut refused = 0;
+            for id in 0..200 {
+                let command = serde_json::json!({"type": "command", "id": id, "args": ["clear"]});
+                page.send(tungstenite::Message::text(command.to_string())).await.expect("sent");
+                refused += u32::from(next_json(&mut page).await["reply"]["ok"] == false);
+            }
+            assert!(refused > 0, "{which}");
+        }
+    });
+}
+
 /// The computer's clock set forward by an hour makes a page's next press look an hour old. The
 /// refusal says what the clock says now, so the press after it is right.
 #[test]
@@ -3242,6 +3289,48 @@ mod room_link {
         assert_eq!(follow.words.as_deref(), Some("Verse two"));
     }
 
+    /// `show`, with the words in a theme of its own: theme `n`.
+    fn show_in_theme(tee: &Tee, n: usize) {
+        // One theme with its ids for all: the built-in one is made with new ids each time.
+        static BASE: std::sync::OnceLock<sp_model::Theme> = std::sync::OnceLock::new();
+        let base = BASE.get_or_init(sp_model::Theme::builtin);
+        let mut frame = room_wire::tests::frame();
+        let theme = sp_model::Theme { name: format!("Theme {n}"), ..base.clone() };
+        frame.slide = Some(Arc::new(room_wire::tests::song_slide(&format!("In theme {n}"))));
+        frame.theme = Arc::new(theme);
+        frame.version = None;
+        tee.take(&OutputMsg::Show(frame));
+    }
+
+    /// The box holds a few themes only: one it let go of comes again before the state that names
+    /// it, and one it lacks all the same is sent again with that state.
+    #[test]
+    fn a_theme_the_box_let_go_of_comes_again() {
+        let test = start_test("room-themes");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        let themes = room_wire::MOST_DOCS + 4;
+        for n in (0..themes).chain([0, 1]) {
+            show_in_theme(&tee, n);
+            let seq = tee.current().expect("a state").seq;
+            wait_for("the state", || applied_seq(&test) == Some(seq));
+            assert!(test.shared.follow.lock().unwrap().missing.is_empty(), "theme {n} was there with its state");
+        }
+        // The box loses what it had with the link up: the next state in the same theme is drawn
+        // with it all the same.
+        *test.shared.follow.lock().unwrap() = crate::room::follow::Follower::default();
+        show_in_theme(&tee, 1);
+        show_in_theme(&tee, 0);
+        let seq = tee.current().expect("a state").seq;
+        wait_for("the theme sent again", || {
+            let follow = test.shared.follow.lock().unwrap();
+            follow.applied.as_ref().is_some_and(|applied| applied.seq == seq) && follow.missing.is_empty()
+        });
+        wait_for("the main told", || link.status().missing.is_empty());
+        assert!(link.status().connected);
+    }
+
     #[test]
     fn a_replayed_seq_is_ignored_and_a_new_epoch_is_taken() {
         let test = start_test("room-replay");
@@ -3339,23 +3428,96 @@ mod room_link {
         assert!(test.fake.logged.lock().unwrap().iter().any(|line| line.contains("1048577 bytes")));
     }
 
+    /// What a network that stood still delivers at once: the link stays, and the newest state is
+    /// the one on the screens, soon after; also when the main goes straight after sending it.
+    /// (Whether they came within a second is asked only where this computer sent them so fast.)
     #[test]
-    fn more_than_50_states_a_second_are_closed_with_4413() {
+    fn of_more_than_50_states_a_second_the_newest_is_followed() {
         let test = start_test("room-flood");
         let token = attach(&test).token;
         let tee = Tee::new().expect("tee");
         show(&tee, "Again and again");
-        test.runtime.block_on(async {
+        let texts = |seqs: std::ops::RangeInclusive<u64>| -> Vec<String> {
+            seqs.map(|seq| state_text(&tee, "one", seq)).collect()
+        };
+        let (sent, rest) = (texts(1..=120), texts(121..=300));
+        let at_once = test.runtime.block_on(async {
             let mut socket = room_socket(&test, Some(&token)).await.expect("connected");
             socket.send(hello(room_wire::PROTOCOL, "one")).await.expect("sent");
             next_room_message(&mut socket).await;
-            for seq in 1..=60 {
-                if socket.send(tungstenite::Message::text(state_text(&tee, "one", seq))).await.is_err() {
+            let began = Instant::now();
+            for text in sent {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            let mut answers = 0;
+            loop {
+                let RoomMsg::Status { applied, .. } = next_room_message(&mut socket).await else { panic!("a status") };
+                answers += 1;
+                if applied.map(|applied| applied.seq) == Some(120) {
                     break;
                 }
             }
-            assert_eq!(closed_with(&mut socket).await, Some(close::TOO_MUCH));
+            let at_once = began.elapsed() < Duration::from_millis(900);
+            assert!(answers < 120 || !at_once, "each applied, whatever their number");
+            for text in rest {
+                socket.send(tungstenite::Message::text(text)).await.expect("sent");
+            }
+            socket.close(None).await.expect("closed");
+            // Read to the end: a socket gone with answers unread would cut off what it sent.
+            let read = async { while let Some(Ok(_)) = socket.next().await {} };
+            tokio::time::timeout(Duration::from_secs(10), read).await.expect("closed in time");
+            at_once
         });
+        wait_for("the last state", || applied_seq(&test) == Some(300));
+        let logged = test.fake.logged.lock().unwrap().iter().filter(|line| line.contains("50 states")).count();
+        assert!(logged == 1 || (logged == 0 && !at_once), "logged {logged} times");
+    }
+
+    /// A box that takes a state and says nothing back is taken for gone within seconds, and the
+    /// link is made again; one with nothing to answer isn't.
+    #[test]
+    fn a_box_that_stops_answering_is_connected_to_again() {
+        let test = start_test("room-silent");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the first answer", || {
+            let status = link.status();
+            status.sent_hash.is_some() && status.box_hash == status.sent_hash
+        });
+        std::thread::sleep(Duration::from_millis(3500));
+        let connected = || test.fake.logged.lock().unwrap().iter().filter(|line| line.ends_with("connected.")).count();
+        assert!(link.status().connected);
+        assert_eq!(connected(), 1, "answered, it was left as it is");
+        // The box stands still.
+        let held = test.shared.follow.lock().unwrap();
+        show(&tee, "Not answered");
+        wait_for("the link dropped", || !link.status().connected);
+        assert!(link.status().problem.is_some_and(|problem| problem.contains("stopped answering")));
+        drop(held);
+        wait_for("the link again", || link.status().connected && applied_seq(&test) == Some(2));
+    }
+
+    /// A message the box refused ends the link for a while, not for good: the main says why, and
+    /// tries again.
+    #[test]
+    fn a_main_whose_message_was_refused_tries_again() {
+        let test = start_test("room-refused");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        test.shared.kick_main_link(None, close::TOO_MUCH);
+        wait_for("the main to say why", || {
+            let status = link.status();
+            !status.connected && status.problem.is_some_and(|problem| problem.contains("refused what was sent"))
+        });
+        assert!(!link.status().stopped);
+        show(&tee, "After");
+        wait_for("the link again", || applied_seq(&test) == Some(2));
+        assert!(link.status().connected);
     }
 
     #[test]

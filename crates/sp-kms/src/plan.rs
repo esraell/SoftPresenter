@@ -3,6 +3,7 @@
 //! they are tested on every system.
 
 use std::collections::VecDeque;
+use std::time::Duration;
 
 /// A mode a display offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -157,6 +158,56 @@ pub fn choose_mode(modes: &[ModeFacts], format: Format) -> Option<ChosenMode> {
                 None => usual().map(|at| ChosenMode { at, as_asked: false }),
             }
         }
+    }
+}
+
+/// How soon a display is looked at again once a screen on it was let go (it is free once the
+/// screens' thread has let it go), and after each of the first few times it could not be taken.
+pub const LOOK_SOON: Duration = Duration::from_millis(300);
+/// How many of those looks come one after another, and how often it is looked at after them.
+const LOOKS_SOON: u32 = 5;
+const LOOK_LATER: Duration = Duration::from_secs(2);
+
+/// The displays that could not be taken for a screen, and how often in a row. Nothing else looks
+/// at them again: the kernel only says when a display comes or goes.
+#[derive(Debug, Default)]
+pub struct NotTaken(Vec<Refusals>);
+
+#[derive(Debug, Default)]
+struct Refusals {
+    display: String,
+    times: u32,
+    said: bool,
+}
+
+impl NotTaken {
+    /// A display could not be taken: how long until it is tried again, and whether to say so
+    /// now, once. `busy`: what drove it before still holds it, as is usual for a moment; that is
+    /// worth saying only if it lasts.
+    pub fn again(&mut self, display: &str, busy: bool) -> (Duration, bool) {
+        let at = self.0.iter().position(|had| had.display == display).unwrap_or_else(|| {
+            self.0.push(Refusals { display: display.to_owned(), ..Refusals::default() });
+            self.0.len() - 1
+        });
+        let had = &mut self.0[at];
+        had.times = had.times.saturating_add(1);
+        let soon = had.times <= LOOKS_SOON;
+        let say = !had.said && (!busy || !soon);
+        had.said |= say;
+        (if soon { LOOK_SOON } else { LOOK_LATER }, say)
+    }
+
+    /// A display was taken: the next trouble with it is a new one. How often it could not be
+    /// taken before.
+    pub fn taken(&mut self, display: &str) -> u32 {
+        let times = self.0.iter().find(|had| had.display == display).map_or(0, |had| had.times);
+        self.0.retain(|had| had.display != display);
+        times
+    }
+
+    /// The displays there now: one that has gone is counted afresh when it comes back.
+    pub fn only(&mut self, there: &[&str]) {
+        self.0.retain(|had| there.contains(&had.display.as_str()));
     }
 }
 
@@ -1285,6 +1336,27 @@ impl Lead {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A display that can't be taken is tried again for as long as that lasts, soon at first and
+    /// then every two seconds. One still held by what drove it before is said only once it lasts.
+    #[test]
+    fn a_display_not_taken_is_tried_again_until_it_is() {
+        let mut not_taken = NotTaken::default();
+        for _ in 0..2 {
+            for _ in 0..LOOKS_SOON {
+                assert_eq!(not_taken.again("HDMI-A-1", true), (LOOK_SOON, false));
+            }
+            for at in 0..3 {
+                assert_eq!(not_taken.again("HDMI-A-1", true), (LOOK_LATER, at == 0), "said once");
+            }
+            // Another display has its own count, and any other trouble is said at once.
+            assert_eq!(not_taken.again("HDMI-A-2", false), (LOOK_SOON, true));
+            assert_eq!(not_taken.again("HDMI-A-2", false), (LOOK_SOON, false));
+            // Taken, or gone: counted from the start the next time.
+            assert_eq!(not_taken.taken("HDMI-A-1"), LOOKS_SOON + 3);
+            not_taken.only(&["HDMI-A-1"]);
+        }
+    }
 
     /// A look asked for with nothing on its way is on the display at the next refresh; with a
     /// commit on its way, a refresh later. Never sooner than now, never more than two away.

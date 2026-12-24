@@ -178,7 +178,7 @@ impl crate::App {
                         .position(|media| media.id == *id)
                         .ok_or_else(|| format!("{title} is no longer in the media bin."))?;
                     let state = self.running.as_ref().map(|running| &running.home_state);
-                    let refused = state.and_then(|state| crate::media_refusal(state, &self.show.media()[at]));
+                    let refused = state.and_then(|state| state.media_refusal(&self.show.media()[at]));
                     // `apply` leaves out what is refused, and says why in the window.
                     self.apply(vec![Command::ShowMedia(at)]);
                     refused.map_or_else(|| Ok(Reply::done(format!("Showing {title}."))), Err)
@@ -241,7 +241,10 @@ impl crate::App {
                 (song, self.show.presentations().get(song).map_or(0, |song| song.slide_count()))
             }
             Item::Passage(saved) => {
-                let at = crate::item_slide_for_a_command(&mut self.show, state, saved, &title, number)?.presentation;
+                let at = self
+                    .show
+                    .beside_songs(|show| crate::item_slide_for_a_command(show, state, saved, &title, number))?
+                    .presentation;
                 (at, self.show.presentations().get(at).map_or(0, |passage| passage.slide_count()))
             }
             Item::Media { .. } | Item::MediaPlaylist { .. } if number != 1 => {
@@ -255,7 +258,7 @@ impl crate::App {
                     self.announce_clicked(what, from)?;
                     return Ok(format!("Playing {title} on the Announcements layer."));
                 }
-                let refused = crate::media_refusal(state, &media[place]);
+                let refused = state.media_refusal(&media[place]);
                 // `apply` leaves out what is refused, and says why in the window.
                 self.apply(vec![Command::ShowMedia(place)]);
                 return refused.map_or_else(|| Ok(format!("Showing {title}.")), Err);
@@ -295,7 +298,7 @@ impl crate::App {
         };
         let (count, shown) = (passage.slide_count(), passage.title.clone());
         let asked = running.home_state.bible.asked_slides(slot);
-        crate::place_passage(&mut self.show, slot, passage, asked);
+        self.show.beside_songs(|show| crate::place_passage(show, slot, passage, asked));
         if !(1..=count).contains(&number) {
             return Err(format!("{shown} has {count} slides; there is no slide {number}."));
         }

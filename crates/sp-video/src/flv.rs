@@ -22,6 +22,39 @@ pub(crate) struct Unit {
     pub(crate) key: bool,
 }
 
+/// A container's times as one line that goes on. Its clock has only so many bits, and after a
+/// `round` starts again at 0, which a looping background reaches; left so, every picture after
+/// that would count as a day late. Each time is taken in the round that puts it nearest the one
+/// before it: pictures are shown a little before and after each other (B pictures), so those at
+/// the join come from either side of it.
+pub(crate) struct Times {
+    round: i64,
+    last: Option<i64>,
+}
+
+impl Times {
+    pub(crate) fn new(round: i64) -> Times {
+        Times { round, last: None }
+    }
+
+    /// Says about when the first unit is shown: a file's own times may start past a round.
+    /// (Within bounds: a file may say anything of its start, and the times are still counted
+    /// with, in microseconds too.)
+    pub(crate) fn near(&mut self, time: i64) {
+        self.last = Some(time.clamp(-(1 << 50), 1 << 50));
+    }
+
+    pub(crate) fn whole(&mut self, time: i64) -> i64 {
+        let last = self.last.unwrap_or(time);
+        let whole = time + (last - time + self.round / 2).div_euclid(self.round) * self.round;
+        self.last = Some(whole);
+        whole
+    }
+}
+
+/// How many milliseconds FFmpeg's FLV counts to: it writes 31 bits of them (24.9 days).
+const ROUND: i64 = 1 << 31;
+
 /// Reads FLV as FFmpeg writes it, for its H.264 video only.
 pub(crate) struct Flv<R> {
     input: R,
@@ -31,6 +64,7 @@ pub(crate) struct Flv<R> {
     /// How many bytes each NAL unit's length takes (from the decoder configuration).
     length_size: usize,
     tag: Vec<u8>,
+    times: Times,
 }
 
 const START: [u8; 4] = [0, 0, 0, 1];
@@ -41,7 +75,13 @@ fn bad(said: &str) -> io::Error {
 
 impl<R: Read> Flv<R> {
     pub(crate) fn new(input: R) -> Flv<R> {
-        Flv { input, started: false, parameters: Vec::new(), length_size: 4, tag: Vec::new() }
+        let times = Times::new(ROUND);
+        Flv { input, started: false, parameters: Vec::new(), length_size: 4, tag: Vec::new(), times }
+    }
+
+    /// Says about when the first unit is shown, in milliseconds (see [`Times::near`]).
+    pub(crate) fn near(&mut self, millis: i64) {
+        self.times.near(millis);
     }
 
     /// Reads exactly `into.len()` bytes; false at the end of the input, before any.
@@ -156,7 +196,10 @@ impl<R: Read> Flv<R> {
                     }
                     rest = next;
                 }
-                Ok((!bytes.is_empty()).then_some(Unit { bytes, millis: stamp + after, key }))
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                Ok(Some(Unit { bytes, millis: self.times.whole(stamp + after), key }))
             }
             // The end of the sequence.
             _ => Ok(None),
@@ -271,6 +314,22 @@ mod tests {
         let third = flv.next_unit().expect("read").expect("a unit");
         assert_eq!(third.millis, 0x0100_0010 - 16);
         assert_eq!(flv.next_unit().expect("the end"), None);
+    }
+
+    /// FFmpeg writes 31 bits of a unit's milliseconds, so its times start again at 0 after 24.9
+    /// days of a looping background; the pictures' own go on.
+    #[test]
+    fn times_go_on_where_ffmpegs_start_again() {
+        let body = [0, 0, 0, 1, 0x41];
+        // When each is decoded, and how much later it is shown.
+        let units = [(-50, 33), (-17, 100), (16, 0), (49, 0), (83, 33)];
+        let mut stream = header();
+        for (at, after) in units {
+            stream.extend(tag(9, ((ROUND + at) % ROUND) as u32, &video(false, 1, after, &body)));
+        }
+        let mut flv = Flv::new(&stream[..]);
+        let millis: Vec<i64> = std::iter::from_fn(|| flv.next_unit().expect("read")).map(|unit| unit.millis).collect();
+        assert_eq!(millis, units.map(|(at, after)| ROUND + at + i64::from(after)));
     }
 
     #[test]

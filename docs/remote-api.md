@@ -365,7 +365,8 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   words hidden and shown again (`words hide|show`), the slide picked for Enter and Enter itself
   (`pick`, `pick N`, `pick next|previous`, `show-picked`), the
   clears, `audience`, `identify`, `stage on|off|message`, `view service|show|edit|bible|themes`
-  (a view switched to keeps what the operator has typed in Edit Words), showing and hiding a
+  (a view switched to keeps what the operator has typed in Edit Words; it is refused,
+  `editing_at_computer`, while the Edit view is open or a name or reference is being typed there), showing and hiding a
   message or a prop, a timer's start, stop and reset, `macro run` (the macro's own steps,
   whatever they are), `announce`, the media and audio players and the video's controls, `group`,
   `hotkey`, the test patterns, a theme version used or put off).
@@ -397,8 +398,13 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
   Control. `media show` shows an input tile as any other item. Its
   reply for a camera or capture card names what came of it in `data.camera`: `showing`,
   `no_picture_yet` (after 5 seconds), `not_opened` (nothing shows the media layer now), or, with
-  `ok` false, `not_connected`, `in_use`, `access_denied`, `unsupported_format`, `not_supported`,
-  `failed` or `taken_off`.
+  `ok` false, `not_connected`, `in_use`, `access_denied`, `access_restricted` (whoever manages
+  the computer doesn't allow cameras), `access_asking` (the computer is asking the person now),
+  `unsupported_format`, `not_supported`, `failed` or `taken_off`. `inputs`, `media input add` and
+  `media input set` (for a camera) say in `data.camera_access` whether SoftPresenter may use the
+  computer's cameras: `allowed`, `not_asked`, `asking`, `denied`, `restricted` or `unknown` (not
+  looked at yet, or a system that doesn't say); where it may not, the text says so too, and that
+  it is changed at the computer.
 - **The show keys, read:** `keys` lists what each key that runs the show does, the key layout
   and the click. Setting them (`keys set`, `add`, `remove`, `reset`, `layout`, `click`) is kept
   with the settings, so it needs Control.
@@ -477,7 +483,7 @@ code up, so the address the QR code opens spends nothing:
        Origin: https://192.168.1.20:4316
        Content-Type: application/json
 
-       {"code": "kP3x…"}
+       {"code": "K7M2-Q9XW"}
 
    With scripts off, the page's **Join** button sends the same as a form
    (`application/x-www-form-urlencoded`, `code=…`).
@@ -546,7 +552,7 @@ Room isn't sent (each screen's output, the displays).
   to a room phone nor added by one.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
-  - **settings:** `settings set` (`settings reset` and the language are refused to every page;
+  - **settings:** `settings set` (the language is refused to every page;
     the main theme's end of song look, `end_look_…=`, and the church's languages,
     `church_languages=`, are settings keys too, so they are the admin's alike),
     `bible language`, `theme main`, `macro startup`, `voxlive look … key=value` (saved to
@@ -582,9 +588,9 @@ Room isn't sent (each screen's output, the displays).
   - **the other commands made after room phones were given what they have:** `song words`,
     `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
     options that do in one step what a room phone could in two (`song new … --theme|--template|
-    --playlist|--blank`, `slide add … --blank|--media`), `audio pause on|off` and a transition's
+    --playlist|--blank`, `slide add … --blank|--media`) and a transition's
     direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
-    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause`, and a
+    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause` (with `on` and `off` too), and a
     transition with no direction stay open;
   - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
@@ -990,8 +996,9 @@ Refused before they reach the app, with words saying so (read as the app would r
 - **keys, sign-ins and links**: `voxlive connect|disconnect|retry`, `canva
   connect|import|disconnect|retry`, `canva presentation`, and the notices' Try Again on saved
   sign-ins (`notices answer N keychain:try-again`): reading a kept sign-in again may have macOS
-  ask the person at the computer (`canva stop` is open to a page signed in with the password and
-  to a room phone);
+  ask the person at the computer; and the notice's keys about the camera (`notices answer N
+  camera:…`), which open the computer's settings or restart the app (`canva stop` is open to a
+  page signed in with the password and to a room phone);
 - **downloads and removals of the song catalog**: `catalog download|check|remove|sizes` (each
   fetches from the internet or takes songs off the computer); `catalog search`, `list`, `add`,
   `newer`, `use-newer` and `keep-mine` are open;
@@ -1031,7 +1038,9 @@ second (forty in a burst) from one page, past which a command is refused with it
 anything else is not answered; at most four commands from a page waiting for the app at once
 (and four more that take something off the screens: `clear`, `message hide`, `prop hide` and
 `stage message clear`);
-forty commands a second (eighty in a burst) from every page together; a device connects at most
+forty commands a second (eighty in a burst) from every page together. What takes something off
+the screens (the same four) counts against neither, only against a limit of its own for each page,
+as large as the page's other one, so it is let in whatever else is sent. A device connects at most
 twelve pages a minute (ten at once). Each page may send up to ten commands with `expect` in
 any one-second period. Further commands with `expect` get the usual “Too many commands at once;
 slow down.” reply.
@@ -1075,8 +1084,8 @@ answers keep a more exact status (`410` for a code run out, `403` for a wrong ro
 ### Commands that ask before making a change
 
 For a command that needs confirmation, a page or program with the Control role gets an
-`ask` reply in the app's language. So does a room phone for `media delete`, the one thing it may
-delete. Nothing changes. The text and the question are the same.
+`ask` reply in the app's language. So does a room phone, for what it may send of these:
+`media delete`, `song reload SONG --now` and `song keep`. Nothing changes. The text and the question are the same.
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}
@@ -1644,7 +1653,7 @@ With editing allowed, `["playlist", "move", "2", "1", "--rev", REV]` moves the w
 `["slides", "item", "3"]` (each slide with `id` and `thumb`).
 
 **`bin`** — the media bin: `{"items": [{"number", "id", "name", "kind": "picture|video", "fit",
-"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false}], "playlists": [{"id", "name", "items":
+"loop", "poster": "/thumb/<id>/usual/<look>.jpg", "input": null, "sent": false, "refused": null}], "playlists": [{"id", "name", "items":
 ["<item id>"], "seconds", "off": ["<item id>"], "times": {"<item id>": 5}}], "by_id": true}`.
 A media playlist's `items` array contains its bin item IDs in playlist order, including
 switched-off items. An empty playlist has `items: []`. Its `seconds` is how
@@ -1665,6 +1674,9 @@ part gives it, `name` its own name without the computer's, `computer` the comput
 (`""` for one on this computer). No picture of an input is sent.
 `sent` is `true` for a picture or video sent from a page ([below](#pictures-and-videos-from-a-page)),
 whose file is deleted with its item: a page says so before `media delete`.
+`refused` says why a picture or video can't be shown now, in the app's language, as `media show`
+would (its file is missing, can't be read or played here, or playing it failed); `null` when it can.
+Asking for it all the same has a file that is there looked at again.
 
 **`inputs`** — the video inputs on the network that a page may add to the bin:
 `{"ndi": "found|looking|getting_ready|none|failed", "sources": [{"id": "in0f3a…", "source": "STREAM-PC (Camera 1)",
@@ -1680,11 +1692,16 @@ only: a source's name never becomes a path, and no picture of it is sent.
 **`media`** — what plays on the media layer:
 
     {"showing": {"id", "name"},
+     "coming": {"id", "name"},
      "video": {"name", "playing", "loop", "mute", "duration_ms", "started_at", "position_ms",
                "end_action", "goes_on", "starts_at", "ends_at", "volume"},
      "ndi_muted": false,
      "media_playlist": {"id", "name", "step", "since", "advance_at"},
      "announcements": {"words", "step", "item", "since", "on_slide_screens"}}
+
+`coming` is what is to go up and isn't there yet, null when nothing is: a picture asked for that
+is still being read (`showing` stays up until then), or the video in `showing` before its first
+picture.
 
 `advance_at` is the app's time in Unix milliseconds when the playing media playlist expects
 to advance. It is null while the current item has no countdown.
@@ -1720,8 +1737,9 @@ computer's 12- or 24-hour format.
       "count": 2, "current": 1, "value": {"text": "Healing for Sam"}}]
 
 `kind` is `text`, `number`, `picture`, `record` or `list`. `shown` is what a field naming only
-the value shows, in the app's number format, or `null`. `set_at` is when it was last set, in
-Unix milliseconds, or `null` for a value never set. `value` is what it holds as JSON, or `null`
+the value shows, in the app's number format, or `null`. `set_at` is when it was set to
+what it holds, in Unix milliseconds (its source saying the same again doesn't move it), or `null`
+for a value never set. `value` is what it holds as JSON, or `null`
 for a value never set; for a list, only its current item, with `count` and `current` (from 1)
 beside it. A list never set has neither `count` nor `current`. An empty list has `count: 0`,
 `current: null` and `value: null`. A stale value may still show its last data or a text of the

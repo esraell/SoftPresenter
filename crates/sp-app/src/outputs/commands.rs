@@ -247,7 +247,7 @@ pub(super) fn carry_out(outputs: &mut Outputs, planned: Planned) -> Result<Reply
         }
         (Change::Pause(paused), Some(at)) => {
             outputs.configs[at].paused = paused;
-            outputs.changed();
+            outputs.switched();
             let text = if paused {
                 tf("outputs.paused", "Paused {id}: it sends nothing until it is resumed.", &[("id", &id)])
             } else {

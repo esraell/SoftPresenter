@@ -283,7 +283,7 @@ fn with_view<T>(app: &crate::App, read: impl FnOnce(&View) -> T) -> T {
 pub(crate) fn plan_on(view: &View, words: &[String]) -> Result<Planned, String> {
     let word = |at: usize| words.get(at).map(|word| word.to_lowercase()).unwrap_or_default();
     let rest = words.get(2..).unwrap_or_default();
-    match (word(0).as_str(), word(1).as_str()) {
+    let planned = match (word(0).as_str(), word(1).as_str()) {
         ("version", verb) => version_row(view, verb, words),
         (_, "main") => main(view, rest),
         (_, "duplicate") => duplicate(view, rest),
@@ -295,7 +295,11 @@ pub(crate) fn plan_on(view: &View, words: &[String]) -> Result<Planned, String> 
             None => used_for(view, rest),
         },
         (_, other) => Err(format!("{other} isn't a theme change.")),
+    }?;
+    if let Some(state) = view.state {
+        leaves_open(&planned, state)?;
     }
+    Ok(planned)
 }
 
 impl View<'_> {
@@ -981,12 +985,32 @@ fn moved(planned: &Planned, themes: &[Theme], main: usize, on: Option<Uuid>) -> 
     }
 }
 
+/// Whether the change leaves what the Theme Editor has open: the refusal when its theme, its
+/// template, or the box held there would go.
+fn leaves_open(planned: &Planned, state: &HomeState) -> Result<(), String> {
+    match &planned.act {
+        Act::Delete { at, .. } => planned.among.get(*at).map_or(Ok(()), |theme| state.leaves_open_theme(theme)),
+        Act::Shown { after, .. } => state.leaves_open_template(after),
+        Act::Templates(change) => state.leaves_open_template(&change.after),
+        Act::Version { made, .. } => made.themes.iter().try_for_each(|(_, theme)| state.leaves_open_template(theme)),
+        _ => Ok(()),
+    }
+}
+
+/// Why a plan isn't carried out after all: the themes changed since it was made, or what it takes
+/// away was opened in the Theme Editor.
+fn refused_since(planned: &Planned, themes: &[Theme], main: usize, state: Option<&HomeState>) -> Option<Refusal> {
+    let on = state.and_then(|state| state.version_switch.version());
+    moved(planned, themes, main, on)
+        .or_else(|| leaves_open(planned, state?).err().map(|text| Refusal::of(text, "theme")))
+}
+
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     let Step::Theme(planned) = plan.step else {
         return Err(Refusal::of(format!("{} isn't a theme plan.", plan.id), "theme"));
     };
-    let on = app.running.as_ref().and_then(|running| running.home_state.version_switch.version());
-    if let Some(refused) = moved(&planned, &app.themes, app.songs_theme, on) {
+    let state = app.running.as_ref().map(|running| &running.home_state);
+    if let Some(refused) = refused_since(&planned, &app.themes, app.songs_theme, state) {
         return Err(refused);
     }
     let named = |at: usize| planned.among.get(at).map(|theme| theme.name.clone()).unwrap_or_default();
@@ -1037,7 +1061,8 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
         }
         Act::Templates(change) => Ok(templates_put(app, *change, &planned.among)),
         Act::Version { made, copy_to } => {
-            let said = app.put_made(*made);
+            // (A version added isn't opened in the Theme Editor, as the window's own is.)
+            let said = app.put_made(Made { show: None, ..*made });
             Ok(match copy_to {
                 Some((at, version)) => {
                     let templates = template_names(&app.themes[at], Some(version));
@@ -1071,25 +1096,12 @@ fn template_names(theme: &Theme, set: Option<Uuid>) -> Vec<String> {
 /// the change from the next slide shown.
 fn templates_put(app: &mut crate::App, change: Templates, among: &[Theme]) -> Reply {
     let Templates { at, set, after, removed, place, looks, said } = change;
-    // What a Theme Editor open on this theme shows, to keep it open where it was.
-    let open = app.running.as_ref().and_then(|running| running.home_state.theme_edit.as_ref()).and_then(|edit| {
-        (edit.index == at).then(|| (edit.version, edit.open_template().map(|open| open.id), edit.template))
-    });
     app.themes[at] = after;
     if let Some(removed) = removed {
         app.with_state(|state| state.removed.push(removed));
     }
-    // The editor open on the theme keeps the template it had open, wherever it went; one deleted,
-    // the one before it, as the editor's Delete.
-    let show = open.map(|(version, id, was)| {
-        let theme = &app.themes[at];
-        let version = version.filter(|id| theme.has_version(*id));
-        let templates = theme.set(version);
-        let kept = id.and_then(|id| templates.iter().position(|template| template.id == id));
-        (version, kept.unwrap_or(was.saturating_sub(1)).min(templates.len().saturating_sub(1)))
-    });
     let live = looks && app.show.live().is_some();
-    app.versions_saved(&[at], show);
+    app.versions_saved(&[at], None);
     // In the main theme, another template for Bible slides points the translations at its boxes,
     // as when one is chosen (as the editor's changes do).
     if at == app.songs_theme && bible_template(&app.themes[at]) != bible_template(&among[at]) {
@@ -1323,5 +1335,50 @@ mod tests {
         for planned in [used, kept, off] {
             assert!(planned.among.is_empty() && planned.changed(Some(&bench.state)).is_empty(), "{planned:?}");
         }
+    }
+
+    /// The template open in the Theme Editor isn't deleted by a command, by itself, with its
+    /// version or with its theme, nor by a redo of its deletion; the others are.
+    #[test]
+    fn the_template_open_in_the_theme_editor_is_not_deleted_by_a_command() {
+        let mut bench = a_bench();
+        for template in &mut bench.themes[1].versions[0].templates {
+            template.id = Uuid::new_v4();
+        }
+        let evening = bench.themes[1].clone();
+        let open = |bench: &mut Bench, version: Option<Uuid>| {
+            let mut edit = crate::home::ThemeEdit::of(1, evening.clone());
+            bench.state.editing = edit.show(version, 0);
+            bench.state.theme_edit = Some(edit);
+        };
+        let refused = |bench: &Bench, line: &str| {
+            let why = bench.plan(line).expect_err(line);
+            assert!(
+                why.ends_with(
+                    "is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+                ),
+                "{line}: {why}"
+            );
+        };
+        let early = bench.planned("theme template delete Evening 1");
+        open(&mut bench, None);
+        refused(&bench, "theme template delete Evening 1");
+        refused(&bench, "theme delete Evening --yes");
+        let since = refused_since(&early, &bench.themes, early.main, Some(&bench.state));
+        let since = since.expect("asked again as it is carried out").0;
+        assert_eq!(since.code.as_deref(), Some("editing_at_computer"), "{}", since.text);
+        let Act::Templates(change) = &early.act else { panic!("{early:?}") };
+        let step = change.removed.as_ref().expect("a step for Undo");
+        assert!(step.leaves_open(&bench.state, &bench.themes, false).is_err(), "a redo");
+        for line in ["theme template delete Evening 2", "version remove Offering from Evening"] {
+            assert!(bench.plan(line).is_ok(), "{line}");
+        }
+        open(&mut bench, Some(Uuid::from_u128(6)));
+        refused(&bench, "version remove Offering from Evening");
+        refused(&bench, "theme template delete Evening 1 in Offering");
+        assert!(bench.plan("theme template delete Evening 1").is_ok());
+        // Put away, the editor is on its way out.
+        bench.state.editing = None;
+        assert!(bench.plan("version remove Offering from Evening").is_ok());
     }
 }

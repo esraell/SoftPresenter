@@ -415,10 +415,9 @@ pub fn bring(
                     let path = place(staged, &dir, brought);
                     let item = path.as_deref().and_then(|path| item_for(path, staged));
                     if item.is_none() {
-                        if let Some(path) = path.filter(|_| (brought.pictures, brought.videos) != before) {
-                            let _ = std::fs::remove_file(path);
-                            (brought.pictures, brought.videos) = before;
-                        }
+                        let made = path.filter(|_| (brought.pictures, brought.videos) != before);
+                        brought.take_back(&staged.file, &dir, made.as_deref());
+                        (brought.pictures, brought.videos) = before;
                         failed.push(staged.name.clone());
                     }
                     item
@@ -453,17 +452,17 @@ pub(crate) enum Placing {
     Copy,
 }
 
-/// The most an import copies into the library in all, as its copies are made on the window's
-/// thread: past it, a song document's files are shown from where they are.
+/// The most an import copies into the library in all: past it, a song document's files are shown
+/// from where they are, and the disk isn't filled by one import.
 pub(crate) const MOST_COPIED_AT_ONCE: u64 = 1024 * 1024 * 1024;
 
 /// The ending of a copy being written into the Media folder (see [`Placing::Copy`]).
 const COPYING: &str = ".copying";
 
-/// Takes away the copies a quit or a crash left part written in `dir`, as an import starts: only
-/// names the app makes for them (a dot, an id, `.copying`). Copies are made one at a time, on the
-/// window's thread, by the one copy of the app a data folder has, so none is being written now.
-pub(crate) fn tidy_copying(dir: &Path) {
+/// Takes away the copies a quit or a crash left part written in `dir`: only names the app makes
+/// for them (a dot, an id, `.copying`), last written before `start`, when this copy of the app
+/// (the only one a data folder has) started: so none that is being written now.
+pub(crate) fn tidy_copying(dir: &Path, start: std::time::SystemTime) {
     let Ok(read) = std::fs::read_dir(dir) else { return };
     for entry in read.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -471,7 +470,8 @@ pub(crate) fn tidy_copying(dir: &Path) {
             .strip_prefix('.')
             .and_then(|rest| rest.strip_suffix(COPYING))
             .is_some_and(|id| Uuid::parse_str(id).is_ok());
-        if left && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        let earlier = entry.metadata().and_then(|meta| meta.modified()).is_ok_and(|written| written < start);
+        if left && earlier && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -489,13 +489,35 @@ pub(crate) fn place_file(
     brought: &mut pack::Brought,
     placing: Placing,
 ) -> Option<PathBuf> {
+    if let Some(done) = brought.placed(from, dir) {
+        return done;
+    }
+    crate::bringing::window_reads("an import's file put in the library");
+    brought.over_the_total = false;
+    let placed = place_file_now(from, name, video, dir, brought, placing);
+    let placed = placed.unwrap_or(if brought.over_the_total { pack::Placed::OverTheTotal } else { pack::Placed::Not });
+    brought.note(from, dir, placed)
+}
+
+fn place_file_now(
+    from: &Path,
+    name: &str,
+    video: bool,
+    dir: &Path,
+    brought: &mut pack::Brought,
+    placing: Placing,
+) -> Option<pack::Placed> {
+    use pack::Placed;
     // Only a plain file: never a link, which could lead to any file on the computer.
     if !std::fs::symlink_metadata(from).is_ok_and(|meta| meta.is_file()) {
         return None;
     }
+    if let Some(ours) = brought.same_of_ours(from, dir) {
+        return Some(ours);
+    }
     if let Some(same) = pack::same_file_in(dir, from) {
         brought.already += 1;
-        return Some(dir.join(same));
+        return Some(Placed::There(dir.join(same)));
     }
     std::fs::create_dir_all(dir).ok()?;
     // A copy is written first, in full, under a name of its own, then given its name below.
@@ -523,6 +545,7 @@ pub(crate) fn place_file(
                 return None;
             }
         }
+        let made = crate::images::Made::new(to.clone());
         let placed = match &writing {
             Some(writing) => std::fs::rename(writing, &to),
             // Moved within the app's own folder; copied only when that can't be.
@@ -534,7 +557,7 @@ pub(crate) fn place_file(
             }),
         };
         if placed.is_err() {
-            let _ = std::fs::remove_file(&to);
+            // (Its name is given up as `made` goes.)
             if let Some(writing) = &writing {
                 let _ = std::fs::remove_file(writing);
             }
@@ -545,7 +568,7 @@ pub(crate) fn place_file(
         } else {
             brought.pictures += 1;
         }
-        return Some(to);
+        return Some(Placed::Made(made));
     }
     if let Some(writing) = &writing {
         let _ = std::fs::remove_file(writing);
@@ -1377,7 +1400,10 @@ mod tests {
         let leftover = media.join(format!(".{}.copying", Uuid::new_v4()));
         std::fs::write(&leftover, b"cut sh").unwrap();
         std::fs::write(media.join(".notes.copying"), b"not one of the app's").unwrap();
-        tidy_copying(&media);
+        let now = std::time::SystemTime::now();
+        tidy_copying(&media, now - std::time::Duration::from_secs(60));
+        assert!(leftover.is_file(), "one written since the start stays");
+        tidy_copying(&media, now + std::time::Duration::from_secs(60));
         assert_eq!(files_in(&media), vec![media.join(".notes.copying")], "only the app's leftovers go");
         std::fs::remove_file(media.join(".notes.copying")).unwrap();
         let mut brought = pack::Brought::default();

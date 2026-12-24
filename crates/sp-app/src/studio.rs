@@ -1728,14 +1728,6 @@ fn toolbar_at(
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
         // Pressed by the pointer alone.
-        for words in state.mcp.take_withdrawn() {
-            state.notices.withdraw_warning(&words);
-        }
-        // An assistant's question answered, ended or out of time leaves the list (the clock
-        // draws the bar each second).
-        for number in state.mcp.take_ended_asks(std::time::Instant::now()) {
-            state.notices.settle(crate::outside::Waiting::Agent(number));
-        }
         let left = if state.mcp.shows_full() {
             let (response, left) = stop_assistants_key(ui, bar, left - 10.0);
             let pressed = response.hint(t(
@@ -1754,23 +1746,25 @@ fn toolbar_at(
         // The NOTICES key, between the clock and Audience: always there and always as wide,
         // whatever it shows, so nothing moves when a notice comes or goes.
         let in_front = ui.input(|input| input.focused);
+        state.clock.drawn_in(ui.ctx());
         let form = state.clock.form(in_front).clone();
         let wide = crate::notices::key_width(ui);
         let notices = Rect::from_min_size(pos2(left - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
         crate::notices::button(ui, state, notices, &form);
 
-        // The clock: the time of day to the second, in a black window of its own, on a 12-hour or
-        // a 24-hour clock as the computer is set, the figures alone (no AM or PM, as the design
-        // has it). Its window is as wide as its widest time (two figures for the hour), so
-        // nothing moves as time passes. It is drawn again when the next second starts, and for
-        // nothing else on its account.
-        let [hour, minute, second] = crate::when::hms(now);
+        // The clock: the time of day in hours and minutes, in a black window of its own, on a
+        // 12-hour or a 24-hour clock as the computer is set, the figures alone (no AM or PM, as
+        // the design has it). Its window is as wide as its widest time (two figures for the
+        // hour), so nothing moves as time passes. It is drawn again when the next minute starts,
+        // and for nothing else on its account: nothing else may count on that drawing, each
+        // thing that changes by itself asks for its own.
+        let [hour, minute, _] = crate::when::hms(now);
         let font = fixed(14.0);
-        let figures = spaced(ui, &form.figures(hour, minute, second), font.clone(), TEXT, 0.6);
-        let figures_wide = spaced(ui, &form.figures(0, 0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
+        let figures = spaced(ui, &form.hours_minutes(hour, minute), font.clone(), TEXT, 0.6);
+        let figures_wide = spaced(ui, &form.hours_minutes(0, 0).replace('1', "0"), font.clone(), TEXT, 0.6)
             .size()
             .x
-            .max(spaced(ui, &form.figures(10, 0, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
+            .max(spaced(ui, &form.hours_minutes(10, 0).replace('1', "0"), font, TEXT, 0.6).size().x);
         let wide = figures_wide + 24.0;
         let clock =
             Rect::from_min_size(pos2(notices.min.x - 10.0 - wide, middle - BAR_PIECE / 2.0), vec2(wide, BAR_PIECE));
@@ -1783,8 +1777,7 @@ fn toolbar_at(
         // It takes no click; pointed at with Quick Help on, it says what it is.
         ui.interact(clock, egui::Id::unique("top bar clock"), Sense::hover())
             .status(t("quickhelp.topbar.clock", "The time of day on this computer."));
-        let into_second = u64::from(now.subsec_nanosecond().unsigned_abs());
-        ui.ctx().request_repaint_after(std::time::Duration::from_nanos(1_000_000_000 - into_second));
+        ui.ctx().request_repaint_after(crate::clock::until_next_minute(now));
 
         // The search takes the room between the views and the clock, up to its full width. As
         // the room runs out it shrinks, saying its short words ("Find") where the usual ones
@@ -1825,7 +1818,8 @@ fn toolbar_at(
             let right = clock.min.x - 10.0;
             let timer_now = Instant::now();
             let seconds_into_day = crate::when::seconds_into_day(now);
-            let into_day = Duration::new(u64::from(seconds_into_day), into_second as u32);
+            let into_day = crate::when::into_day(now);
+            crate::timers::draw_again(ui.ctx(), &state.timers, timer_now, into_day);
             let (shown, kept) = top_bar_timer(&state.timers, state.top_timer, || {
                 if !several {
                     return Some(first.id);
@@ -2386,7 +2380,8 @@ fn list_caption(name: &str, kind: Option<&str>, fits: impl Fn(&str) -> bool) -> 
 /// One picture of a list in the Edit view's left column, as wide as the room there is, 16 to 9
 /// with a strip under it: its number, its dot if it has one, its name and its kind
 /// ([`list_caption`]: a name too long ends in "…", and the picture's hover text has it whole).
-/// `list` names the list, and the picture is the `index`th of it. Returns what the pointer did
+/// `list` names the list, and `which` the picture in it: by its thing's id where it has one, so a
+/// menu open on it, or a drag, stays on it when a command moves it. Returns what the pointer did
 /// on it, and where its parts are; the response's rect is the whole tile.
 ///
 /// It takes clicks and drags. A list whose pictures can be dragged to another place moves them
@@ -2396,14 +2391,14 @@ fn list_caption(name: &str, kind: Option<&str>, fits: impl Fn(&str) -> bool) -> 
 pub fn list_picture(
     ui: &mut egui::Ui,
     list: egui::Id,
-    index: usize,
+    which: impl std::hash::Hash + std::fmt::Debug,
     look: &ListPicture,
 ) -> (egui::Response, ListPlaces) {
     let width = ui.available_width();
     let inner = width - 2.0 * LIST_PICTURE_INSET;
     let size = vec2(inner, inner * 9.0 / 16.0);
     let (tile, _) = ui.allocate_exact_size(vec2(width, list_picture_height(width)), Sense::hover());
-    let mut response = ui.interact(tile, list.with(("picture", index)), Sense::click_and_drag());
+    let mut response = ui.interact(tile, list.with(("picture", which)), Sense::click_and_drag());
     if look.open {
         ui.painter().rect_filled(tile, 9.0, CARD);
         ui.painter().rect_stroke(tile, 9.0, Stroke::new(2.0, SELECTED), StrokeKind::Outside);
@@ -4543,6 +4538,20 @@ fn unreadable_song_rows(ui: &mut egui::Ui, state: &mut HomeState) -> usize {
     listed.len()
 }
 
+/// Lets go of the songs picked out that are no longer listed (`shown`); the others stay in the
+/// order they were picked in. Done at every drawing of the list, and Select All picks every song
+/// of it: the list is gone through once, not once for each song picked.
+fn keep_listed(picked: &mut Vec<usize>, shown: &[usize]) {
+    if picked.is_empty() {
+        return;
+    }
+    let mut listed = vec![false; shown.iter().max().map_or(0, |last| last + 1)];
+    for at in shown {
+        listed[*at] = true;
+    }
+    picked.retain(|at| listed.get(*at).is_some_and(|listed| *listed));
+}
+
 /// The songs of the library chosen (or every song): a click opens a song, its "more" button
 /// (or a right-click) opens its menu, and it can be dragged onto a playlist or a library in
 /// the chooser, which shows while songs are carried.
@@ -4558,9 +4567,7 @@ fn library_songs(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
     let (pointer, mods, down) =
         ui.input(|input| (input.pointer.interact_pos(), input.modifiers, input.pointer.primary_down()));
     // Songs picked out lose the ones no longer listed.
-    if !state.picked_songs.is_empty() {
-        state.picked_songs.retain(|at| shown.contains(at));
-    }
+    keep_listed(&mut state.picked_songs, shown);
     // ↑ and ↓ open the song above or below in the list, as a click on it does; with Shift they
     // pick out the songs on the way, as the Finder does. Not while typing, with the song search
     // open, editing, or on the Bible page.
@@ -8146,6 +8153,18 @@ fn backdrop_tag(ui: &egui::Ui, picture: Rect, item: sp_model::Uuid, raised: bool
         .hint(t("quickhelp.backdrop.tag", "The screens show this picture where they would be black."));
 }
 
+/// What is wrong on this computer with a video that plays (it may stutter, or has no sound here),
+/// at the left of its tile's picture over the plates in the lower corners, in the amber of what
+/// needs a look. Under the pointer it says it in full.
+fn check_tag(ui: &egui::Ui, picture: Rect, item: &sp_model::MediaItem, marks: &crate::media_check::Marks) {
+    let galley = spaced_within(ui, marks.word(), fixed_semibold(10.0), CARE, 0.0, picture.width() - 22.0);
+    let size = galley.size() + vec2(10.0, 4.0);
+    let plate = Rect::from_min_size(pos2(picture.min.x + 6.0, picture.max.y - 26.0 - size.y), size);
+    ui.painter().rect_filled(plate, 4.0, Color32::from_black_alpha(199));
+    ui.painter().galley(plate.min + vec2(5.0, 2.0), galley, CARE);
+    ui.interact(plate, ui.scope_id().with(("check tag", item.id)), Sense::hover()).hint(marks.said(&item.name));
+}
+
 fn playlist_marks(
     painter: &egui::Painter,
     picture: Rect,
@@ -8192,27 +8211,25 @@ fn seconds_chip(seconds: u32) -> String {
 /// `announcements::for_media`), otherwise behind the words.
 pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, commands: &mut Vec<Command>) {
     let Some(item) = show.media().get(index) else { return };
-    // One missing, or that can't be read, goes nowhere (the media layer or the announcements):
-    // a cue says why, and the screens stay as they are.
-    if let Some(why) = state.media_unavailable.get(&item.id) {
-        state.notices.refuse(why.refusal(&item.name));
-        return;
-    }
     // A video input with no input chosen has nothing to show: the click opens the window that
     // chooses one.
     if item.ndi.is_some() && item.ndi_source().is_none() {
         state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(item.id) });
         return;
     }
-    if let Some(why) = state.ndi.media_reason(item) {
-        if let Some(source) = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
-            state.notices.refuse(crate::ndi_in::capture_open_notice(source, why));
-        } else {
-            state.notices.refuse(why);
-        }
+    // One that can't be shown goes nowhere (the media layer or the announcements): a cue says why,
+    // and the screens stay as they are.
+    let announced = crate::announcements::for_media(state, item);
+    let refused = if announced.is_some() { state.announcement_refusal(item) } else { state.media_refusal(item) };
+    if let Some(why) = refused {
+        state.asked_for_refused(item);
+        state.notices.refuse(why);
         return;
     }
-    match crate::announcements::for_media(state, item) {
+    if item.ndi_source().is_some_and(crate::ndi_in::is_capture) {
+        state.camera.asked_for();
+    }
+    match announced {
         Some(click) => state.announcement_click = Some(click),
         None => commands.push(Command::ShowMedia(index)),
     }
@@ -8423,7 +8440,7 @@ pub fn media_strip(
                             // One that can't be shown now (missing, or can't be read): what it is,
                             // in place of its picture, in amber so a file gone before a service
                             // stands out, and Locate… to find its file.
-                            let unavailable = state.media_unavailable.get(&item.id).copied();
+                            let unavailable = state.files.unavailable(&item.path);
                             // A video input's badge, and whether it has a picture (its lamp).
                             let badge = crate::video_inputs::badge(&state.ndi, item);
                             let dark = badge.as_ref().is_some_and(|(_, lit)| !lit);
@@ -8433,14 +8450,31 @@ pub fn media_strip(
                             let texture = if unavailable.is_none() && !dark { thumb(ThumbOf::Media(index)) } else { None };
                             let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
                             match (unavailable, texture) {
+                                // Its file is there and can't be played: the words have the
+                                // tile, and Locate… is in its menu.
+                                (Some(crate::media::Unavailable::Unreadable), _)
+                                    if state.files.cant(&item.path).is_some() =>
+                                {
+                                    let words = state.files.marks(&item.path).map_or("", |marks| marks.word()).to_owned();
+                                    let font = FontId::proportional(12.0);
+                                    let mut job = egui::text::LayoutJob::simple(words, font, CARE, image.width() - 16.0);
+                                    job.halign = egui::Align::Center;
+                                    let galley = ui.painter().layout_job(job);
+                                    let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
+                                    ui.painter().galley(at, galley, CARE);
+                                }
+                                (Some(_), _) if state.files.unchecked(&item.path) => {
+                                    let words = crate::media_check::checking();
+                                    let at = pos2(image.center().x, image.center().y + 7.0);
+                                    let font = FontId::proportional(12.0);
+                                    ui.painter().text(at, Align2::CENTER_CENTER, words, font, TEXT_DIM);
+                                }
                                 (Some(why), _) => {
-                                    ui.painter().text(
-                                        pos2(image.center().x, image.min.y + 22.0),
-                                        Align2::CENTER_CENTER,
-                                        why.word(),
-                                        FontId::proportional(12.0),
-                                        CARE,
-                                    );
+                                    // Beside the tile's "..." key, not under it.
+                                    let room = image.width() - 6.0 - 34.0;
+                                    let words = spaced_within(ui, why.word(), FontId::proportional(12.0), CARE, 0.0, room);
+                                    let at = pos2(image.min.x + 6.0 + room / 2.0, image.min.y + 22.0) - words.size() / 2.0;
+                                    ui.painter().galley(at, words, CARE);
                                     let key = Rect::from_center_size(
                                         pos2(image.center().x, image.max.y - 19.0),
                                         vec2(image.width() - 28.0, 24.0),
@@ -8508,6 +8542,12 @@ pub fn media_strip(
                             if state.backdrop.as_ref().is_some_and(|backdrop| backdrop.is_item(item.id)) {
                                 let off = shown.as_ref().is_some_and(|playlist| playlist.is_off(&item.path));
                                 backdrop_tag(ui, image, item.id, off);
+                            }
+                            // A video that plays with something wrong on this computer says what.
+                            if unavailable.is_none()
+                                && let Some(marks) = state.files.marks(&item.path)
+                            {
+                                check_tag(ui, image, item, marks);
                             }
                             if let Some((seconds, due)) = countdown {
                                 let words = crate::audio::clock(Duration::from_secs(seconds));
@@ -8579,12 +8619,14 @@ pub fn media_strip(
                             let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
                             // Why it can't be shown, always, on one that can't: an input with no
                             // picture says that it comes back by itself.
-                            let response = if let Some(why) = unavailable {
-                                response.greyed(why.refusal(&item.name))
-                            } else if let Some(why) = crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen) {
-                                response.greyed(why)
+                            let why = if item.ndi.is_some() {
+                                crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen).map(str::to_owned)
                             } else {
-                                response
+                                state.media_refusal(item)
+                            };
+                            let response = match why {
+                                Some(why) => response.greyed(why),
+                                None => response,
                             };
                             let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
                             asked |= kit::context_menu(&response, menu).unwrap_or(false);
@@ -9883,6 +9925,21 @@ pub mod tests {
             sweep_rows(ui, &mut state, Picking::Songs, &rows(), &all, list, Some(pos2(10.0, 40.0)), true, |_| {})
         });
         assert_eq!(state.picked_songs, vec![1, 2, 3, 4, 5, 6]);
+    }
+
+    /// Songs picked out lose the ones no longer listed, and keep the order they were picked in,
+    /// whatever order the list is in.
+    #[test]
+    fn songs_picked_out_lose_the_ones_no_longer_listed() {
+        let left = |picked: &[usize], shown: &[usize]| {
+            let mut picked = picked.to_vec();
+            keep_listed(&mut picked, shown);
+            picked
+        };
+        assert_eq!(left(&[7, 2, 9, 40, 4], &[9, 0, 4, 7, 12]), [7, 9, 4]);
+        assert_eq!(left(&[3, 1, 2], &[1, 2, 3]), [3, 1, 2], "all of them listed");
+        assert_eq!(left(&[5], &[]), [0; 0], "nothing listed");
+        assert_eq!(left(&[], &[1, 2]), [0; 0]);
     }
 
     /// Runs `body` once in a frame, with nothing pressed.
@@ -12030,6 +12087,45 @@ pub mod tests {
         });
     }
 
+    /// A click on a tile that can't be shown says why and shows nothing, and has the file looked at
+    /// again, whatever was wrong with it: another may have been saved under its name. A missing one is
+    /// looked for by itself.
+    #[test]
+    fn a_click_on_a_refused_tile_has_its_file_looked_at_again() {
+        use crate::media::Unavailable;
+        let mut show = Show::new(Vec::new());
+        for name in ["a.mp4", "b.png", "c.mp4", "d.png", "e.png"] {
+            show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
+        }
+        let path = |at: usize| show.media()[at].path.clone();
+        let mut state = HomeState::default();
+        state.files.no_picture(&path(0), Unavailable::Unreadable);
+        let marks = crate::media_check::Marks {
+            cant: Some(crate::media_check::Cant::NoDecoder("AV1".to_owned())),
+            ..Default::default()
+        };
+        state.files.checked(&path(0), marks);
+        state.files.no_picture(&path(1), Unavailable::Unreadable);
+        state.files.play_failed(&path(2), "c.mp4: it failed.".to_owned());
+        state.files.no_picture(&path(3), Unavailable::Missing);
+        for (at, looked_at) in [(0, true), (1, true), (2, true), (3, false), (4, false)] {
+            let mut commands = Vec::new();
+            let refused = state.media_refusal(&show.media()[at]);
+            assert_eq!(refused.is_some(), at != 4, "{at}: {refused:?}");
+            show_media_item(&show, &mut state, at, &mut commands);
+            assert_eq!(commands.is_empty(), refused.is_some(), "{at}");
+            assert_eq!(state.look_again.take(), looked_at.then(|| path(at)), "{at}");
+        }
+        // One of the announcements that only failed as it played is tried by the click itself.
+        for (at, plays) in [(0, false), (2, true)] {
+            let id = show.media()[at].id;
+            let what = crate::announcements::Announce::Media(id);
+            state.announced_last = Some(what);
+            show_media_item(&show, &mut state, at, &mut Vec::new());
+            assert_eq!(state.announcement_click.take(), plays.then_some((what, Some(id))), "{at}");
+        }
+    }
+
     /// At the End offers the four choices of the playing video's controls, in their order.
     #[test]
     fn at_the_end_offers_the_four_choices_of_the_video_controls() {
@@ -13199,18 +13295,87 @@ pub mod tests {
         time: f64,
         wide: f32,
     ) -> Option<std::time::Duration> {
+        // Keep the wall clock away from the next minute while egui's animation time advances.
+        toolbar_when(ctx, show, state, time, wide, jiff::civil::time(12, 0, 0, 0)).0
+    }
+
+    /// [`toolbar_in`] at a time of day (`now`), with the words it drew.
+    fn toolbar_when(
+        ctx: &egui::Context,
+        show: &Show,
+        state: &mut HomeState,
+        time: f64,
+        wide: f32,
+        now: jiff::civil::Time,
+    ) -> (Option<std::time::Duration>, Vec<String>) {
         let raw = RawInput {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 700.0))),
             time: Some(time),
             ..RawInput::default()
         };
         let mut commands = Vec::new();
-        // Keep the wall clock away from the next second while egui's animation time advances.
-        let now = jiff::civil::time(12, 0, 0, 0);
         let output = ctx.run_ui(raw, |ui| toolbar_at(ui, show, state, &mut commands, now));
         let again = drawn_again_in(&output);
+        let words = texts(&output);
         output.drop_without_applying_deltas();
-        again
+        (again, words)
+    }
+
+    /// The clock in the bar has the hour and the minutes, never the seconds, on a 12-hour and on
+    /// a 24-hour clock.
+    #[test]
+    fn the_bars_clock_has_no_seconds() {
+        let show = Show::new(Vec::new());
+        let day = crate::clock::TimeForm::default();
+        let half = crate::clock::TimeForm { twelve: true, pad_hour: false, ..day.clone() };
+        for (form, wanted, never) in [(day, "15:04", "15:04:05"), (half, "3:04", "3:04:05")] {
+            let ctx = styled();
+            let clock = crate::clock::SystemClock::answered(form);
+            let mut state = HomeState { clock, ..HomeState::default() };
+            let now = jiff::civil::time(15, 4, 5, 0);
+            let (_, words) = toolbar_when(&ctx, &show, &mut state, 0.0, 1280.0, now);
+            assert!(words.iter().any(|word| word == wanted), "{wanted}: {words:?}");
+            assert!(!words.iter().any(|word| word.contains(never)), "{words:?}");
+        }
+    }
+
+    /// With nothing running, the bar asks to be drawn again as the next minute begins: not
+    /// sooner, not a moment before it, and not much after.
+    #[test]
+    fn the_bar_at_rest_asks_for_nothing_before_the_full_minute() {
+        let show = Show::new(Vec::new());
+        let ms = std::time::Duration::from_millis;
+        for (second, into, left) in [(0, 0, 60_000), (20, 250, 39_750), (59, 999, 1)] {
+            let ctx = styled();
+            let mut state = HomeState::default();
+            let now = jiff::civil::time(12, 0, second, into * 1_000_000);
+            let wait = (0..30)
+                .fold(None, |_, n| toolbar_when(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0, now).0)
+                .expect("the clock asks");
+            assert!(wait >= ms(left) && wait <= ms(left + 50), "at :{second}.{into}: {wait:?}, not {left} ms");
+        }
+    }
+
+    /// The bar with a running timer in it is drawn again when the timer's time next changes, by
+    /// the timer's own asking: within the second, for a length of time and for a time of day.
+    #[test]
+    fn a_running_timer_has_the_bar_drawn_again_at_its_next_second() {
+        let show = Show::new(Vec::new());
+        let second = Duration::from_secs(1);
+        for kind in [
+            crate::timers::Kind::Countdown { seconds: 600 },
+            crate::timers::Kind::Elapsed { start: 0, end: None },
+            // (The bar is drawn as at noon.)
+            crate::timers::Kind::CountdownTo { hour: 12, minute: 30, second: 0 },
+        ] {
+            let ctx = styled();
+            let mut state = HomeState::default();
+            let mut timer = Timer { kind, ..Timer::new("Sermon".to_owned()) };
+            timer.start(Instant::now());
+            state.timers.push(timer);
+            let again = (0..30).fold(None, |_, n| toolbar_in(&ctx, &show, &mut state, f64::from(n) * 0.1, 1280.0));
+            assert!(again.is_some_and(|wait| wait <= second + crate::clock::LATE), "{kind:?}: {again:?}");
+        }
     }
 
     #[test]
@@ -13264,7 +13429,7 @@ pub mod tests {
         state.props_live.clear();
         settle(&mut state, "the prop off");
         // The top bar: a notice arrives and its lamp lights; the screens' key goes dark. Only
-        // the clock's next second is asked for.
+        // the clock's next minute is asked for.
         let mut bar = |state: &mut HomeState, what: &str| {
             let mut again = None;
             for _ in 0..16 {

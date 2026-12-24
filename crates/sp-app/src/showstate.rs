@@ -560,17 +560,18 @@ impl TimerWatch {
             // Looked at again when the next of these moments comes: at zero, then a second past
             // it for one that may run over.
             if timer.running() {
-                let left = timer.countdown_remaining(now, Duration::from_secs(u64::from(into_day)));
+                let day = Duration::from_secs(u64::from(into_day));
+                let left = timer.countdown_remaining(now, day);
                 if !self.zero.contains(&timer.id) {
                     soon(match timer.kind {
                         Kind::Elapsed { end: Some(end), .. } if value + 1 < i64::from(end) => {
                             Some(now + Duration::from_secs((i64::from(end) - value - 1).unsigned_abs()))
                         }
-                        Kind::Elapsed { .. } => timer.next_tick(now),
+                        Kind::Elapsed { .. } => timer.next_tick(now, day),
                         _ => left.map(|left| now + left),
                     });
                 } else if timer.allow_overrun && !self.over.contains(&timer.id) {
-                    soon(Some(timer.next_tick(now).unwrap_or(now + Duration::from_secs(1))));
+                    soon(Some(timer.next_tick(now, day).unwrap_or(now + Duration::from_secs(1))));
                 }
             }
         }

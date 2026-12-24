@@ -192,6 +192,29 @@ impl Show {
         self.live.is_some() && self.build_step < self.build_steps()
     }
 
+    /// The show as it would be once `command` had been applied: for working out ahead what a step
+    /// puts on screen, with nothing changed. Its media are left out, so it is only for a command
+    /// about slides (a step, or going to a slide).
+    pub fn after(&self, command: Command) -> Show {
+        let mut after = Show {
+            presentations: self.presentations.clone(),
+            selected: self.selected,
+            live: self.live,
+            held_live: self.held_live.clone(),
+            cursor: self.cursor,
+            step: self.step,
+            build_step: self.build_step,
+            words_hidden: self.words_hidden,
+            taken_off: self.taken_off,
+            media: Vec::new(),
+            live_media: None,
+            output_enabled: self.output_enabled,
+            version: self.version,
+        };
+        after.apply(command);
+        after
+    }
+
     /// Where the cursor is in its presentation's play order, when its place there is known.
     pub fn step(&self) -> Option<usize> {
         self.cursor.and(self.step)
@@ -488,11 +511,23 @@ impl Show {
                 self.held_live = self.presentations.get(index).map(|song| (song.clone(), at.slide));
             }
         }
-        let mut changes = self.replace_presentation(index, presentation);
+        let mut changes = self.put_presentation(index, presentation);
         if !live_edit && self.live.is_some() {
             changes.slides = false;
         }
         changes
+    }
+
+    /// Puts a changed presentation in place, what is live and the cursor staying on their slides by
+    /// id ([`Show::replace_presentation_following`]). A version made anew, whose slides all have
+    /// ids of their own, keeps them by place ([`Show::replace_presentation`]): no slide in it is
+    /// known to be the same.
+    pub fn put_presentation(&mut self, index: usize, presentation: Arc<Presentation>) -> Changes {
+        if self.presentations.get(index).is_some_and(|now| now.shares_slides(&presentation)) {
+            self.replace_presentation_following(index, presentation)
+        } else {
+            self.replace_presentation(index, presentation)
+        }
     }
 
     /// Puts an edited presentation in place of the one at `index`. A live slide stays live if
@@ -532,13 +567,10 @@ impl Show {
         let id_at = |place: Option<SlideRef>| {
             place
                 .filter(|here| here.presentation == index)
-                .and_then(|here| old.slide(here.slide))
-                .map(|(_, slide)| slide.id)
+                .and_then(|here| old.slide(here.slide).map(|(_, slide)| (slide.id, here.slide)))
         };
         let (live_id, cursor_id) = (id_at(self.live), id_at(self.cursor));
-        let place_of = |id: sp_model::Uuid| {
-            presentation.groups.iter().flat_map(|group| &group.slides).position(|slide| slide.id == id)
-        };
+        let place_of = |(id, was): (sp_model::Uuid, usize)| presentation.place_of_slide(id, was);
         let (live_at, cursor_at) = (live_id.map(place_of), cursor_id.map(place_of));
         let was = self.cursor_occurrence(index);
         let words_hidden = self.words_hidden;
@@ -590,49 +622,6 @@ impl Show {
         let places: Vec<usize> =
             order.iter().enumerate().filter(|(_, slide)| **slide == at.slide).map(|(step, _)| step).collect();
         places.get(occurrence.unwrap_or(0)).or(places.last()).copied()
-    }
-
-    /// Keeps what is live and the cursor on the same slides after a slide was removed from, or
-    /// added to, a song: `at` is where, `added` says which. A removed slide that was live is
-    /// taken off the screen.
-    /// After a presentation's slides were put in another order (`new_of_old[old]` is each
-    /// slide's new place), the slide on screen and the cursor follow their slides.
-    pub fn slides_reordered(&mut self, presentation: usize, new_of_old: &[usize]) {
-        for place in [&mut self.live, &mut self.cursor] {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation)
-                && let Some(new) = new_of_old.get(here.slide)
-            {
-                here.slide = *new;
-            }
-        }
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-    }
-
-    pub fn slides_shifted(&mut self, presentation: usize, at: usize, added: bool) -> Changes {
-        let shift = |place: &mut Option<SlideRef>| {
-            if let Some(here) = place.as_mut().filter(|here| here.presentation == presentation) {
-                if added && here.slide >= at {
-                    here.slide += 1;
-                } else if !added && here.slide > at {
-                    here.slide -= 1;
-                } else if !added && here.slide == at {
-                    *place = None;
-                }
-            }
-        };
-        let was = self.live;
-        shift(&mut self.live);
-        if self.live.is_none() {
-            self.held_live = None;
-        }
-        self.words_hidden &= self.live.is_some();
-        shift(&mut self.cursor);
-        if self.cursor.is_some_and(|c| c.presentation == presentation) {
-            self.refind_step();
-        }
-        Changes { slides: was.is_some() && self.live.is_none(), ..Changes::default() }
     }
 
     pub fn apply(&mut self, command: Command) -> Changes {
@@ -860,10 +849,5 @@ impl Show {
         let at = |step: usize| (SlideRef { presentation: self.selected, slide: order[step] }, Some(step));
         let enabled = |(at, _): &(SlideRef, Option<usize>)| self.enabled(*at);
         if last { (0..order.len()).rev().map(at).find(enabled) } else { (0..order.len()).map(at).find(enabled) }
-    }
-
-    /// Finds the cursor's place in the play order again, after its presentation changed.
-    fn refind_step(&mut self) {
-        self.step = self.cursor.and_then(|cursor| self.step_of(cursor));
     }
 }
