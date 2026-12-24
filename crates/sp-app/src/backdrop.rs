@@ -30,6 +30,7 @@ use sp_render::Picture;
 
 use crate::i18n::{t, tf};
 use crate::media::{SHORT_LOOK_EVERY, Unread};
+use crate::picture_reading::Wanted;
 
 /// The folder's name in the app's data folder.
 const FOLDER: &str = "Backdrop";
@@ -216,8 +217,8 @@ pub struct Reader {
     done_tx: Sender<(Uuid, Result<Read, Unread>)>,
     done_rx: Receiver<(Uuid, Result<Read, Unread>)>,
     wake: Wake,
-    /// The backdrop being read, by its id.
-    reading: Option<Uuid>,
+    /// The backdrop being read, by its id; another set, or none, gives its reading up.
+    reading: Option<(Uuid, Wanted)>,
     /// The backdrop read, or that couldn't be (its copy is gone, or isn't a picture).
     read: Option<(Uuid, Option<Read>)>,
     /// When to read it again: this computer hadn't the memory for it just then.
@@ -234,12 +235,17 @@ impl Reader {
     /// Says which backdrop is set now (or none), with where its copy is: one not read yet is
     /// read, and what was read of another is let go.
     pub fn want(&mut self, backdrop: Option<(Uuid, Option<PathBuf>)>) {
+        if let Some((_, wanted)) =
+            self.reading.take_if(|(reading, _)| backdrop.as_ref().is_none_or(|(id, _)| id != reading))
+        {
+            wanted.let_go();
+        }
         let Some((id, path)) = backdrop else {
             (self.reading, self.read, self.again) = (None, None, None);
             return;
         };
         let again = self.again.is_some_and(|at| at <= Instant::now());
-        if self.reading == Some(id) || !again && self.read.as_ref().is_some_and(|(have, _)| *have == id) {
+        if self.reading.is_some() || !again && self.read.as_ref().is_some_and(|(have, _)| *have == id) {
             return;
         }
         // (Tried again, its card goes on saying it is missing until it has been read.)
@@ -247,11 +253,12 @@ impl Reader {
             self.read = None;
         }
         self.again = None;
-        self.reading = Some(id);
+        let wanted = Wanted::default();
+        self.reading = Some((id, wanted.clone()));
         let (tx, wake) = (self.done_tx.clone(), self.wake.clone());
         let work = move || {
             let read = match &path {
-                Some(path) => crate::media::read_for_screens(path),
+                Some(path) => crate::media::read_for_screens(path, &wanted),
                 None => Err("no place to keep it on this computer".to_owned().into()),
             };
             let read = read.map(|full| Read { small: full.shrunk(SMALL_SIDE), full });
@@ -271,7 +278,7 @@ impl Reader {
     pub fn take(&mut self) -> bool {
         let mut changed = false;
         while let Ok((id, read)) = self.done_rx.try_recv() {
-            if self.reading != Some(id) {
+            if self.reading.as_ref().is_none_or(|(reading, _)| *reading != id) {
                 continue;
             }
             self.reading = None;

@@ -12,7 +12,9 @@
 //! 3. a large one waits for its turn, so several sent together never add up, and those for the
 //!    screens go before the media bin's small copies; one too large for the memory free then waits
 //!    a little for more ([`turn`]);
-//! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
+//! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole;
+//! 5. one no longer wanted (deleted, or changed) is given up, waiting or between two rows
+//!    ([`Wanted`]): a PNG of one colour can take a small computer a minute, and holds the turn.
 //!
 //! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
 //! million takes some hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
@@ -23,7 +25,8 @@
 
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use image::metadata::Orientation;
@@ -65,8 +68,34 @@ const MOST_UNKNOWN_FILE: u64 = 256 * 1024 * 1024;
 /// What a decoder may keep beside the pixels while a file's header is read (a colour profile).
 const HEADER_MEMORY: u64 = 64 * 1024 * 1024;
 
+/// Whether a picture being read is still wanted: shared by whoever asked for it and the thread
+/// that reads it.
+#[derive(Clone, Debug, Default)]
+pub struct Wanted(Arc<AtomicBool>);
+
+impl Wanted {
+    /// It isn't any more: a reading of it that waits for its turn ends now, one under way at its
+    /// next row. Never waits for a picture being unpacked.
+    pub fn let_go(&self) {
+        {
+            // (Under the lock, so one about to wait doesn't miss it.)
+            let _line = line();
+            self.0.store(true, Ordering::Release);
+        }
+        LINE_MOVED.notify_all();
+    }
+
+    pub fn still(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+
+    fn check(&self) -> Result<(), Refused> {
+        if self.still() { Ok(()) } else { Err(Refused::LetGo) }
+    }
+}
+
 /// What a picture may be at most.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Bounds {
     /// Pixels in all.
     pub pixels: u64,
@@ -78,6 +107,8 @@ pub struct Bounds {
     pub free: fn() -> Option<u64>,
     /// Whether it is for the screens, and so takes its turn before those that aren't.
     pub first: bool,
+    /// Whether it is still wanted.
+    pub wanted: Wanted,
 }
 
 impl Default for Bounds {
@@ -85,7 +116,14 @@ impl Default for Bounds {
         static MEMORY: OnceLock<u64> = OnceLock::new();
         let memory = *MEMORY
             .get_or_init(|| memory_in_all().map_or(MOST_MEMORY, |memory| share(memory, !cfg!(target_os = "linux"))));
-        Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free, first: false }
+        Bounds {
+            pixels: MOST_PIXELS,
+            side: u32::MAX,
+            memory,
+            free: memory_free,
+            first: false,
+            wanted: Wanted::default(),
+        }
     }
 }
 
@@ -130,6 +168,8 @@ pub enum Refused {
     Damaged,
     /// The file couldn't be opened.
     Unopened(String),
+    /// It was no longer wanted before it was read ([`Wanted`]): nobody is told.
+    LetGo,
 }
 
 impl Refused {
@@ -164,6 +204,8 @@ impl Refused {
             Refused::Unknown => because(t("media.unknown_inside", "it isn't a picture SoftPresenter can read")),
             Refused::Damaged => because(t("media.damaged_inside", "the file is damaged or incomplete")),
             Refused::Unopened(error) => because(error),
+            // (Never said to anyone.)
+            Refused::LetGo => because("no longer wanted"),
         }
     }
 }
@@ -231,15 +273,22 @@ fn line() -> MutexGuard<'static, Line> {
 pub struct Turn(());
 
 impl Turn {
-    fn take(first: bool) -> Turn {
+    /// Waits for its turn; `None` once it is no longer wanted.
+    fn take(first: bool, wanted: &Wanted) -> Option<Turn> {
         let mut line = line();
         line.first += usize::from(first);
-        while line.taken || !first && line.first > 0 {
+        while wanted.still() && (line.taken || !first && line.first > 0) {
             line = LINE_MOVED.wait(line).unwrap_or_else(PoisonError::into_inner);
         }
         line.first -= usize::from(first);
+        if !wanted.still() {
+            drop(line);
+            // (Those that let it go before them may go now.)
+            LINE_MOVED.notify_all();
+            return None;
+        }
         line.taken = true;
-        Turn(())
+        Some(Turn(()))
     }
 }
 
@@ -251,7 +300,7 @@ impl Drop for Turn {
 }
 
 /// Waits for a picture that takes `needs` bytes to have its turn; nothing to wait for unless it
-/// is large. If the computer hasn't that much free then, the others go on and it looks again a few
+/// is large, nor once it is no longer wanted (to be looked at after: [`Wanted::still`]). If the computer hasn't that much free then, the others go on and it looks again a few
 /// times; one still without is an error, the bytes it may take now, unless it is an ordinary one.
 /// Never called on the app's main thread, nor on the one that draws the screens.
 pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
@@ -260,7 +309,7 @@ pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
     }
     let mut looks = 0;
     loop {
-        let turn = Turn::take(bounds.first);
+        let Some(turn) = Turn::take(bounds.first, &bounds.wanted) else { return Ok(None) };
         looks += 1;
         let short = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE)).filter(|room| needs > *room);
         let short = match short {
@@ -446,14 +495,17 @@ pub fn decode<R: BufRead + Seek>(mut source: R, max_side: u32, bounds: &Bounds) 
         let needs = header.within(need, bounds.memory)?;
         let _turn =
             turn(needs, bounds).map_err(|room| Refused::NoMemory { needs, fits: header.smaller(need, room) })?;
+        bounds.wanted.check()?;
         source.seek(SeekFrom::Start(0)).map_err(unread)?;
         let step = step(header.width, header.height, max_side);
         let picture = if header.shrunk_by_rows() && step > 1 {
-            reduced_png(&mut source, &header, step)?
+            reduced_png(&mut source, &header, step, &bounds.wanted)?
         } else {
             let whole = unpacked(&mut source, &header)?;
+            bounds.wanted.check()?;
             if step > 1 { reduced(whole, step) } else { whole }
         };
+        bounds.wanted.check()?;
         let (width, height) = fitted(header.width, header.height, max_side);
         let mut picture = if (picture.width(), picture.height()) == (width, height) {
             picture
@@ -705,7 +757,12 @@ pub fn holds_nothing(path: &Path) -> bool {
 }
 
 /// Unpacks a PNG row by row, making `step` pixels each way into one as they come.
-fn reduced_png<R: BufRead + Seek>(source: R, header: &Header, step: u32) -> Result<DynamicImage, Refused> {
+fn reduced_png<R: BufRead + Seek>(
+    source: R,
+    header: &Header,
+    step: u32,
+    wanted: &Wanted,
+) -> Result<DynamicImage, Refused> {
     let row = usize::try_from(u64::from(header.width) * 16).map_err(unread)?;
     let room = usize::try_from(HEADER_MEMORY).unwrap_or(usize::MAX).saturating_add(row);
     let mut decoder = png::Decoder::new_with_limits(source, png::Limits { bytes: room });
@@ -718,6 +775,7 @@ fn reduced_png<R: BufRead + Seek>(source: R, header: &Header, step: u32) -> Resu
     let mut reducer = Reducer::new(header.width, header.height, channels, step);
     while let Some(row) = reader.next_row().map_err(unread)? {
         reducer.row(row.data());
+        wanted.check()?;
     }
     reducer.finish().ok_or(Refused::Damaged)
 }

@@ -12,7 +12,7 @@ const MB: u64 = 1024 * 1024;
 
 /// Bounds for tests: what a computer has free isn't looked at.
 fn bounds(pixels: u64, memory: u64) -> Bounds {
-    Bounds { pixels, side: u32::MAX, memory, free: || None, first: false }
+    Bounds { pixels, side: u32::MAX, memory, free: || None, first: false, wanted: Wanted::default() }
 }
 
 fn read(bytes: &[u8], max_side: u32) -> Result<Picture, Refused> {
@@ -264,6 +264,84 @@ fn a_shortage_that_passes_refuses_nothing() {
     }
     assert_eq!(turn(1000 * MB, &short).unwrap_err(), 72 * MB, "one that could take the computer down isn't");
     assert!(turn(1000 * MB, &passing).is_ok(), "asked again");
+}
+
+/// One no longer wanted gives up its place in line, the screens' before the bin's too, and those
+/// behind it go on.
+#[test]
+fn a_large_picture_no_longer_wanted_does_not_wait_for_its_turn() {
+    let any = bounds(MOST_PIXELS, MOST_MEMORY);
+    let held = turn(LARGE + 1, &any).unwrap();
+    let (said, heard) = mpsc::channel();
+    let wait = |name: &'static str, first: bool| {
+        let (said, bounds) = (said.clone(), Bounds { first, ..bounds(MOST_PIXELS, MOST_MEMORY) });
+        let wanted = bounds.wanted.clone();
+        let waits = std::thread::spawn(move || {
+            let turn = turn(LARGE + 1, &bounds).unwrap();
+            said.send((name, turn.is_some())).unwrap();
+        });
+        // Time to get in line.
+        std::thread::sleep(Duration::from_millis(100));
+        (waits, wanted)
+    };
+    let (screens, screens_wanted) = wait("screens", true);
+    let (bin, _) = wait("bin", false);
+    assert!(heard.recv_timeout(Duration::from_millis(100)).is_err(), "both wait");
+    screens_wanted.let_go();
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok(("screens", false)), "with the turn still held");
+    drop(held);
+    assert_eq!(heard.recv_timeout(Duration::from_secs(60)), Ok(("bin", true)));
+    screens.join().unwrap();
+    bin.join().unwrap();
+}
+
+/// One let go while it is unpacked ends at its next row: long before the last of them.
+#[test]
+fn a_picture_no_longer_wanted_is_given_up_between_its_rows() {
+    /// A file whose bytes come one at a time, and which lets the picture go part-way.
+    struct LetsGo<'a> {
+        bytes: Cursor<&'a [u8]>,
+        after: u64,
+        wanted: Wanted,
+    }
+    impl Read for LetsGo<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.bytes.position() >= self.after {
+                self.wanted.let_go();
+            }
+            let some = into.len().min(64);
+            self.bytes.read(&mut into[..some])
+        }
+    }
+    impl BufRead for LetsGo<'_> {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            if self.bytes.position() >= self.after {
+                self.wanted.let_go();
+            }
+            let left = self.bytes.fill_buf()?;
+            Ok(&left[..left.len().min(64)])
+        }
+        fn consume(&mut self, read: usize) {
+            self.bytes.consume(read);
+        }
+    }
+    impl Seek for LetsGo<'_> {
+        fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(to)
+        }
+    }
+    let bytes = sample(1601, 903, ImageFormat::Png);
+    let of = |after: u64| {
+        let bounds = bounds(MOST_PIXELS, 256 * MB);
+        let mut source = LetsGo { bytes: Cursor::new(&bytes), after, wanted: bounds.wanted.clone() };
+        let read = decode(&mut source, 160, &bounds).map(|picture| (picture.width(), picture.height()));
+        (read, source.bytes.position())
+    };
+    let length = bytes.len() as u64;
+    assert_eq!(of(u64::MAX).0, Ok((160, 90)));
+    let (read, at) = of(length / 3);
+    assert_eq!(read, Err(Refused::LetGo));
+    assert!(at < length * 2 / 3, "read on to {at} of {length}");
 }
 
 /// Of the large pictures waiting for their turn, one for the screens goes before the bin's.

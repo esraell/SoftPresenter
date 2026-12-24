@@ -24,6 +24,7 @@ use sp_model::Uuid;
 use sp_render::Picture;
 
 use crate::media::{SHORT_LOOK_EVERY, Unread};
+use crate::picture_reading::Wanted;
 
 /// Full-size pictures kept at once: the one on screen, the one shown before it (to go back
 /// to), and one read ahead.
@@ -46,11 +47,19 @@ enum Want {
     Length,
 }
 
+/// What an item's file is known by: a new one each time it is read anew. What was asked for under
+/// the one before isn't wanted any more, nor anything of an item that has left the bin.
+#[derive(Clone, Default)]
+struct Asked {
+    at: u64,
+    wanted: Wanted,
+}
+
 struct Job {
     id: Uuid,
     path: PathBuf,
     want: Want,
-    stamp: u64,
+    stamp: Asked,
 }
 
 /// A reading a reader has done.
@@ -185,13 +194,17 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
                 let said = format!("{}: there is no memory for it just now (a test's).", job.path.display());
                 Err(Unread { said, passing: true })
             }
-            Want::Small => crate::media::read_small(&job.path, first),
+            Want::Small => crate::media::read_small(&job.path, first, &job.stamp.wanted),
             Want::FullNow | Want::FullAhead => {
-                crate::media::read_for_screens(&job.path).map(|picture| (picture, false))
+                crate::media::read_for_screens(&job.path, &job.stamp.wanted).map(|picture| (picture, false))
             }
             Want::Length => Err(String::new().into()),
         }))
         .unwrap_or_else(|_| Err(format!("{}: the picture could not be read.", job.path.display()).into()));
+        // Deleted or written over meanwhile: nobody waits for it.
+        if !job.stamp.wanted.still() {
+            continue;
+        }
         // A file whose small copy can't be read: the log says why, with the file's size and what
         // its first bytes look like, looked at here, away from the window.
         if job.want == Want::Small
@@ -208,7 +221,7 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp, result, length, gone, file }).is_err() {
+        if done.send(Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file }).is_err() {
             if let Ok(mut queue) = queue.lock() {
                 queue.1 -= 1;
             }
@@ -253,7 +266,7 @@ pub struct BinPictures {
     whole: HashSet<Uuid>,
     /// Each item's stamp, new each time its file is read anew, so a reading asked for before is
     /// let go when it comes. An item without one has left the bin.
-    stamps: HashMap<Uuid, u64>,
+    stamps: HashMap<Uuid, Asked>,
     last_stamp: u64,
     /// Each item's file as it was when its small copy was last read, or refused.
     files: HashMap<Uuid, Stamp>,
@@ -361,11 +374,15 @@ impl BinPictures {
         small.chain(full).min()
     }
 
-    /// A new stamp for an item: readings asked for before it are let go when they come.
-    fn new_stamp(&mut self, id: Uuid) -> u64 {
+    /// A new stamp for an item: readings asked for before it are given up, or let go when they
+    /// come.
+    fn new_stamp(&mut self, id: Uuid) -> Asked {
         self.last_stamp += 1;
-        self.stamps.insert(id, self.last_stamp);
-        self.last_stamp
+        let stamp = Asked { at: self.last_stamp, wanted: Wanted::default() };
+        if let Some(before) = self.stamps.insert(id, stamp.clone()) {
+            before.wanted.let_go();
+        }
+        stamp
     }
 
     /// Lets go of an item's full-size picture and whatever is being read of it.
@@ -452,7 +469,7 @@ impl BinPictures {
     /// Has a video's length read, for an item whose small copy was read already (one just
     /// added); it comes as [`Arrived::Length`]. Nothing for a picture.
     pub fn read_length(&mut self, id: Uuid, path: &Path) {
-        let Some(stamp) = self.stamps.get(&id).copied().filter(|_| crate::media::is_video(path)) else { return };
+        let Some(stamp) = self.stamps.get(&id).cloned().filter(|_| crate::media::is_video(path)) else { return };
         let job = Job { id, path: path.to_owned(), want: Want::Length, stamp };
         self.small_readers.push(job, false, &self.done_tx, &self.wake);
     }
@@ -461,7 +478,9 @@ impl BinPictures {
     pub fn forget(&mut self, id: Uuid) {
         self.drop_full(id);
         self.small_readers.drop_waiting(|job| job.id == id);
-        self.stamps.remove(&id);
+        if let Some(stamp) = self.stamps.remove(&id) {
+            stamp.wanted.let_go();
+        }
         self.files.remove(&id);
         self.small.remove(&id);
         self.whole.remove(&id);
@@ -512,7 +531,7 @@ impl BinPictures {
                 self.full_coming.remove(&gone);
             }
             if self.full_coming.insert(id) {
-                let stamp = *self.stamps.entry(id).or_insert(0);
+                let stamp = self.stamps.entry(id).or_default().clone();
                 let job = Job { id, path: path.to_owned(), want: Want::FullNow, stamp };
                 self.full_reader.push(job, true, &self.done_tx, &self.wake);
                 self.asked = Some((id, Instant::now()));
@@ -556,7 +575,7 @@ impl BinPictures {
             self.full_coming.remove(&gone);
         }
         self.full_coming.insert(id);
-        let stamp = *self.stamps.entry(id).or_insert(0);
+        let stamp = self.stamps.entry(id).or_default().clone();
         let job = Job { id, path: path.to_owned(), want: Want::FullAhead, stamp };
         self.full_reader.push(job, false, &self.done_tx, &self.wake);
     }
@@ -601,7 +620,7 @@ impl BinPictures {
     /// that has left the bin, is let go.
     fn arrived(&mut self, read: Read) -> Option<Arrived> {
         let id = read.id;
-        if self.stamps.get(&id) != Some(&read.stamp) {
+        if self.stamps.get(&id).is_none_or(|stamp| stamp.at != read.stamp) {
             return None;
         }
         match read.want {
@@ -692,7 +711,7 @@ mod tests {
         Read {
             id,
             want: Want::FullNow,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Ok((picture(side), false)),
             length: None,
             gone: false,
@@ -765,6 +784,22 @@ mod tests {
         assert!(pictures.small(id).is_none() && pictures.full_kept().is_empty());
     }
 
+    /// A reading of a file written over, or of an item that has left the bin, is given up where it
+    /// is, not only when it comes: it may hold the turn others wait for.
+    #[test]
+    fn a_reading_nobody_waits_for_is_given_up() {
+        let mut pictures = quiet();
+        let id = Uuid::new_v4();
+        pictures.set_small(id, picture(8), false);
+        let first = pictures.stamps[&id].wanted.clone();
+        assert!(first.still());
+        pictures.set_small(id, picture(9), false);
+        let second = pictures.stamps[&id].wanted.clone();
+        assert!(!first.still() && second.still());
+        pictures.forget(id);
+        assert!(!second.still());
+    }
+
     #[test]
     fn a_picture_written_over_on_screen_stays_until_the_new_one_has_been_read() {
         let mut pictures = quiet();
@@ -782,7 +817,7 @@ mod tests {
         let refused = Read {
             id,
             want: Want::Small,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Err("half written".to_owned().into()),
             length: None,
             gone: false,
@@ -796,7 +831,7 @@ mod tests {
         let new = Read {
             id,
             want: Want::Small,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Ok((picture(9), false)),
             length: None,
             gone: false,
@@ -809,7 +844,7 @@ mod tests {
         // At the start the full-size picture can come before the small copy: the same file, kept.
         let other = Uuid::new_v4();
         pictures.read(other, Path::new("/x/none.png"));
-        let stamp = pictures.stamps[&other];
+        let stamp = pictures.stamps[&other].at;
         pictures.arrived(Read {
             id: other,
             want: Want::FullNow,
@@ -908,7 +943,7 @@ mod tests {
         let refused = |pictures: &BinPictures, want| Read {
             id,
             want,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result: Err(Unread { said: "none.png: not enough".to_owned(), passing: true }),
             length: None,
             gone: false,
@@ -971,7 +1006,7 @@ mod tests {
         let read = |pictures: &BinPictures, want, result| Read {
             id,
             want,
-            stamp: pictures.stamps[&id],
+            stamp: pictures.stamps[&id].at,
             result,
             length: None,
             gone: false,
@@ -1000,10 +1035,10 @@ mod tests {
         // No readers are started for jobs put straight in line, so the line can be looked at.
         let (a, b, c) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         for id in [a, b, c] {
-            pictures.stamps.insert(id, 0);
+            pictures.stamps.insert(id, Asked::default());
             pictures.full_coming.insert(id);
         }
-        let job = |id, want| Job { id, path: PathBuf::from("/x/none.png"), want, stamp: 0 };
+        let job = |id, want| Job { id, path: PathBuf::from("/x/none.png"), want, stamp: Asked::default() };
         if let Ok(mut queue) = pictures.full_reader.queue.lock() {
             queue.1 = 1; // as if the reader were busy
             queue.0.push_back(job(a, Want::FullNow));

@@ -32,7 +32,8 @@ pub fn resolve(file: &str) -> Option<PathBuf> {
 
 /// Reads the picture a picture object names, for the renderer, as large as the screens need.
 pub fn load(file: &str) -> Option<sp_render::Picture> {
-    resolve(file).and_then(|path| for_a_slide(crate::media::read_for_screens(&path)))
+    resolve(file)
+        .and_then(|path| for_a_slide(crate::media::read_for_screens(&path, &crate::picture_reading::Wanted::default())))
 }
 
 /// One this computer hadn't the memory for just then is asked for again, not kept as missing.
@@ -46,7 +47,9 @@ fn for_a_slide(read: Result<sp_render::Picture, crate::media::Unread>) -> Option
 /// Reads the picture a picture object names no larger than `max_side` on its longer side, for
 /// the renderer's small copies (thumbnails): decoded at that size, never whole.
 pub fn load_at(file: &str, max_side: u32) -> Option<sp_render::Picture> {
-    resolve(file).and_then(|path| for_a_slide(crate::media::read_picture(&path, max_side, false)))
+    resolve(file).and_then(|path| {
+        for_a_slide(crate::media::read_picture(&path, max_side, false, &crate::picture_reading::Wanted::default()))
+    })
 }
 
 /// A picture copied into the Images folder: its name there, a name for the object, and its size.

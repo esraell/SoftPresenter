@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::i18n::{t, tf};
-use crate::picture_reading::{self, Bounds, Refused};
+use crate::picture_reading::{self, Bounds, Refused, Wanted};
 use sp_model::Uuid;
 use sp_render::Picture;
 
@@ -930,7 +930,7 @@ pub fn ffmpeg_advice_kept() -> String {
 /// Reads and decodes a picture file for the screens (no larger than [`screen_side`]); for a
 /// video, a still from it. The error is a plain sentence for the operator.
 pub fn load_picture(path: &Path) -> Result<Picture, String> {
-    read_for_screens(path).map_err(|unread| unread.said)
+    read_for_screens(path, &Wanted::default()).map_err(|unread| unread.said)
 }
 
 /// Why a picture wasn't read.
@@ -951,17 +951,19 @@ impl From<String> for Unread {
 /// How long after a picture couldn't be read for want of memory it is tried again.
 pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
 
-/// Reads a picture as [`load_picture`] does, before those that aren't for the screens.
-pub fn read_for_screens(path: &Path) -> Result<Picture, Unread> {
-    read_picture(path, screen_side(), true)
+/// Reads a picture as [`load_picture`] does, before those that aren't for the screens, while it
+/// is `wanted`.
+pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread> {
+    read_picture(path, screen_side(), true, wanted)
 }
 
 /// Reads a picture file no larger than `max_side` on its longer side, turned the way the camera
 /// held it; for a video, a still from it. On a Mac the picture is decoded straight to that size
 /// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged. A large one
-/// waits for its turn, `first` before those that aren't (`picture_reading::turn`).
-pub fn read_picture(path: &Path, max_side: u32, first: bool) -> Result<Picture, Unread> {
-    let bounds = Bounds { first, ..Bounds::default() };
+/// waits for its turn, `first` before those that aren't (`picture_reading::turn`). One no longer
+/// `wanted` is given up, with an error for nobody.
+pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) -> Result<Picture, Unread> {
+    let bounds = Bounds { first, wanted: wanted.clone(), ..Bounds::default() };
     let name = shown_name(path);
     let ext = extension(path);
     let from_system = |frame: Result<sp_video::Frame, String>| {
@@ -985,9 +987,12 @@ pub fn read_picture(path: &Path, max_side: u32, first: bool) -> Result<Picture, 
             }
             // (A Mac makes room for it: nothing is refused for what is free now.)
             let _turn = picture_reading::turn(needs, &bounds);
+            if !wanted.still() {
+                return Err(Refused::LetGo.said(&name));
+            }
             from_system(sp_video::picture(path, max_side))
         });
-        if system || read.is_ok() {
+        if system || read.is_ok() || !wanted.still() {
             return read.map_err(Unread::from);
         }
     } else if system {
@@ -1071,8 +1076,8 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
 /// it when the copy is the whole picture (it was no larger), or a video's still (shown on the
 /// screens only until the video's first picture comes), so the screens can show it as it is.
 /// One asked for on the screens takes its turn `first`.
-pub fn read_small(path: &Path, first: bool) -> Result<(Picture, bool), Unread> {
-    let picture = read_picture(path, SMALL_SIDE, first)?;
+pub fn read_small(path: &Path, first: bool, wanted: &Wanted) -> Result<(Picture, bool), Unread> {
+    let picture = read_picture(path, SMALL_SIDE, first, wanted)?;
     // A video's still is shown on the screens only until its first picture comes, so it counts
     // as whole; a picture smaller than the copy asked for is whole too.
     let whole = is_video(path) || picture.width().max(picture.height()) < SMALL_SIDE;
@@ -1999,11 +2004,11 @@ mod tests {
     }
 
     fn load_picture_at(path: &Path, side: u32) -> Result<Picture, String> {
-        read_picture(path, side, false).map_err(|unread| unread.said)
+        read_picture(path, side, false, &Wanted::default()).map_err(|unread| unread.said)
     }
 
     fn load_small(path: &Path) -> Result<(Picture, bool), String> {
-        read_small(path, false).map_err(|unread| unread.said)
+        read_small(path, false, &Wanted::default()).map_err(|unread| unread.said)
     }
 
     fn decode_here(path: &Path, side: u32) -> Result<Picture, String> {
