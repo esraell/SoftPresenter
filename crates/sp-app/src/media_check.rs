@@ -712,12 +712,16 @@ impl Worker {
     }
 
     /// Has the window tell what is still to be told, several together, once no file waits to be
-    /// looked at (but for those a playing video holds up). It counts as told only then, so one the
-    /// app was quit before is told at the next start.
+    /// looked at (but for those a playing video holds up) or for its second look. It counts as told
+    /// only then, so one the app was quit before is told at the next start.
     fn tell(&mut self, library: bool) {
         let waiting = if library { !self.library.is_empty() } else { self.next_new().is_some() };
+        // Several damaged files added together are each looked at twice, and settled one after the
+        // other. One that is still changing at its second look is being copied, which can take minutes:
+        // that isn't waited for.
+        let settling = self.later.iter().any(|(_, job)| job.library == library && job.was.is_some() && job.tries == 1);
         let of = &mut self.untold[usize::from(library)];
-        if waiting || of.is_empty() {
+        if waiting || settling || of.is_empty() {
             return;
         }
         let now = std::mem::take(of);
@@ -1595,6 +1599,51 @@ mod tests {
             assert_eq!(last_marks(&run.all(QUIET)), Marks::default(), "{load:?}");
             run.end();
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn damaged_files_settled_one_after_the_other_are_told_of_together() {
+        let dir = folder("together");
+        let names = ["bad 1.mp4", "good.mp4", "bad 2.mp4"];
+        let files: Vec<PathBuf> = names.iter().map(|name| old_file(&dir, name)).collect();
+        for library in [false, true] {
+            // The good one keeps the looks at the two damaged ones apart.
+            let check = |path: &Path, _: &AtomicBool| {
+                if name_of(path) == "good.mp4" {
+                    std::thread::sleep(Duration::from_millis(600));
+                    return plays();
+                }
+                cant(Why::Unreadable)
+            };
+            // Just made, as files being copied are.
+            for (path, name) in files.iter().zip(names) {
+                std::fs::write(path, name).expect("a file");
+            }
+            let run = Run::new(tools(check, 9.0), None);
+            let ask = if library { Ask::Library(files.clone()) } else { Ask::New(files.clone()) };
+            run.asks.send(ask).expect("asked");
+            let found = run.all(SETTLE + QUIET);
+            let notices: Vec<usize> = found
+                .iter()
+                .filter_map(|found| if let Found::Tell(told) = found { Some(told.len()) } else { None })
+                .collect();
+            assert_eq!(notices, [2], "library: {library}: {found:?}");
+            run.end();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_damaged_file_is_told_of_at_its_first_look() {
+        let dir = folder("old");
+        let bad = old_file(&dir, "bad.mp4");
+        std::thread::sleep(FRESH + Duration::from_secs(1));
+        let run = Run::new(tools(|_: &Path, _: &AtomicBool| cant(Why::Unreadable), 9.0), None);
+        run.new_file(&bad);
+        // It is watched from then on, in case it is put right, and that isn't waited for.
+        assert_eq!(told(&run.all(QUIET)), [What::Cant(Cant::Unreadable)]);
+        run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 
