@@ -18,6 +18,8 @@
   "mediarow.delete": "Видалити",
   "mediarow.delete.hint": "Прибрати з медіатеки після підтвердження. Файл залишиться на місці",
   "mediarow.each_picture": "Кожне зображення",
+  "mediarow.each_picture.another.hint": "Введіть будь-яке число секунд у цій кнопці",
+  "mediarow.each_picture.field.hint": "Введіть, скільки секунд цей медіасписок показує кожне зображення; порожньо або 0 — звичайний час. Return збереже, Escape залишить як було",
   "mediarow.end.clear": "Зняти: прибрати відео з екрана",
   "mediarow.end.loop": "Знову: почати з початку",
   "mediarow.end.next": "Далі: перейти до наступного елемента",

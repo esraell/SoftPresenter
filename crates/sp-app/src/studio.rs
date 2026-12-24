@@ -8756,6 +8756,8 @@ pub fn media_strip(
                                     ink,
                                 );
                             }
+                            // While its own time is typed (Show For, Another Time…), its corner is the field.
+                            crate::media_row::time_field(ui, state, item, image);
                             // The "more" button, on the picture: what a right-click opens.
                             let near = ui.rect_contains_pointer(rect);
                             let place = Rect::from_min_size(
@@ -12599,6 +12601,64 @@ pub mod tests {
             assert_eq!(video_chip(Some(72.0), Some(30)).as_deref(), Some("30 s \u{b7} 1:12"));
             assert_eq!(video_chip(Some(72.0), None).as_deref(), Some("1:12"), "as in All Media");
             assert_eq!((video_chip(None, Some(30)).as_deref(), video_chip(None, None)), (Some("30 s"), None));
+        });
+    }
+
+    /// A picture's own time is typed on its tile, any whole number of seconds: Return keeps it and
+    /// the tile says it, Escape doesn't, and nothing or 0 gives it the playlist's time again. The
+    /// playlist's own time is typed in the first key the same way.
+    #[test]
+    fn a_time_of_its_own_is_typed_on_the_tile_and_the_playlists_in_the_key() {
+        use crate::media_row::RowKey as K;
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let (show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
+            let (id, item) = (state.media_playlists[0].id, show.media()[0].id);
+            let files: Vec<std::path::PathBuf> = ["a.png", "b.png"].iter().map(std::path::PathBuf::from).collect();
+            let mut strip = Strip::new(show, 1280.0);
+            // Opens the field for the first `n` files, does `events`, and leaves by `end`.
+            let mut typed = |state: &mut HomeState, n: usize, events: Vec<Event>, end: egui::Key| {
+                crate::media_row::type_time(&strip.ctx, id, item, files[..n].to_vec());
+                strip.frame(state, vec![]);
+                strip.frame(state, vec![]);
+                assert!(strip.ctx.text_edit_focused(), "ready to type in");
+                strip.frame(state, events);
+                strip.frame(state, vec![key(end)]);
+                let words = strip.frame(state, vec![]).0;
+                assert!(!strip.ctx.text_edit_focused(), "the field is gone");
+                let own = [0, 1].map(|at| state.media_playlists[0].own_seconds(&files[at]));
+                (own, said(&words).contains(&"7 s"))
+            };
+            let text = |text: &str| vec![Event::Text(text.to_owned())];
+            assert_eq!(typed(&mut state, 1, text("7"), egui::Key::Enter), ([Some(7), None], true));
+            assert!(std::mem::take(&mut state.media_playlists_changed));
+            assert_eq!(typed(&mut state, 1, text("9"), egui::Key::Escape), ([Some(7), None], true));
+            assert_eq!(typed(&mut state, 1, text("5000"), egui::Key::Enter), ([Some(7), None], true));
+            assert!(state.notices.refused().is_some(), "refused, and it says why");
+            assert!(!state.media_playlists_changed);
+            // Two picked out that differ: the field is empty, and the time typed is for both.
+            assert_eq!(typed(&mut state, 2, text("7"), egui::Key::Enter), ([Some(7), Some(7)], true));
+            // They have the same one now: all of it is picked, so one key empties the field.
+            assert_eq!(typed(&mut state, 2, vec![key(egui::Key::Backspace)], egui::Key::Enter), ([None, None], false));
+            assert_eq!(typed(&mut state, 1, text("7"), egui::Key::Enter), ([Some(7), None], true));
+            assert_eq!(typed(&mut state, 1, text("0"), egui::Key::Enter), ([None, None], false));
+            // The playlist's own time, for every picture without one.
+            for (words, kept) in [("7", Some(7)), ("8", None), ("12", Some(12)), ("0", None)] {
+                let lines = strip.menu(&mut state, K::Picker);
+                strip.choose(&mut state, &lines, "Each Picture");
+                let lines = strip.frame(&mut state, vec![]).0;
+                let row = lines
+                    .iter()
+                    .rev()
+                    .find(|(text, _)| text.ends_with("Another\u{2026}") || text == "Another Time\u{2026}");
+                let row = row.expect("the last of the times").0.clone();
+                strip.choose(&mut state, &lines, &row);
+                strip.frame(&mut state, vec![]);
+                strip.frame(&mut state, text(words));
+                strip.frame(&mut state, vec![key(egui::Key::Enter)]);
+                strip.frame(&mut state, vec![]);
+                assert_eq!(state.media_playlists[0].seconds, kept, "{words}");
+                assert!(strip.key(K::Picker).is_some(), "the key is a key again");
+            }
         });
     }
 

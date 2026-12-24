@@ -1543,8 +1543,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   “<playlist>”** keeps an item in the playlist and has the playlist pass over it when it plays
   (on the media layer and on the Announcements layer alike), and Turn On brings it back: its
   tile is dimmed and says OFF meanwhile. **Show For** gives a
-  picture a time of its own in that playlist (3 to 60 seconds, shown on its tile, or the
-  playlist's time), and a video one too: **To Its End** (as it comes), or a time from the same
+  picture a time of its own in that playlist (3 to 60 seconds, or any up to an hour typed on the
+  tile with **Another Time…**: Return keeps it, Escape leaves it, and nothing or 0 is the
+  playlist's time; its tile says it), and a video one too: **To Its End** (as it comes), or a time from the same
   list, after which the playlist goes on, or at the video's end if that comes first, on the
   media layer and the Announcements layer alike (its tile then says the time before its
   length, "30 s · 1:12"; one video alone in a playlist still loops, and when another item is
@@ -1565,7 +1566,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   does; greyed, with the reason, while nothing in it is on), Play on Announcements Layer,
   **Always Play on Announcements Layer** (see the Announcements layer), Add
   to Playlist, **Each Picture** (the playlist's time for all its pictures, 8 seconds until one
-  is chosen), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
+  is chosen; Another Time… types any number of seconds in the key), **Rename** (typed in the key itself: Return keeps it, Escape leaves it), Follow
   a Folder… or Stop Following the Folder, and Delete. The key says under the pointer which
   folder a playlist follows. While the playlist plays, on either layer, every picture's tile says the time it
   gets. A picture clicked on its own stays up, whatever its time: only a playlist playing goes

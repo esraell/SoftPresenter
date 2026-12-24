@@ -18,6 +18,8 @@
   "mediarow.delete": "Eliminar",
   "mediarow.delete.hint": "Pide confirmación para quitarlo de la biblioteca multimedia. El archivo se queda donde está",
   "mediarow.each_picture": "Cada imagen",
+  "mediarow.each_picture.another.hint": "Escribe cualquier número de segundos en el botón",
+  "mediarow.each_picture.field.hint": "Escribe cuántos segundos muestra esta lista cada imagen; vacío o 0: el tiempo habitual. Return lo guarda, Escape lo deja como estaba",
   "mediarow.end.clear": "Quitar: sacar el vídeo de la pantalla",
   "mediarow.end.loop": "Bucle: volver a empezar desde el principio",
   "mediarow.end.next": "Seguir: pasar al siguiente elemento",

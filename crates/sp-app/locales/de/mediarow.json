@@ -18,6 +18,8 @@
   "mediarow.delete": "Löschen",
   "mediarow.delete.hint": "Nach Rückfrage aus der Mediathek entfernen. Die Datei bleibt an ihrem Platz",
   "mediarow.each_picture": "Jedes Bild",
+  "mediarow.each_picture.another.hint": "Gib eine beliebige Zahl von Sekunden in der Taste ein",
+  "mediarow.each_picture.field.hint": "Gib ein, wie viele Sekunden diese Medienliste jedes Bild zeigt; leer oder 0: die übliche Zeit. Return übernimmt, Escape lässt es, wie es war",
   "mediarow.end.clear": "Aus: das Video vom Bildschirm nehmen",
   "mediarow.end.loop": "Loop: wieder von vorn beginnen",
   "mediarow.end.next": "Weiter: zum nächsten Eintrag gehen",
