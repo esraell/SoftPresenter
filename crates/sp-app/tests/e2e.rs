@@ -17658,6 +17658,79 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     assert!(!listed().contains("Later.png"), "a file sent from a page joined it: {}", listed());
 }
 
+/// A video sent from a page and shown while its still is being read, behind the words or as an announcement,
+/// plays on when the still can't be read, and its file, which is the app's own, isn't deleted under it.
+#[cfg(unix)]
+#[test]
+fn a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read() {
+    use std::os::unix::fs::PermissionsExt as _;
+    const PASSWORD: &str = "a password for this test";
+    let name = "a_video_sent_from_a_page_that_plays_keeps_its_file_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Sent.mkv", 60) else { return };
+    let bytes = std::fs::read(&video).expect("the video");
+    // Testing aid: the still is read eight seconds late, so the video plays first.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Sent")]);
+    let set = run.sp_with_input(&["remote", "password"], Some(PASSWORD));
+    assert!(set.ok, "{}", set.text);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let login = serde_json::json!({ "password": PASSWORD }).to_string();
+    let right = page.http("POST", "/api/login", &[("Origin", &origin), ("Content-Type", "application/json")], &login);
+    assert_eq!(right.status, 200, "{}", right.body);
+    let token = right
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let cookie = format!("{}={token}", remote::COOKIE);
+    let headers = [
+        ("Origin", origin.as_str()),
+        ("Cookie", cookie.as_str()),
+        ("Content-Type", "application/octet-stream"),
+        ("X-SP-Name", "Sent.mkv"),
+    ];
+    let kept = run.data.join("Media").join("Uploads").join("Sent.mkv");
+    for (layer, show, shown) in [
+        ("media", ["media", "show", "Sent.mkv"], "media"),
+        ("announcements", ["announce", "media", "Sent.mkv"], "announcements"),
+    ] {
+        let from = run.log().len();
+        let place = || copy.sp(&["video", "status", "--layer", layer]).data["position"].as_f64().unwrap_or(0.0);
+        let added = std::thread::scope(|scope| {
+            // Answered only once the still has been read, or not.
+            let sending = scope.spawn(|| page.post_bytes("/api/media/upload", &headers, &bytes));
+            wait_until(&run, "the video in the bin", Duration::from_secs(5), || {
+                copy.ok(&["media"]).data == serde_json::json!(["Sent.mkv"])
+            });
+            copy.ok(&show);
+            wait_until(&run, "it playing", Duration::from_secs(6), || place() > 0.2);
+            // Its player has it open; the reader can't open it any more.
+            std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o000)).expect("its permissions");
+            sending.join().expect("the page's answer")
+        });
+        assert!(kept.exists(), "{layer}: the file of the video on screen was deleted{}", run.context());
+        assert_eq!(added.status, 200, "{layer}: {}{}", added.body, run.context());
+        wait_for_log(&run, from, "the still of a video on the screens couldn't be read", Duration::from_secs(5));
+        let before = place();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(copy.status()[shown], "Sent.mkv", "it stays{}", run.context());
+        assert!(place() > before + 1.0, "{layer}: and plays on from {before}{}", run.context());
+        assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Sent.mkv"]));
+        // Out of the way for the next.
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).expect("its permissions");
+        copy.ok(&["clear", "all"]);
+        copy.ok(&["media", "delete", "Sent.mkv", "--yes"]);
+        assert!(!kept.exists(), "a file sent goes with its item once nothing shows it");
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// Thirty large pictures at once, dropped on the window or added by a command, go in the bin in
 /// one go, in their order, without the window's thread reading any of them; a file among them
 /// that can't be read is said and isn't in the bin.
@@ -17949,6 +18022,38 @@ fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_miss
         });
         copy.wait_for("the picture", Duration::from_secs(20), |status| status["media"] == "Slow.png");
     });
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that plays while its still can't be read (its file went meanwhile) plays on, and its media
+/// playlist goes on after it.
+#[test]
+fn a_video_that_plays_stays_up_when_its_still_cant_be_read() {
+    // (Windows doesn't let a file go that is being played.)
+    if cfg!(windows) {
+        return;
+    }
+    let name = "a_video_that_plays_stays_up_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 20) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png"], &[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "Blue.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    let from = run.log().len();
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "8000:Slow")]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    copy.wait_for("its first picture", Duration::from_secs(7), |status| {
+        status["media"] == "Slow grey.mkv" && status["media_coming"].is_null()
+    });
+    std::fs::remove_file(&video).expect("the video's file");
+    wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+    std::thread::sleep(Duration::from_millis(500));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it plays on{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "{status}");
+    copy.wait_for("the playlist's next", Duration::from_secs(40), |status| status["media"] == "Blue.png");
     copy.quit().assert_clean(&run);
 }
 
@@ -18616,6 +18721,37 @@ fn a_media_playlist_goes_past_pictures_refused_together() {
             media == "Green.png"
         });
     });
+    copy.quit().assert_clean(&run);
+}
+
+/// Pictures of a media playlist refused together (their drive is away as the app starts), with nothing else
+/// in it: what was up stays up.
+#[test]
+fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are() {
+    let name = "a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_they_are";
+    let Some(run) = Run::new(name) else { return };
+    let gone = ["Gone 1.png", "Gone 2.png", "Gone 3.png"];
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", gone[0], gone[1], gone[2]], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", gone[0], gone[1], gone[2], "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for name in gone {
+        std::fs::remove_file(run.file(name)).expect("the picture is there");
+    }
+    // Testing aids: all three are refused at once, after four seconds.
+    let from = run.log().len();
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone"), ("SOFTPRESENTER_PICTURES_TOGETHER", "3:Gone")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
+        copy.wait_for("the first to be asked for", Duration::from_secs(3), |status| {
+            status["media_coming"] == "Gone 1.png"
+        });
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
+        copy.wait_for("the playlist to stop", Duration::from_secs(10), |status| status["media_playlist"].is_null());
+    });
+    assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
