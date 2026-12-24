@@ -783,7 +783,7 @@ impl Remote {
         if let Some(certs) = running.shared.certs() {
             match name::load(&folder, certs.key()) {
                 Ok(Some(public)) => {
-                    self.lookup.start(public.about.name.clone(), running.local.port());
+                    self.lookup.start(public.about.name.clone(), running.local);
                     certs.set_public(Some(Arc::new(public)));
                 }
                 Ok(None) => {}
@@ -1293,7 +1293,7 @@ impl Remote {
         if let Some(running) = self.running.as_ref()
             && let Some(certs) = running.shared.certs()
         {
-            self.lookup.start(about.name.clone(), running.local.port());
+            self.lookup.start(about.name.clone(), running.local);
             certs.set_public(Some(Arc::new(public)));
         }
         Ok(about)

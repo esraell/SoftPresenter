@@ -15,7 +15,7 @@
 //! - **Files** (mode 600, through `auth::write_private`): `public.pem`, the chain as issued, and
 //!   `public.json` (`name`, `not_before`, `not_after`, `installed_at`), written last.
 
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -307,8 +307,9 @@ pub fn when(seconds: u64) -> String {
 }
 
 /// This computer's own lookup of its public name, through the system's resolver, on a thread of
-/// its own: looked at as Remote Control switches on and as a certificate is installed, tried
-/// again a few times while it gives nothing (the network may not be up yet at start).
+/// its own: looked at as Remote Control switches on and as a certificate is installed, then now
+/// and then for as long as the name is held ([`keep_looking`]), so the join address follows when
+/// the internet goes or the computer's address changes, and comes back to the name by itself.
 #[derive(Default)]
 pub struct Lookup {
     found: Arc<Mutex<Option<Looked>>>,
@@ -319,39 +320,38 @@ pub struct Lookup {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Looked {
     pub name: String,
-    pub answer: Result<Vec<IpAddr>, String>,
+    pub answer: Answer,
 }
 
-/// How long after each empty answer the name is looked up again.
+type Answer = Result<Vec<IpAddr>, String>;
+
+/// How long after each answer in a row that doesn't lead here the name is looked up again, in
+/// seconds; then, and after one that does, [`LOOK_EVERY`].
 const LOOK_AGAIN_AFTER: [u64; 4] = [10, 30, 60, 120];
+const LOOK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How often in between the computer's own address is looked at: a change looks the name up at once.
+const GLANCE_EVERY: Duration = Duration::from_secs(5);
+/// How long an answer is waited for: longer than a resolver takes to go on to its next server.
+const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 
 impl Lookup {
-    /// Looks `name` up, in place of any lookup before.
-    pub fn start(&self, name: String, port: u16) {
+    /// Looks `name` up and goes on doing so, in place of any lookup before, for a server that
+    /// listens at `local`. What was found for the same name before stands until the first answer.
+    pub fn start(&self, name: String, local: SocketAddr) {
         let asked = self.asked.fetch_add(1, Ordering::AcqRel) + 1;
-        if let Ok(mut found) = self.found.lock() {
-            *found = None;
-        }
         let (found, current) = (self.found.clone(), self.asked.clone());
         let _ = std::thread::Builder::new().name("remote-name".to_owned()).spawn(move || {
-            let look = || -> Result<Vec<IpAddr>, String> {
-                let addresses = (name.as_str(), port).to_socket_addrs().map_err(|e| e.to_string())?;
-                let addresses: Vec<IpAddr> = addresses.map(|at| plain(at.ip())).collect();
-                if addresses.is_empty() { Err("no address".to_owned()) } else { Ok(addresses) }
+            let wanted = || current.load(Ordering::Acquire) == asked;
+            let lan = || if local.ip().is_unspecified() { super::lan_address() } else { Some(local.ip()) };
+            let look = || {
+                let name = name.clone();
+                within(ANSWER_WITHIN, move || {
+                    let addresses = (name.as_str(), local.port()).to_socket_addrs().map_err(|e| e.to_string())?;
+                    let addresses: Vec<IpAddr> = addresses.map(|at| plain(at.ip())).collect();
+                    if addresses.is_empty() { Err("no address".to_owned()) } else { Ok(addresses) }
+                })
             };
-            let mut answer = look();
-            for wait in LOOK_AGAIN_AFTER {
-                if answer.is_ok() || current.load(Ordering::Acquire) != asked {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(wait));
-                answer = look();
-            }
-            if current.load(Ordering::Acquire) == asked
-                && let Ok(mut slot) = found.lock()
-            {
-                *slot = Some(Looked { name, answer });
-            }
+            keep_looking(&name, &found, wanted, lan, look, std::thread::sleep);
         });
     }
 
@@ -366,6 +366,67 @@ impl Lookup {
     pub fn looked(&self) -> Option<Looked> {
         self.found.lock().ok().and_then(|found| found.clone())
     }
+}
+
+impl Drop for Lookup {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Looks `name` up again and again while `wanted`, and keeps the answer in `found`. One lookup
+/// that fails after a good answer changes nothing: the next, a moment later, settles it.
+fn keep_looking(
+    name: &str,
+    found: &Mutex<Option<Looked>>,
+    wanted: impl Fn() -> bool,
+    lan: impl Fn() -> Option<IpAddr>,
+    look: impl Fn() -> Answer,
+    mut pause: impl FnMut(Duration),
+) {
+    // The computer's address, and how many answers in a row didn't lead to it.
+    let (mut here, mut misses) = (lan(), 0_usize);
+    loop {
+        let looked = Looked { name: name.to_owned(), answer: look() };
+        let leads_here = looked.answer.as_ref().is_ok_and(|at| here.is_some_and(|ip| at.contains(&plain(ip))));
+        misses = if leads_here { 0 } else { misses + 1 };
+        {
+            let Ok(mut slot) = found.lock() else { return };
+            // Asked with the lock held, so nothing is put back after `clear`.
+            if !wanted() {
+                return;
+            }
+            let had_answer = slot.as_ref().is_some_and(|had| had.name == name && had.answer.is_ok());
+            if looked.answer.is_ok() || !had_answer || misses > 1 {
+                *slot = Some(looked);
+            }
+        }
+        let again = misses.checked_sub(1).and_then(|at| LOOK_AGAIN_AFTER.get(at));
+        let wait = again.map_or(LOOK_EVERY, |seconds| Duration::from_secs(*seconds));
+        let mut waited = Duration::ZERO;
+        while waited < wait {
+            pause(GLANCE_EVERY);
+            waited += GLANCE_EVERY;
+            if !wanted() {
+                return;
+            }
+            let now = lan();
+            if now != here {
+                (here, misses) = (now, 0);
+                break;
+            }
+        }
+    }
+}
+
+/// What `ask` answers, or that it didn't within `limit`. The system's resolver can't be called
+/// off: its thread is left to end by itself.
+fn within(limit: Duration, ask: impl FnOnce() -> Answer + Send + 'static) -> Answer {
+    let (tell, told) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("remote-name-ask".to_owned()).spawn(move || {
+        let _ = tell.send(ask());
+    });
+    told.recv_timeout(limit).unwrap_or_else(|_| Err("no answer in time".to_owned()))
 }
 
 /// An IPv4 address mapped into IPv6 as its IPv4 figures.
@@ -532,5 +593,65 @@ mod tests {
         let late = public.about.not_after - 3_600;
         assert_eq!(usable_name(Some(&public), Some(&here), lan, late), Err(Unused::Expiring));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Runs [`keep_looking`] for `until` seconds of a clock of its own, with the address and the
+    /// answer at each second: when it looked the name up, and each change of what was found.
+    fn looked_for(
+        until: u64,
+        lan: impl Fn(u64) -> Option<IpAddr>,
+        answer: impl Fn(u64) -> Answer,
+    ) -> (Vec<u64>, Vec<(u64, Answer)>) {
+        let (clock, looks) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
+        let (found, mut changes) = (Mutex::new(None), Vec::<(u64, Answer)>::new());
+        let look = || {
+            looks.borrow_mut().push(clock.get());
+            answer(clock.get())
+        };
+        let pause = |time: Duration| {
+            let now = found.lock().unwrap().as_ref().map(|looked: &Looked| looked.answer.clone()).unwrap();
+            if changes.last().is_none_or(|(_, last)| *last != now) {
+                changes.push((clock.get(), now));
+            }
+            clock.set(clock.get() + time.as_secs());
+        };
+        keep_looking(NAME, &found, || clock.get() < until, || lan(clock.get()), look, pause);
+        (looks.into_inner(), changes)
+    }
+
+    #[test]
+    fn the_name_is_looked_up_now_and_then_and_only_a_second_failure_in_a_row_counts() {
+        let lan = IpAddr::from([10, 0, 0, 7]);
+        let (here, gone): (Answer, Answer) = (Ok(vec![lan]), Err("offline".to_owned()));
+        // Every five minutes; after one failure soon again, and nothing changes.
+        let once = |at| if at == 300 { gone.clone() } else { here.clone() };
+        assert_eq!(looked_for(700, |_| Some(lan), once), (vec![0, 300, 310, 610], vec![(0, here.clone())]));
+        // The internet away for a time: the second failure says so, and the name comes back.
+        let away = |at| if (300..400).contains(&at) { gone.clone() } else { here.clone() };
+        let (looks, changes) = looked_for(500, |_| Some(lan), away);
+        assert_eq!(looks, [0, 300, 310, 340, 400]);
+        assert_eq!(changes, [(0, here.clone()), (310, gone.clone()), (400, here.clone())]);
+        // No network for the first half hour: still found once there is one.
+        let late = |at| if at < 1800 { gone.clone() } else { here.clone() };
+        assert_eq!(looked_for(2400, |_| Some(lan), late).1, [(0, gone.clone()), (2020, here.clone())]);
+    }
+
+    #[test]
+    fn a_change_of_the_computers_address_looks_the_name_up_at_once_until_it_follows() {
+        let (old, new) = (IpAddr::from([10, 0, 0, 7]), IpAddr::from([10, 0, 0, 8]));
+        let lan = |at| Some(if at < 100 { old } else { new });
+        let (looks, changes) = looked_for(400, lan, |at| Ok(vec![if at < 200 { old } else { new }]));
+        assert_eq!(looks, [0, 100, 110, 140, 200]);
+        assert_eq!(changes, [(0, Ok(vec![old])), (200, Ok(vec![new]))]);
+    }
+
+    #[test]
+    fn a_lookup_no_longer_wanted_leaves_nothing_and_one_that_hangs_is_not_waited_for() {
+        let found = Mutex::new(None);
+        keep_looking(NAME, &found, || false, || None, || Ok(Vec::new()), |_| panic!("it waits for nothing"));
+        assert_eq!(*found.lock().unwrap(), None);
+        let (_open, hangs) = std::sync::mpsc::channel::<Vec<IpAddr>>();
+        let answer = within(Duration::from_millis(20), move || hangs.recv().map_err(|e| e.to_string()));
+        assert_eq!(answer, Err("no answer in time".to_owned()));
     }
 }
