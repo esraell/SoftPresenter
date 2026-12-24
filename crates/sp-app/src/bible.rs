@@ -401,7 +401,8 @@ pub fn hold_reference(mut range: Range, numbering: Numbering, bibles: &[&Bible])
 /// A run of verses read in one numbering (`from`), as another (`to`) numbers it: its real
 /// first and last verses, found in a Bible of `from` among `bibles` when one is in use (else as
 /// given, a chapter's end matched through its first verse), each turned through the
-/// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6.
+/// versification tables. "Psalm 23" in the English numbering is the Synodal's 22:1-6. A last verse
+/// that is two in the other ends at the second: 1 Samuel 20:42 at the Synodal's 20:43.
 pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: &[&Bible]) -> sp_bible::Range {
     let verses = bibles.iter().find(|bible| bible.info.numbering == from).map(|bible| bible.verses(range));
     let (first, last) = match verses.as_deref() {
@@ -416,7 +417,15 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
-        convert(last, from, to)
+        let mut end = convert(last, from, to);
+        while end.verse < to.last_verse(end.book, end.chapter) {
+            let next = VerseRef { verse: end.verse + 1, ..end };
+            if convert(next, to, from) != last {
+                break;
+            }
+            end = next;
+        }
+        end
     };
     sp_bible::Range { start: convert(first, from, to), end }
 }
@@ -2633,6 +2642,46 @@ mod tests {
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "en"), "Psalm 23:1");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1 (SYN)", &both, "en"), "Psalm 23:1 (SYN)");
         assert_eq!(slide_name_for_operator("Псалтирь 22:1", &both, "ru"), "Псалом 22:1");
+    }
+
+    #[test]
+    fn a_passage_that_ends_on_a_verse_split_in_the_other_bible_keeps_all_of_it() {
+        use sp_bible::Numbering::{English, Synodal};
+        let mut shelf = Shelf::shipped();
+        let syn = shelf.get(shelf.position("syn").unwrap()).unwrap();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let both = [syn.as_ref(), kjv.as_ref()];
+        let turned = |typed: &str, language: &str, from, to, bibles: &[&Bible]| {
+            let range = renumber(parse_reference_in(typed, language).unwrap(), from, to, bibles);
+            let place = |verse: VerseRef| (verse.chapter, verse.verse);
+            (place(range.start), place(range.end))
+        };
+        for (typed, start, end) in [
+            ("1 Samuel 20", (20, 1), (20, 43)),
+            ("1 Samuel 20:41-42", (20, 41), (20, 43)),
+            ("1 Samuel 20:41", (20, 41), (20, 41)),
+            ("3 John 1:13-14", (1, 13), (1, 15)),
+            ("Psalm 87:1", (86, 1), (86, 2)),
+            // Two English verses that are one: it is the end, and there is no verse after it.
+            ("Acts 19:40-41", (19, 40), (19, 40)),
+            ("2 Corinthians 13:12-14", (13, 12), (13, 13)),
+            // A psalm's title stays out at the start, as before.
+            ("Psalm 90", (89, 2), (89, 17)),
+            ("Psalm 51", (50, 3), (50, 21)),
+        ] {
+            assert_eq!(turned(typed, "en", English, Synodal, &both), (start, end), "{typed}");
+        }
+        // The end is there without a Bible of the other numbering too, and nothing past it.
+        assert_eq!(turned("1 Samuel 20:42", "en", English, Synodal, &both[1..]), ((20, 42), (20, 43)));
+        assert_eq!(turned("Acts 19:41", "en", English, Synodal, &both[1..]), ((19, 40), (19, 40)));
+        for (typed, start, end) in [
+            ("Деяния 19:39-40", (19, 39), (19, 41)),
+            ("2 Коринфянам 13:12", (13, 12), (13, 13)),
+            ("Псалом 12:6", (13, 5), (13, 6)),
+            ("1 Царств 20:42-43", (20, 42), (20, 42)),
+        ] {
+            assert_eq!(turned(typed, "ru", Synodal, English, &both), (start, end), "{typed}");
+        }
     }
 
     #[test]

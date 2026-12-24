@@ -192,6 +192,15 @@ impl<'a> Counted<'a> {
         Counted { numbering, bible: bibles.iter().copied().find(|bible| bible.info.numbering == numbering) }
     }
 
+    /// The last verse of a chapter: the Bible's own, or the numbering's when there is no Bible or
+    /// it lacks the chapter.
+    pub fn last_verse(self, book: usize, chapter: u16) -> u16 {
+        match self.bible.map_or(0, |bible| bible.last_verse(book, chapter)) {
+            0 => self.numbering.last_verse(book, chapter),
+            last => last,
+        }
+    }
+
     /// Whether its chapter may have this many verses: yes when that isn't known.
     fn may_have(self, book: usize, chapter: u16, verses: u16) -> bool {
         let has = self.bible.map_or(0, |bible| bible.last_verse(book, chapter));
