@@ -993,6 +993,9 @@ pub(crate) enum By {
         name: String,
     },
     Page(String),
+    /// A phone joined to the room by its code, by its name: its Undo takes back such phones'
+    /// changes alone ([`ShowHistory::not_a_room_phones`]).
+    RoomPhone(String),
 }
 
 impl By {
@@ -1003,7 +1006,7 @@ impl By {
             Self::Computer => t("notices.undo.by.computer", "at the computer").to_owned(),
             Self::CommandLine => t("notices.undo.by.command_line", "from the command line").to_owned(),
             Self::Assistant { .. } => t("notices.undo.by.assistant", "from an assistant").to_owned(),
-            Self::Page(name) => tf("notices.undo.by.page", "from {name}", &[("name", name)]),
+            Self::Page(name) | Self::RoomPhone(name) => tf("notices.undo.by.page", "from {name}", &[("name", name)]),
         }
     }
 
@@ -1191,6 +1194,21 @@ impl ShowHistory {
             ShowStep::Song(index, then) => removed::deleted_from_song(songs.get(*index)?, then),
             ShowStep::Removed(removed) => removed.deleted_by(),
         }
+    }
+
+    /// Why a phone joined to the room may not take back (or, with `redo`, do again) the next step:
+    /// somebody else made it, and says who. The operator's work isn't undone from the hall. A phone's
+    /// own step under it waits until the other is taken back where it was made. `None` when it may,
+    /// and when there is no step.
+    fn not_a_room_phones(&self, redo: bool) -> Option<String> {
+        let (_, by) = self.next(redo)?;
+        (!matches!(by, By::RoomPhone(_))).then(|| {
+            i18n::tf(
+                "remote.refused.undo_not_a_phones",
+                "The last change was made {by}. A phone joined to the room undoes and redoes only changes made from such a phone.",
+                &[("by", &by.words())],
+            )
+        })
     }
 
     /// What the next step would take back or redo, and who originally made it.
@@ -24438,6 +24456,41 @@ mod tests {
             assert!(history.step(true, restored).is_some());
             assert_eq!(who(&history, false), "from Safari on an iPad");
         });
+    }
+
+    /// A room phone's Undo and Redo take a room phone's change alone, whichever phone's, and only
+    /// while it is the last one: the operator's, a password page's and an assistant's on top of it
+    /// are refused, naming who made them.
+    #[test]
+    fn a_room_phone_undoes_and_redoes_room_phones_changes_alone() {
+        use crate::i18n::{Language, with_language};
+        let song = Arc::new(sp_model::parse_song_text("Hymn", "One\n"));
+        let others = [
+            (By::Computer, "at the computer"),
+            (By::CommandLine, "from the command line"),
+            (By::Page("Office iPad".to_owned()), "from Office iPad"),
+            (By::Assistant { session: String::new(), name: String::new() }, "from an assistant"),
+        ];
+        for (other, said) in others {
+            let mut history = ShowHistory::default();
+            assert_eq!(history.not_a_room_phones(false), None, "nothing to undo is said by Undo itself");
+            history.by = By::RoomPhone("Anna's phone".to_owned());
+            history.remember(0, song.clone());
+            assert_eq!(history.not_a_room_phones(false), None);
+            history.by = other;
+            history.remember(0, song.clone());
+            history.by = By::RoomPhone("Ben's phone".to_owned());
+            let why = with_language(Language::English, || history.not_a_room_phones(false)).expect(said);
+            assert!(why.contains(said), "{why}");
+            // Taken back where it was made, the phone's is next, and only the other's is redone there.
+            history.step(false, song.clone());
+            assert_eq!(history.not_a_room_phones(false), None, "another phone's change");
+            assert!(history.not_a_room_phones(true).is_some(), "{said}: redone where it was made");
+            history.step(false, song.clone());
+            assert_eq!(history.not_a_room_phones(true), None);
+            let spanish = with_language(Language::Spanish, || history.not_a_room_phones(false));
+            assert_eq!(spanish, None, "nothing left");
+        }
     }
 
     #[test]

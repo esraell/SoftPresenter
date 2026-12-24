@@ -1011,6 +1011,11 @@ is closed." The command line still uses the Edit view's own Undo and Redo there.
 backdrop or a prop's design, adding the sample backgrounds, file imports and live value removals can only be undone
 or redone at the computer. A page's refusal leaves that step next in the shared history.
 
+A phone joined to the room undoes and redoes only a change made from such a phone, and only while
+it is the last one. When somebody else made the last change, the phone gets `ok: false` with the
+code `refused_role`, and the words say who made it: "The last change was made at the computer. A
+phone joined to the room undoes and redoes only changes made from such a phone."
+
 Refused before they reach the app, with words saying so (read as the app would read them:
 `song --library NAME import FILE` is an import):
 

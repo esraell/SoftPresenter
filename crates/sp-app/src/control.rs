@@ -7012,6 +7012,12 @@ impl crate::App {
             }
             .to_owned()
         };
+        if self.remote_call
+            && self.remote_from.is_some_and(|(role, _)| role == crate::remote::policy::Role::Room)
+            && let Some(why) = self.history.not_a_room_phones(redo)
+        {
+            return Ok(Reply::refused(Code::RefusedRole, why));
+        }
         let (_, by) = self.history.next(redo).ok_or_else(nothing)?;
         let language = if self.remote_call { current() } else { Language::English };
         let by = with_language(language, || by.words());

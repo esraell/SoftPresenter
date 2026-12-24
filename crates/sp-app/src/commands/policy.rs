@@ -613,6 +613,7 @@ mod tests {
 # others may send there what they may elsewhere.
 #
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
+# a room phone's undo or redo of a change no such phone made;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
 # draws with as its own; what an operator has open in an editor; two channels linked where a
