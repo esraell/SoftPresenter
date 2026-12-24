@@ -180,6 +180,23 @@ each 5 s that it was waiting, went ahead at 60 s with the problem saying so, wai
 the context, and the start finished. A start with no testing aid waited 0.3 s each way. Not run
 on an Intel HD Graphics 5500 itself.
 
+## One call at a time on the queue (Vulkan)
+
+- **`src/vulkan/mod.rs`, `adapter.rs`, `swapchain/native.rs`:** a lock of the device's own
+  (`queue_order`) is held for each submit, each present, and each wait for the queue or the device
+  to come idle, and for nothing else. Vulkan forbids any two of them at once on one queue. The
+  published crate keeps submits and presents apart, but as a surface is set up or let go it waits
+  for the device (`vkDeviceWaitIdle`) beside another thread's submit.
+
+wgpu mended this in wgpu-core, by AdrianEddy with Claude Code
+(<https://github.com/gfx-rs/wgpu/pull/10675>, merged as 64bd5d5ab974ff64efe504dfed1ac8771bc72693, in
+31.0.0; MIT OR Apache-2.0, as this copy). Its author had the published code crash in 14 of 16 runs
+on an NVIDIA RTX 5090 with Vulkan on Windows, one thread setting a surface up while another
+submitted without a pause, and in none of 8 with the change. wgpu-core isn't copied here, so
+the lock is here, and it isn't held while a swapchain is made or let go, as theirs is. Their figures
+are for their change: this smaller one was not run on an NVIDIA card. The change adds no `unsafe`.
+It goes with wgpu 31.0.0 or later.
+
 ## Updating
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only

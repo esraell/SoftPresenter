@@ -18,6 +18,7 @@ mod gpu_memory;
 mod held;
 pub(crate) mod next_picture;
 mod slide_changes;
+mod wake;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
@@ -2070,12 +2071,15 @@ impl OutputHandle {
     /// Starts the thread. It shows nothing until it is given a window or an NDI name. On OpenGL
     /// this waits until the thread has made its painter, and the thread waits for
     /// [`OutputHandle::window_painters_made`] before it draws (see `one_painter_at_a_time`).
+    /// `waker` is called on a thread of its own, never on the screens'.
     pub fn spawn(
         device: wgpu::Device,
         queue: wgpu::Queue,
         theme: Arc<Theme>,
         waker: Option<Waker>,
     ) -> Result<OutputHandle, String> {
+        // The screens never wait for the operator's window (see `wake`).
+        let waker = waker.map(wake::on_its_own_thread);
         let (tx, rx) = channel();
         let ndi_status: NdiStatuses = Arc::default();
         let decklink_status: decklink::Statuses = Arc::default();
