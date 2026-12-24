@@ -7534,7 +7534,11 @@ mod tests {
                 player.seek(to);
             }
             std::thread::sleep(player.tick().min(Duration::from_millis(5)));
-            pictures += usize::from(player.frames().next().is_some());
+            // (Lent as the screens take them: such a decoder's pictures are planes, never pixels.)
+            let seen = player.frames().next_with(
+                |lending| matches!(lending, Lending::Planes(planes) if (planes.width, planes.height) == (64, 36)),
+            );
+            pictures += usize::from(seen == Some(true));
         }
         let (problem, ended) = (player.problem(), player.ended());
         let said: Vec<_> = std::iter::from_fn(|| player.take_note()).collect();
