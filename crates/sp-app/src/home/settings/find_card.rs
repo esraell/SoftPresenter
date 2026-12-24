@@ -292,6 +292,12 @@ fn nothing_found(ui: &mut egui::Ui, state: &mut Card) {
     }
 }
 
+/// Ticks a source's row, or unticks it.
+pub(crate) fn flip(state: &mut Card, at: usize) {
+    let ticked = state.ticked.get(at).copied().unwrap_or(false);
+    state.tick(at, !ticked);
+}
+
 /// What was found: that the search stopped before it had looked everywhere, when it did; a row
 /// for each, ticked to import (one with nothing new, or that couldn't be read, dimmed and
 /// unticked), what comes in of them, Find Again and Import.
@@ -302,10 +308,8 @@ fn found(ui: &mut egui::Ui, state: &mut Card) {
     if state.choosing.is_some() {
         choose_songs(ui, state, CHOOSING_ROWS * SONG_ROW);
         ui.add_space(8.0);
-    } else if let Some(at) = rows(ui, state, None, true)
-        && let Some(tick) = state.ticked.get_mut(at)
-    {
-        *tick = !*tick;
+    } else if let Some(at) = rows(ui, state, None, true) {
+        flip(state, at);
     }
     // The key keeps its words, and so its width, whatever is ticked; the count is in the line
     // beside it, which keeps the room of its longest wording so nothing moves as rows are ticked.
@@ -673,14 +677,14 @@ pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
             state.take_libraries_back(choosing.source);
         }
         // Songs ticked are to come in, so their source is ticked too.
-        if ticked && let Some(tick) = state.ticked.get_mut(choosing.source) {
-            *tick = true;
+        if ticked {
+            state.tick(choosing.source, true);
         }
     }
     if let Some((library, out)) = library {
         state.leave_library(choosing.source, &library, out);
-        if !out && let Some(tick) = state.ticked.get_mut(choosing.source) {
-            *tick = true;
+        if !out {
+            state.tick(choosing.source, true);
         }
     }
     if clicked != Some(2) {
