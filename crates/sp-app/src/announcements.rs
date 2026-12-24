@@ -41,14 +41,9 @@ fn announcement_end_action(item: &MediaItem) -> VideoEnd {
     item.video.end_action.unwrap_or(VideoEnd::Loop)
 }
 
-fn announcement_video_player(
-    item: &MediaItem,
-    looping: bool,
-    with_ffmpeg: bool,
-    volume: f32,
-) -> Result<sp_video::Player, String> {
+fn announcement_video_player(item: &MediaItem, looping: bool, volume: f32) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
-    video_sound::open(&item.path, with_ffmpeg, crate::lend_announced(), begin, volume)
+    video_sound::open(&item.path, crate::lend_announced(), begin, volume)
 }
 
 /// The layer's video opened a second time, to lend its pictures the other way
@@ -720,7 +715,7 @@ impl crate::App {
             } else {
                 announcement_end_action(&item) == VideoEnd::Loop
             };
-            match self.open_announcement_video(&item, loops, false) {
+            match self.open_announcement_video(&item, loops) {
                 Ok(player) => video = Some(player),
                 Err(problem) => {
                     crate::applog::problem("announcements", &problem);
@@ -849,15 +844,10 @@ impl crate::App {
     }
 
     /// Opens a video for the layer: playing, looping or not.
-    fn open_announcement_video(
-        &self,
-        item: &MediaItem,
-        looping: bool,
-        with_ffmpeg: bool,
-    ) -> Result<sp_video::Player, String> {
+    fn open_announcement_video(&self, item: &MediaItem, looping: bool) -> Result<sp_video::Player, String> {
         let path = &item.path;
         let volume = self.video_volume(Place::Announcements(item.id));
-        let mut player = announcement_video_player(item, looping, with_ffmpeg, volume)?;
+        let mut player = announcement_video_player(item, looping, volume)?;
         player.play();
         crate::applog::event(
             "announcements",
@@ -1115,44 +1105,25 @@ impl crate::App {
         let on = self.announcing.as_mut()?;
         let player = on.video.as_mut()?;
         crate::applog::problem("announcements", &problem);
-        let uses_ffmpeg = player.uses_ffmpeg();
-        let item = self.shown_on(OnLayer::Announcements);
-        let path = item.map(|item| item.path.clone());
-        let fallback = match item {
-            Some(item) if !uses_ffmpeg => {
-                let looping = if matches!(what, Announce::MediaPlaylist(_)) {
-                    !self.announcement_has_others()
-                } else {
-                    announcement_end_action(item) == VideoEnd::Loop
-                };
-                self.open_announcement_video(item, looping, true)
-            }
-            _ => Err(problem),
-        };
-        let on = self.announcing.as_mut()?;
-        match fallback {
-            Ok(player) => {
-                // The screens take the pictures from FFmpeg now; the same slide, so no dissolve.
-                if let Some((_, frames)) = on.shown.video.as_mut() {
-                    *frames = player.frames();
-                }
-                // Its first picture is waited for anew.
-                on.first_picture = first_picture_wait(&player, Instant::now());
-                on.video = Some(player);
-                (on.lend, on.relend, on.took_over) = (crate::lend_announced(), None, false);
-                let shown = on.shown.clone();
-                if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
-                    output.send(OutputMsg::Announcement(Some(shown)));
-                }
+        let path = player.path().to_owned();
+        // The screens go on taking its pictures, FFmpeg's now.
+        let goes_on = if player.uses_ffmpeg() { Err(problem) } else { player.go_on_with_ffmpeg() };
+        match goes_on {
+            Ok(()) => {
+                crate::applog::event(
+                    "announcements",
+                    &format!("playing the video {} with FFmpeg instead", crate::file_name(player.path())),
+                );
+                // Its first picture is waited for anew, and a second copy of the player before is let go.
+                on.first_picture = first_picture_wait(player, Instant::now());
+                (on.relend, on.took_over) = (None, false);
                 Some(Instant::now() + Duration::from_millis(100))
             }
             Err(problem) => {
                 on.video = None;
                 // What was said of it not having started is over (`show_announcement_in_window`).
                 on.first_picture = None;
-                if let Some(path) = path {
-                    self.refuse_video(OnLayer::Announcements, &path, problem);
-                }
+                self.refuse_video(OnLayer::Announcements, &path, problem);
                 // Its playlist goes on from it, or has its files looked at, from the next look.
                 Some(Instant::now() + Duration::from_millis(50))
             }
@@ -1315,7 +1286,7 @@ impl crate::App {
                 // opened with other points is started again when it is given these.)
                 let begin = sp_video::Begin { looping: player.looping(), range };
                 on.relend_tries += 1;
-                match video_sound::open(&item.path, player.uses_ffmpeg(), wanted, begin, 0.0) {
+                match video_sound::open_beside(player, &item.path, wanted, begin) {
                     Ok(mut copy) => {
                         // (It goes round at its end by itself, where FFmpeg plays it.)
                         copy.join_start();
@@ -1744,9 +1715,9 @@ mod tests {
 
     #[test]
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {
-        crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
+        crate::tests::assert_box_video_formats("announcements", |path| {
             let item = MediaItem::new("Notices".to_owned(), path.to_owned());
-            announcement_video_player(&item, true, with_ffmpeg, 0.0)
+            announcement_video_player(&item, true, 0.0)
         });
     }
 

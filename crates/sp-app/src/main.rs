@@ -1748,13 +1748,6 @@ fn pages_waited_for(live: &[&[sp_model::Object]], live_shown: bool) -> Vec<Strin
         .collect()
 }
 
-/// Whether FFmpeg, taking over a video the system's player couldn't play, plays it: as the
-/// video was, so one paused (an operator's pause, or a Room box's own video standing behind a
-/// main computer's picture) stays paused.
-fn plays_on_after_fallback(live: Option<&home::VideoLive>) -> bool {
-    live.is_none_or(|live| live.playing)
-}
-
 /// Collects the pages to open or keep, and the live slide's pages the screens wait for. At a Room
 /// box while it follows a main computer (`following`), only its stage layouts' pages: the stage
 /// screens are the box's own (VoxLive's captions there among them), but its audience-side layers
@@ -7315,7 +7308,7 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match video_sound::open(&item.path, false, lend_behind(item.fit), begin, volume) {
+        match video_sound::open(&item.path, lend_behind(item.fit), begin, volume) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
@@ -8526,9 +8519,7 @@ impl App {
         if self.slide_videos.is_empty() {
             return None;
         }
-        let quiet = self.quiet();
         let mut wait = Duration::from_secs(1);
-        let mut switched = false;
         let mut failed: Vec<(String, std::path::PathBuf, String)> = Vec::new();
         for video in &mut self.slide_videos {
             let video_sound::BoxVideo { file, player, .. } = &mut *video;
@@ -8543,23 +8534,20 @@ impl App {
                 failed.push((file.clone(), path, problem));
                 continue;
             }
-            match video.go_to_ffmpeg(&path, quiet) {
-                Ok(()) => {
-                    applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
-                    switched = true;
-                }
-                Err(problem) => failed.push((video.file.clone(), path, problem)),
+            match player.go_on_with_ffmpeg() {
+                Ok(()) => applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display())),
+                Err(problem) => failed.push((file.clone(), path, problem)),
             }
         }
         // A player that failed is let go with that said once, as the Media layer's is: the file's
         // record alone keeps it from being tried again (`sync_slide_video`), so that once the record
         // is let go of, the box opens the file anew.
+        let refused = !failed.is_empty();
         for (file, path, problem) in failed {
             self.slide_videos.retain(|video| video.file != file);
             self.refuse_box_video(&path, problem);
-            switched = true;
         }
-        if switched {
+        if refused {
             self.refresh_output();
         }
         Some(Instant::now() + wait)
@@ -8747,30 +8735,29 @@ impl App {
             // The system's player couldn't play it (an AV1 video on a Mac without AV1 hardware,
             // say): FFmpeg plays it instead, from where it was.
             if !player.uses_ffmpeg()
-                && let Some((id, mut failed)) = self.video.take()
-                && let Some(item) = self.show.media().iter().find(|item| item.id == id).cloned()
+                && let Some((id, mut player)) = self.video.take()
             {
-                say_video_pace(&mut failed, true);
-                let loops = self.loops_now(&item);
-                let volume = self.video_volume(video_sound::Place::Media);
-                let running = self.running.as_mut()?;
-                let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match video_sound::open(&item.path, true, lend_behind(item.fit), begin, volume) {
-                    Ok(mut fallback) => {
-                        applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
-                        if plays_on_after_fallback(running.home_state.video_live.as_ref()) {
-                            fallback.play();
-                        }
+                say_video_pace(&mut player, true);
+                match player.go_on_with_ffmpeg() {
+                    Ok(()) => {
+                        applog::event(
+                            "video",
+                            &format!(
+                                "playing {} with FFmpeg instead, from {:.1} s",
+                                player.path().display(),
+                                player.position()
+                            ),
+                        );
                         self.end_video_wait();
-                        self.video_wait = (!fallback.ready())
+                        self.video_wait = (!player.ready())
                             .then(|| video_wait::FirstPicture::new(Instant::now(), video_wait::limit()));
-                        self.video = Some((id, fallback));
-                        // The screens take their pictures from the new player.
+                        self.video = Some((id, player));
+                        // The screens keep what they show until FFmpeg's first picture.
                         self.refresh_output();
                     }
                     Err(problem) => {
                         running.home_state.video_live = None;
-                        self.refuse_video(followed::OnLayer::Media, &item.path, problem);
+                        self.refuse_video(followed::OnLayer::Media, player.path(), problem);
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -22501,7 +22488,7 @@ mod tests {
 
     pub(super) fn assert_box_video_formats(
         name: &str,
-        open: impl Fn(&std::path::Path, bool) -> Result<sp_video::Player, String>,
+        open: impl Fn(&std::path::Path) -> Result<sp_video::Player, String>,
     ) {
         use sp_video::{Chroma, Lending, PixelOrder};
         use std::time::{Duration, Instant};
@@ -22533,8 +22520,12 @@ mod tests {
                 eprintln!("{name}: skipped because FFmpeg could not make the {format} fixture: {why}");
                 break;
             }
-            for with_ffmpeg in [false, true] {
-                let player = open(&path, with_ffmpeg).expect("opens box video");
+            // As it is opened, and once FFmpeg has gone on with it.
+            for goes_on in [false, true] {
+                let mut player = open(&path).expect("opens box video");
+                if goes_on {
+                    player.go_on_with_ffmpeg().expect("FFmpeg goes on with it");
+                }
                 let frames = player.frames();
                 let began = Instant::now();
                 loop {
@@ -22553,7 +22544,7 @@ mod tests {
                                 assert!(!rows.opaque);
                                 assert!((1..255).contains(&rows.bytes[3]), "the alpha channel was kept");
                             }
-                            _ => panic!("unexpected frame layout for {name}, {format}, FFmpeg fallback {with_ffmpeg}"),
+                            _ => panic!("unexpected frame layout for {name}, {format}, gone on with: {goes_on}"),
                         })
                         .is_some()
                     {
@@ -22820,27 +22811,6 @@ mod tests {
         // A free page on a slide is on the screens at once, as ever.
         let page = sp_model::Slide::new(vec![sp_model::Object::web("https://example.com/clock".to_owned())]);
         assert!(super::pages_waited_for(&[&page.objects], true).is_empty());
-    }
-
-    /// FFmpeg taking over a paused video leaves it paused: under a main computer's picture a Room
-    /// box's own video stays still.
-    #[test]
-    fn a_paused_video_stays_paused_as_ffmpeg_takes_over() {
-        let mut live = home::VideoLive {
-            name: "Clip.mp4".to_owned(),
-            position: 3.0,
-            duration: Some(60.0),
-            playing: true,
-            looping: false,
-            muted: false,
-            end_action: sp_model::VideoEnd::Stop,
-            in_playlist: false,
-            settings: Default::default(),
-        };
-        assert!(plays_on_after_fallback(Some(&live)));
-        live.playing = false;
-        assert!(!plays_on_after_fallback(Some(&live)), "it played a paused video");
-        assert!(plays_on_after_fallback(None));
     }
 
     /// A Room box following a main computer opens none of its audience-side pages, the live
