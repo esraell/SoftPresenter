@@ -52,7 +52,8 @@ fn tab_names() -> [&'static str; 7] {
 
 /// A tab key's name as it is set: capitals in the fixed-width face.
 fn tab_name(ui: &egui::Ui, name: &str, ink: Color32) -> Arc<egui::Galley> {
-    spaced(ui, &name.to_uppercase(), fixed_semibold(TAB_NAME), ink, 0.3)
+    let size = crate::small_window::key_text(ui.ctx(), TAB_NAME);
+    spaced(ui, &name.to_uppercase(), fixed_semibold(size), ink, 0.3)
 }
 
 /// Where each tab key stands in a block `width` wide whose top left corner is `min`: four in

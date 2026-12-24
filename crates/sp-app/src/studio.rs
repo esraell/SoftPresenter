@@ -91,15 +91,24 @@ pub const SCREEN_DIM: Color32 = Color32::from_rgb(0xa3, 0xa3, 0x9c);
 fn layer_name(ui: &egui::Ui, key: &'static str, english: &'static str, room: f32) -> (String, f32) {
     let fits = |words: &str| {
         let wide_at = |size: f32| spaced(ui, words, fixed_bold(size), TEXT, 0.6).size().x;
-        kit::fitting_size(wide_at, LAYER_NAME, LAYER_NAME_LEAST, room)
+        // In a window drawn smaller the name is set larger, to read as it does at 100%.
+        let (usual, least) = layer_name_sizes(ui);
+        kit::fitting_size(wide_at, usual, least, room)
     };
     let usual = t(key, english).to_uppercase();
     if let Some(size) = fits(&usual) {
         return (usual, size);
     }
     let short = ts(key, english).to_uppercase();
-    let size = fits(&short).unwrap_or(LAYER_NAME_LEAST);
+    let size = fits(&short).unwrap_or(layer_name_sizes(ui).1);
     (short, size)
+}
+
+/// The size a layer key's name is usually set at, and the least: as large on the screen in a
+/// window drawn smaller as they are at 100% (`small_window::key_text`).
+fn layer_name_sizes(ui: &egui::Ui) -> (f32, f32) {
+    let set = |size: f32| crate::small_window::key_text(ui.ctx(), size);
+    (set(LAYER_NAME), set(LAYER_NAME_LEAST))
 }
 
 /// How Clear All is drawn, by how lit it is (1 while anything shows): its face and the edge it
@@ -1293,7 +1302,7 @@ fn screens_key(ui: &egui::Ui, bar: Rect, right: f32, id: &str, name: &str, on: b
     const LAMP: f32 = 7.0;
     const BETWEEN: f32 = 8.0;
     const RIGHT: f32 = 12.0;
-    let font = fixed_bold(11.0);
+    let font = fixed_bold(crate::small_window::key_text(ui.ctx(), 11.0));
     let name = name.to_uppercase();
     let name_wide = spaced(ui, &name, font.clone(), TEXT, 0.66).size().x;
     let (on_word, off_word) =
@@ -6613,7 +6622,7 @@ pub fn right_column(
                 Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
             column_body(ui, under, state, body);
         };
-        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body() - fold);
+        let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body - fold);
         if fold > 0.0 && overflow > 0.0 {
             // Scroll the whole column only when the open controls leave too little room for
             // the tools. The scroll offset shifts the preview and the layer keys together.
@@ -13508,10 +13517,10 @@ pub mod tests {
         // 101 points, less the room kept for the video's rows, which the page gives up.
         assert!((page - (101.0 - VIDEO_ROOM_ADDED)).abs() <= 1.0, "room for the open tab: {page}");
         assert_eq!(tall_preview, Some(PREVIEW_HEIGHT + NEXT_LINE));
-        // A display that can't hold the least window lays it out lower than the least layout
-        // (`small_window`): 1920 × 1080 at 175% and at 200%, and lower still. The keys are lower
-        // and closer, the picture smaller; every key is whole, in order, none over another.
-        for low in [vec2(1317.0, 627.0), vec2(1297.0, 610.0), vec2(1150.0, 535.0)] {
+        // A window lower than the least layout (`small_window`): 1920 × 1080 at 150% and 1280 ×
+        // 720 as they are laid out at 90%, and 1920 × 1080 at 175%. The keys are lower and
+        // closer, the picture smaller; every key is whole, in order, none over another.
+        for low in [vec2(1369.0, 667.0), vec2(1351.0, 649.0), vec2(1171.0, 558.0)] {
             let (low_layers, low_clear, low_tabs, low_preview, _) = places(low);
             assert!(low_layers[0].height() < layers[0].height() && low_clear.height() < clear.height(), "{low:?}");
             assert!(low_layers[0].height() >= LEAST_CLICK, "{low:?}");
@@ -13527,9 +13536,10 @@ pub mod tests {
                 PREVIEW_HEIGHT + NEXT_LINE - (crate::small_window::PICTURE - crate::small_window::LEAST_PICTURE_LOW);
             assert!(block < PREVIEW_HEIGHT + NEXT_LINE && block >= least - 0.01, "{low:?}: {block}");
         }
-        // Lower than any display gives: Clear All and the layer keys are the last to go.
-        let (low_layers, low_clear, _, _, _) = places(vec2(1150.0, 470.0));
-        assert!(low_clear.max.y <= 470.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
+        // 1920 × 1080 at 200%, laid out 476 points high: Clear All and the layer keys are the
+        // last to go.
+        let (low_layers, low_clear, _, _, _) = places(vec2(1022.0, 476.0));
+        assert!(low_clear.max.y <= 476.0 - GAP && low_clear.min.y >= low_layers[5].max.y, "{low_clear:?}");
     }
 
     #[test]
