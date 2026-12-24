@@ -22,6 +22,9 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(3);
 const APART: Duration = Duration::from_millis(500);
 /// How much of the file is read to see whether its drive answers.
 const A_PART: u64 = 1 << 20;
+/// The most standings of one player that are told of: a video that stands again and again would fill
+/// the log.
+const TOLD_AT_MOST: u32 = 5;
 
 /// What a look at a video's clock says.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,6 +133,8 @@ struct Standing {
     since: Instant,
     stood: Duration,
     answers: Option<Receiver<Found>>,
+    /// Whether the sound's clock was asked: first, so while it doesn't answer the drive isn't asked.
+    asks_sound: bool,
     sound: Option<bool>,
     drive: Option<Drive>,
     written: bool,
@@ -150,12 +155,14 @@ impl Standing {
         let sound = match self.sound {
             Some(true) => "; the clock of its sound goes on",
             Some(false) => "; the clock of its sound stands too",
+            None if self.asks_sound => "; the clock of its sound has not answered yet",
             None => "",
         };
         let drive = match self.drive {
             Some(Drive::Gave(took)) => format!("a part of its file was read in {} ms", took.as_millis()),
             Some(Drive::CantRead) => "its file can't be read now".to_owned(),
             Some(Drive::NotAsked) => "its drive could not be asked".to_owned(),
+            None if self.asks_sound && self.sound.is_none() => "its drive was not asked".to_owned(),
             None => "its drive has not answered yet".to_owned(),
         };
         format!(
@@ -178,15 +185,19 @@ pub(crate) struct Notice {
     asking: Arc<()>,
     /// How many times its drive was asked: each time for another part, as the last is in memory.
     asked: u32,
+    /// How many standings were told of (see [`TOLD_AT_MOST`]).
+    told: u32,
 }
 
 impl Notice {
     /// See [`Stand::sent_to`].
+    #[cfg(target_os = "macos")]
     pub(crate) fn sent_to(&mut self, to: f64) {
         self.stand.sent_to(to);
     }
 
     /// Whether the video has run by itself since it was opened.
+    #[cfg(target_os = "macos")]
     pub(crate) fn ran(&self) -> bool {
         self.stand.ran
     }
@@ -222,7 +233,11 @@ impl Notice {
             }
             Look::Stands(stood) => {
                 if self.standing.is_none() {
+                    if self.told >= TOLD_AT_MOST {
+                        return None;
+                    }
                     self.standing = Some(self.begin(about()?, clock, now));
+                    self.told += 1;
                 }
                 let standing = self.standing.as_mut()?;
                 standing.stood = stood;
@@ -244,6 +259,7 @@ impl Notice {
             (false, false) => ", without having started",
             (false, true) => "",
         };
+        let asks_sound = sound.is_some();
         let (mut answers, mut drive) = (None, None);
         if Arc::strong_count(&self.asking) == 1 {
             self.asked += 1;
@@ -260,7 +276,20 @@ impl Notice {
             }
         }
         let stood = Duration::ZERO;
-        Standing { kind, place, length, how, since: now, stood, answers, sound: None, drive, written: false }
+        let asks_sound = asks_sound && answers.is_some();
+        Standing {
+            kind,
+            place,
+            length,
+            how,
+            since: now,
+            stood,
+            answers,
+            asks_sound,
+            sound: None,
+            drive,
+            written: false,
+        }
     }
 }
 
@@ -517,6 +546,36 @@ mod tests {
         assert!(line.ends_with("; its drive has not answered yet"), "{line}");
         assert_eq!(watched.notice.asked, 0);
         drop(waiting);
+    }
+
+    /// The sound's clock that doesn't answer isn't laid to the drive.
+    #[test]
+    fn a_sounds_clock_that_does_not_answer_is_said() {
+        let mut watched = Watched::standing("stands-clock");
+        let (let_go, held) = channel::<()>();
+        let sound: SoundClock = Box::new(move || {
+            let _ = held.recv();
+            1.0
+        });
+        assert_eq!(watched.look(true, 1.0, LOOK, Some(sound)), None);
+        let line = (0..7).find_map(|_| watched.look(true, 1.0, LOOK, None)).expect("a line");
+        assert!(line.ends_with("; the clock of its sound has not answered yet; its drive was not asked"), "{line}");
+        assert!(may_be_sent(&line), "{line}");
+        drop(let_go);
+    }
+
+    #[test]
+    fn a_video_that_stands_again_and_again_does_not_fill_the_log() {
+        let mut watched = Watched::standing("stands-often");
+        let (mut clock, mut lines) = (1.0, 0);
+        for _ in 0..20 {
+            for _ in 0..20 {
+                lines += u32::from(watched.look(true, clock, LOOK, None).is_some());
+            }
+            clock += 0.5;
+            lines += u32::from(watched.look(true, clock, LOOK, None).is_some());
+        }
+        assert_eq!(lines, 2 * TOLD_AT_MOST, "a line for each, and one that it went on");
     }
 
     #[test]
