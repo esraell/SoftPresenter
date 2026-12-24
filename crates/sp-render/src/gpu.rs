@@ -608,7 +608,7 @@ fn shared_picture(device: &wgpu::Device, texture: wgpu::Texture, order: PixelOrd
 /// after, and gives back a pipeline that can never be used, so without this a painter whose
 /// shaders the GPU's compiler would not take looks like one that works. The error names the
 /// pipeline by its label. Only what this thread asks of the device is caught.
-fn refused<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
+pub(crate) fn refused<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = make();

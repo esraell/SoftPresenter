@@ -3836,8 +3836,8 @@ struct Output {
     /// Blends the textures of a cached fade (see `Draw`).
     blend: sp_render::FadeBlend,
     /// Puts a picture alone behind a slide that stands still into a screen's picture without the
-    /// renderer (`lay_media`); `None` where that is switched off (`media_pass_wanted`) or slides
-    /// are painted on the processor.
+    /// renderer (`lay_media`); `None` where that is switched off (`media_pass_wanted`), slides
+    /// are painted on the processor or the graphics refuse the pass.
     media_pass: Option<sp_render::MediaPass>,
     /// What the log was last told of it for each window: the picture's size, and its place.
     media_pass_said: HashMap<Uuid, ((u32, u32), sp_render::LoneMedia)>,
@@ -5448,8 +5448,18 @@ impl Output {
         }) {
             crate::applog::event("output", "Slides are painted on the processor, on a thread of their own");
         }
-        let media_pass =
-            (media_pass_wanted() && !painter.paints_on_processor()).then(|| sp_render::MediaPass::new(&device));
+        let media_pass = if media_pass_wanted() && !painter.paints_on_processor() {
+            sp_render::MediaPass::new(&device)
+                .inspect_err(|why| {
+                    crate::applog::problem(
+                        "output",
+                        &format!("The renderer paints every picture behind a slide, as the graphics refuse the pass for it: {why}"),
+                    );
+                })
+                .ok()
+        } else {
+            None
+        };
         Output {
             painter,
             owed: None,
@@ -10545,12 +10555,29 @@ impl Output {
         self.overlay.message.as_ref().is_some_and(|(text, _)| crate::messages::has_tokens(text)) || self.links_tick()
     }
 
-    /// True while text on the audience screens scrolls, so it is drawn again at each refresh.
+    /// True while text on the audience screens scrolls, so it is drawn again at each refresh: on
+    /// the slide and in its layout, in the main theme or one of a screen's own, on a prop, or on
+    /// the Announcements layer and in its layout.
     fn scrolling(&self) -> bool {
-        self.frame.enabled
-            && self.overlay.test_pattern.is_none()
-            && (self.frame.slide.as_deref().is_some_and(|slide| sp_render::scrolls(slide, &self.frame.theme))
-                || self.overlay.props.iter().any(|prop| sp_render::scrolls(prop, &self.frame.theme)))
+        if !self.frame.enabled || self.overlay.test_pattern.is_some() {
+            return false;
+        }
+        let whole = |slide: &Slide, theme: &Theme| {
+            sp_render::scrolls(slide, theme) || sp_render::scrolls_in_layout(slide, theme)
+        };
+        let in_theme = |theme: &Theme| {
+            self.overlay.props.iter().any(|prop| sp_render::scrolls(prop, theme))
+                || self.frame.slide.as_deref().is_some_and(|slide| {
+                    let version = self.frame.version.and_then(|id| theme.slide_in_version(slide, id));
+                    whole(version.as_ref().unwrap_or(slide), theme)
+                })
+        };
+        // (One left out of the screens that show slides may still be on a lobby screen.)
+        let announced = self.announcement.as_ref().is_some_and(|shown| {
+            (shown.on_slide_screens || self.looks.iter().any(|(_, look)| shown.shows_on(look)))
+                && whole(&shown.slide, &shown.theme)
+        });
+        announced || in_theme(&self.frame.theme) || self.themes.iter().any(|(_, theme)| in_theme(theme))
     }
 
     /// True when linked text on the audience screens shows the time or a timer (a box showing
@@ -14637,6 +14664,316 @@ mod tests {
             }
         }
         sp_render::forget_ndi(source);
+    }
+
+    /// A window of 64 x 36 showing words over a live input of its own (named `source`), cut in,
+    /// with the slide's texture made; `None`, said, where the renderer paints every picture.
+    fn with_a_live_input(source: &str) -> Option<(Output, wgpu::Device)> {
+        let (mut output, device) = with_no_screens(source)?;
+        if output.media_pass.is_none() || !output.fade_cache {
+            println!("SKIPPED: {source}: the renderer paints every picture here");
+            return None;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        output.frame.enabled = true;
+        output.frame.ndi_media = Some(source.to_owned());
+        output.frame.slide = Some(slide_saying("Morning light"));
+        input_gives(source, 10);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 1, "the slide is kept");
+        Some((output, device))
+    }
+
+    fn input_gives(source: &str, shade: u8) {
+        let rgba = [shade, 90, 255 - shade, 255].repeat(64 * 36);
+        sp_render::show_ndi(source, sp_render::Picture::from_rgba(64, 36, rgba).expect("a picture"));
+    }
+
+    fn give_size(target: &mut Target, device: &wgpu::Device, (w, h): (u32, u32)) {
+        (target.config.width, target.config.height) = (w, h);
+        target.texture = target_texture(device, w, h);
+    }
+
+    /// Draws the input's next picture, which paints nothing, and holds every window's picture
+    /// against the one the renderer paints. The windows' pictures.
+    fn laid_as_painted(output: &mut Output, what: &str) -> Vec<Vec<u8>> {
+        let pictures = |output: &Output| (0..output.targets.len()).map(|at| picture_in(output, at)).collect::<Vec<_>>();
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.painter.paints(), paints, "{what}: nothing is painted");
+        let laid = pictures(output);
+        let pass = output.media_pass.take();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints, "{what}: painted without the pass");
+        output.media_pass = pass;
+        for (at, (laid, painted)) in laid.iter().zip(pictures(output)).enumerate() {
+            assert_eq!(laid.len(), painted.len(), "{what}: window {at}");
+            let far = laid.iter().zip(&painted).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far.is_some_and(|far| far <= 3), "{what}: window {at} is {far:?} away from the renderer's");
+        }
+        laid
+    }
+
+    /// A live input that stops stays whole for `NDI_HOLD`, fades out and is gone, painted by the
+    /// renderer from the fade on; once it gives pictures again they are laid as before.
+    #[test]
+    fn a_live_input_that_stops_fades_out_and_is_laid_again_once_it_is_back() {
+        let source = "a_live_input_that_stops_fades_out_and_is_laid_again_once_it_is_back";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        let (hold, fade) = (sp_render::NDI_HOLD, sp_render::NDI_FADE);
+        let sleep_until = |at: Instant| std::thread::sleep(at.saturating_duration_since(Instant::now()));
+        let draw = |output: &mut Output| {
+            let paints = output.painter.paints();
+            output.draw_with(false, Which::Moving);
+            output.painter.paints() > paints
+        };
+        input_gives(source, 200);
+        let last = Instant::now();
+        let whole = laid_as_painted(&mut output, "its last picture").remove(0);
+        sleep_until(last + hold / 2);
+        let painted = draw(&mut output);
+        // (On a computer that was held up here for as long as that, it may be fading by now.)
+        if last.elapsed() < hold {
+            assert!(!painted, "quiet for a moment: still laid");
+            assert_eq!(picture_in(&output, 0), whole, "and whole");
+        }
+        sleep_until(last + hold + fade / 2);
+        assert!(draw(&mut output), "the renderer fades it");
+        sleep_until(last + hold + fade + Duration::from_millis(100));
+        assert!(draw(&mut output), "gone: the slide is painted without it");
+        let gone = picture_in(&output, 0);
+        output.frame.ndi_media = None;
+        output.draw(false);
+        let far = gone.iter().zip(&picture_in(&output, 0)).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(far.is_some_and(|far| far <= 3), "as with no input at all, but {far:?}");
+        output.frame.ndi_media = Some(source.to_owned());
+        output.draw(false);
+        // Back: it fades in by the renderer, and is then laid.
+        input_gives(source, 60);
+        let back = Instant::now();
+        let painted = draw(&mut output);
+        if back.elapsed() < fade {
+            assert!(painted, "it fades in");
+        }
+        sleep_until(back + fade + Duration::from_millis(50));
+        input_gives(source, 120);
+        output.draw_with(false, Which::Moving);
+        laid_as_painted(&mut output, "back");
+        sp_render::forget_ndi(source);
+    }
+
+    /// The media cleared while a live input gives pictures: its picture is off at once and not
+    /// kept for the pass, and it is laid again when it is shown again.
+    #[test]
+    fn a_live_input_cleared_while_it_gives_pictures_is_gone_and_let_go() {
+        let source = "a_live_input_cleared_while_it_gives_pictures_is_gone_and_let_go";
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        input_gives(source, 200);
+        let shown = laid_as_painted(&mut output, "shown").remove(0);
+        assert_eq!(shown[..3], [200, 90, 55], "the input's corner");
+        output.frame.ndi_media = None;
+        output.draw(true);
+        assert!(output.steady.is_empty(), "no slide is kept over it");
+        assert_ne!(picture_in(&output, 0)[..3], shown[..3], "off the screen");
+        // Pictures go on coming: none of them is drawn.
+        input_gives(source, 90);
+        output.draw_with(false, Which::Moving);
+        assert_ne!(picture_in(&output, 0)[..3], [90, 90, 165]);
+        // Shown again and cleared with the very same picture: it had been let go, and is sent anew.
+        let uploads = |output: &Output| output.media_pass.as_ref().expect("the pass").uploads();
+        for _ in 0..2 {
+            let before = uploads(&output);
+            output.frame.ndi_media = Some(source.to_owned());
+            output.draw(true);
+            output.draw_with(false, Which::Moving);
+            assert_eq!(uploads(&output), before + 1, "sent once");
+            laid_as_painted(&mut output, "shown again");
+            assert_eq!(uploads(&output), before + 1, "the same picture is not sent twice");
+            output.frame.ndi_media = None;
+            output.draw(true);
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// A message with the time in it over a live input: the drawing for a new second is one of
+    /// every screen, and the pictures after it are laid with the time as it is then.
+    #[test]
+    fn a_message_with_the_time_changes_over_a_laid_live_input() {
+        let source = "a_message_with_the_time_changes_over_a_laid_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        give_size(&mut output.targets[0], &device, (320, 180));
+        // Not across a minute, which would be another time on the two pictures compared.
+        let into = second_now() % 60;
+        if into >= 45 {
+            std::thread::sleep(Duration::from_secs(61 - into));
+        }
+        // (Twice: the first after that long fades in.)
+        input_gives(source, 200);
+        input_gives(source, 200);
+        output.frame.slide = None;
+        output.overlay.message = Some(("{Clock}".to_owned(), crate::messages::Look::Centre));
+        assert_eq!(video_drawing(true, true, output.audience_ticks()), Which::All, "each second");
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        // (The same time written two ways stands for two times.)
+        for clock_12 in [true, false] {
+            output.overlay.clock_12 = clock_12;
+            output.draw(false);
+            input_gives(source, 200);
+            output.draw_with(false, Which::Moving);
+            seen.extend(laid_as_painted(&mut output, "the time"));
+        }
+        assert_ne!(seen[0], seen[1], "the new time is shown");
+        output.overlay.message = None;
+        output.draw(false);
+        output.draw_with(false, Which::Moving);
+        assert_ne!(laid_as_painted(&mut output, "the message is gone").remove(0), seen[1]);
+        sp_render::forget_ndi(source);
+    }
+
+    /// A prop put on over a live input, and a live value in it that changes: each is in the
+    /// pictures laid after it, the value without a drawing of every screen.
+    #[test]
+    fn a_prop_and_its_live_value_change_over_a_laid_live_input() {
+        let source = "a_prop_and_its_live_value_change_over_a_laid_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        give_size(&mut output.targets[0], &device, (320, 180));
+        output.frame.slide = None;
+        output.draw(false);
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let bare = laid_as_painted(&mut output, "no prop").remove(0);
+        output.overlay.live_values = crate::live_values::tests::showing("score", "45");
+        output.overlay.props = vec![Slide::new(vec![linked(sp_model::TextLink::Fields, "{score}")])];
+        output.draw(false);
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let before = laid_as_painted(&mut output, "a prop").remove(0);
+        assert_ne!(bare, before, "the prop is on");
+        output.next_live_values = Some(crate::live_values::tests::showing("score", "72"));
+        output.live_values_after = None;
+        assert!(output.draw_live_value_changes(), "the value is drawn");
+        input_gives(source, 10);
+        output.draw_with(false, Which::Moving);
+        let after = laid_as_painted(&mut output, "another value").remove(0);
+        assert_ne!(before, after, "the new value is shown");
+        sp_render::forget_ndi(source);
+    }
+
+    /// A window made another size while a live input is laid in it: the slide is kept anew at that
+    /// size, beside bars too, and none of the old size is laid.
+    #[test]
+    fn a_window_of_another_size_has_its_live_input_laid_at_that_size() {
+        let source = "a_window_of_another_size_has_its_live_input_laid_at_that_size";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        for size in [(128, 72), (96, 36), (64, 60), (64, 36)] {
+            give_size(&mut output.targets[0], &device, size);
+            input_gives(source, 200);
+            output.draw_with(false, Which::Moving);
+            laid_as_painted(&mut output, &format!("{size:?}"));
+        }
+        // Between two pixels the renderer paints it.
+        give_size(&mut output.targets[0], &device, (90, 50));
+        let paints = output.painter.paints();
+        output.draw_with(false, Which::Moving);
+        assert!(output.painter.paints() > paints);
+        sp_render::forget_ndi(source);
+    }
+
+    /// Two windows of different sizes show one live input: each of its pictures is sent to the
+    /// GPU once for both.
+    #[test]
+    fn two_windows_of_different_sizes_share_one_upload_of_a_live_input() {
+        let source = "two_windows_of_different_sizes_share_one_upload_of_a_live_input";
+        let Some((mut output, device)) = with_a_live_input(source) else { return };
+        let mut second = screen_that_refuses(&device, "Lobby", []);
+        give_size(&mut second, &device, (128, 72));
+        output.targets.push(second);
+        output.draw(true);
+        output.draw_with(false, Which::Moving);
+        assert_eq!(output.steady.len(), 2, "a slide is kept for each");
+        let uploads = |output: &Output| output.media_pass.as_ref().expect("the pass").uploads();
+        for shade in [60, 120, 240] {
+            let before = uploads(&output);
+            input_gives(source, shade);
+            laid_as_painted(&mut output, &format!("shade {shade}"));
+            assert_eq!(uploads(&output), before + 1, "one upload for both windows");
+        }
+        sp_render::forget_ndi(source);
+    }
+
+    /// Scrolls the words of the main slide's boxes in every template.
+    fn scrolling_theme(theme: &Theme) -> Arc<Theme> {
+        let mut theme = theme.clone();
+        for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+            style.scroll = sp_model::Scroll::Left;
+        }
+        Arc::new(theme)
+    }
+
+    /// Words that scroll over a live input move with each refresh wherever they are: no slide is
+    /// kept over it.
+    fn scrolls_over_a_live_input(source: &str, put_on: impl FnOnce(&mut Output)) {
+        let Some((mut output, _)) = with_a_live_input(source) else { return };
+        assert!(!output.scrolling(), "nothing scrolls yet");
+        put_on(&mut output);
+        assert!(output.scrolling());
+        output.draw(false);
+        for shade in [60, 120] {
+            input_gives(source, shade);
+            let paints = output.painter.paints();
+            output.draw_video();
+            assert!(output.painter.paints() > paints, "painted as it scrolls");
+            assert!(output.steady.is_empty(), "no slide is kept");
+        }
+        output.overlay.test_pattern = Some(crate::props::TestPattern::Grid);
+        assert!(!output.scrolling(), "a test picture is all there is");
+        sp_render::forget_ndi(source);
+    }
+
+    #[test]
+    fn an_announcement_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("an_announcement_that_scrolls_over_a_live_input_moves", |output| {
+            let theme = scrolling_theme(&output.frame.theme);
+            let slide = Arc::new(Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Welcome")]));
+            output.announcement = Some(Announcement { slide, theme, video: None, on_slide_screens: true });
+            assert!(output.scrolling());
+            // Left out of the screens that show slides, it is on none here.
+            if let Some(shown) = &mut output.announcement {
+                shown.on_slide_screens = false;
+            }
+            assert!(!output.scrolling());
+            if let Some(shown) = &mut output.announcement {
+                shown.on_slide_screens = true;
+            }
+        });
+    }
+
+    #[test]
+    fn a_layouts_own_box_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("a_layouts_own_box_that_scrolls_over_a_live_input_moves", |output| {
+            let mut ticker = sp_model::Object::text(sp_model::Role::primary(), "Welcome");
+            ticker.role = None;
+            ticker.text_style_mut().expect("a text").scroll = Some(sp_model::Scroll::Left);
+            let mut theme = (*output.frame.theme).clone();
+            for template in &mut theme.templates {
+                template.objects.push(ticker.clone());
+            }
+            let slide = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+            output.frame.slide = Some(Arc::new(slide));
+            output.frame.theme = Arc::new(theme);
+        });
+    }
+
+    #[test]
+    fn a_screens_own_theme_that_scrolls_over_a_live_input_moves() {
+        scrolls_over_a_live_input("a_screens_own_theme_that_scrolls_over_a_live_input_moves", |output| {
+            let slide = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+            output.frame.slide = Some(Arc::new(slide));
+            assert!(!output.scrolling(), "not in the main theme");
+            output.themes = vec![(output.targets[0].id, scrolling_theme(&output.frame.theme))];
+        });
     }
 
     /// Where a live input's picture is not all there is behind a slide that stands still, or the

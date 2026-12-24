@@ -3478,74 +3478,77 @@ fn a_slide_kept_in_a_texture_over_a_changing_picture_matches_the_slide_drawn_who
 
 /// A picture behind a slide put on the screen without the renderer (`MediaPass`), with the slide's
 /// texture laid over it, is what the renderer draws of the same layers: a video's texture and a
-/// live input's pixels, blue first and red first, at their own size, made larger and smaller, with
-/// bars beside them, with clear parts over a theme's colour, and with no slide at all.
-#[test]
-fn a_picture_laid_without_the_renderer_is_the_one_the_renderer_draws() {
-    let (w, h) = (960, 540);
+/// live input's pixels, blue first and red first, solid and with clear parts, over black and a
+/// theme's colour, with words and with no slide at all. A picture of `size` on a target of
+/// `target`, for the tests below, each named by its `source`.
+fn laid_like_the_renderer(
+    source: &str,
+    size: (u32, u32),
+    fit: sp_model::ImageFit,
+    target: (u32, u32),
+    placement: sp_render::Placement,
+) {
+    let ((pw, ph), (w, h)) = (size, target);
     let (device, queue) = gpu();
     let mut painter = Painter::new(device).expect("painter");
-    let mut pass = sp_render::MediaPass::new(device);
+    let mut pass = sp_render::MediaPass::new(device).expect("media pass");
     let blend = sp_render::FadeBlend::new(device);
     let mut fonts = Fonts::bundled_only();
     let words = slide("Glory to God in the highest", Some("Слава Богу в вышних"));
     let coloured = Theme { background: Some(sp_model::Rgba { r: 20, g: 60, b: 140, a: 255 }), ..outlined_theme() };
     let whole = sp_render::Weights { from: 1.0, to: 0.0, plus: [0.0; 3] };
-    let source = "a picture laid without the renderer";
     let mut failures = Vec::new();
-    for (pw, ph) in [(960, 540), (480, 270), (1920, 1080), (720, 540)] {
-        for order in [sp_render::PixelOrder::Rgba, sp_render::PixelOrder::Bgra] {
-            for clear in [false, true] {
-                let mut rows = video_rows(pw, ph, 30);
-                if clear {
-                    // Clear in steps across: each value of the fourth byte in turn.
-                    for (at, pixel) in rows.chunks_mut(4).enumerate() {
-                        pixel[3] = ((at as u32 % pw) * 255 / pw) as u8;
-                    }
+    for order in [sp_render::PixelOrder::Rgba, sp_render::PixelOrder::Bgra] {
+        for clear in [false, true] {
+            let mut rows = video_rows(pw, ph, 30);
+            if clear {
+                // Clear in steps across: each value of the fourth byte in turn.
+                for (at, pixel) in rows.chunks_mut(4).enumerate() {
+                    pixel[3] = ((at as u32 % pw) * 255 / pw) as u8;
                 }
-                let picture = sp_render::Picture::from_rows(pw, ph, &rows, (pw * 4) as usize, order, false);
-                let picture = picture.expect("picture");
-                let moving = painter.moving_picture(device, pw, ph, order).expect("moving picture");
-                assert!(painter.show_rows(queue, &moving, &rows, (pw * 4) as usize));
-                let video = moving.picture();
-                sp_render::show_ndi(source, picture.clone());
-                for with_words in [false, true] {
-                    for theme in [&outlined_theme(), &coloured] {
-                        let shown = sp_render::Layers {
-                            media_fit: sp_model::ImageFit::Fit,
-                            slide: with_words.then_some(&words),
-                            ..Default::default()
-                        };
-                        let input = sp_render::Layers { ndi_media: Some(source), ..shown };
-                        let film = sp_render::Layers { media: Some(&video), ..shown };
-                        for (layers, picture) in [(input, &picture), (film, &video)] {
-                            let what = format!(
-                                "{pw}x{ph} {order:?} clear {clear} words {with_words} colour {:?} input {}",
-                                theme.background,
-                                layers.ndi_media.is_some()
-                            );
-                            let drawn = sp_render::build_layers(&mut fonts, &layers, theme, w, h).scene;
-                            let want = paint_to_pixels(&mut painter, &drawn, w, h);
-                            let of = sp_render::under_of(&layers, theme, w, h);
-                            let at = of.lone_media((pw, ph)).unwrap_or_else(|| panic!("alone: {what}"));
-                            let parts = sp_render::build_layer_parts(&mut fonts, &layers, theme, w, h);
-                            assert_eq!(parts.over.encoding().is_empty(), !with_words, "{what}");
-                            let side =
-                                painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
-                            let target = target_texture(device, w, h);
-                            let paints = painter.paints();
-                            assert!(pass.draw(device, queue, &painter, picture, at, &target), "{what}");
-                            if with_words {
-                                assert!(blend.draw_over(device, queue, &side, &side, whole, &target), "{what}");
-                            }
-                            assert_eq!(painter.paints(), paints, "the renderer drew nothing: {what}");
-                            let got = read_pixels(device, queue, &target).expect("read back");
-                            let (mean, worst, far) = compare(&want, &got, 3);
-                            // (Nearest neighbours, weighed in whole steps by one and not the other.)
-                            if mean > 0.6 || far > 0 {
-                                failures.push(format!("{what}: mean {mean:.4} worst {worst} far {far}"));
-                            }
-                        }
+            }
+            let picture = sp_render::Picture::from_rows(pw, ph, &rows, (pw * 4) as usize, order, false);
+            let picture = picture.expect("picture");
+            let moving = painter.moving_picture(device, pw, ph, order).expect("moving picture");
+            assert!(painter.show_rows(queue, &moving, &rows, (pw * 4) as usize));
+            let video = moving.picture();
+            sp_render::show_ndi(source, picture.clone());
+            for (with_words, theme) in
+                [(false, &outlined_theme()), (false, &coloured), (true, &outlined_theme()), (true, &coloured)]
+            {
+                let shown = sp_render::Layers {
+                    media_fit: fit,
+                    slide: with_words.then_some(&words),
+                    placement,
+                    ..Default::default()
+                };
+                let input = sp_render::Layers { ndi_media: Some(source), ..shown };
+                let film = sp_render::Layers { media: Some(&video), ..shown };
+                for (layers, picture) in [(input, &picture), (film, &video)] {
+                    let what = format!(
+                        "{order:?} clear {clear} words {with_words} colour {:?} input {}",
+                        theme.background,
+                        layers.ndi_media.is_some()
+                    );
+                    let drawn = sp_render::build_layers(&mut fonts, &layers, theme, w, h).scene;
+                    let want = paint_to_pixels(&mut painter, &drawn, w, h);
+                    let of = sp_render::under_of(&layers, theme, w, h);
+                    let at = of.lone_media((pw, ph)).unwrap_or_else(|| panic!("alone: {what}"));
+                    let parts = sp_render::build_layer_parts(&mut fonts, &layers, theme, w, h);
+                    assert_eq!(parts.over.encoding().is_empty(), !with_words, "{what}");
+                    let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
+                    let target = target_texture(device, w, h);
+                    let paints = painter.paints();
+                    assert!(pass.draw(device, queue, &painter, picture, at, &target), "{what}");
+                    if with_words {
+                        assert!(blend.draw_over(device, queue, &side, &side, whole, &target), "{what}");
+                    }
+                    assert_eq!(painter.paints(), paints, "the renderer drew nothing: {what}");
+                    let got = read_pixels(device, queue, &target).expect("read back");
+                    let (mean, worst, far) = compare(&want, &got, 3);
+                    // (Nearest neighbours, weighed in whole steps by one and not the other.)
+                    if mean > 0.6 || far > 0 {
+                        failures.push(format!("{what}: mean {mean:.4} worst {worst} far {far}"));
                     }
                 }
             }
@@ -3553,6 +3556,66 @@ fn a_picture_laid_without_the_renderer_is_the_one_the_renderer_draws() {
     }
     sp_render::forget_ndi(source);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same on a screen of 960 x 540 that shows the whole slide.
+fn laid_on_a_screen(source: &str, size: (u32, u32), fit: sp_model::ImageFit) {
+    laid_like_the_renderer(source, size, fit, (960, 540), sp_render::Placement::default());
+}
+
+/// The same on a wall of 960 x 192 that the slide fills, hanging over it.
+fn laid_on_a_wall(source: &str, size: (u32, u32), fit: sp_model::ImageFit) {
+    let placing = sp_model::Placing::Fill(sp_model::Keep::Middle);
+    laid_like_the_renderer(source, size, fit, (960, 192), sp_render::Placement { placing, screen: None });
+}
+
+#[test]
+fn a_picture_laid_at_its_own_size_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid at its own size", (960, 540), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_larger_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid larger", (480, 270), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_smaller_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid smaller", (1920, 1080), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_with_bars_beside_it_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid with bars", (720, 540), sp_model::ImageFit::Fit);
+}
+
+#[test]
+fn a_picture_laid_to_fill_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid to fill", (640, 360), sp_model::ImageFit::Fill);
+}
+
+#[test]
+fn a_picture_laid_stretched_is_the_one_the_renderer_draws() {
+    laid_on_a_screen("laid stretched", (500, 500), sp_model::ImageFit::Stretch);
+}
+
+#[test]
+fn a_picture_laid_over_a_wall_is_the_one_the_renderer_draws() {
+    laid_on_a_wall("laid over a wall", (480, 96), sp_model::ImageFit::Fill);
+}
+
+#[test]
+fn a_picture_laid_whole_on_a_wall_is_the_one_the_renderer_draws() {
+    laid_on_a_wall("laid whole on a wall", (300, 300), sp_model::ImageFit::Fit);
+}
+
+/// Nothing is laid outside a target, and a moving picture is laid by the painter that made it.
+#[test]
+fn a_picture_is_laid_only_inside_its_target_and_from_its_own_painter() {
+    let (w, h) = (960, 540);
+    let (device, queue) = gpu();
+    let painter = Painter::new(device).expect("painter");
+    let mut pass = sp_render::MediaPass::new(device).expect("media pass");
     // Outside its target nothing is drawn.
     let picture = marked(20, 20);
     let target = target_texture(device, w, h);
