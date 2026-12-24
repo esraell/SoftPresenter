@@ -336,9 +336,9 @@ routes! {
         // part: one slide at a time (D5).
         SlideRequest::DeleteMany(_) => Slides, Command("slide.delete");
         SlideRequest::PasteAfter(_) => Slides, Missing("`slide paste SONG after N`: slides copied from any song (D8)");
-        // part: `slide add` refuses a slide with no words; then `slide media` (F2).
-        SlideRequest::InsertMedia { .. } => Slides, Command("slide.add");
-        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add");
+        // part: one item at a time.
+        SlideRequest::InsertMedia { .. } => Slides, Command("slide.add-media");
+        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add-media");
         // part: needs words, and copies the last slide's layout, not this one's (D3).
         SlideRequest::AddAfter(_) => Slides, Command("slide.add");
         // part: one slide starts the group; the window takes every slide picked (E1).
@@ -405,8 +405,7 @@ routes! {
         MediaRequest::Delete(_) => Media, Command("media.delete");
         // part: one item at a time, and in All Media only (M2, M3).
         MediaRequest::Move(..) => Media, Command("media.move-to");
-        // part: `slide add` needs words; then `slide media` (F2).
-        MediaRequest::AddAsSlide(_) => Slides, Command("slide.add");
+        MediaRequest::AddAsSlide(_) => Slides, Command("slide.add-media");
         MediaRequest::Look(..) => Media, Command("media.set");
         // part: the video playing only; the window sets any video's (M9).
         MediaRequest::AtEnd(..) => Media, Command("video.end");
