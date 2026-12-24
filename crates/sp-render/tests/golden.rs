@@ -3663,9 +3663,10 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
     const MAX_DISSOLVE_MEAN: f64 = 0.035;
     const MAX_FADE_MEAN: f64 = 0.30;
     const MAX_REST_MEAN: f64 = 0.03;
-    // With the video on one side only, every pixel is a fraction of it: half way, each odd level
-    // lies between two, and a card may round it the other way than the renderer (an NVIDIA card:
-    // 0.48, half the channels by one level). Each channel's own limit still holds.
+    // With the video on one side only, every pixel is a fraction of it. A card that rounds the
+    // pass's share to 8 bits is off by a level in up to half the channels where that share isn't a
+    // whole level (0.1, 0.3 and 0.5; an NVIDIA card: 0.25, 0.27 and 0.48). Elsewhere the usual
+    // limits hold, and each channel's own everywhere.
     const MAX_ONE_SIDE_MEAN: f64 = 0.55;
     const MAX_CHANNEL_DIFFERENCE: u8 = 2;
 
@@ -3770,7 +3771,12 @@ fn a_fade_blended_over_a_changing_picture_matches_the_fade_drawn_from_the_slides
                     assert!(blend.draw_over(device, queue, &whole_before, &kept_new, weights, &texture));
                     let got = read_pixels(device, queue, &texture).expect("read back");
                     let (mean, worst, far) = compare(&want, &got, MAX_CHANNEL_DIFFERENCE);
-                    if mean > MAX_ONE_SIDE_MEAN || far > 0 {
+                    let max_mean = match (step, kind) {
+                        (1 | 3 | 5, _) => MAX_ONE_SIDE_MEAN,
+                        (_, TransitionKind::Dissolve) => MAX_DISSOLVE_MEAN,
+                        _ => MAX_FADE_MEAN,
+                    };
+                    if mean > max_mean || far > 0 {
                         failures.push(format!(
                             "processor {on_processor} from {what}, {kind:?} at {amount}: mean {mean:.4} worst {worst} far {far}"
                         ));
