@@ -13,11 +13,12 @@ use sp_model::carried::{
 };
 use sp_model::{NoWords, Reason};
 
+use super::library::Own;
 use super::library_folder::{
-    add, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
+    add, child, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
 };
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
-use super::{Refused, Why, file_name, library, unreadable, verse_library};
+use super::{Refused, Why, file_name, unreadable, verse_library};
 use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
@@ -43,10 +44,22 @@ pub fn is_one(path: &Path) -> bool {
     files.any(|entry| !marks(&entry).cloud && marked_song::is_one(&entry.path()))
 }
 
-/// The folders that are the library, of the folder they are in; all of a folder of songs.
-pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
-    let songs = songs_of(folder).filter(|songs| songs != folder)?;
-    Some(std::iter::once(songs).chain(folder_in(folder, SETS).map(|sets| sets.path())).collect())
+/// The folders that are the library, of the folder they are in; or all of a folder of songs, but for
+/// another program's library in it ([`other_library`]).
+pub fn own(folder: &Path) -> Own {
+    match songs_of(folder) {
+        Some(songs) if songs != folder => {
+            let sets = child(folder, SETS, true).map(|sets| sets.path());
+            Own::these(std::iter::once(songs).chain(sets).collect())
+        }
+        _ => Own::all_but(other_library(folder, folder)),
+    }
+}
+
+/// Another program's library in the folder of songs, which its own reader reads. (In `path`, that has
+/// the folder of songs, it is the songs' file of all of `path`.)
+fn other_library(path: &Path, songs: &Path) -> Option<PathBuf> {
+    if songs == path { verse_library::in_folder(songs) } else { verse_library::whole(path) }
 }
 
 /// Every song of the library, handed to `each` as it is read, then its sets as playlists, then
@@ -65,7 +78,7 @@ fn read_marked(
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
     let mut left: Vec<LeftBehind> = Vec::new();
-    let other_library: Vec<PathBuf> = verse_library::whole(path).into_iter().collect();
+    let other_library = other_library(path, &songs);
     // Each song by the name of its file, which is how a set names it; `None` for a name that
     // songs in two folders have.
     let mut by_name: HashMap<String, Option<(String, String)>> = HashMap::new();
@@ -78,8 +91,7 @@ fn read_marked(
         } else if std::fs::metadata(&file.path).is_err() {
             still_there(&songs).map_err(refused)?;
             no_words(&file, NoWords::Missing)
-        } else if library::is_own(&other_library, &file.path) {
-            // Another program's library in the same folder: its own reader reads it.
+        } else if other_library.as_ref() == Some(&file.path) {
             continue;
         } else if !marked_song::is_one(&file.path) {
             add(&mut left, unknown(&file.path));
@@ -108,7 +120,7 @@ fn read_marked(
         Some(sets) => files_in(&sets, MOST_CARRIED_PLAYLISTS, until, &mut left, marks).map_err(refused)?,
         None => {
             // (There, and only in the cloud.)
-            if folder_in(path, SETS).is_some() {
+            if child(path, SETS, true).is_some() {
                 add(&mut left, unknown(&path.join(SETS)));
             }
             Vec::new()
@@ -151,14 +163,7 @@ fn songs_of(path: &Path) -> Option<PathBuf> {
 /// The folder of that name in `path`, in any case; none for a link, or for one only in the cloud:
 /// looking in it would fetch its list.
 fn named(path: &Path, name: &str) -> Option<PathBuf> {
-    folder_in(path, name).filter(|found| !marks(found).cloud).map(|found| found.path())
-}
-
-/// (On a disk that tells capitals apart there may be several: then the one written just so.)
-fn folder_in(path: &Path, name: &str) -> Option<std::fs::DirEntry> {
-    let entries = std::fs::read_dir(path).ok()?.flatten();
-    let named = entries.filter(|entry| entry.file_name().eq_ignore_ascii_case(name) && is_kind(entry, true));
-    named.max_by_key(|entry| entry.file_name() == name)
+    child(path, name, true).filter(|found| !marks(found).cloud).map(|found| found.path())
 }
 
 #[cfg(test)]

@@ -586,31 +586,33 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
         let name = name_of(folder);
         name.filter(|name| !crate::find_songs::says_nothing(name)).or_else(above).or_else(|| name_of(folder))
     };
-    // What is in a folder, but for the libraries it is: they are one of the files.
-    let beside = |folder: &Path, files: &mut Vec<(PathBuf, Option<String>)>| {
+    // What is in a folder, but for what its libraries have: they are one of the files. With the name of
+    // the library that it goes into.
+    let mut owned: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
+    let mut inside_of = |folder: &Path, files: &mut Vec<(PathBuf, Option<String>)>| {
         let real = library::real(folder);
         let kinds = library::whole_kinds(&real);
-        if kinds.is_empty() {
-            return listed(folder);
-        }
         let own = library::own(&real, &kinds);
-        let rest = own.map_or_else(Vec::new, |own| {
-            listed(&real).into_iter().filter(|entry| !library::is_own(&own, entry)).collect()
-        });
+        let mut inside = listed(&real);
+        inside.retain(|entry| !own.has(entry) && !library::is_own(&owned, entry));
+        if kinds.is_empty() {
+            return (inside, name_of(folder));
+        }
+        owned.extend(own.these);
         files.push((real, whose(folder)));
-        rest
+        (inside, whose(folder))
     };
-    let mut files = Vec::new();
     for path in paths {
         if !path.is_dir() {
             files.push((path.clone(), None));
             continue;
         }
-        let entries = beside(path, &mut files);
-        files.extend(entries.iter().filter(|p| wanted(p)).map(|p| (p.clone(), name_of(path))));
+        let (entries, name) = inside_of(path, &mut files);
+        files.extend(entries.iter().filter(|p| wanted(p)).map(|p| (p.clone(), name.clone())));
         for folder in entries.iter().filter(|p| p.is_dir()) {
-            let inside = beside(folder, &mut files);
-            files.extend(inside.into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
+            let (inside, name) = inside_of(folder, &mut files);
+            files.extend(inside.into_iter().filter(|p| wanted(p)).map(|p| (p, name.clone())));
         }
     }
     song_pair::once_each(&mut files);

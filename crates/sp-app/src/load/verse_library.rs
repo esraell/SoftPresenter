@@ -9,9 +9,11 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use sp_model::SongbookProblem;
 use sp_model::carried::{Carried, LeftBehind, LeftKind};
 
-use super::library_folder::{add, entries, is_folder, is_kind, may_be_library, unknown};
+use super::library::Own;
+use super::library_folder::{add, child, entries, is_folder, is_kind, may_be_library, unknown};
 use super::song_pair::{has_changes_waiting, read_at_one_moment};
 use super::{Refused, Why, file_name, has_extension, openlyrics, title_from_name, unreadable};
 use crate::find_songs::{Marks, marks, only_in_cloud};
@@ -22,13 +24,30 @@ const SONGS_IN: &str = "songs";
 /// The largest database of something else whose rows are counted.
 const LARGEST: u64 = 256 * 1024 * 1024;
 
+/// The databases of its lists of other things, each in a folder of its name: its table and column that
+/// name them, and what they are. Slides of the person's own, pictures, videos and presentations.
+const LISTS: [(&str, &str, &str, LeftKind); 4] = [
+    ("custom", "custom_slide", "title", LeftKind::Unknown),
+    ("images", "item", "name", LeftKind::Media),
+    ("media", "item", "name", LeftKind::Media),
+    ("presentations", "item", "name", LeftKind::Media),
+];
+/// Databases that are only said by their names: its messages, which songs were sung, its projectors.
+const OTHERS: [&str; 3] = ["alerts", "songusage", "projector"];
+
 /// True for a database that is such a library, and for the program's data folder, which has one in
 /// its folder of songs. (Of any other folder with one the file is the library, whatever else is
-/// there.) One of its name is one too, unless it is a songbook of SoftProjector's: its reader says
-/// what is wrong with it. It opens the database, unless that is only in the cloud: then its name
-/// alone says whether it is one, and nothing is opened.
+/// there.) A damaged one is told by its name, so that its reader says what is wrong with it. It opens
+/// the database, unless that is only in the cloud: then its name alone says whether it is one, and
+/// nothing is opened.
 pub fn is_one(path: &Path) -> bool {
     if is_folder(path) { whole(path).is_some() } else { is_songs(path) }
+}
+
+/// The same for a file that a person chose: any of that name that is no songbook of SoftProjector's, for
+/// the reader to say why it can't be read.
+pub(super) fn is_chosen(file: &Path) -> bool {
+    is_songs(file) || (is_named(file) && must_be_file(file).is_ok() && !is_other_songbook(file))
 }
 
 /// The songs' file of a folder that is the program's data folder.
@@ -36,17 +55,30 @@ pub(super) fn whole(folder: &Path) -> Option<PathBuf> {
     songs_in(folder).filter(|songs| songs.parent() != Some(folder) && is_songs(songs))
 }
 
-/// The folders that are the program's, of its data folder: the songs', and those whose contents are
-/// counted ([`beside`]). What a person put beside them is found by itself.
-pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
-    let mut own = vec![folder.join(SONGS_IN), folder.join("bibles"), folder.join("themes")];
-    let lists = ["custom", "images", "media", "presentations"].map(|name| folder.join(name));
-    own.extend(
-        lists
-            .into_iter()
-            .filter(|list| list.file_name().is_some_and(|name| is_file(&list.join(name).with_extension("sqlite")))),
-    );
-    Some(own)
+/// The songs' file that lies in this folder itself.
+pub(super) fn in_folder(folder: &Path) -> Option<PathBuf> {
+    child(folder, SONGS, false).map(|songs| songs.path()).filter(|songs| is_songs(songs))
+}
+
+/// The files of the program's data folder that are read or said ([`beside`]). What a person put beside
+/// them is found by itself.
+pub fn own(folder: &Path) -> Own {
+    let lists = LISTS.map(|(name, ..)| name).into_iter().chain(OTHERS).map(|name| list_file(folder, name));
+    let bibles = within(folder, "bibles").into_iter().flat_map(|inside| entries(&inside)).filter(is_bible);
+    Own::these(whole(folder).into_iter().chain(lists).chain(bibles.map(|bible| bible.path())).collect())
+}
+
+fn list_file(folder: &Path, name: &str) -> PathBuf {
+    folder.join(name).join(name).with_extension("sqlite")
+}
+
+fn within(folder: &Path, name: &str) -> Option<PathBuf> {
+    Some(folder.join(name)).filter(|inside| is_folder(inside))
+}
+
+/// A database in the folder of Bibles. (One there is a list of the books' names.)
+fn is_bible(entry: &std::fs::DirEntry) -> bool {
+    is_kind(entry, false) && has_extension(&entry.path(), "sqlite")
 }
 
 /// Whether a file has the name of the songs' own. The disk isn't looked at.
@@ -61,21 +93,34 @@ fn is_songs(path: &Path) -> bool {
     if only_in_cloud(path) {
         return is_named(path);
     }
-    is_library(path) || (is_named(path) && must_be_file(path).is_ok() && !is_other_songbook(path))
+    is_library(path) || (is_named(path) && must_be_file(path).is_ok() && is_damaged(path))
+}
+
+/// Whether a file is no database, or one that can't be read: not one that is sound and has other
+/// tables (a music player's, say), nor a songbook of SoftProjector's.
+fn is_damaged(path: &Path) -> bool {
+    match std::fs::File::open(path).map(sp_model::read_songbook_whole) {
+        Err(_) | Ok(Err(SongbookProblem::Unreadable(_))) => true,
+        Ok(Err(SongbookProblem::NotSongbook)) => !is_database(path),
+        Ok(Ok(_) | Err(SongbookProblem::NoSongs)) => false,
+    }
 }
 
 /// Whether SoftProjector's reader takes it.
 fn is_other_songbook(path: &Path) -> bool {
-    use sp_model::SongbookProblem;
     let read = std::fs::File::open(path).map(sp_model::read_songbook_whole);
     matches!(read, Ok(Ok(_) | Err(SongbookProblem::NoSongs)))
 }
 
-fn is_library(path: &Path) -> bool {
+fn is_database(path: &Path) -> bool {
     let mut head = Vec::new();
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
-        && std::fs::File::open(path).is_ok_and(|file| file.take(16).read_to_end(&mut head).is_ok())
+    std::fs::File::open(path).is_ok_and(|file| file.take(16).read_to_end(&mut head).is_ok())
         && sp_model::sqlite_read::is_database(&head)
+}
+
+fn is_library(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        && is_database(path)
         && std::fs::File::open(path).is_ok_and(sp_model::is_verse_database)
 }
 
@@ -84,9 +129,8 @@ fn songs_in(folder: &Path) -> Option<PathBuf> {
     if !may_be_library(folder) {
         return None;
     }
-    let inside = folder.join(SONGS_IN);
-    let within = is_folder(&inside).then(|| inside.join(SONGS));
-    within.into_iter().chain([folder.join(SONGS)]).find(|file| is_file(file))
+    let inside = child(folder, SONGS_IN, true).and_then(|songs| child(&songs.path(), SONGS, false));
+    inside.or_else(|| child(folder, SONGS, false)).map(|songs| songs.path())
 }
 
 /// A file that is no link to one.
@@ -167,18 +211,11 @@ fn read_marked(
 fn beside(folder: &Path, until: &dyn Fn() -> bool) -> Vec<LeftBehind> {
     let mut left = Vec::new();
     let named = |kind, name: String| LeftBehind { kind, count: 1, names: vec![name] };
-    let within = |name: &str| Some(folder.join(name)).filter(|inside| is_folder(inside));
-    // Slides of the person's own, and the lists of pictures, videos and presentations.
-    for (name, table, column, kind) in [
-        ("custom", "custom_slide", "title", LeftKind::Unknown),
-        ("images", "item", "name", LeftKind::Media),
-        ("media", "item", "name", LeftKind::Media),
-        ("presentations", "item", "name", LeftKind::Media),
-    ] {
+    for (name, table, column, kind) in LISTS {
         if until() {
             return left;
         }
-        let file = within(name).map(|inside| inside.join(format!("{name}.sqlite"))).filter(|file| is_file(file));
+        let file = within(folder, name).map(|_| list_file(folder, name)).filter(|file| is_file(file));
         let Some(file) = file else { continue };
         let small = std::fs::metadata(&file).is_ok_and(|meta| meta.len() <= LARGEST);
         let source = if small && !is_in_cloud(&file) { std::fs::File::open(&file).ok() } else { None };
@@ -189,18 +226,23 @@ fn beside(folder: &Path, until: &dyn Fn() -> bool) -> Vec<LeftBehind> {
             None => add(&mut left, unknown(&file)),
         }
     }
-    for entry in within("bibles").iter().flat_map(|inside| entries(inside)) {
+    for file in OTHERS.map(|name| list_file(folder, name)) {
+        if is_file(&file) {
+            add(&mut left, unknown(&file));
+        }
+    }
+    for entry in within(folder, "bibles").iter().flat_map(|inside| entries(inside)) {
         if until() {
             return left;
         }
         let path = entry.path();
         // (One file there is a list of the books' names, no Bible.)
         let is_list = file_name(&path) == "alternative_book_names.sqlite";
-        if is_kind(&entry, false) && has_extension(&path, "sqlite") && !is_list {
+        if is_bible(&entry) && !is_list {
             add(&mut left, named(LeftKind::Bibles, title_from_name(&path)));
         }
     }
-    for entry in within("themes").iter().flat_map(|inside| entries(inside)) {
+    for entry in within(folder, "themes").iter().flat_map(|inside| entries(inside)) {
         if until() {
             return left;
         }

@@ -979,6 +979,7 @@ pub(crate) mod tests {
         Source {
             name: name.to_owned(),
             kind,
+            from: None,
             place: Where {
                 place: PlaceName::Usual(place),
                 parts: parts.iter().map(|part| (*part).to_owned()).collect(),

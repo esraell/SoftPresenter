@@ -17,19 +17,20 @@ use sp_model::{
     LARGEST_PRO_FILE, NoWords, ProSongKnown, Reason, SongTextMode, Uuid, match_pro_songs, read_pro_playlists,
 };
 
+use super::library::Own;
 use super::{NotImported, Refused, file_name, import_document_with, is_song_document, title_from_name, unreadable};
 use crate::find_songs;
 use crate::pro_media::{Found, Shown};
 
 const SONGS: &str = "Libraries";
 const LISTS: &str = "Playlists";
-/// The folders in it that are the library: the rest (its pictures, what somebody put beside them)
-/// is looked through as any folder is.
-const OWN: &[&str] = &[SONGS, LISTS];
 
-/// Where those are.
-pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
-    Some(OWN.iter().map(|own| folder.join(own)).collect())
+/// Its songs' folder and the files of its lists: the rest (its pictures, what somebody put beside them)
+/// is looked through as any folder is.
+pub fn own(folder: &Path) -> Own {
+    let lists = std::iter::once(PLAYLISTS).chain(OTHER_LISTS.map(|(file, _)| file));
+    let lists = lists.map(|file| folder.join(LISTS).join(file));
+    Own::these(std::iter::once(folder.join(SONGS)).chain(lists).collect())
 }
 
 /// The file of its playlists, as it is said.
@@ -47,7 +48,7 @@ const NAMED: usize = 10;
 
 /// Told by its two folders, neither of them a link: a folder named Libraries alone may be anyone's.
 pub fn is_one(folder: &Path) -> bool {
-    OWN.iter().all(|own| std::fs::symlink_metadata(folder.join(own)).is_ok_and(|meta| meta.is_dir()))
+    [SONGS, LISTS].iter().all(|own| std::fs::symlink_metadata(folder.join(own)).is_ok_and(|meta| meta.is_dir()))
 }
 
 /// A song document of such a library.

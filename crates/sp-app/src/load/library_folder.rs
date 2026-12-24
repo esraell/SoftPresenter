@@ -37,6 +37,14 @@ pub(super) fn is_kind(entry: &std::fs::DirEntry, folder: bool) -> bool {
     entry.file_type().is_ok_and(|kind| if folder { kind.is_dir() } else { kind.is_file() })
 }
 
+/// The folder or file of this name in `path`, in any case; never a link. (On a disk that tells
+/// capitals apart there may be several: then the one written just so.)
+pub(super) fn child(path: &Path, name: &str, folder: bool) -> Option<std::fs::DirEntry> {
+    let entries = std::fs::read_dir(path).ok()?.flatten();
+    let named = entries.filter(|entry| entry.file_name().eq_ignore_ascii_case(name) && is_kind(entry, folder));
+    named.max_by_key(|entry| entry.file_name() == name)
+}
+
 /// A file of the library.
 pub(super) struct File {
     pub path: PathBuf,

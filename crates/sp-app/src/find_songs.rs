@@ -331,6 +331,8 @@ pub struct Source {
     /// the place's, from `place`).
     pub name: String,
     pub kind: Kind,
+    /// What its songs are from, when that is said and `kind` doesn't tell.
+    pub from: Option<load::library::Origin>,
     /// Where it is (a place that couldn't be looked in: the place itself).
     pub place: Where,
     /// The file or folder it is.
@@ -1057,6 +1059,7 @@ impl<'a> Walk<'a> {
                 Err(e) => self.say(Found::Source(Box::new(Source {
                     name: String::new(),
                     kind: Kind::Place,
+                    from: None,
                     place: at,
                     path: folder.clone(),
                     read: Read::Nothing,
@@ -1127,14 +1130,21 @@ impl<'a> Walk<'a> {
         }
         let kinds = self.libraries_of(dir, at, depth, shallow);
         if !kinds.is_empty() {
+            // What its libraries have is listed by nobody else, nor when a folder inside is looked in;
+            // what else is there is looked through as in any folder.
             let own = load::library::own(dir, &kinds);
-            match &own {
-                None => self.libraries.push(dir.to_path_buf()),
-                Some(own) => {
-                    let paths = entries.iter().map(std::fs::DirEntry::path);
-                    self.libraries.extend(paths.filter(|path| load::library::is_own(own, path)));
-                }
+            if own.all {
+                self.libraries.push(dir.to_path_buf());
             }
+            entries.retain(|entry| {
+                let path = entry.path();
+                let has = own.has(&path);
+                if has && !own.all {
+                    self.libraries.push(path);
+                }
+                !has
+            });
+            self.libraries.extend(own.these);
             for kind in kinds {
                 if let Ok(mut source) =
                     library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.cut())
@@ -1143,8 +1153,7 @@ impl<'a> Walk<'a> {
                     self.say(Found::Source(Box::new(source)));
                 }
             }
-            // What else is beside its own folders is looked through as in any folder.
-            if own.is_none() {
+            if entries.is_empty() {
                 return Ok(());
             }
         }
@@ -1181,6 +1190,9 @@ impl<'a> Walk<'a> {
             }
             // Only by its name first: the system is asked about the files that may hold songs.
             let Some(ending) = ending_of(&path, shallow) else { continue };
+            if load::library::is_own(&self.libraries, &path) {
+                continue;
+            }
             let mut marks = (self.marks)(entry);
             if marks.hidden {
                 continue;
@@ -1201,7 +1213,12 @@ impl<'a> Walk<'a> {
             if marks.cloud {
                 match ending {
                     // A zip, or any program's database, may be no songbook: not said.
-                    Ending::Songbook if !has_ending(&path, "zip") && listed_unread(&path) => cloud_books.push(path),
+                    Ending::Songbook
+                        if !has_ending(&path, "zip")
+                            && (listed_unread(&path) || load::verse_library::is_named(&path)) =>
+                    {
+                        cloud_books.push(path);
+                    }
                     Ending::Document => (cloud_files, cloud_documents) = (cloud_files + 1, true),
                     Ending::Lyrics => cloud_files += 1,
                     // Text is a song only when its words read as one: not said.
@@ -1221,11 +1238,8 @@ impl<'a> Walk<'a> {
             let name = book.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             self.say(Found::Source(Box::new(Source {
                 name,
-                kind: if has_ending(&book, load::SONG_PACK_ENDING) || load::verse_library::is_named(&book) {
-                    Kind::Folder
-                } else {
-                    Kind::Songbook
-                },
+                kind: if load::library::named_from(&book).is_some() { Kind::Folder } else { Kind::Songbook },
+                from: load::library::named_from(&book),
                 place: at.clone(),
                 path: book,
                 read: Read::Nothing,
@@ -1434,10 +1448,10 @@ fn is_songbook_file(path: &Path) -> bool {
 }
 
 /// Whether a songbook file that can't be read is listed: always, but for a `.sqlite` other than
-/// SoftProjector's own database and one named as OpenLP's is, which may be any program's.
+/// SoftProjector's own database, which may be any program's.
 fn listed_unread(path: &Path) -> bool {
     let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    !name.ends_with(".sqlite") || name == "spdata.sqlite" || load::verse_library::is_named(path)
+    !name.ends_with(".sqlite") || name == "spdata.sqlite"
 }
 
 /// The sources in a songbook file, read through the import's own reader: one for each songbook
@@ -1468,6 +1482,7 @@ fn songbook_sources(
     let base = |name: String, book: Option<String>| Source {
         name,
         kind: Kind::Songbook,
+        from: None,
         place: place.clone(),
         path: path.to_owned(),
         read: Read::Songbook { file: path.to_owned(), book },
@@ -1614,6 +1629,7 @@ fn library_source(
     Ok(Source {
         name,
         kind,
+        from: by.from(),
         place: place.clone(),
         path: path.to_owned(),
         read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned(), kind: by } },
@@ -1845,6 +1861,7 @@ fn folder_source(
     Ok(Some(Source {
         name,
         kind: if library { Kind::Library } else { Kind::SongFiles },
+        from: None,
         place,
         path: dir.to_owned(),
         read: Read::Files(readable),
@@ -2142,6 +2159,21 @@ fn read_files(
     (songs, problems)
 }
 
+/// Where a source is, with what its songs are from, unless the place says it.
+fn from_words(source: &Source) -> String {
+    use load::library::Origin;
+    let place = source.place.words();
+    let at = [("where", place.as_str())];
+    match source.from {
+        Some(Origin::OpenLp) if source.place.place != PlaceName::Usual(Usual::OpenLp) => {
+            tf("settings.find.from_openlp_at", "from OpenLP \u{b7} {where}", &at)
+        }
+        Some(Origin::Quelea) => tf("settings.find.from_quelea_at", "from Quelea \u{b7} {where}", &at),
+        Some(Origin::Marks) => tf("settings.find.with_marks_at", "lyrics with marks \u{b7} {where}", &at),
+        Some(Origin::OpenLp) | None => place,
+    }
+}
+
 /// A row's words, in the language set: its name, the line under it ("Library · from
 /// SoftProjector · Downloads · 7 songs"), and what it says at its right ("7 new · 2 already here
 /// · 1 found twice", "Everything here is already in your library", "Couldn't be read: …").
@@ -2160,7 +2192,7 @@ pub fn row_words(source: &Source) -> (String, String, String) {
             "from EasyWorship \u{b7} {where}",
             &[("where", &source.place.words())],
         ),
-        _ => source.place.words(),
+        _ => from_words(source),
     };
     let (name, line) = match source.kind {
         // A place that couldn't be looked in: the place, and its folder.
@@ -3083,6 +3115,16 @@ pub(crate) mod tests {
                 row("Empty", "Packs", Kind::Folder, 0),
                 row("Sunday", "Packs", Kind::Folder, 3),
                 row("database_new", "Packs \u{203a} database_new", Kind::Folder, 0),
+            ]
+        );
+        let lines: Vec<String> = [0, 1, 3, 5].iter().map(|at| row_words(&found[*at]).1).collect();
+        assert_eq!(
+            lines,
+            [
+                "Library \u{b7} OpenLP \u{203a} data \u{b7} 3\u{a0}songs",
+                "Library \u{b7} from OpenLP \u{b7} Copies \u{203a} openlp \u{b7} 3\u{a0}songs",
+                "Library \u{b7} from Quelea \u{b7} Packs",
+                "Library \u{b7} from Quelea \u{b7} Packs \u{b7} 3\u{a0}songs",
             ]
         );
         let why: Vec<Option<load::Why>> = found.iter().map(|source| source.why.clone()).collect();
