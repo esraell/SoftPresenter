@@ -23,6 +23,7 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **Videos stay with their sound.** When a computer is a little too slow for a video that FFmpeg plays, the pictures no longer fall further and further behind the sound. They can still stutter.
 - **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses far fewer pictures while SoftPresenter's window shows its preview. On a 2015 iMac, about half were lost before and about 1 in 100 now, in one minute of each.
 - **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
+- **NDI sound after a pause of the sound output.** If the computer's sound output stops for a moment and goes on by itself, an NDI source's sound is in step with its picture again.
 - **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
 - **A picture shown right after it was added.** The screens keep what they show until the picture has been read. If it can't be read, or isn't there after 10 seconds, a notice says so. Next and Previous go past it meanwhile.
 - **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
