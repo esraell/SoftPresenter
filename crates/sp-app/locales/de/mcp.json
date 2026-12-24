@@ -73,7 +73,7 @@
   "mcp.full.never.outside": "Software installieren, andere Apps ändern oder Daten an neue Orte senden",
   "mcp.full.never.gone_unasked": "Löschen, was sich nicht zurückholen lässt, ohne dich in diesem Fenster zu fragen, Dateien oder Webseiten öffnen oder SoftPresenter beenden",
   "mcp.full.ask.title": "KI-Assistenten volle Kontrolle geben?",
-  "mcp.full.ask.about": "Jeder KI-Assistent, der auf diesem Computer mit SoftPresenter verbunden ist, kann dann fast alles steuern und ändern, ohne dich vorher zu fragen. Das gilt, bis du es hier zurücknimmst, oben im Fenster „KI stoppen“ drückst oder SoftPresenter beendest.",
+  "mcp.full.ask.about": "Jeder KI-Assistent, der auf diesem Computer mit SoftPresenter verbunden ist, kann dann fast alles steuern und ändern, ohne dich vorher zu fragen. Das gilt, bis du es hier zurücknimmst oder oben im Fenster „KI stoppen“ drückst. Es bleibt auch dann an, wenn du SoftPresenter beendest oder den Computer neu startest.",
   "mcp.full.give": "Volle Kontrolle geben",
   "mcp.full.give.hint": "Schaltet die volle Kontrolle für alle KI-Assistenten ein, die mit diesem Computer verbunden sind",
   "mcp.full.cancel": "Abbrechen",

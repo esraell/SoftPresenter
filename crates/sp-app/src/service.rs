@@ -932,15 +932,18 @@ impl Services {
         true
     }
 
-    /// Renames a header or a placeholder in the service shown.
-    pub fn rename_header(&mut self, index: usize, name: &str) {
+    /// Renames the header or placeholder with this id ([`Service::uids`]), whichever playlist it is in.
+    pub fn rename_header(&mut self, uid: Uuid, name: &str) {
         let name = name.trim();
+        let mut lists = self.list.iter().enumerate();
+        let Some((list, index)) = lists.find_map(|(at, list)| Some((at, list.place_of_uid(uid)?))) else { return };
         let renames = matches!(
-            self.front().items.get(index),
+            self.list[list].items.get(index),
             Some(Item::Header { name: have } | Item::Placeholder { name: have }) if have != name
         );
         if renames && !name.is_empty() {
-            self.front_mut().edit(|items| {
+            self.changed = true;
+            self.list[list].edit(|items| {
                 if let Item::Header { name: have } | Item::Placeholder { name: have } = &mut items[index].0 {
                     name.clone_into(have);
                 }
@@ -1254,6 +1257,20 @@ pub struct Prefs {
     /// the rest of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub songbooks_part_in: Vec<String>,
+    /// The song packs to be kept beside what is here whose songs were still coming in when the app
+    /// ended: Keep both again brings the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs_part_in: Vec<PackPartIn>,
+}
+
+/// A song pack not all of whose songs are in the library yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackPartIn {
+    /// Made from what the pack's songs hold.
+    pub pack: sp_model::Uuid,
+    /// Those of its songs that weren't in the library before it, by id: one that is there now is the
+    /// pack's own, come in already.
+    pub new: Vec<sp_model::Uuid>,
 }
 
 /// When a song's copyright line is shown.
@@ -1334,6 +1351,7 @@ impl Default for Prefs {
             backdrop: None,
             pictures_lost: Vec::new(),
             songbooks_part_in: Vec::new(),
+            packs_part_in: Vec::new(),
         }
     }
 }
@@ -2069,7 +2087,7 @@ mod tests {
         assert_eq!(services.front().items.len(), 2);
         // Headers are kept, renamed, and items are dragged to a new place.
         services.add(Item::Header { name: "Worship".to_owned() });
-        services.rename_header(2, "Sermon");
+        services.rename_header(services.front().uids()[2], "Sermon");
         assert!(services.move_item(2, 0));
         assert_eq!(services.front().items.iter().map(Item::title).collect::<Vec<_>>(), ["Sermon", "A", "B"]);
         assert!(!services.move_item(0, 0));

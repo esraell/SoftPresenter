@@ -444,9 +444,28 @@ fn one_connection_at_a_time_with_a_goodbye_before_the_next_and_at_the_end() {
     again.timing = quick();
     again.start().unwrap();
     wait("the connection", || again.known().is_some_and(|known| known.status == Status::Connected));
-    again.disconnect().unwrap();
+    again.disconnect();
     assert!(again.known().is_none());
     assert_eq!(load(Some(&folder.join(FILE)), None).0.address, "");
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// What is allowed holds until the app quits when it couldn't be saved, every switch of it, and the
+/// reply says so (`not_saved`).
+#[test]
+fn a_change_that_couldnt_be_saved_is_made_and_says_so_in_its_reply() {
+    let (mut atem, folder) = atem("not-saved", quiet());
+    // A file where the folder goes: nothing can be written there.
+    let _ = std::fs::remove_file(&folder);
+    std::fs::write(&folder, "in the way").unwrap();
+    let words: Vec<&str> = Switch::ALL.into_iter().map(Switch::word).collect();
+    let reply = cli::command(&mut atem, &args(&format!("atem allow {}", words.join(" ")))).expect("made");
+    assert!(reply.warnings.iter().any(|warning| warning.code == "not_saved"), "{reply:?}");
+    assert_eq!(reply.data["applied"], true, "not to be sent again");
+    assert_eq!(atem.config().allowed.on().count(), words.len(), "every one of them");
+    std::fs::remove_file(&folder).unwrap();
+    let reply = cli::command(&mut atem, &args("atem forbid all")).expect("made");
+    assert!(reply.warnings.is_empty(), "{reply:?}");
     let _ = std::fs::remove_dir_all(folder);
 }
 

@@ -15,7 +15,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::i18n::{quoted, tf};
 use crate::media::{Unavailable, is_video};
 use crate::media_check::{Cant, Marks};
 
@@ -27,6 +26,8 @@ struct Facts {
     check: Option<Marks>,
     /// Its check had a picture of the video: it plays here, whether or not its tile has a still.
     plays: bool,
+    /// It is still being copied, as its check says.
+    copying: bool,
     /// Why playing it on the screens failed.
     play: Option<String>,
 }
@@ -35,6 +36,8 @@ struct Facts {
 pub struct FileFacts {
     of: HashMap<PathBuf, Facts>,
     changes: u64,
+    /// How many files are known to be missing.
+    missing: usize,
 }
 
 impl FileFacts {
@@ -52,27 +55,78 @@ impl FileFacts {
         changed
     }
 
-    /// Its picture couldn't be had. True when that is new.
+    /// Whether any file is known to be missing, and so is to be looked for: asked at every pass of the
+    /// window's loop, however many files there are.
+    pub fn any_missing(&self) -> bool {
+        self.missing > 0
+    }
+
+    fn put_picture(&mut self, path: &Path, now: Option<Unavailable>) -> bool {
+        let gone = |picture: Option<Unavailable>| usize::from(picture == Some(Unavailable::Missing));
+        self.missing -= gone(self.of.get(path).and_then(|facts| facts.picture));
+        self.missing += gone(now);
+        self.put(path, |facts| &mut facts.picture, now)
+    }
+
+    /// Its picture couldn't be had. True when that is new. (One whose file has gone isn't being copied.)
     pub fn no_picture(&mut self, path: &Path, why: Unavailable) -> bool {
-        self.put(path, |facts| &mut facts.picture, Some(why))
+        if why == Unavailable::Missing {
+            self.put(path, |facts| &mut facts.copying, false);
+        }
+        self.put_picture(path, Some(why))
     }
 
     /// Its picture was read, or it is no longer the bin's. True when it had been in the way.
     pub fn has_picture(&mut self, path: &Path) -> bool {
-        self.of.contains_key(path) && self.put(path, |facts| &mut facts.picture, None)
+        self.of.contains_key(path) && self.put_picture(path, None)
     }
 
     /// What its check answered. A video in which it found nothing that keeps it from being played can be
-    /// shown, though no still of it could be read.
-    pub fn checked(&mut self, path: &Path, marks: Marks) {
+    /// shown, though no still of it could be read. True when it was there and refused until now: the still
+    /// of one that plays is read again then, and only once, as a second refusal doesn't stand in the way.
+    pub fn checked(&mut self, path: &Path, marks: Marks) -> bool {
+        let refused = self.unavailable(path).is_some_and(|why| why != Unavailable::Missing);
         self.put(path, |facts| &mut facts.plays, marks.cant.is_none());
         self.put(path, |facts| &mut facts.check, Some(marks));
+        self.put(path, |facts| &mut facts.copying, false);
+        refused
+    }
+
+    /// A video's file is still being copied, as its check says: what was said of the file as it was is over.
+    /// It is over with whatever is found of the video next. (Its tile says so only while it has no picture.)
+    pub fn being_copied(&mut self, path: &Path) {
+        self.put(path, |facts| &mut facts.plays, false);
+        if self.cant(path).is_some() {
+            self.put(path, |facts| &mut facts.check, Some(Marks::default()));
+        }
+        self.put(path, |facts| &mut facts.copying, true);
+    }
+
+    /// Its check has ended the copying of a video, with nothing found of it: its tile is only one whose
+    /// picture couldn't be read. False when it wasn't said to be copied.
+    pub fn copying_is_over(&mut self, path: &Path) -> bool {
+        let said = self.copying(path);
+        if self.of.contains_key(path) {
+            self.put(path, |facts| &mut facts.copying, false);
+        }
+        said
+    }
+
+    /// Whether this video can't be shown because its file is still being copied.
+    pub fn copying(&self, path: &Path) -> bool {
+        self.unavailable(path) == Some(Unavailable::Copying)
     }
 
     /// Its check is over, and couldn't say whether it plays here.
     pub fn check_gave_up(&mut self, path: &Path) {
         self.put(path, |facts| &mut facts.plays, false);
         self.put(path, |facts| &mut facts.check, Some(Marks::default()));
+        self.put(path, |facts| &mut facts.copying, false);
+    }
+
+    /// Whether its check found that this video plays here.
+    pub fn plays(&self, path: &Path) -> bool {
+        is_video(path) && self.of.get(path).is_some_and(|facts| facts.plays)
     }
 
     /// Playing it on the screens failed.
@@ -104,11 +158,16 @@ impl FileFacts {
         self.of.get(path).is_some_and(|facts| facts.play.is_some())
     }
 
-    /// Whether the file is missing or can't be read, for its tile and for what passes it over. A video
-    /// that plays is neither, though no still of it could be read.
+    /// Whether the file is missing, still being copied or can't be read, for its tile and for what passes
+    /// it over. A video that plays is none of them, though no still of it could be read.
     pub fn unavailable(&self, path: &Path) -> Option<Unavailable> {
         let facts = self.of.get(path)?;
-        facts.picture.filter(|why| *why == Unavailable::Missing || !(facts.plays && is_video(path)))
+        match facts.picture? {
+            Unavailable::Missing => Some(Unavailable::Missing),
+            _ if facts.plays && is_video(path) => None,
+            _ if facts.copying => Some(Unavailable::Copying),
+            why => Some(why),
+        }
     }
 
     /// Whether the file is there and no picture of it could be read, for reading it again: a video may
@@ -131,22 +190,23 @@ impl FileFacts {
     /// the matter with it, if anything.
     pub fn unchecked(&self, path: &Path) -> bool {
         is_video(path)
-            && self
-                .of
-                .get(path)
-                .is_some_and(|facts| facts.picture == Some(Unavailable::Unreadable) && facts.check.is_none())
+            && self.unavailable(path) == Some(Unavailable::Unreadable)
+            && self.of.get(path).is_some_and(|facts| facts.check.is_none())
     }
 
     /// Whether asking for it is to have it looked at again: it is there and is refused. It may have been
     /// saved again under its name, be whole by now, or be one the app may open now. (A missing one is
     /// looked for every few seconds anyway.)
     pub fn to_look_at(&self, path: &Path) -> bool {
-        self.unavailable(path) == Some(Unavailable::Unreadable) || self.failed_to_play(path)
+        self.unavailable(path).is_some_and(|why| why != Unavailable::Missing) || self.failed_to_play(path)
     }
 
     /// What to say beside a file's name in a list: the word for what its check found, or else why
     /// playing it failed (those words without the name they may start with).
     pub fn wrong_with(&self, path: &Path, name: &str) -> Option<String> {
+        if self.copying(path) {
+            return Some(Unavailable::Copying.word().to_owned());
+        }
         if let Some(marks) = self.marks(path) {
             return Some(marks.word().to_owned());
         }
@@ -160,11 +220,7 @@ impl FileFacts {
     pub fn refusal(&self, path: &Path, name: &str) -> Option<String> {
         let facts = self.of.get(path)?;
         match self.unavailable(path) {
-            Some(Unavailable::Unreadable) if self.unchecked(path) => Some(tf(
-                "notices.video.checking",
-                "{name} is still being checked, so it can't be shown yet.",
-                &[("name", &quoted(name))],
-            )),
+            Some(Unavailable::Unreadable) if self.unchecked(path) => Some(crate::media_check::still_checked(name)),
             Some(Unavailable::Unreadable) => {
                 Some(self.cant(path).map_or_else(|| Unavailable::Unreadable.refusal(name), |cant| cant.said(name)))
             }
@@ -222,6 +278,81 @@ mod tests {
         facts.no_picture(picture, Unavailable::Unreadable);
         facts.checked(picture, Marks::default());
         assert_eq!(facts.unavailable(picture), Some(Unavailable::Unreadable));
+        assert!(!facts.plays(picture));
+    }
+
+    /// The still of one that plays is read again when that is found out, and not over and over.
+    #[test]
+    fn the_still_of_a_video_found_to_play_is_read_again_once() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert!(facts.checked(video, Marks::default()), "its still is read again");
+        assert!(facts.plays(video));
+        assert!(!facts.no_picture(video, Unavailable::Unreadable), "refused again");
+        assert_eq!(facts.unavailable(video), None, "it isn't in the way");
+        assert!(!facts.checked(video, Marks::default()), "nor read over and over");
+        // Its file goes, and is back.
+        facts.no_picture(video, Unavailable::Missing);
+        assert!(!facts.checked(video, Marks::default()), "one that is away is looked for by itself");
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert_eq!(facts.unavailable(video), None);
+        // Another file is being copied over it, and is then found damaged.
+        facts.being_copied(video);
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Copying));
+        facts.checked(video, Marks { cant: Some(Cant::Unreadable), ..Marks::default() });
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Unreadable));
+        // One whose tile has a picture isn't marked for what its check says.
+        facts.has_picture(video);
+        facts.checked(video, Marks::default());
+        facts.being_copied(video);
+        assert_eq!((facts.unavailable(video), facts.copying(video)), (None, false));
+    }
+
+    #[test]
+    fn a_video_being_copied_says_so_until_something_is_found_of_it() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        facts.no_picture(video, Unavailable::Unreadable);
+        facts.checked(video, Marks { cant: Some(Cant::Unreadable), ..Marks::default() });
+        facts.being_copied(video);
+        assert!(facts.copying(video) && facts.cant(video).is_none() && !facts.unchecked(video));
+        assert!(facts.to_look_at(video));
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            assert!(facts.refusal(video, "Clip").expect("refused").contains("still being copied"));
+            assert_eq!(facts.wrong_with(video, "Clip").as_deref(), Some(Unavailable::Copying.word()));
+        });
+        // Its picture is asked for again, and refused: it is being copied all the same.
+        facts.no_picture(video, Unavailable::Unreadable);
+        assert!(facts.copying(video));
+        for ends in [
+            |facts: &mut FileFacts, video: &Path| facts.check_gave_up(video),
+            |facts: &mut FileFacts, video: &Path| assert!(facts.checked(video, Marks::default())),
+        ] {
+            facts.being_copied(video);
+            ends(&mut facts, video);
+            assert!(!facts.copying(video));
+        }
+    }
+
+    /// When nothing can be said of a video in the end, its tile doesn't go on saying that it is being copied:
+    /// it is one that can't be read, and is looked at again when someone tries to show it.
+    #[test]
+    fn a_video_nothing_can_be_said_of_isnt_being_copied_any_more() {
+        let mut facts = FileFacts::default();
+        let video = Path::new("/a.mp4");
+        assert!(!facts.copying_is_over(video), "it has its picture");
+        assert_eq!(facts.unavailable(video), None);
+        facts.being_copied(video);
+        facts.no_picture(video, Unavailable::Missing);
+        assert!(!facts.copying_is_over(video));
+        assert_eq!(facts.unavailable(video), Some(Unavailable::Missing), "one that is away stays so");
+        facts.no_picture(video, Unavailable::Unreadable);
+        facts.being_copied(video);
+        assert!(facts.copying_is_over(video));
+        facts.check_gave_up(video);
+        assert!(!facts.copying(video) && !facts.unchecked(video) && facts.to_look_at(video));
+        assert!(said(&facts, video).expect("refused").contains("can't be read"));
     }
 
     /// Whatever was wrong with a file that is there, asking for it has it looked at again: it may be
@@ -270,6 +401,24 @@ mod tests {
         assert!(facts.failed_to_play(&one) && !facts.failed_to_play(&other));
         assert!(!facts.forget_failures_but(std::slice::from_ref(&one)), "nothing more to let go of");
         assert!(facts.forget_failures_but(&[]) && !facts.any_failure());
+    }
+
+    #[test]
+    fn whether_any_file_is_missing_is_known_without_looking_through_them() {
+        let (one, other) = (Path::new("/one.png"), Path::new("/other.mp4"));
+        let mut facts = FileFacts::default();
+        facts.no_picture(one, Unavailable::Unreadable);
+        facts.checked(other, Marks::default());
+        assert!(!facts.any_missing(), "there, and refused or checked");
+        facts.no_picture(one, Unavailable::Missing);
+        facts.no_picture(one, Unavailable::Missing);
+        facts.no_picture(other, Unavailable::Missing);
+        assert!(facts.has_picture(one) && facts.any_missing(), "the other is still missing");
+        facts.no_picture(other, Unavailable::Unreadable);
+        assert!(!facts.any_missing(), "there again, though it can't be read");
+        facts.has_picture(other);
+        facts.has_picture(Path::new("/never.png"));
+        assert!(!facts.any_missing());
     }
 
     #[test]

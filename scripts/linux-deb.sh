@@ -21,6 +21,8 @@
 #                                 with the package, and the app adds no sp of its own
 #   /usr/share/                   the menu entry, the icons, the AppStream file, the manual page,
 #                                 and in doc/softpresenter the licences (copyright) and changelog
+#   /usr/lib/udev/rules.d/        the rule that lets the person signed in at the screen open a
+#                                 Stream Deck (packaging/linux/udev), in effect at once
 #   apt's source and its key      /etc/apt/sources.list.d/softpresenter.sources, written as the
 #                                 package installs and removed with it, and
 #                                 /usr/share/keyrings/softpresenter.gpg (scripts/linux-deb-apt.sh):
@@ -44,7 +46,7 @@ if [ -n "${SOFTPRESENTER_DEV_VERSION:-}" ]; then
     exit 1
 fi
 missing=""
-for tool in cargo dpkg-deb dpkg-shlibdeps objdump strings strip gzip rsvg-convert nasm make; do
+for tool in cargo dpkg-deb dpkg-shlibdeps objdump strings strip gzip rsvg-convert nasm pkg-config python3 make; do
     command -v "$tool" >/dev/null || missing="$missing $tool"
 done
 if [ -n "$missing" ]; then
@@ -256,9 +258,17 @@ MANUAL
 gzip -9n <"$out/softpresenter.1" >"$share/man/man1/softpresenter.1.gz"
 ln -s softpresenter.1.gz "$share/man/man1/sp.1.gz"
 
+# The rule that lets whoever is signed in at the screen open a Stream Deck. Its number has to stay
+# below systemd's 73-seat-late.rules, which acts on the tag it sets.
+mkdir -p "$root/usr/lib/udev/rules.d"
+install -m 0644 packaging/linux/udev/70-softpresenter-streamdeck.rules "$root/usr/lib/udev/rules.d/"
+
 # The licences of everything in the package, in the machine-readable form, and the notices
 # that go with them. Licences Debian keeps in /usr/share/common-licenses are named, not copied.
 ffmpeg_version=$(cat target/ffmpeg-linux/VERSION)
+dav1d_version=$(cat target/ffmpeg-linux/DAV1D)
+# dav1d's licence as a field of the copyright file has it: each line indented, an empty one a dot.
+dav1d_licence=$(sed -e 's/^$/./' -e 's/^/ /' target/ffmpeg-linux/dav1d-COPYING.txt)
 # On a PC, FFmpeg decodes on the graphics chip too (scripts/build-ffmpeg.sh); "none" elsewhere.
 ffmpeg_hardware=$(cat target/ffmpeg-linux/HARDWARE)
 ffmpeg_hardware_comment=""
@@ -340,6 +350,14 @@ Comment: FFmpeg $ffmpeg_version, built unchanged from the source FFmpeg publishe
  note on its licence. SoftPresenter runs them as separate programs; no FFmpeg
  code is in SoftPresenter itself. FFmpeg is a trademark of Fabrice Bellard,
  originator of the FFmpeg project.$ffmpeg_hardware_comment
+ .
+ They decode AV1 with dav1d $dav1d_version, linked into them, built unchanged from the
+ source VideoLAN publishes; FFmpeg-SOURCE.txt names that source and its SHA-256,
+ and has its notices and the Alliance for Open Media's patent licence. dav1d is
+ copyright 2018-2025, VideoLAN and dav1d authors, under the BSD 2-clause
+ licence:
+ .
+$dav1d_licence
 
 Files: usr/share/softpresenter/Backgrounds/*
 Copyright: 2026 the SoftPresenter contributors
@@ -411,7 +429,7 @@ chmod 0755 "$lib/softpresenter" "$lib/softpresenter-mirror" "$lib/ffmpeg" "$lib/
 
 # The repository's key, and the scripts that add its source as the package installs and take it
 # off as it goes, so that installing this .deb once brings every later version with the system's
-# updates. The address is set in scripts/linux-deb-apt.sh.
+# updates; the first also puts the Stream Deck's rule in effect. The address is set in scripts/linux-deb-apt.sh.
 scripts/linux-deb-apt.sh "$root" "$arch"
 
 # Depends: what the programs are linked against (dpkg-shlibdeps reads that from them; it wants

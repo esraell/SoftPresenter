@@ -30,10 +30,12 @@ use axum::http::{HeaderValue, Method, Response, StatusCode, header, request::Par
 use tokio::sync::mpsc;
 
 use super::{
-    BEAT_EVERY, Bucket, CONNECTS_A_MINUTE, Caller, Kick, SEEN_EVERY, Shared, WRITE_WITHIN, auth, change_message, close,
-    finish, full, gate, hub, now_ms, only_wanted, origin_allowed, plain, policy, register, snapshot_message,
+    BEAT_EVERY, Backend, Bucket, CONNECTS_A_MINUTE, Caller, Kick, SEEN_EVERY, Shared, WRITE_WITHIN, auth,
+    change_message, close, finish, full, gate, hub, now_ms, only_wanted, origin_allowed, plain, policy, register,
+    snapshot_message,
 };
-use crate::showstate::{API, Patterns};
+use crate::remote::state::SLOW_PARTS;
+use crate::showstate::{API, Engine, Patterns};
 
 /// How many requests to `/api/v1/` a device may make a second, with room for a burst of twice
 /// that: a dashboard asking every second is far below it.
@@ -148,21 +150,25 @@ fn from_this_page(parts: &Parts, host: &str) -> bool {
     origin && site
 }
 
-/// Asks the app to publish the state as it is now, unless something reads it already (it
-/// publishes as the state changes then) or it was asked a moment ago.
-pub(super) async fn fresh(shared: &Shared) {
-    if shared.engine.subscribers() > 0 {
+/// Asks the app to publish the state as it is now, for one `part` of it or all of them, unless
+/// that is published as it changes already (once it has been for something that reads the state,
+/// and the seldom-changing parts for something that reads them) or it did a moment ago. One request
+/// asks at a time: another that comes meanwhile waits, and has what the first asked for. (The
+/// overlay pages' own listener asks by the same rule, with a `published` of its own.)
+pub(super) async fn fresh(
+    engine: &Engine,
+    published: &tokio::sync::Mutex<Option<Instant>>,
+    backend: &dyn Backend,
+    part: Option<&str>,
+) {
+    let mut seldom = SLOW_PARTS.into_iter().filter(|seldom| part.is_none_or(|part| part == *seldom));
+    if engine.kept_current() && seldom.all(|part| engine.kept_up(part)) {
         return;
     }
-    let due = shared.refreshed.lock().is_ok_and(|mut at| {
-        let due = at.is_none_or(|at| at.elapsed() >= REFRESH_EVERY);
-        if due {
-            *at = Some(Instant::now());
-        }
-        due
-    });
-    if due {
-        let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
+    let mut published = published.lock().await;
+    if published.is_none_or(|at| at.elapsed() >= REFRESH_EVERY) {
+        let _ = tokio::time::timeout(Duration::from_secs(2), backend.refresh()).await;
+        *published = Some(Instant::now());
     }
 }
 
@@ -188,7 +194,7 @@ async fn snapshot(shared: &Shared, request: Request, part: Option<&str>) -> Resp
         Ok(reader) => reader,
         Err(answer) => return *answer,
     };
-    fresh(shared).await;
+    fresh(&shared.engine, &shared.refreshed, &*shared.backend, part).await;
     let (tag, body) = {
         let hub = shared.engine.hub();
         let tag = format!("\"{}.{}\"", hub.epoch(), hub.version());
@@ -359,6 +365,7 @@ pub(super) async fn events(State(shared): State<Arc<Shared>>, request: Request) 
             plain(StatusCode::UNAUTHORIZED, &host, "Sign in first.")
         };
     };
+    registered.read_only(asked.parts.as_deref());
     // The app publishes the state as it is now, so the first message is fresh.
     let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
     let (frames, taken) = mpsc::channel::<Bytes>(EVENTS_WAITING);

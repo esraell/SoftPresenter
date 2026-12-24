@@ -129,6 +129,12 @@ impl Added {
                 unread.join(", ")
             ));
         }
+        // The reply doesn't wait for a video, so its size isn't known yet.
+        if added.iter().any(|name| crate::media::is_video(std::path::Path::new(name))) {
+            text.push_str(
+                " A video that is taller than it is wide is shown whole (scaling=fit); any other fills the screen.",
+            );
+        }
         for problem in &problems {
             text.push_str(&format!("\n{problem}"));
         }
@@ -144,7 +150,7 @@ pub(crate) fn named(name: &str, problem: &str) -> String {
 /// The reply to a command that shows a picture still being read, when it isn't waited for.
 pub(crate) fn being_read() -> Reply {
     Reply::with(
-        "The picture isn't shown yet: it is still being read. It goes on the screens as soon as it has been.",
+        "It isn't shown yet: it is still being read. It goes on the screens as soon as it has been.",
         serde_json::json!({"media": "being_read"}),
     )
 }
@@ -375,6 +381,7 @@ mod tests {
         assert_eq!(reply.data["problems"].as_array().unwrap().len(), 2);
         assert_eq!(reply.data["being_read"], serde_json::json!([]));
         assert!(!reply.text.contains("Still being read"));
+        assert!(reply.text.contains("taller than it is wide is shown whole"));
         assert!(reply.text.contains("Bad.png: too large to open.") && !reply.text.contains("Bad.png: Bad.png"));
         // What the command's first reply told beside its words is told too, but for the picture
         // that is gone again, and the state is the one now.

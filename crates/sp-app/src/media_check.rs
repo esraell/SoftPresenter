@@ -16,7 +16,13 @@
 //!
 //! A video that can't play stays in the library, as another computer may play it. It is told in
 //! the notices once, and its tile says so for as long as it is true. "Can't tell" (the file away,
-//! or still being copied) is never told: it is looked at again.
+//! say) is never told: it is looked at again.
+//!
+//! Nor is a file still being copied called damaged, though it looks so. It is one while another
+//! program has it to itself, while it goes on changing, and until it has been still for a while
+//! ([`FRESH`]). (One whose copy stands still for longer is called damaged, until it goes on.) Its tile says that it is being copied ([`Found::Copying`]), and it is looked at every
+//! few seconds, by its size and time alone: whether it plays is looked at once it stands still, and
+//! what comes of that ends it.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -43,22 +49,25 @@ const CALM_BEFORE: f64 = 0.5;
 const CALM_AFTER: f64 = 0.75;
 /// How much of a video is decoded to measure its speed, in seconds.
 const MEASURED: f64 = 6.0;
-/// A file changed this lately may still be being copied.
+/// A file changed this lately may still be being copied: a copy stands still for seconds at a time.
 const FRESH: Duration = Duration::from_secs(10);
-/// How long apart the looks at a file that may be being copied are: the same at two of them, it
-/// has stopped changing.
-const SETTLE: Duration = Duration::from_secs(3);
+/// How long apart the looks at a file that is being copied are: the same at two of them, it is worth
+/// looking whether it plays. Those at a long copy are further apart, by [`SETTLE_PART`] of how long it
+/// has been going on, to [`SETTLE_AT_MOST`], so a file that is never finished costs next to nothing.
+const SETTLE: Duration = Duration::from_secs(2);
+const SETTLE_PART: u32 = 60;
+const SETTLE_AT_MOST: Duration = Duration::from_secs(5);
+/// How long a picture's file has been still when it is said to be cut short.
+const PICTURE_STILL: Duration = Duration::from_secs(3);
 /// When a file that couldn't be looked at is looked for again, the first time (twice as long each
 /// time after), and how many times.
 const AGAIN: Duration = Duration::from_secs(10);
 const AGAIN_AT_MOST: Duration = Duration::from_secs(300);
 const TRIES: u32 = 12;
-/// How many of the looks at a file that is being copied are [`SETTLE`] apart; those after are [`AGAIN`]
-/// apart, for as long as it goes on changing.
-const SETTLES: u32 = 4;
 /// How long after the start the library's own videos wait to be checked.
 const AFTER_START: Duration = Duration::from_secs(5);
-/// How often the window compares the library with what was asked about, at most.
+/// How often the window sees whether the library changed, at most; it is compared with what was
+/// asked about only then ([`Sources`]).
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How many files are remembered.
 const REMEMBERED: usize = 5000;
@@ -87,7 +96,7 @@ impl Cant {
             Why::NotAllowed => Cant::NotAllowed {
                 other_app: cfg!(target_os = "macos") && crate::cant_open::other_apps_folder_here(path).is_some(),
             },
-            Why::Away | Why::Unfinished => return None,
+            Why::Away | Why::Held | Why::Unfinished => return None,
             Why::NoFfmpeg => Cant::NoFfmpeg,
             Why::NoDecoder(format) => Cant::NoDecoder(format.clone()),
             Why::Protected => Cant::Protected,
@@ -213,6 +222,15 @@ pub fn checking() -> &'static str {
     t("media.check.checking", "Checking\u{2026}")
 }
 
+/// What is said of such a video when it is asked to go on screen.
+pub fn still_checked(name: &str) -> String {
+    tf(
+        "notices.video.checking",
+        "{name} is still being checked, so it can't be shown yet.",
+        &[("name", &crate::i18n::quoted(name))],
+    )
+}
+
 impl What {
     fn said(&self, name: &str) -> String {
         match self {
@@ -298,6 +316,12 @@ fn fresh(path: &Path) -> bool {
         }
     }
     [meta.modified(), meta.created()].into_iter().flatten().any(lately)
+}
+
+/// Whether a file may still be being copied, for all that one look at it tells: for the log's words. What
+/// is so of a video is found by the looks at it ([`Worker::look`]).
+pub fn may_be_copied(path: &Path) -> bool {
+    fresh(path) || sp_video::check::held(path)
 }
 
 /// What is kept of a file.
@@ -434,6 +458,8 @@ type Looks<T> = Arc<dyn Fn(&Path, &AtomicBool) -> T + Send + Sync>;
 #[derive(Clone)]
 struct Tools {
     check: Looks<Check>,
+    /// Whether another program has a file to itself ([`sp_video::check::held`]).
+    held: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
     speed: Looks<Option<f64>>,
     easier: Arc<dyn Fn(&Path) -> sp_video::Easier + Send + Sync>,
     /// Which FFmpeg is on this computer ([`ffmpeg_now`]), and whether the app is fetching it now.
@@ -447,6 +473,7 @@ impl Tools {
     fn real() -> Tools {
         Tools {
             check: Arc::new(sp_video::check::check),
+            held: Arc::new(sp_video::check::held),
             speed: Arc::new(|path, stop| sp_video::check::decode_speed(path, MEASURED, stop)),
             easier: Arc::new(sp_video::check::easier_copy),
             ffmpeg: Arc::new(ffmpeg_now),
@@ -493,6 +520,10 @@ enum Ask {
 enum Found {
     /// Nothing can be said of a video: it is marked with nothing, and nobody waits for its check.
     Unknown(PathBuf),
+    /// A video's file is still being copied. It is over with whatever is found of the video next.
+    Copying(PathBuf),
+    /// That is over, and nothing was found of the video: its file has gone, say.
+    NotCopying(PathBuf),
     /// What is so of a video, or a picture, now.
     Video { path: PathBuf, marks: Marks },
     /// A picture's file is quiet, and as this says: one read before it was so is read again.
@@ -527,8 +558,30 @@ struct Job {
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
     tries: u32,
-    /// How it was at the last look, when that look couldn't tell.
-    was: Option<Stamp>,
+    /// Set while the file is being copied, or may be.
+    copied: Option<Copied>,
+}
+
+/// A file that is being copied, or may be.
+#[derive(Clone, Copy, Debug)]
+struct Copied {
+    /// How the file was at the last look, and since when it has been so.
+    stamp: Stamp,
+    since: Instant,
+    /// When it was first seen to be copied.
+    began: Instant,
+    /// It was looked at as it is now, and seemed damaged: that is believed once it has been still for
+    /// so long.
+    damaged: Option<Duration>,
+    /// Whether the window has been told, which it is each time the file has changed.
+    said: bool,
+}
+
+impl Copied {
+    /// Whether the file has been as it is for so long.
+    fn still_for(&self, time: Duration) -> bool {
+        self.since.elapsed() >= time
+    }
 }
 
 struct Worker {
@@ -559,16 +612,15 @@ struct Worker {
     rest: Option<Instant>,
 }
 
-/// When a file is looked at again after `tries` looks, and how many that makes; `None` when it is let be.
-/// One that is being copied never is: that can take minutes, and it is over only when the file stays as
-/// it is.
-fn next_look(tries: u32, copied: bool) -> Option<(Duration, u32)> {
-    match copied {
-        true if tries < SETTLES => Some((SETTLE, tries + 1)),
-        true => Some((AGAIN, tries)),
-        false if tries < TRIES => Some(((AGAIN * 2u32.saturating_pow(tries)).min(AGAIN_AT_MOST), tries + 1)),
-        false => None,
-    }
+/// When a file nothing could be said of is looked at again after `tries` looks; `None` when it is let be.
+fn next_look(tries: u32) -> Option<Duration> {
+    (tries < TRIES).then(|| (AGAIN * 2u32.saturating_pow(tries)).min(AGAIN_AT_MOST))
+}
+
+/// When a file that has been being copied for so long is looked at again. It always is: a copy can take
+/// hours, and is over only when the file stays as it is.
+fn next_look_at_a_copy(copied_for: Duration) -> Duration {
+    (copied_for / SETTLE_PART).clamp(SETTLE, SETTLE_AT_MOST)
 }
 
 impl Worker {
@@ -606,27 +658,28 @@ impl Worker {
 
     fn take(&mut self, ask: Ask) {
         let job = |library| {
-            move |path| Job { path, library, asked: false, placed: false, unsure: false, tries: 0, was: None }
+            move |path| Job { path, library, asked: false, placed: false, unsure: false, tries: 0, copied: None }
         };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
                     // One that waited for later, or with the library's own, is looked at now.
-                    self.later.retain(|(_, job)| job.path != path);
+                    let copied = self.no_later(&path);
                     self.library.retain(|job| job.path != path);
                     self.new.retain(|job| job.path != path || !job.placed);
                     if !self.new.iter().any(|job| job.path == path) {
-                        self.new.push_back(job(false)(path));
+                        self.new.push_back(Job { copied, ..job(false)(path) });
                     }
                 }
             }
             Ask::Library(paths) => self.library.extend(paths.into_iter().map(job(true))),
             Ask::Free => {}
             Ask::Now(path) => {
-                self.later.retain(|(_, job)| job.path != path);
+                let copied = self.no_later(&path);
+                let waiting = self.new.iter().find(|job| job.path == path).and_then(|job| job.copied);
                 self.library.retain(|job| job.path != path);
                 self.new.retain(|job| job.path != path);
-                self.new.push_front(Job { asked: true, ..job(false)(path) });
+                self.new.push_front(Job { asked: true, copied: copied.or(waiting), ..job(false)(path) });
             }
             Ask::NoPicture(path) => {
                 self.no_picture.insert(path);
@@ -674,6 +727,13 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Takes a file out of those that wait for later. That it was being copied is kept, to be said anew:
+    /// its tile may have been read, and refused, since.
+    fn no_later(&mut self, path: &Path) -> Option<Copied> {
+        let at = self.later.iter().position(|(_, job)| job.path == path)?;
+        self.later.swap_remove(at).1.copied.map(|copied| Copied { said: false, ..copied })
     }
 
     /// Puts the files whose time to be looked at again has come in line.
@@ -740,12 +800,17 @@ impl Worker {
     }
 
     /// Has the window tell what is still to be told, several together, once no file waits to be
-    /// looked at (but for those a playing video holds up). It counts as told only then, so one the
-    /// app was quit before is told at the next start.
+    /// looked at (but for those a playing video holds up) or for its last look. It counts as told
+    /// only then, so one the app was quit before is told at the next start.
     fn tell(&mut self, library: bool) {
         let waiting = if library { !self.library.is_empty() } else { self.next_new().is_some() };
+        // Several damaged files added together are each looked at again once they have been still for a
+        // while, and settled one after the other. One that is changing is being copied, which can take
+        // minutes: that isn't waited for.
+        let seems_damaged = |job: &Job| job.copied.is_some_and(|copied| copied.damaged.is_some());
+        let settling = self.later.iter().any(|(_, job)| job.library == library && seems_damaged(job));
         let of = &mut self.untold[usize::from(library)];
-        if waiting || of.is_empty() {
+        if waiting || settling || of.is_empty() {
             return;
         }
         let now = std::mem::take(of);
@@ -774,7 +839,7 @@ impl Worker {
             if waited && !answered && job.tries >= 1 {
                 self.say(Found::Unknown(job.path.clone()));
             }
-            return self.look_again(job, None);
+            return self.look_again(job);
         };
         if let Some(kept) = self.kept.get_mut(&job.path)
             && kept.holds
@@ -792,18 +857,34 @@ impl Worker {
         if !crate::media::is_video(&job.path) {
             return self.look_at_picture(job, stamp);
         }
+        // While it is being copied only its size and time are looked at, and whether it is let go.
+        if let Some(copied) = job.copied {
+            let damaged = copied.damaged.filter(|_| copied.stamp == stamp);
+            let still = copied.stamp == stamp && copied.still_for(damaged.unwrap_or(SETTLE));
+            let held = (self.tools.held)(&job.path);
+            if !still || held {
+                // One that only waits for its second look isn't said to be copied.
+                return self.still_copied(job, stamp, damaged, held || damaged != Some(SETTLE));
+            }
+        }
         let stop = match (job.library, self.whatever_plays(&job)) {
             (true, _) => &self.flags.stop,
             (false, true) => &self.flags.quit,
             (false, false) => &self.flags.plays,
         };
         let began = Instant::now();
+        // Asked before the check: a new FFmpeg may come in meanwhile, and what the older one couldn't
+        // play is then looked at again.
+        let ffmpeg = (self.tools.ffmpeg)();
         let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tools.check)(&job.path, stop)))
             .unwrap_or(Check { picture: Err(Why::Unfinished), sound: Sound::None });
         if self.quitting() {
             return;
         }
         let same = Stamp::of(&job.path) == Some(stamp);
+        let known = self.kept.get(&job.path).filter(|kept| kept.used);
+        let went_on = known.is_some_and(|kept| kept.stamp != stamp);
+        let blamed = known.is_some_and(|kept| kept.stamp == stamp && kept.cant.is_some());
         let cant = match &check.picture {
             Err(Why::Unfinished) if stop.load(Ordering::SeqCst) => {
                 let line = if job.library { &mut self.library } else { &mut self.new };
@@ -812,26 +893,42 @@ impl Worker {
             }
             // Nothing the file is to blame for: it is tried once more later, and then let be until the
             // next start, with nothing wrong said of it.
+            // Written to meanwhile, which may be why.
+            Err(Why::Unfinished) if !same => return self.still_copied(job, stamp, None, true),
             Err(Why::Unfinished) if job.unsure => {
                 crate::applog::event("video check", &format!("nothing can be said of {}", job.path.display()));
                 self.say(Found::Unknown(job.path));
                 return;
             }
-            Err(Why::Unfinished) => return self.look_again(Job { unsure: true, ..job }, None),
+            Err(Why::Unfinished) => return self.look_again(Job { unsure: true, ..job }),
             // The app is fetching FFmpeg: it may play in a moment.
-            Err(Why::NoFfmpeg) if (self.tools.fetching)() => return self.look_again(job, None),
+            Err(Why::NoFfmpeg) if (self.tools.fetching)() => return self.look_again(job),
+            // As Windows says of one that is being copied into its place.
+            Err(Why::Held) => return self.still_copied(job, stamp, None, true),
             Err(why) if !why.is_sure() => {
-                // There, and not to be opened for now (another program has it to itself, say): the
-                // window doesn't wait for an answer past the second look.
+                // There, and not to be opened for now: the window doesn't wait for an answer past the
+                // second look.
                 if job.tries == 1 && same {
                     self.say(Found::Unknown(job.path.clone()));
                 }
-                return self.look_again(job, None);
+                return self.look_again(job);
             }
-            // A file still being copied looks damaged. It counts only once the file is as it was
-            // at the look before.
-            Err(why) if why.may_be_half_copied() && job.was != Some(stamp) && (!same || fresh(&job.path)) => {
-                return self.look_again(job, Some(stamp));
+            // A file still being copied looks damaged. It counts only once the file has been still for
+            // a while.
+            Err(why) if why.may_be_half_copied() => {
+                let still = match job.copied {
+                    Some(copied) => copied.damaged.unwrap_or(FRESH),
+                    // Blamed as it is now already: that holds, and the looks at it go on getting rarer.
+                    None if blamed => Duration::ZERO,
+                    None if !same || went_on || fresh(&job.path) => FRESH,
+                    None if job.library => Duration::ZERO,
+                    // Old by its own times, which a share's clock may have wrong: seen twice.
+                    None => SETTLE,
+                };
+                if !same || !still.is_zero() && job.copied.is_none_or(|copied| !copied.still_for(still)) {
+                    return self.still_copied(job, stamp, same.then_some(still), still == FRESH);
+                }
+                Cant::of(why, &job.path)
             }
             Err(why) => Cant::of(why, &job.path),
             Ok(_) => None,
@@ -858,7 +955,7 @@ impl Worker {
             told: before.map(|kept| kept.told).unwrap_or_default(),
             anew: false,
             holds: true,
-            ffmpeg: (self.tools.ffmpeg)(),
+            ffmpeg,
             used: true,
         };
         self.found_of(&kept, job.library);
@@ -866,7 +963,7 @@ impl Worker {
             self.watch(&kept, job);
         } else {
             // It plays, and is still being written: looked at again when it is whole.
-            self.look_again(job, None);
+            self.still_copied(job, stamp, None, false);
         }
     }
 
@@ -874,14 +971,15 @@ impl Worker {
     /// cut short, which one still being copied is as well. One that can't be read for now (its drive or
     /// share went, or another program has it to itself) is looked at again, and what was said of it stays.
     fn look_at_picture(&mut self, job: Job, stamp: Stamp) {
-        if job.was != Some(stamp) && fresh(&job.path) {
-            return self.look_again(job, Some(stamp));
+        let still = job.copied.is_some_and(|copied| copied.stamp == stamp && copied.still_for(PICTURE_STILL));
+        if !still && fresh(&job.path) {
+            return self.still_copied(job, stamp, None, false);
         }
         let cut = match crate::media::says_if_cut(&job.path) {
             true => crate::picture_reading::cut_short(&job.path),
             false => Ok(false),
         };
-        let Ok(cut) = cut else { return self.look_again(job, None) };
+        let Ok(cut) = cut else { return self.look_again(job) };
         self.say(Found::Quiet(job.path.clone(), stamp));
         let before = self.kept.remove(&job.path);
         if !cut {
@@ -934,19 +1032,52 @@ impl Worker {
         self.kept.insert(kept.path.clone(), kept.clone());
     }
 
-    /// Looks again later at a file nothing could be said of; `was` is how it was, for one that may
-    /// be being copied.
-    fn look_again(&mut self, job: Job, was: Option<Stamp>) {
-        let Some((wait, tries)) = next_look(job.tries, was.is_some()) else { return };
+    /// Looks again later at a file nothing could be said of. If it was being copied, that is over.
+    fn look_again(&mut self, job: Job) {
+        if job.copied.is_some() && crate::media::is_video(&job.path) {
+            self.say(Found::NotCopying(job.path.clone()));
+        }
+        let Some(wait) = next_look(job.tries) else { return };
         let asked = job.asked && job.tries == 0;
-        self.later.push((Instant::now() + wait, Job { tries, asked, was, ..job }));
+        self.later.push((Instant::now() + wait, Job { tries: job.tries + 1, asked, copied: None, ..job }));
+    }
+
+    /// Looks again soon at a file that is being copied, or may be; `stamp` is how it is now, `damaged`
+    /// is [`Copied::damaged`]. The window is told, if it is to be, once for each
+    /// change of the file. It is new to the app then, not one of the library's own that can wait.
+    fn still_copied(&mut self, job: Job, stamp: Stamp, damaged: Option<Duration>, tell: bool) {
+        let now = Instant::now();
+        let before = job.copied;
+        let same = before.filter(|copied| copied.stamp == stamp);
+        let mut copied = Copied {
+            stamp,
+            since: same.map_or(now, |copied| copied.since),
+            began: before.map_or(now, |copied| copied.began),
+            damaged,
+            said: same.is_some_and(|copied| copied.said),
+        };
+        if tell && !copied.said {
+            if before.is_none_or(|copied| copied.damaged == Some(SETTLE)) {
+                crate::applog::event("video check", &format!("{} is still being copied", job.path.display()));
+            }
+            for untold in &mut self.untold {
+                untold.retain(|(path, _)| *path != job.path);
+            }
+            copied.said = true;
+            self.say(Found::Copying(job.path.clone()));
+        }
+        let still = if crate::media::is_video(&job.path) { SETTLE } else { PICTURE_STILL };
+        let wait = next_look_at_a_copy(now - copied.began).max(still);
+        let asked = job.asked && before.is_none();
+        self.later
+            .push((now + wait, Job { library: false, tries: 0, unsure: false, asked, copied: Some(copied), ..job }));
     }
 
     /// Goes on looking whether a file that seemed damaged has changed (a copy over a network can
     /// stand still for longer than it was waited for), or the app is let open one it wasn't.
     fn watch(&mut self, kept: &Kept, job: Job) {
         if kept.cut || matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound | Cant::NotAllowed { .. })) {
-            self.look_again(Job { asked: false, ..job }, None);
+            self.look_again(Job { asked: false, copied: None, ..job });
         }
     }
 
@@ -1021,6 +1152,40 @@ impl Worker {
 /// A song as it was when it was looked through, and the videos in its boxes.
 type SongVideos = (Weak<sp_model::Presentation>, Vec<PathBuf>);
 
+/// What the library's videos, and what is known of their files, are read from. While all of it is
+/// as it was, so are they, and nothing of the library is gone through.
+///
+/// A file that vanishes, or comes back, without a change of the app's is not seen here but by the
+/// bin, which reads it when it is used and looks for the missing ones every few seconds
+/// (`App::tick_missing_media`): it writes what it finds into the files' facts, and so moves `files`.
+#[derive(PartialEq)]
+struct Sources {
+    /// The bin's items ([`sp_engine::Show::media_version`]), and the songs.
+    items: u64,
+    songs: u64,
+    /// The bin's small copies, and whether those of the start have all been read.
+    pictures: u64,
+    bin_read: bool,
+    /// What is known of the files ([`crate::file_facts::FileFacts::changes`]).
+    files: u64,
+    /// The videos in the boxes of themes, props and stage layouts: few, and they have no number that
+    /// says they changed.
+    boxes: Vec<PathBuf>,
+}
+
+impl Sources {
+    fn of(
+        show: &sp_engine::Show,
+        pictures: &crate::bin_pictures::BinPictures,
+        bin_read: bool,
+        files: &crate::file_facts::FileFacts,
+        boxes: Vec<PathBuf>,
+    ) -> Sources {
+        let (items, songs) = (show.media_version(), show.version());
+        Sources { items, songs, pictures: pictures.small_changes(), bin_read, files: files.changes(), boxes }
+    }
+}
+
 /// The checks as the window has them.
 #[derive(Default)]
 pub struct Checks {
@@ -1035,14 +1200,14 @@ pub struct Checks {
     at_start: Option<(Instant, Vec<PathBuf>)>,
     begun: bool,
     looked: Option<Instant>,
+    /// What the library was read from at the last look.
+    sources: Option<Sources>,
     /// The songs' version ([`sp_engine::Show::version`]) when the videos in boxes on their slides
     /// were last looked for, and what was found in each. A song is looked through again only when
     /// it is another than the one kept here, which holds nothing of it.
     songs: (u64, HashMap<Uuid, SongVideos>),
     /// The notices that say one video can't play, to take back if it can after all.
     said: HashMap<PathBuf, String>,
-    /// The videos whose tiles' pictures were read again because they turned out to play.
-    read_again: HashSet<PathBuf>,
     /// The videos whose tiles had no picture at the last look, and wait for their check.
     no_picture: HashSet<PathBuf>,
 }
@@ -1116,9 +1281,7 @@ impl Checks {
 
     /// Someone tried to show a video whose answer isn't there yet, or can be another by now
     /// ([`crate::file_facts::FileFacts::to_look_at`]): it is looked at now, whatever plays.
-    pub fn now(&mut self, path: &Path) {
-        // Its tile's picture is read once more too, if it plays.
-        self.read_again.remove(path);
+    pub fn now(&self, path: &Path) {
         self.ask(Ask::Now(path.to_owned()));
     }
 
@@ -1153,6 +1316,13 @@ impl Checks {
         {
             let _ = asks.send(Ask::Free);
         }
+    }
+
+    /// Whether anything the library's videos are read from is another than at the last look.
+    fn changed(&mut self, now: Sources) -> bool {
+        let changed = self.sources.as_ref() != Some(&now);
+        self.sources = Some(now);
+        changed
     }
 
     /// Asks about the videos not asked about yet, of all there are now.
@@ -1229,6 +1399,12 @@ pub fn made_up(look: &str, videos: Vec<PathBuf>, state: &mut crate::home::HomeSt
     }
 }
 
+/// Those that are still among the ones there are `now`, in their order.
+fn still_in<T: Eq + std::hash::Hash>(those: Vec<T>, now: &[T]) -> Vec<T> {
+    let now: HashSet<&T> = now.iter().collect();
+    those.into_iter().filter(|one| now.contains(one)).collect()
+}
+
 /// The videos in the boxes of some objects.
 fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl Iterator<Item = PathBuf> {
     objects.into_iter().filter_map(|object| match &object.kind {
@@ -1244,6 +1420,8 @@ impl crate::App {
     /// props and stage layouts. One whose file is known to be away is left out until it is back. And the
     /// bin's pictures, for whether they were read whole, once they have been read or refused: at a start
     /// all together, when the last has been, so what is wrong with them is told as one.
+    ///
+    /// Everything it reads has its place in [`Sources`].
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
@@ -1273,14 +1451,21 @@ impl crate::App {
             }
         }
         all.extend(songs.values().flat_map(|(_, boxes)| boxes.iter().cloned()));
+        all.extend(self.media_check.sources.iter().flat_map(|sources| sources.boxes.iter().cloned()));
+        let mut seen = HashSet::new();
+        all.retain(|path| seen.insert(path.clone()));
+        all
+    }
+
+    /// The videos in the boxes of themes, props and stage layouts.
+    fn videos_in_boxes(&self, state: &crate::home::HomeState) -> Vec<PathBuf> {
+        let mut all = Vec::new();
         for theme in &self.themes {
             let templates = theme.templates.iter().chain(theme.versions.iter().flat_map(|version| &version.templates));
             all.extend(templates.flat_map(|template| in_boxes(&template.objects)));
         }
         all.extend(state.props.iter().flat_map(|prop| in_boxes(&prop.slide.objects)));
         all.extend(state.stage_layouts.iter().flat_map(|layout| in_boxes(&layout.objects)));
-        let mut seen = HashSet::new();
-        all.retain(|path| seen.insert(path.clone()));
         all
     }
 
@@ -1305,6 +1490,14 @@ impl crate::App {
             return Some(due);
         }
         self.media_check.looked = Some(now);
+        let state = &self.running.as_ref()?.home_state;
+        let boxes = self.videos_in_boxes(state);
+        let sources = Sources::of(&self.show, &self.bin_pictures, self.bin_started.is_none(), &state.files, boxes);
+        let start_over =
+            self.bin_started.is_none() && self.media_check.at_start.as_ref().is_some_and(|(at, _)| *at <= now);
+        if !self.media_check.changed(sources) && !start_over {
+            return self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY));
+        }
         let videos = self.videos_named();
         if !self.media_check.begun {
             let waker = self.waker.clone();
@@ -1318,19 +1511,17 @@ impl crate::App {
             return self.media_check.at_start.as_ref().map(|(at, _)| *at);
         }
         // The library's own, once the bin's pictures are read and the start is over.
-        if self.media_check.at_start.as_ref().is_some_and(|(at, _)| *at <= now)
-            && self.bin_started.is_none()
-            && let Some((_, theirs)) = self.media_check.at_start.take()
-        {
+        if start_over && let Some((_, theirs)) = self.media_check.at_start.take() {
             // Those found to be away meanwhile are asked about when they are back.
-            let theirs: Vec<PathBuf> = theirs.into_iter().filter(|path| videos.contains(path)).collect();
+            let theirs = still_in(theirs, &videos);
             if !theirs.is_empty() {
                 self.media_check.ask(Ask::Library(theirs));
             }
         }
         self.media_check.ask_new(videos);
         let waits = |item: &&sp_model::MediaItem| {
-            self.running.as_ref().is_some_and(|running| running.home_state.files.unchecked(&item.path))
+            let files = self.running.as_ref().map(|running| &running.home_state.files);
+            files.is_some_and(|files| files.unchecked(&item.path) || files.copying(&item.path))
         };
         let waiting = self.show.media().iter().filter(waits).map(|item| item.path.clone()).collect();
         self.media_check.ask_without_picture(waiting);
@@ -1382,26 +1573,39 @@ impl crate::App {
         for found in found {
             let Some(running) = self.running.as_mut() else { return };
             let state = &mut running.home_state;
+            // The media bin's item with this video.
+            let tile = |path: &Path| {
+                let item = self.show.media().iter().find(|item| item.path == path && crate::media::is_video(path))?;
+                Some(item.id)
+            };
             match found {
+                Found::Copying(path) => {
+                    // What was said of the file as it was is over.
+                    if let Some(said) = self.media_check.said.remove(&path) {
+                        state.notices.withdraw(&said);
+                    }
+                    state.files.being_copied(&path);
+                }
+                Found::NotCopying(path) => {
+                    // Its tile is read once more, which says whether the file is there at all.
+                    if state.files.copying_is_over(&path)
+                        && let Some(id) = tile(&path)
+                    {
+                        self.bin_pictures.read(id, &path);
+                    }
+                }
                 Found::Video { path, marks } => {
+                    let refused = state.files.checked(&path, marks.clone());
                     if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
                         if let Some(said) = self.media_check.said.remove(&path) {
                             state.notices.withdraw(&said);
                         }
-                        let unread = crate::media::is_video(&path) && state.files.picture_refused(&path);
-                        let unread = self.show.media().iter().find(|item| unread && item.path == path);
-                        // Once: read and refused again, it is let be.
-                        if let Some(item) = unread
-                            && self.media_check.read_again.insert(path.clone())
-                        {
-                            self.bin_pictures.read(item.id, &path);
+                        if let Some(id) = tile(&path).filter(|_| refused) {
+                            self.bin_pictures.read(id, &path);
                         }
-                    } else {
-                        self.media_check.read_again.remove(&path);
                     }
-                    state.files.checked(&path, marks);
                 }
                 Found::Unknown(path) => {
                     if let Some(said) = self.media_check.said.remove(&path) {
@@ -1445,6 +1649,70 @@ mod tests {
         dir
     }
 
+    /// A big library's videos are looked up at the end of the start, not each compared with all the
+    /// others: 5,000 of them were 12 million comparisons in one pass of the window's loop.
+    #[test]
+    fn the_starts_videos_are_looked_up_not_compared_with_each_other() {
+        use std::cell::Cell;
+        thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+        #[derive(Debug, Eq)]
+        struct Video(usize);
+        impl PartialEq for Video {
+            fn eq(&self, other: &Video) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl std::hash::Hash for Video {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+        let at_start: Vec<Video> = (0..5_000).map(Video).collect();
+        let now: Vec<Video> = (0..5_001).filter(|n| *n != 4_000).map(Video).collect();
+        let still = still_in(at_start, &now);
+        let compared = COMPARED.get();
+        assert!(compared < 50_000, "{compared} comparisons");
+        assert!(still.iter().map(|video| video.0).eq((0..5_000).filter(|n| *n != 4_000)), "in their order");
+    }
+
+    /// The library is gone through when something of it, or what is known of its files, has changed,
+    /// and not at each look: at rest that was twice a second, all day. A file that vanished with no
+    /// change of the app's is among them, once the bin has found it gone.
+    #[test]
+    fn the_library_is_gone_through_only_when_it_or_its_files_changed() {
+        let mut show = sp_engine::Show::new(Vec::new());
+        let mut pictures = crate::bin_pictures::BinPictures::new(|| {});
+        let mut files = crate::file_facts::FileFacts::default();
+        let mut checks = Checks::default();
+        let sky = PathBuf::from("/bin/Sky.mp4");
+        let item = sp_model::MediaItem::new("Sky".to_owned(), sky.clone());
+        let id = item.id;
+        // How often it is gone through in fifty looks.
+        let mut walks = |show: &sp_engine::Show, pictures: &_, bin_read, files: &_, boxes: &[&str]| {
+            let boxes: Vec<PathBuf> = boxes.iter().map(PathBuf::from).collect();
+            (0..50).filter(|_| checks.changed(Sources::of(show, pictures, bin_read, files, boxes.clone()))).count()
+        };
+        assert_eq!(walks(&show, &pictures, false, &files, &[]), 1, "the first look");
+        assert_eq!(walks(&show, &pictures, false, &files, &[]), 0, "nothing happened");
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "the bin's pictures have been read");
+        show.add_media(item);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "a video added");
+        let picture = sp_render::Picture::from_rgba(1, 1, vec![0; 4]).expect("a picture");
+        pictures.set_small(id, picture, true);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "its picture read");
+        files.no_picture(&sky, crate::media::Unavailable::Missing);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "its file found gone");
+        files.no_picture(&sky, crate::media::Unavailable::Missing);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 0, "still gone");
+        files.has_picture(&sky);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "there again");
+        show.add_presentation(Arc::new(sp_model::parse_song_text("One", "A\n")));
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "a song added");
+        assert_eq!(walks(&show, &pictures, true, &files, &["/bin/Loop.mp4"]), 1, "a video in a theme's box");
+        assert_eq!(walks(&show, &pictures, true, &files, &["/bin/Loop.mp4"]), 0);
+    }
+
     /// A file that was last changed long ago.
     fn old_file(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
@@ -1467,6 +1735,7 @@ mod tests {
     fn tools(check: impl Fn(&Path, &AtomicBool) -> Check + Send + Sync + 'static, speed: f64) -> Tools {
         Tools {
             check: Arc::new(check),
+            held: Arc::new(|_| false),
             speed: Arc::new(move |_, stop| (!stop.load(Ordering::SeqCst)).then_some(speed)),
             ffmpeg: Arc::new(|| "one".to_owned()),
             easier: Arc::new(|_| sp_video::Easier::Smaller),
@@ -1484,6 +1753,12 @@ mod tests {
 
     impl Run {
         fn new(tools: Tools, file: Option<PathBuf>) -> Run {
+            let (worker, flags, asks, found) = Run::worker(tools, file);
+            Run { flags, asks, found, thread: std::thread::spawn(move || worker.run()) }
+        }
+
+        /// The worker with no thread of its own.
+        fn worker(tools: Tools, file: Option<PathBuf>) -> (Worker, Arc<Flags>, Sender<Ask>, Receiver<Found>) {
             let (asks, asked) = channel();
             let (found, taken) = channel();
             let flags = Arc::<Flags>::default();
@@ -1509,7 +1784,7 @@ mod tests {
                 untold: Default::default(),
                 rest: None,
             };
-            Run { flags, asks, found: taken, thread: std::thread::spawn(move || worker.run()) }
+            (worker, flags, asks, taken)
         }
 
         fn new_file(&self, path: &Path) {
@@ -1519,6 +1794,18 @@ mod tests {
         /// All that is found until nothing has been for `quiet`.
         fn all(&self, quiet: Duration) -> Vec<Found> {
             std::iter::from_fn(|| self.found.recv_timeout(quiet).ok()).collect()
+        }
+
+        /// What is found up to the one waited for, however busy the computer is.
+        fn until(&self, last: impl Fn(&Found) -> bool) -> Vec<Found> {
+            let mut found = Vec::new();
+            while !found.last().is_some_and(&last) {
+                match self.found.recv_timeout(Duration::from_secs(60)) {
+                    Ok(one) => found.push(one),
+                    Err(_) => panic!("it never came: {found:?}"),
+                }
+            }
+            found
         }
 
         fn end(self) {
@@ -1537,7 +1824,7 @@ mod tests {
     fn last_marks(found: &[Found]) -> Marks {
         let of = |found: &Found| match found {
             Found::Video { marks, .. } => Some(marks.clone()),
-            Found::Tell(_) | Found::Unknown(_) | Found::Quiet(..) => None,
+            _ => None,
         };
         found.iter().rev().find_map(of).unwrap_or_default()
     }
@@ -1547,7 +1834,7 @@ mod tests {
             .iter()
             .flat_map(|found| match found {
                 Found::Tell(told) => told.iter().map(|(_, what)| what.clone()).collect(),
-                Found::Video { .. } | Found::Unknown(_) | Found::Quiet(..) => Vec::new(),
+                _ => Vec::new(),
             })
             .collect()
     }
@@ -1715,28 +2002,217 @@ mod tests {
     }
 
     #[test]
-    fn a_file_still_being_copied_is_not_told_of_and_a_damaged_one_is() {
-        let dir = folder("copied");
-        let check = |path: &Path, _: &AtomicBool| {
+    fn damaged_files_settled_one_after_the_other_are_told_of_together() {
+        let dir = folder("together");
+        let names = ["bad 1.mp4", "good.mp4", "bad 2.mp4"];
+        let files: Vec<PathBuf> = names.iter().map(|name| old_file(&dir, name)).collect();
+        for library in [false, true] {
+            // The good one keeps the looks at the two damaged ones apart.
+            let check = |path: &Path, _: &AtomicBool| {
+                if name_of(path) == "good.mp4" {
+                    std::thread::sleep(Duration::from_millis(600));
+                    return plays();
+                }
+                cant(Why::Unreadable)
+            };
+            // Just made, as files being copied are.
+            for (path, name) in files.iter().zip(names) {
+                std::fs::write(path, name).expect("a file");
+            }
+            let run = Run::new(tools(check, 9.0), None);
+            let ask = if library { Ask::Library(files.clone()) } else { Ask::New(files.clone()) };
+            run.asks.send(ask).expect("asked");
+            let found = run.all(FRESH + QUIET);
+            let notices: Vec<usize> = found
+                .iter()
+                .filter_map(|found| if let Found::Tell(told) = found { Some(told.len()) } else { None })
+                .collect();
+            assert_eq!(notices, [2], "library: {library}: {found:?}");
+            run.end();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_old_damaged_file_is_told_of_at_its_second_look() {
+        let dir = folder("old");
+        let bad = old_file(&dir, "bad.mp4");
+        std::thread::sleep(FRESH + Duration::from_secs(1));
+        let run = Run::new(tools(|_: &Path, _: &AtomicBool| cant(Why::Unreadable), 9.0), None);
+        run.new_file(&bad);
+        // It is watched from then on, in case it is put right, and that isn't waited for.
+        assert_eq!(told(&run.all(SETTLE + QUIET)), [What::Cant(Cant::Unreadable)]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Says that a video plays once its file ends as a whole one does, and how often it was looked at.
+    fn plays_when_whole(looks: &Arc<std::sync::atomic::AtomicUsize>) -> Tools {
+        let looks = Arc::clone(looks);
+        let check = move |path: &Path, _: &AtomicBool| {
+            looks.fetch_add(1, Ordering::SeqCst);
             let whole = std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(b"end"));
             if whole { plays() } else { cant(Why::Unreadable) }
         };
-        let run = Run::new(tools(check, 9.0), None);
+        tools(check, 9.0)
+    }
+
+    /// A file that grows for longer than one is waited for to stand still is said to be being copied, and
+    /// nothing else, without being decoded over and over; soon after its end it is found to play.
+    #[test]
+    fn a_file_that_grows_is_said_to_be_being_copied_and_plays_soon_after_its_end() {
+        let dir = folder("grows");
+        let looks = Arc::default();
+        let run = Run::new(plays_when_whole(&looks), None);
         let copied = dir.join("copied.mp4");
-        std::fs::write(&copied, "some").expect("the start of it");
+        let began = Instant::now();
+        let mut some = "some".to_owned();
+        std::fs::write(&copied, &some).expect("the start of it");
         run.new_file(&copied);
-        std::thread::sleep(Duration::from_secs(1));
-        std::fs::write(&copied, "some more").expect("more of it");
-        std::thread::sleep(SETTLE);
-        std::fs::write(&copied, "some more, and the end").expect("all of it");
-        let found = run.all(SETTLE + QUIET);
-        assert!(told(&found).is_empty(), "{found:?}");
-        assert!(matches!(found.first(), Some(Found::Video { marks, .. }) if marks.cant.is_none()), "{found:?}");
-        // One that stays as it is, cut short, is told of at the second look.
+        while began.elapsed() < FRESH + SETTLE {
+            std::thread::sleep(Duration::from_millis(300));
+            some.push_str(" more");
+            std::fs::write(&copied, &some).expect("more of it");
+        }
+        let found: Vec<Found> = run.found.try_iter().collect();
+        assert!(found.iter().all(|found| *found == Found::Copying(copied.clone())), "{found:?}");
+        assert!(!found.is_empty());
+        assert!(looks.load(Ordering::SeqCst) <= 2, "decoded {} times", looks.load(Ordering::SeqCst));
+        std::fs::write(&copied, some + " and the end").expect("all of it");
+        let ended = Instant::now();
+        let plays = Found::Video { path: copied, marks: Marks::default() };
+        while run.found.recv_timeout(SETTLE * 4).expect("an answer") != plays {}
+        assert!(ended.elapsed() < FRESH, "{:?} after its end", ended.elapsed());
+        assert!(told(&run.all(QUIET)).is_empty());
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy broken off is told of as damaged, once it has been still for a while; going on after that, it
+    /// is being copied again, and plays once it is whole.
+    #[test]
+    fn a_copy_broken_off_is_damaged_in_the_end_and_may_still_go_on() {
+        let dir = folder("broken-off");
+        let looks = Arc::default();
+        let run = Run::new(plays_when_whole(&looks), None);
         let short = dir.join("short.mp4");
         std::fs::write(&short, "some").expect("a cut short one");
+        let began = Instant::now();
         run.new_file(&short);
-        assert_eq!(told(&run.all(SETTLE + QUIET)), [What::Cant(Cant::Unreadable)]);
+        assert_eq!(run.found.recv_timeout(QUIET).expect("said"), Found::Copying(short.clone()));
+        let next = run.found.recv_timeout(FRESH + QUIET).expect("an answer");
+        assert!(matches!(&next, Found::Video { marks, .. } if marks.cant == Some(Cant::Unreadable)), "{next:?}");
+        assert!(began.elapsed() >= FRESH, "after {:?}", began.elapsed());
+        assert_eq!(told(&run.all(QUIET)), [What::Cant(Cant::Unreadable)]);
+        std::fs::write(&short, "some more").expect("more of it");
+        run.new_file(&short);
+        assert_eq!(run.found.recv_timeout(QUIET).expect("said"), Found::Copying(short.clone()));
+        std::fs::write(&short, "some more, and the end").expect("all of it");
+        let found = run.all(SETTLE + QUIET);
+        assert_eq!(last_marks(&found), Marks::default());
+        assert!(matches!(found.last(), Some(Found::Video { .. })) && told(&found).is_empty(), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file another program has to itself is said to be being copied for as long as it has, however old
+    /// the file says it is, and is looked at as soon as it is let go. While a video plays too.
+    #[test]
+    fn a_file_another_program_holds_is_said_to_be_being_copied_until_it_is_let_go() {
+        let dir = folder("held");
+        let video = old_file(&dir, "video.mp4");
+        let holds = Arc::new(AtomicBool::new(true));
+        let (by, too) = (Arc::clone(&holds), Arc::clone(&holds));
+        let check = move |_: &Path, _: &AtomicBool| if by.load(Ordering::SeqCst) { cant(Why::Held) } else { plays() };
+        let tools = Tools { held: Arc::new(move |_| too.load(Ordering::SeqCst)), ..tools(check, 9.0) };
+        let run = Run::new(tools, None);
+        run.flags.busy.store(true, Ordering::SeqCst);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.asks.send(Ask::NoPicture(video.clone())).expect("asked");
+        run.new_file(&video);
+        assert_eq!(run.all(SETTLE * 3), [Found::Copying(video.clone())], "said once");
+        // Its tile was read once more, and refused: it is said anew.
+        run.new_file(&video);
+        assert_eq!(run.all(QUIET), [Found::Copying(video.clone())]);
+        holds.store(false, Ordering::SeqCst);
+        assert_eq!(run.all(SETTLE + QUIET), [Found::Video { path: video, marks: Marks::default() }]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same when its tile is read again, or someone tries to show it, after the file went and before
+    /// the next look.
+    #[test]
+    fn a_copy_called_off_is_over_however_it_is_found_out() {
+        let dir = folder("called-off-asked");
+        for now in [true, false] {
+            let run = Run::new(plays_when_whole(&Arc::default()), None);
+            let video = dir.join("video.mp4");
+            std::fs::write(&video, "some").expect("the start of it");
+            run.new_file(&video);
+            assert_eq!(run.found.recv_timeout(QUIET).expect("said"), Found::Copying(video.clone()));
+            std::fs::remove_file(&video).expect("called off");
+            let ask = if now { Ask::Now(video.clone()) } else { Ask::New(vec![video.clone()]) };
+            run.asks.send(ask).expect("asked");
+            assert_eq!(run.all(SETTLE + QUIET), [Found::NotCopying(video)], "asked for: {now}");
+            run.end();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A look that came to nothing for the computer's sake counts for nothing once the file is seen to be
+    /// copied: at the copy's end it has its two looks again.
+    #[test]
+    fn a_look_that_came_to_nothing_isnt_counted_against_a_file_being_copied() {
+        let dir = folder("unsure-copied");
+        let video = old_file(&dir, "video.mp4");
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&made);
+        let check = move |_: &Path, _: &AtomicBool| match counted.fetch_add(1, Ordering::SeqCst) {
+            0 | 2 => cant(Why::Unfinished),
+            1 => cant(Why::Held),
+            _ => plays(),
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        run.new_file(&video);
+        let found = run.all(AGAIN + QUIET);
+        let plays = Found::Video { path: video.clone(), marks: Marks::default() };
+        assert_eq!(found[..3], [Found::Copying(video.clone()), Found::NotCopying(video), plays]);
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file whose own times say it is old, as a share's clock may, is looked at twice before it is called
+    /// damaged; one that has changed by then is being copied.
+    #[test]
+    fn a_file_said_to_be_old_is_looked_at_twice_before_it_is_called_damaged() {
+        let dir = folder("clock");
+        let run = Run::new(plays_when_whole(&Arc::default()), None);
+        let video = old_file(&dir, "video.mp4");
+        std::thread::sleep(FRESH + Duration::from_secs(1));
+        run.new_file(&video);
+        // Its tile was read, and refused.
+        std::thread::sleep(Duration::from_millis(300));
+        run.new_file(&video);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(run.found.try_iter().collect::<Vec<_>>(), [], "nothing is said yet");
+        std::fs::write(&video, "more of it").expect("more of it");
+        assert_eq!(run.found.recv_timeout(SETTLE + QUIET).expect("said"), Found::Copying(video));
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A copy called off, whose file goes, isn't said to go on.
+    #[test]
+    fn a_file_that_goes_while_it_is_being_copied_is_not_being_copied_any_more() {
+        let dir = folder("called-off");
+        let run = Run::new(plays_when_whole(&Arc::default()), None);
+        let video = dir.join("video.mp4");
+        std::fs::write(&video, "some").expect("the start of it");
+        run.new_file(&video);
+        assert_eq!(run.found.recv_timeout(QUIET).expect("said"), Found::Copying(video.clone()));
+        std::fs::remove_file(&video).expect("called off");
+        assert_eq!(run.all(SETTLE + QUIET), [Found::NotCopying(video)]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1850,7 +2326,7 @@ mod tests {
         run.new_file(&picture);
         // The rest is on its way, for all anyone can tell: nothing is said of it yet.
         assert!(run.all(QUIET).is_empty());
-        let found = run.all(SETTLE + QUIET);
+        let found = run.until(|found| matches!(found, Found::Tell(_)));
         assert!(last_marks(&found).cut, "{found:?}");
         assert_eq!(last_marks(&found).cant, None, "it is shown all the same");
         assert_eq!(told(&found), [What::Cut]);
@@ -1863,21 +2339,41 @@ mod tests {
             allowed(0o000);
             assert!(std::fs::File::open(&picture).is_err(), "this test can't run as root");
             run.asks.send(Ask::Now(picture.clone())).expect("asked");
-            let found = run.all(SETTLE + QUIET);
+            let found = run.all(PICTURE_STILL + QUIET);
             assert!(found.is_empty(), "{found:?}");
             allowed(0o644);
         }
         std::fs::write(&picture, &whole).unwrap();
         run.asks.send(Ask::Now(picture.clone())).expect("asked");
-        let found = run.all(SETTLE + QUIET);
+        let found = run.until(|found| matches!(found, Found::Video { .. }));
         let quiet = Found::Quiet(picture.clone(), Stamp::of(&picture).unwrap());
         assert_eq!(found, [quiet, Found::Video { path: picture, marks: Marks::default() }]);
         // Any other kind says when it is quiet, and nothing else.
         let photo = old_file(&dir, "photo.jpg");
         run.new_file(&photo);
         let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
-        assert_eq!(run.all(SETTLE + QUIET), [quiet]);
+        assert_eq!(run.until(|found| matches!(found, Found::Quiet(..))), [quiet]);
+        assert_eq!(run.all(QUIET), []);
         run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// It is looked at as soon as it has been still for long enough, not at a video's next look after that.
+    #[test]
+    fn a_new_picture_is_read_as_soon_as_its_file_is_quiet() {
+        let dir = folder("quiet-picture");
+        let photo = old_file(&dir, "photo.jpg");
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| plays(), 9.0), None);
+        worker.take(Ask::New(vec![photo.clone()]));
+        let before = Instant::now();
+        assert!(worker.step());
+        let (at, mut job) = worker.later.pop().expect("it waits");
+        assert!(at >= before + PICTURE_STILL && at <= Instant::now() + PICTURE_STILL);
+        job.copied.as_mut().expect("it may be being copied").since -= PICTURE_STILL;
+        worker.look(job);
+        let quiet = Found::Quiet(photo.clone(), Stamp::of(&photo).unwrap());
+        assert_eq!(found.try_iter().collect::<Vec<_>>(), [quiet]);
+        assert!(worker.later.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1952,7 +2448,8 @@ mod tests {
         };
         let run = Run::new(tools(check, 9.0), None);
         run.new_file(&video);
-        let found = run.all(SETTLE + QUIET);
+        assert_eq!(run.all(QUIET), [Found::Copying(video.clone())], "a new file, for all anyone can tell");
+        let found = run.all(FRESH + QUIET);
         let why = Cant::NotAllowed { other_app: false };
         assert_eq!(told(&found), [What::Cant(why.clone())]);
         with_language(Language::English, || {
@@ -1965,6 +2462,36 @@ mod tests {
         run.asks.send(Ask::Now(video)).expect("asked");
         assert_eq!(last_marks(&run.all(QUIET)), Marks::default());
         run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nobody asking for it, it is looked at ever less often, and let be in the end; though its own times say
+    /// that it is new at every look, as those of a file from a computer with a wrong clock do.
+    #[test]
+    fn a_video_the_app_may_not_open_is_looked_at_ever_less_often_and_let_be() {
+        let dir = folder("let-be");
+        let video = old_file(&dir, "video.mp4");
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&video).unwrap().set_modified(ahead).unwrap();
+        let (mut worker, _flags, _asks, found) = Run::worker(tools(|_, _| cant(Why::NotAllowed), 9.0), None);
+        worker.take(Ask::New(vec![video.clone()]));
+        let mut waits = Vec::new();
+        while let Some(mut job) = worker.new.pop_front().or_else(|| worker.later.pop().map(|(_, job)| job)) {
+            // Its time has come.
+            if let Some(copied) = &mut job.copied {
+                copied.since -= FRESH;
+            }
+            worker.look(job);
+            waits.extend(worker.later.first().map(|(at, _)| at.saturating_duration_since(Instant::now())));
+            assert!(waits.len() < 40, "it never ends: {waits:?}");
+        }
+        // The first is for it to stand still.
+        let waits = &waits[1..];
+        assert_eq!(waits.len(), TRIES as usize, "{waits:?}");
+        let rarer = |two: &[Duration]| two[1] + Duration::from_secs(1) >= two[0];
+        assert!(waits.windows(2).all(rarer) && waits[0] < AGAIN * 2 && waits[4] > AGAIN * 10, "{waits:?}");
+        let copying = found.try_iter().filter(|found| *found == Found::Copying(video.clone())).count();
+        assert_eq!(copying, 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2177,18 +2704,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A copy that takes longer than all the looks at a damaged file is still looked at when it is over.
+    /// A copy is looked at for as long as it goes on, often enough that its end is seen soon and seldom
+    /// enough to cost nothing; a file that stays damaged is let be.
     #[test]
-    fn a_file_is_looked_at_for_as_long_as_it_is_being_copied() {
-        let mut tries = 0;
-        let mut waited = Duration::ZERO;
-        while waited < Duration::from_secs(1800) {
-            let (wait, after) = next_look(tries, true).expect("it goes on");
-            assert!(wait <= AGAIN);
-            (waited, tries) = (waited + wait, after);
-        }
-        assert!(next_look(tries, false).is_some(), "and is watched after, should the copy only have stood still");
-        assert_eq!(next_look(TRIES, false), None, "a file that stays damaged is let be");
+    fn a_long_copy_is_looked_at_every_few_seconds() {
+        assert_eq!(next_look_at_a_copy(Duration::ZERO), SETTLE);
+        assert_eq!(next_look_at_a_copy(Duration::from_secs(100)), SETTLE);
+        assert_eq!(next_look_at_a_copy(Duration::from_secs(12 * 3600)), SETTLE_AT_MOST);
+        assert!(next_look(TRIES - 1).is_some() && next_look(TRIES).is_none());
     }
 
     #[test]

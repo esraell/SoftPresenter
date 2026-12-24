@@ -488,6 +488,8 @@ fn a_copy_whose_song_changed_outside(run: &Run) -> Copy<'_> {
 fn a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor() {
     let Some(run) = Run::new("a_changed_songs_question_answered_reload_leaves_the_slide_in_the_editor") else { return };
     let copy = a_copy_whose_song_changed_outside(&run);
+    // Edit opens the song chosen in the window, which `go` leaves as it was.
+    copy.ok(&["select", "River"]);
     copy.ok(&["view", "edit"]);
     let began = Instant::now();
     let question = loop {
@@ -1795,9 +1797,9 @@ fn a_slide_changes_dry_run_names_what_the_real_call_then_names() {
 /// run's `data.changed` is what the real call's reply then names, entry for entry and in order,
 /// but for what only the real call knows: the id of a theme or stage layout made, and the rev of
 /// one given a template, version or object with an id of its own. It is so with a slide of the
-/// theme, a version and a prop on the screens, and for a version that goes from a playlist's
-/// item with its last theme. A dry run changes none of what the lists show, and a row refused is
-/// refused alike by both.
+/// theme, a version and a prop on the screens, and for a version that goes with its last theme
+/// while a playlist's item is set to it: the item keeps it, so Undo brings its look back. A dry
+/// run changes none of what the lists show, and a row refused is refused alike by both.
 #[test]
 fn a_look_changes_dry_run_names_what_the_real_call_then_names() {
     let Some(run) = Run::new("a_look_changes_dry_run_names_what_the_real_call_then_names") else { return };
@@ -1880,12 +1882,21 @@ fn a_look_changes_dry_run_names_what_the_real_call_then_names() {
     let shown = compare(&["theme", "box", "Evening", "One language", "1", "size=70"]);
     assert_eq!(shown.data()["plan"]["on_screen"], "now", "{}", shown.reply);
     copy.ok(&["clear", "all"]);
-    // The version goes with its last theme, and from the playlist's item set to it.
+    // The version goes with its last theme. The playlist's item set to it keeps it: put back by
+    // Undo, the item shows in it again.
     copy.ok(&["playlist", "item", "1", "show-with", "Giving"]);
-    compare(&["version", "remove", "Giving", "from", "Evening"]);
-    let last = compare(&["theme", "delete", "Night", "--yes"]);
+    compare(&["version", "remove", "Giving", "from", "Night"]);
+    copy.ok(&["version", "remove", "Giving", "from", "Evening"]);
+    copy.ok(&["undo"]);
+    copy.ok(&["playlist", "go", "1", "1", "in", "Sunday"]);
+    let status = copy.ok(&["status"]);
+    assert_eq!(status.data()["version"]["name"], "Giving", "{}", status.reply);
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["version", "off"]);
+    let last = compare(&["version", "remove", "Giving", "from", "Evening"]);
     let kinds: Vec<&Value> = last.data()["changed"].as_array().into_iter().flatten().map(|one| &one["kind"]).collect();
-    assert_eq!(kinds, ["playlist", "theme"], "{}", last.reply);
+    assert_eq!(kinds, ["theme"], "{}", last.reply);
+    compare(&["theme", "delete", "Night", "--yes"]);
 
     // Props, one of them on the screens.
     compare(&["prop", "new", "Logo"]);
@@ -2953,10 +2964,8 @@ const VALUE_STEPS: &[(&[&str], &str)] = &[
         &["slide", "link", "Fundraiser", "1", "1", "fields"],
         r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
     ),
-    (
-        &["slide", "link", "Fundraiser", "1", "1", "fields"],
-        r##"ok | Fundraiser, slide 1: Main follows fields. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
-    ),
+    // Again: the song is as it was, so nothing is named as changed (as `theme link` below).
+    (&["slide", "link", "Fundraiser", "1", "1", "fields"], r##"ok | Fundraiser, slide 1: Main follows fields."##),
     (
         &["slide", "link", "Fundraiser", "1", "Bar", "fill", "fundraiser.raised", "/", "fundraiser.goal"],
         r##"ok | Fundraiser, slide 1: Bar follows fill fundraiser.raised / fundraiser.goal. | {"changed":[{"id":"ID","kind":"song","rev":"REV","title":"Fundraiser"}]}"##,
@@ -4765,6 +4774,28 @@ fn a_change_made_but_not_saved_is_ok_with_a_warning() {
         changed.reply
     );
     assert_eq!(changed.data()["applied"], true, "§4.1: and `data.applied`: {}", changed.reply);
+    copy.quit();
+}
+
+/// §4.1: so is an output set up that couldn't be saved, which another thread finds out: the reply
+/// waits for it.
+#[test]
+fn an_output_that_couldnt_be_saved_is_ok_with_a_warning() {
+    let Some(run) = Run::new("an_output_that_couldnt_be_saved_is_ok_with_a_warning") else { return };
+    let copy = run.start();
+    let warned = |line: &[&str]| {
+        let done = copy.sp(line);
+        assert!(done.ok(), "{line:?}: {done:?}");
+        let warnings = done.reply["warnings"].as_array().cloned().unwrap_or_default();
+        (warnings.iter().any(|warning| warning["code"] == "not_saved"), done.data()["applied"] == true)
+    };
+    // A folder where the file goes: it can't be written.
+    let file = run.data.join("outputs.json");
+    std::fs::create_dir_all(&file).expect("a folder in its place");
+    assert_eq!(warned(&["output", "add", "osc", "192.168.250.20:9000", "--paused"]), (true, true));
+    std::fs::remove_dir_all(&file).expect("taken away");
+    assert_eq!(warned(&["output", "add", "osc", "192.168.250.21:9000", "--paused"]), (false, false));
+    assert!(std::fs::read_to_string(&file).expect("saved").contains("192.168.250.20"), "with the one before");
     copy.quit();
 }
 

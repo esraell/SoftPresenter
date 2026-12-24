@@ -127,7 +127,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_GPU_TOO_SLOW=<n>` or `<n>@<seconds>` | The screens give up the next n pictures they must wait for the GPU for, as when it is too slow (from that many seconds after the start) |
 | `SOFTPRESENTER_SLOW_DRAWING=<ms>` | With `SOFTPRESENTER_DATA` set: each drawing of the operator's window takes that many milliseconds longer, as on a computer that draws it with the processor (GitHub's Windows runners take half a second to a second and a half for one), to see on any computer that what must not wait for the window's drawing doesn't (a change sent to the phone pages). `acquire:<ms>` spends them where the drawing waits for the window's next picture, as a slow graphics card does. The log says each drawing held back (`[window] Testing aid:`). Read once as the app starts |
 | `SOFTPRESENTER_END_BADLY=<how>@<seconds>` | A test copy ends that many seconds after it started as a panic on the main thread ends it (`panic`: the panic is noted for the anonymous reports, and the program is gone at once, with no time for them), as a failed check in a library does (`abort`) or as a stack that runs out does (`overflow`). The last two are real crashes: the system makes its own record, and a Mac may show its "quit unexpectedly" window, so use them only on a test machine. For their watcher (`reports/watcher.rs`), with `SOFTPRESENTER_REPORTS_TEST_URL` |
-| `SOFTPRESENTER_HOLD_WINDOW_PICTURE=<ms>@<seconds>` (`:none` after it) | The first picture a screen's window asks for that many seconds after the start comes that many milliseconds late, once, as when the window system is slow to give a window its next picture (works in a quiet run). With `:none` it doesn't come at all then, as when the window system gives up on it, and the log says when a screen's window is next asked for one |
+| `SOFTPRESENTER_HOLD_WINDOW_PICTURE=<ms>@<seconds>` (`:none` after it) | The first picture a screen's window asks for that many seconds after the start comes that many milliseconds late, once, as when the window system is slow to give a window its next picture (works in a quiet run). With `:none` it doesn't come at all then, as when the window system gives up on it, and the log says when a screen's window is next asked for one. With less than 50 ms (`20@30:none`) it is refused while the screens still wait for it, as by a graphics driver that answers at once |
 | `SOFTPRESENTER_PREVIEW_BUSY=<ms>@<seconds>` | From that many seconds after the start, the graphics count as busy with the Program preview's pictures for that many milliseconds, as on an Intel Mac whose graphics stand still: the preview's drawings are left out meanwhile and owed, and no screen waits (`Output::preview_has_room`) |
 | `SOFTPRESENTER_WINDOW_NOT_SHOWN=<seconds>` | From that many seconds after the start the operator's window's surface gives no picture: each time it is asked it waits a second and gives none, as a Linux Wayland desktop does for a window it shows nowhere (a hidden window, a display that went away). To see that `sp` goes on being answered at once: the surface is then asked less and less often, and the log says so (`[window]`) |
 | `SOFTPRESENTER_WINDOW_UNSYNCED=0` (or `1`) | With `0`, an Intel Mac's operator window waits for the display before each of its pictures is shown, as it did before, which holds up the screens' pictures in the graphics queue they share; with `1`, another computer's doesn't wait, where its surface offers that. To measure a playing video both ways |
@@ -195,6 +195,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_SHORT_PICTURES=<times>:<part of a name>` | The media bin's readers find no memory the first so many times they read a file with that in its name, as a computer that hasn't it just then: to see that it is waited for and tried again. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_PICTURES_TOGETHER=<how many>:<part of a name>` | The media bin's readers hand over what they read of files with that in their names only once there is that much of it, all at once: to see several refused in one look. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name>` | Each file with that in its name answers the media bin's readers that many milliseconds later, as one on a drive that is slow or gone: to see what the screens show, and what commands answer, until it has been read. Only with `SOFTPRESENTER_DATA` set |
+| `SOFTPRESENTER_DIALOGS_UNSEEN=1` | No file window or question is shown, and none is ever answered, so a test can quit while the app waits for one. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_SONGBOOK_FILE=<file>` | Every free songbook is taken from this file instead of being downloaded, and what came isn't checked, so a test can install one. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_SLOW_SONGS=<ms>` | An import takes its songs into the library one a pass, that many milliseconds apart (`coming_in.rs`), so a test can do something else, or quit, while they come in. Only with `SOFTPRESENTER_DATA` set |
 | `SOFTPRESENTER_SLOW_FILES=<ms>` | Each time a media file is read, measured, compared or copied takes that many milliseconds longer, on whatever thread it is done, as on a slow or far-away drive: to see that the window and `sp` go on meanwhile. (None of that belongs on the window's thread: `bringing.rs`. When it is done there all the same the log says so, with or without this: "file work on the window's thread".) Only with `SOFTPRESENTER_DATA` set |
@@ -356,7 +357,9 @@ process, and nextest gives each test a process of its own). One test alone:
   `sp-kms`'s `v4l2` module (a Raspberry Pi's own video decoders, through V4L2: a Pi 4's for
   H.264, and a Pi 5's and 4's for HEVC; their ioctls, the media device's requests for HEVC,
   and mapping their buffers into the app; the owner agreed to that on 2026-12-16 for H.264
-  and on 2026-12-19 for HEVC) and
+  and on 2026-12-19 for HEVC),
+  its `stop_signal` module (`sigaction` only: the handler that hears the system tell the app to stop on a Mac and
+  Linux, SIGTERM: it writes one byte to a socket, and nothing else is done inside the signal) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;
@@ -378,8 +381,11 @@ process, and nextest gives each test a process of its own). One test alone:
   that Intel's graphics on a Mac are sent compute shaders their compiler takes, and, in
   wgpu-hal, so that a thread drawing through OpenGL on Windows waits 6 seconds for the one
   context the threads share, not 1, as a slow driver's compile needs, tells the app of
-  each wait over a second for the log, and never panics again while a panic unwinds it) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
-  into the systems' graphics), and changes made to them here add none. The owner agreed to
+  each wait over a second for the log, and never panics again while a panic unwinds it, and so
+  that a window's picture over a second late through Vulkan on Windows is asked for again instead
+  of the graphics device being taken for lost, wgpu's issue 9029, mended in its pull request 11000
+  but in no release yet) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
+  into the systems' graphics), and changes made to them here add no `unsafe` block. The owner agreed to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue
   5299; the copies go when wgpu releases a fix for both, and the app's call for the long waits
