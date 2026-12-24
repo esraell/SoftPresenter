@@ -12401,8 +12401,8 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
 }
 
 /// A song pack whose songs replace the library's: every song it goes over is copied first, as its
-/// file was, into a new dated folder the reply names, the one waiting on Reload included; and when
-/// one can't be copied, nothing comes in.
+/// file was, into a new dated folder the reply names, the one waiting on Reload included; one that
+/// can't be copied isn't replaced.
 #[test]
 fn songs_a_pack_replaces_are_copied_first() {
     let Some(run) = Run::new("songs_a_pack_replaces_are_copied_first") else { return };
@@ -12441,7 +12441,7 @@ fn songs_a_pack_replaces_are_copied_first() {
             .collect()
     };
 
-    // One that can't be copied (its file can't be opened): nothing comes in, and it is said.
+    // One that can't be copied (its file can't be opened) stays as it is, and it is said.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -12455,11 +12455,13 @@ fn songs_a_pack_replaces_are_copied_first() {
         allow(0o000);
         // (Nothing refuses the administrator.)
         if std::fs::File::open(&file).is_err() {
-            copy.refused(&["song", "import", &pack, "--replace"], "Nothing came in from the pack");
-            for title in songs {
-                assert!(words(&copy, title).contains("at church"), "{title} is as it was{}", run.context());
-            }
-            assert_eq!(backups(), Vec::<PathBuf>::new(), "no part of a copy is left");
+            let alone = run.file("Alone.sppack").to_string_lossy().into_owned();
+            allow(0o644);
+            copy.ok(&["song", "export", "Harbour", "--to", &alone]);
+            allow(0o000);
+            copy.refused(&["song", "import", &alone, "--replace"], "no copy could be kept first: Harbour");
+            assert!(words(&copy, "Harbour").contains("at church"), "as it was{}", run.context());
+            assert_eq!(backups(), Vec::<PathBuf>::new(), "no empty folder is left");
         }
         allow(0o644);
     }
@@ -12632,6 +12634,83 @@ fn songs_changed_outside_are_copied_as_the_app_has_them_before_a_pack_replaces_t
     copy.quit().assert_clean(&run);
 }
 
+/// The songs a pack replaces are copied while the window goes on: slides change meanwhile, a
+/// second pack gets copies of its own, a song edited meanwhile is copied as edited, and a quit
+/// before the copies are made replaces nothing and leaves no part of them.
+#[test]
+fn the_window_goes_on_while_the_songs_a_pack_replaces_are_copied() {
+    let name = "the_window_goes_on_while_the_songs_a_pack_replaces_are_copied";
+    let Some(run) = Run::new(name) else { return };
+    // Each file written, and each song copied, takes 1.5 seconds longer.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WRITES", "1500")]);
+    let songs = ["Harbour", "Lantern", "River", "Meadow"];
+    for title in songs {
+        let file = run.file(&format!("{title}.txt"));
+        let text = song_text(&[("Verse 1", &format!("{title} from home")), ("Verse 2", "On we go")]);
+        std::fs::write(&file, text).expect("a song's file");
+        copy.ok(&["song", "import", &file.to_string_lossy()]);
+    }
+    let pack = run.file("Home.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Harbour", "Lantern", "River", "Meadow", "--to", &pack]);
+    let at_church = |title: &str| format!("{title} at church");
+    for title in songs {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church\n\n[Verse 2]\nOn we go")]);
+    }
+    let all_at_church = || songs.iter().all(|title| song_file_with(&run.data, &at_church(title)).is_some());
+    wait_until(&run, "the words saved", Duration::from_secs(60), all_at_church);
+    let folders = |what: &str| -> Vec<PathBuf> {
+        let inside = std::fs::read_dir(&run.data).expect("the data folder").flatten().map(|entry| entry.path());
+        inside.filter(|path| path.file_name().unwrap().to_string_lossy().starts_with(what)).collect()
+    };
+    let copied = |folder: &Path| -> String {
+        let files = std::fs::read_dir(folder).expect("the copies").flatten();
+        files.map(|entry| std::fs::read_to_string(entry.path()).expect("a copy")).collect()
+    };
+    let copying = || copy.ok(&["notices"]).data.to_string().contains("Copying the 4 songs the pack replaces first");
+
+    std::thread::scope(|scope| {
+        let imports = [0, 1].map(|_| scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"])));
+        wait_until(&run, "both copying", Duration::from_secs(20), || {
+            copying() && folders("Backup before replacing").len() == 2
+        });
+        // On screen, on to the next slide, and a song edited: all while the copies are made.
+        copy.ok(&["go", "Harbour", "1"]);
+        copy.ok(&["next"]);
+        assert_eq!(copy.live(), Some(("Harbour".to_owned(), 2)), "{}", run.context());
+        copy.ok(&["song", "words", "Meadow", "[Verse 1]\nMeadow in between"]);
+        assert!(!imports.iter().any(|import| import.is_finished()), "the copies are still being made");
+        for import in imports {
+            let reply = import.join().expect("the import");
+            assert!(reply.ok, "{}{}", reply.text, run.context());
+            assert!(reply.text.contains("Backup before replacing"), "{}{}", reply.text, run.context());
+        }
+    });
+    let kept: Vec<String> = folders("Backup before replacing").iter().map(|folder| copied(folder)).collect();
+    assert_eq!(kept.len(), 2, "a folder each{}", run.context());
+    for title in ["Harbour", "Lantern", "River", "Meadow"] {
+        assert!(kept.iter().any(|all| all.contains(&at_church(title))), "{title}{}", run.context());
+    }
+    assert!(kept.iter().any(|all| all.contains("Meadow in between")), "as edited meanwhile{}", run.context());
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    assert!(words("Lantern").contains("from home"), "{}", run.context());
+    assert!(words("Harbour").contains("at church"), "on screen, so it waits{}", run.context());
+
+    // A quit while the copies are made: nothing replaced, and no part of them is left.
+    copy.ok(&["song", "words", "River", "[Verse 1]\nRiver before the quit"]);
+    wait_until(&run, "the words saved", Duration::from_secs(60), || {
+        song_file_with(&run.data, "River before the quit").is_some()
+    });
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_until(&run, "copying again", Duration::from_secs(20), || folders("Backup before replacing").len() == 3);
+        copy.quit().assert_clean(&run);
+        let _ = import.join();
+    });
+    assert_eq!(folders("Backup before replacing").len(), 2, "{}", run.context());
+    assert_eq!(folders(".opening-pack-").len(), 0, "{}", run.context());
+    assert!(song_file_with(&run.data, "River before the quit").is_some(), "{}", run.context());
+}
+
 /// How long the window's thread stands while a pack goes over 500 songs, and over them again at
 /// once, with the first's saves still waiting: the app's own log says the copying's part.
 #[test]
@@ -12659,8 +12738,21 @@ fn five_hundred_songs_replaced_by_a_pack_timed() {
     std::thread::sleep(Duration::from_secs(5));
     for time in ["once", "again at once"] {
         let began = Instant::now();
-        copy.ok(&["song", "import", &pack, "--replace"]);
-        eprintln!("e2e: 500 songs replaced, {time}: answered in {} ms", began.elapsed().as_millis());
+        let (mut slowest, mut asked) = (Duration::ZERO, 0);
+        std::thread::scope(|scope| {
+            let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+            while !import.is_finished() {
+                let asking = Instant::now();
+                copy.ok(&["status"]);
+                (slowest, asked) = (slowest.max(asking.elapsed()), asked + 1);
+            }
+            assert!(import.join().expect("the import").ok, "{}", run.context());
+        });
+        eprintln!(
+            "e2e: 500 songs replaced, {time}: answered in {} ms; the slowest answer to {asked} others meanwhile {} ms",
+            began.elapsed().as_millis(),
+            slowest.as_millis()
+        );
     }
     copy.quit().assert_clean(&run);
     for line in run.log().lines().filter(|line| line.contains("before a pack's go over") || line.contains("[stall]")) {

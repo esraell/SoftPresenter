@@ -204,6 +204,15 @@ impl Shared {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> makes each file take that much longer to write, as
+/// on a computer whose disk or virus scanner is slow (Windows Defender looks at every new file).
+/// Only for a copy with its own data folder.
+pub(crate) fn slow_testing_aid() -> Option<Duration> {
+    crate::testing_aids::var("SOFTPRESENTER_SLOW_WRITES")
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.min(60_000)))
+}
+
 /// The thread that writes the library's files, and the way to it.
 pub struct Writer {
     shared: Arc<Shared>,
@@ -214,13 +223,7 @@ impl Writer {
     /// Starts the thread. `wake` is called (on it) when a save fails or the queue empties, so the
     /// main thread takes what happened.
     pub fn start(wake: impl Fn() + Send + 'static) -> Writer {
-        // Testing aid: SOFTPRESENTER_SLOW_WRITES=<ms> makes each file take that much longer to
-        // write, as on a computer whose disk or virus scanner is slow (Windows Defender looks at
-        // every new file). Only for a copy with its own data folder.
-        let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_WRITES")
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .map(|ms| Duration::from_millis(ms.min(60_000)));
-        Writer::spawn(Box::new(wake), slow)
+        Writer::spawn(Box::new(wake), slow_testing_aid())
     }
 
     fn spawn(wake: Box<dyn Fn() + Send>, slow: Option<Duration>) -> Writer {

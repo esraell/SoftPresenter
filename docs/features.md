@@ -235,8 +235,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   already here (the same id) is replaced, kept beside as a copy, or skipped (the window asks once;
   `--replace`, `--keep-both`, `--skip`, skipped by default). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
-  which the notice names (the song waiting on Reload or Keep mine too); if one can't be copied,
-  nothing comes in, and it says so. A song on screen, open in the editor or with a change not in
+  which the notice names (the song waiting on Reload or Keep mine too), with the song as
+  SoftPresenter has it where the file isn't that. The copies are made and written to the disk
+  while the window and the screens go on, and the notices say so; only then do the pack's songs
+  come in. A song changed meanwhile is copied again first; one that can't be copied isn't
+  replaced, and the notice names it. Quitting before the copies are made replaces nothing. A song on screen, open in the editor or with a change not in
   its file yet (one whose save failed too) waits on Reload or Keep mine; one of these whose file
   can't be written stays as it is, and the notice names it. A slide action that points at a
   message, prop, timer or media item this computer doesn't have is kept and counted. A pack

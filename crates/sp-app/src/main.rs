@@ -102,6 +102,7 @@ mod outputs;
 mod outside;
 mod outside_changes;
 mod pack;
+mod pack_keep;
 mod pictures;
 #[cfg(target_os = "linux")]
 mod planes;
@@ -1696,6 +1697,8 @@ enum PackJob {
         same: Option<pack::Same>,
         library: Option<Uuid>,
     },
+    /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
+    Kept(Box<pack_keep::Waiting>),
     Bundle {
         job: u64,
         result: Box<Result<bundle::Opened, bundle::Refused>>,
@@ -4159,6 +4162,8 @@ struct App {
     /// Song packs written or read on threads of their own report here.
     pack_tx: std::sync::mpsc::Sender<PackJob>,
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
+    /// Packs whose songs are being copied before they are gone over.
+    packs_copying: Vec<pack_keep::Copying>,
     /// Bible files read and installed on threads of their own report here.
     bible_tx: std::sync::mpsc::Sender<BibleWork>,
     bible_rx: std::sync::mpsc::Receiver<BibleWork>,
@@ -12140,7 +12145,10 @@ impl App {
                     ))
                 }
                 Ok(opened) => {
-                    let said = self.apply_pack(opened, same, library);
+                    let said = match self.bring_in_pack(opened, same, library, None) {
+                        pack_keep::Step::Done(said) => said,
+                        pack_keep::Step::Copying(said) => Ok(said),
+                    };
                     applog::event("pack", said.as_ref().unwrap_or_else(|problem| problem));
                     said
                 }
@@ -12234,9 +12242,21 @@ impl App {
                         self.ask_pack_same(opened, library, Some(job), already);
                         continue;
                     }
-                    Ok(opened) => (job, self.apply_pack(opened, same, library)),
+                    Ok(opened) => match self.bring_in_pack(opened, same, library, Some(job)) {
+                        pack_keep::Step::Done(said) => (job, said),
+                        pack_keep::Step::Copying(said) => {
+                            self.say_pack_copying(said);
+                            continue;
+                        }
+                    },
                     Err(problem) => (job, Err(problem)),
                 },
+                PackJob::Kept(waiting) => {
+                    if let Some((job, result)) = self.pack_songs_copied(*waiting) {
+                        self.pack_finished(job, result, false);
+                    }
+                    continue;
+                }
                 PackJob::Bundle { job, result, path, to, library } => match *result {
                     Ok(opened) => {
                         let mut done = Imported::default();
@@ -12258,6 +12278,14 @@ impl App {
                 },
             };
             self.pack_finished(Some(job), result, said_already);
+        }
+    }
+
+    /// Says in the window that a pack waits for the songs it replaces to be copied.
+    fn say_pack_copying(&mut self, said: String) {
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.info(said);
+            running.home_window.request_redraw();
         }
     }
 
@@ -12339,75 +12367,19 @@ impl App {
         known
     }
 
-    /// Copies the songs at these places into a new dated folder in the library's folder, "Backup
-    /// before replacing 2026-12-23", as a tidy keeps its copies (`tidy_cli.rs`): each song's file
-    /// as it is, and the song as the app has it when that isn't in its file. The folder's name, if
-    /// any were copied. An error means not all of them were, and then the folder is taken away.
-    fn keep_songs_before_replacing(
-        &mut self,
-        library: &std::path::Path,
-        songs: &[usize],
-    ) -> std::io::Result<Option<String>> {
-        if songs.is_empty() {
-            return Ok(None);
-        }
-        let began = Instant::now();
-        let date = when::now().strftime("%Y-%m-%d").to_string();
-        let folder = tidy_cli::backup_folder(library, "Backup before replacing", &date);
-        let files: Vec<(usize, Option<PathBuf>)> = songs
-            .iter()
-            .map(|at| (*at, self.sources.get(*at).cloned().flatten().map(|path| load::song_file_for(&path))))
-            .collect();
-        // What the app was still to write of them is written first, so the copies have it.
-        for file in files.iter().filter_map(|(_, file)| file.as_ref()) {
-            self.writer.flush(file);
-        }
-        self.finish_saves();
-        let songs_to_keep = files.into_iter().map(|(at, file)| {
-            let file = file.filter(|file| file.is_file());
-            // The app's version too, while it isn't the file's: with a change (one whose save failed
-            // and is tried again included), or as the file was changed or damaged outside the app.
-            let own = file
-                .as_ref()
-                .is_none_or(|file| self.holds_changes(at, file) || self.stamps.check(file) != outside::Now::Same);
-            (file, self.show.presentations().get(at).filter(|_| own).cloned())
-        });
-        let copied = copy_songs_into(&folder, songs_to_keep);
-        if let Err(error) = copied {
-            // Only this copy's own folder: it wasn't there a moment ago.
-            let _ = std::fs::remove_dir_all(&folder);
-            return Err(error);
-        }
-        whole_file::flush_folder(&folder);
-        whole_file::flush_folder(library);
-        applog::event(
-            "songs",
-            &format!(
-                "{} songs copied into {} before a pack's go over them, in {} ms",
-                songs.len(),
-                folder.display(),
-                began.elapsed().as_millis()
-            ),
-        );
-        Ok(folder.file_name().map(|name| name.to_string_lossy().into_owned()))
-    }
-
+    /// Brings an opened pack in, the songs it goes over being copied (`kept`; see
+    /// [`App::bring_in_pack`], which is the way here). One that has no copy isn't replaced.
     fn apply_pack(
         &mut self,
         opened: pack::Opened,
         same: Option<pack::Same>,
         library: Option<Uuid>,
+        kept: &pack_keep::Kept,
     ) -> Result<String, String> {
         let Some(dir) = bible_store::data_dir() else {
             return Err(crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned());
         };
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
-        let existing = |show: &sp_engine::Show, id: Uuid, bible: &[usize; 4]| {
-            show.presentations()
-                .iter()
-                .enumerate()
-                .position(|(at, song)| song.id == id && !bible.contains(&at) && !removed.contains(&at))
-        };
+        let places = self.places_by_id();
         // Songs the library has already: as asked (the window asks first, `pack_songs_to_ask`),
         // else skipped.
         let same = same.unwrap_or(pack::Same::Skip);
@@ -12417,41 +12389,25 @@ impl App {
         let mut skipped = Vec::new();
         // The library's songs whose files can't be read: one of them in the pack is skipped as
         // here already, never a second copy and never written over that file.
-        let unreadable: Vec<Uuid> = self
-            .running
-            .as_ref()
-            .map(|running| running.home_state.unreadable_songs.iter().filter_map(|u| u.id).collect())
-            .unwrap_or_default();
+        let unreadable = self.unreadable_song_ids();
+        let mut not_kept = Vec::new();
         for song in &opened.songs {
             if unreadable.contains(&song.id) {
                 skipped.push(song.title.clone());
                 continue;
             }
-            let here = existing(&self.show, song.id, &self.bible_slots);
+            let here = places.get(&song.id).copied();
             match (here, same) {
                 (Some(_), pack::Same::Skip) => skipped.push(song.title.clone()),
                 (Some(_), pack::Same::KeepBoth) => {
                     renamed.insert(song.id, Uuid::new_v4());
                     taken.push((song.clone(), None));
                 }
+                // No copy could be made of it: it stays as it is.
+                (Some(_), _) if !kept.has(song.id) => not_kept.push(song.title.clone()),
                 (here, _) => taken.push((song.clone(), here)),
             }
         }
-        // The songs it goes over are copied first, before anything of the pack comes in: one song
-        // that can't be copied, and nothing is replaced.
-        let over: Vec<usize> = taken.iter().filter_map(|(_, here)| *here).collect();
-        let kept = match self.keep_songs_before_replacing(&dir, &over) {
-            Ok(kept) => kept,
-            Err(error) => {
-                applog::problem("songs", &format!("a pack's songs replaced none: no copy could be kept ({error})"));
-                let _ = std::fs::remove_dir_all(&opened.staging);
-                return Err(crate::i18n::tf(
-                    "notices.pack.not_kept",
-                    "Nothing came in from the pack: the songs it would replace could not be copied first ({error}).",
-                    &[("error", &notices::write_problem(&error))],
-                ));
-            }
-        };
         let remap = |key: &mut String| {
             if let Some(new) = Uuid::parse_str(key).ok().and_then(|id| renamed.get(&id)) {
                 *key = new.to_string();
@@ -12550,10 +12506,12 @@ impl App {
                     Some(path) => {
                         let file = load::song_file_for(&path);
                         let song = Arc::new(song);
-                        let written = song.clone();
-                        let save = writer::Save::new(file.clone(), writer::Kind::Song, writer::Guard::Any, move || {
-                            sp_model::to_library_json(&written).into_bytes()
-                        });
+                        let (id, written) = (song.id, song.clone());
+                        let save = |guard| {
+                            writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
+                                sp_model::to_library_json(&written).into_bytes()
+                            })
+                        };
                         if self.song_in_use(index, true) || self.holds_changes(index, &file) {
                             // Not the app's own save: once written, the file reads as changed. The
                             // app's own saves of it are written first (so none waits to be merged
@@ -12564,12 +12522,14 @@ impl App {
                             // A change whose save failed isn't tried again over the pack's version,
                             // nor said to be saved once that is written: the song holds it.
                             let failed = self.retries.done(&file).is_some();
-                            self.writer.write(save);
+                            let held = self.held_songs.contains(&index);
+                            self.writer.write(save(self.pack_guard(id, &file, kept)));
                             self.writer.flush(&file);
                             self.finish_saves();
-                            if self.retries.waits(&file) {
-                                // The pack's version can't be written either. What is tried again
-                                // is the app's, so the song stays as it is here, and that is said.
+                            if self.retries.waits(&file) || (!held && self.held_songs.contains(&index)) {
+                                // The pack's version can't be written either (or the file was
+                                // changed outside after it was copied). What is tried again is the
+                                // app's, so the song stays as it is here, and that is said.
                                 not_written.push(title);
                             } else {
                                 if failed {
@@ -12580,8 +12540,9 @@ impl App {
                                 waiting.push(title);
                             }
                         } else {
+                            let guard = self.pack_guard(id, &file, kept);
                             self.take_version(index, song, file.clone());
-                            let seq = self.writer.write(save);
+                            let seq = self.writer.write(save(guard));
                             self.stamps.writing(&file, seq);
                             replaced.push(title);
                         }
@@ -12747,7 +12708,14 @@ impl App {
                 &[("names", &list(&not_written))],
             ));
         }
-        if let Some(folder) = &kept {
+        if !not_kept.is_empty() {
+            parts.push(crate::i18n::tf(
+                "notices.pack.not_kept",
+                "Not replaced, as no copy could be kept first: {names}.",
+                &[("names", &list(&not_kept))],
+            ));
+        }
+        if let Some(folder) = &kept.folder_name() {
             parts.push(crate::i18n::tf(
                 "notices.pack.kept",
                 "The songs as they were are in the library's folder, in {folder}.",
@@ -20340,28 +20308,6 @@ fn room_in_not_saved() -> std::io::Result<()> {
     tried
 }
 
-/// Copies songs into `folder` (made for them): each one's file, and the song as the app has it,
-/// every copy flushed to the disk, so a power cut after the songs are gone over doesn't leave it
-/// empty. Stops at the first that can't be copied.
-fn copy_songs_into(
-    folder: &std::path::Path,
-    songs: impl IntoIterator<Item = (Option<PathBuf>, Option<Arc<sp_model::Presentation>>)>,
-) -> std::io::Result<()> {
-    std::fs::create_dir_all(folder)?;
-    for (file, song) in songs {
-        if let Some(file) = file {
-            let base = file.file_stem().unwrap_or_default().to_string_lossy();
-            let ending = file.extension().unwrap_or_default().to_string_lossy();
-            write_beside(folder, &base, &ending, &std::fs::read(&file)?)?;
-        }
-        if let Some(song) = song {
-            let json = sp_model::to_library_json(&song);
-            write_beside(folder, &song.id.to_string(), load::SONG_EXTENSION, json.as_bytes())?;
-        }
-    }
-    Ok(())
-}
-
 /// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
 fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
@@ -20973,6 +20919,7 @@ fn main() -> ExitCode {
         planes: on_planes.as_mut().and_then(|(.., planes)| planes.take()),
         pack_tx,
         pack_rx,
+        packs_copying: Vec::new(),
         bible_tx,
         bible_rx,
         jobs: Vec::new(),
@@ -21253,29 +21200,6 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
-    /// A pack's Replace copies what it goes over on the window's thread, so what 500 songs take is
-    /// said; every one is there after, those the app has another version of twice.
-    #[test]
-    fn five_hundred_songs_are_copied_before_a_pack_goes_over_them() {
-        let dir = crate::whole_file::tests::TestDir::new("before-replacing");
-        let words = "Morning on the water, slow and wide\nLights along the harbour wall\n\n".repeat(12);
-        let songs: Vec<_> = (0..500)
-            .map(|n| {
-                let song = std::sync::Arc::new(sp_model::parse_song_text(&format!("Song {n}"), &words));
-                let file = dir.0.join(format!("{}.{}", song.id, crate::load::SONG_EXTENSION));
-                std::fs::write(&file, sp_model::to_library_json(&song)).unwrap();
-                (Some(file), (n % 100 == 0).then_some(song))
-            })
-            .collect();
-        let folder = dir.0.join("Backup before replacing 2026-12-23");
-        let began = std::time::Instant::now();
-        super::copy_songs_into(&folder, songs).unwrap();
-        println!("500 songs copied in {} ms", began.elapsed().as_millis());
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 505);
-        // One that isn't there stops it.
-        assert!(super::copy_songs_into(&folder, [(Some(dir.0.join("gone.sppres")), None)]).is_err());
-    }
-
     /// Two kept in "Not saved" under one name in the same second (songs with the same title, or
     /// themes) are both there, each with its own words.
     #[test]

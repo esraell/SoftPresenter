@@ -784,8 +784,10 @@ impl crate::App {
                     Some(1) => pack::Same::KeepBoth,
                     _ => pack::Same::Skip,
                 };
-                let result = self.apply_pack(*opened, Some(same), library);
-                self.pack_finished(job, result, false);
+                match self.bring_in_pack(*opened, Some(same), library, job) {
+                    crate::pack_keep::Step::Done(result) => self.pack_finished(job, result, false),
+                    crate::pack_keep::Step::Copying(said) => self.say_pack_copying(said),
+                }
             }
             For::ImportPictures(asked) => {
                 let pictures: Vec<PathBuf> = answer
