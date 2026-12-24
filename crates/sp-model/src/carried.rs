@@ -82,6 +82,10 @@ pub enum CarriedItem {
     Song {
         key: String,
         title: String,
+        /// The order the playlist has it sung in, by the name of one of the song's `arrangements`;
+        /// `None` for the song's own. A name, as the song may be in the library already, where its
+        /// orders have ids of their own.
+        arrangement: Option<String>,
     },
     Heading(String),
     /// A Bible passage as it is written there ("John 3:16-18").
