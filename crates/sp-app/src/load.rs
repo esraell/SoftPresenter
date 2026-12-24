@@ -965,6 +965,8 @@ pub(crate) fn read_text<L>(
     look: impl FnOnce(&std::fs::File) -> L,
 ) -> Result<((String, Option<crate::outside::Stamp>), L), NotRead> {
     let system = |e: std::io::Error| NotRead::System(e.to_string());
+    #[cfg(test)]
+    opened::count(path);
     let mut file = std::fs::File::open(path).map_err(system)?;
     let meta = file.metadata().map_err(system)?;
     if meta.len() > LARGEST_SONG_FILE * 4 {
@@ -975,6 +977,26 @@ pub(crate) fn read_text<L>(
     std::io::Read::read_to_string(&mut file, &mut text).map_err(system)?;
     let stamp = crate::outside::stamp_of(&meta).map(|stamp| stamp.just_read(text.as_bytes()));
     Ok(((text, stamp), looked))
+}
+
+/// How many times [`read_text`] has opened files of each folder, on whichever thread.
+#[cfg(test)]
+pub(crate) mod opened {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    static OPENED: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
+
+    pub fn count(path: &Path) {
+        let folder = path.parent().unwrap_or(path).to_path_buf();
+        *OPENED.lock().unwrap_or_else(PoisonError::into_inner).entry(folder).or_default() += 1;
+    }
+
+    /// Since it was last asked.
+    pub fn take(folder: &Path) -> usize {
+        OPENED.lock().unwrap_or_else(PoisonError::into_inner).remove(folder).unwrap_or_default()
+    }
 }
 
 /// The song a file's text holds.

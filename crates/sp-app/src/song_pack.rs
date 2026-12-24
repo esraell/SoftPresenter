@@ -23,6 +23,10 @@
 //! read, and only when something differs. A file joins it only if its look is the same before its
 //! text was read and as the copy is written, and it hadn't changed just before that. Saving a song
 //! never touches the copy. It can be deleted at any time.
+//!
+//! [`SongFiles`] is the one place a start gets the song files' texts from, so none is opened twice:
+//! the step that settles the songs' ids (`song_ids::settle`) reads those its index doesn't know
+//! through it, and the songs are then made from the same texts.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -125,11 +129,26 @@ impl Look {
 struct Listed {
     path: PathBuf,
     look: Option<Look>,
+    /// What was read of it before the songs are ([`SongFiles::read_each`]).
+    taken: Option<Taken>,
+}
+
+/// A file's text, with the stamp and the look the file had just before it was read.
+struct Taken {
+    text: String,
+    stamp: Option<crate::outside::Stamp>,
+    look: Option<Look>,
 }
 
 impl Listed {
     fn name(&self) -> Option<&str> {
         self.path.file_name()?.to_str()
+    }
+
+    /// Whether the text read with this `look` may join the copy. Not of a file changed since it was
+    /// asked: its text may be from before or after.
+    fn may_join(&self, look: Option<Look>, text: &str) -> bool {
+        look.is_some() && look == self.look && look.is_some_and(|look| look.size == text.len() as u64)
     }
 }
 
@@ -142,7 +161,7 @@ fn listing(songs: &Path) -> io::Result<Vec<Listed>> {
     }
     let paths = song_files(songs)?;
     let looks = load::by_readers(&paths, |path| Look::of_path(path));
-    Ok(paths.into_iter().zip(looks).map(|(path, look)| Listed { path, look }).collect())
+    Ok(paths.into_iter().zip(looks).map(|(path, look)| Listed { path, look, taken: None }).collect())
 }
 
 fn song_files(songs: &Path) -> io::Result<Vec<PathBuf>> {
@@ -303,60 +322,148 @@ fn is_worth_a_copy(files: &[Listed], largest: u64) -> bool {
     files.len() >= FEWEST && size <= largest
 }
 
-/// Reads the library's own song files (`load::load_library`), the texts of those that are as they
-/// were from the copy at `place`.
-pub fn load(songs: &Path, place: Option<&Path>) -> Start {
-    let began = Instant::now();
-    let files = place.and_then(|place| Some((place, listing(songs).ok()?)));
-    let Some((place, files)) = files.filter(|(_, files)| is_worth_a_copy(files, LARGEST)) else {
-        // A library that has none now leaves no copy of its songs behind.
-        if let Some(place) = place {
-            let _ = remove(place);
+/// The library's song files at one start, each opened once at most, whoever asks for its text.
+pub struct SongFiles {
+    files: Vec<Listed>,
+    copy: Option<Copy>,
+    /// How many were opened before the songs are read.
+    opened: usize,
+}
+
+/// What the start does with the packed copy, for a library that has one.
+struct Copy {
+    songs: PathBuf,
+    place: PathBuf,
+    folder: String,
+    pack: Result<Pack, &'static str>,
+    listed: Duration,
+    read: Duration,
+}
+
+impl SongFiles {
+    /// Those in the folder `songs`; the texts of those that are as they were come from the copy at
+    /// `place`.
+    pub fn at(songs: &Path, place: Option<&Path>) -> SongFiles {
+        let began = Instant::now();
+        let files = place.and_then(|place| Some((place, listing(songs).ok()?)));
+        let Some((place, files)) = files.filter(|(_, files)| is_worth_a_copy(files, LARGEST)) else {
+            // A library that has none now leaves no copy of its songs behind.
+            if let Some(place) = place {
+                let _ = remove(place);
+            }
+            let paths = song_files(songs).unwrap_or_default();
+            let files = paths.into_iter().map(|path| Listed { path, look: None, taken: None }).collect();
+            return SongFiles { files, copy: None, opened: 0 };
+        };
+        let listed = began.elapsed();
+        let folder = folder_key(songs);
+        let pack = Pack::read(place, &folder);
+        let read = began.elapsed() - listed;
+        let copy = Copy { songs: songs.to_path_buf(), place: place.to_path_buf(), folder, pack, listed, read };
+        SongFiles { files, copy: Some(copy), opened: 0 }
+    }
+
+    fn pack(&self) -> Option<&Pack> {
+        self.copy.as_ref()?.pack.as_ref().ok()
+    }
+
+    /// `see` of the text of each of `paths`, in their order, or of why it can't be read, by as many
+    /// threads as read a library of that size. A text that took opening its file is kept for
+    /// [`Self::songs`].
+    pub fn read_each<T: Send>(
+        &mut self,
+        paths: &[&Path],
+        see: impl Fn(&Path, Result<&str, &NotRead>) -> T + Sync,
+    ) -> Vec<T> {
+        if paths.is_empty() {
+            return Vec::new();
         }
-        let paths = song_files(songs).unwrap_or_default();
-        let (songs, unreadable) = load::load_library(&paths);
+        let places: HashMap<&Path, usize> =
+            self.files.iter().enumerate().map(|(at, file)| (file.path.as_path(), at)).collect();
+        let asked: Vec<(&Path, Option<usize>)> = paths.iter().map(|path| (*path, places.get(path).copied())).collect();
+        let pack = self.pack();
+        let read = load::by_readers(&asked, |&(path, at)| {
+            let file = at.and_then(|at| self.files.get(at));
+            let had = file.and_then(|file| match &file.taken {
+                Some(taken) => Some(taken.text.as_str()),
+                None => Some(pack?.text(file.name()?, file.look?)?.0),
+            });
+            if let Some(text) = had {
+                return (see(path, Ok(text)), None);
+            }
+            match load::read_text(path, Look::of_open) {
+                Ok(((text, stamp), look)) => (see(path, Ok(&text)), Some((at, Taken { text, stamp, look }))),
+                Err(why) => (see(path, Err(&why)), None),
+            }
+        });
+        let mut seen = Vec::with_capacity(read.len());
+        for (saw, taken) in read {
+            seen.push(saw);
+            if let Some((Some(at), taken)) = taken {
+                self.files[at].taken = Some(taken);
+                self.opened += 1;
+            }
+        }
+        seen
+    }
+
+    /// The file at `path` was written since it was read.
+    pub fn written(&mut self, path: &Path) {
+        if let Some(file) = self.files.iter_mut().find(|file| file.path == path) {
+            file.taken = None;
+            file.look = self.copy.as_ref().and_then(|_| Look::of_path(path));
+        }
+    }
+
+    /// The songs they hold (as `load::load_library` reads them).
+    pub fn songs(self) -> Start {
+        let began = Instant::now();
+        let (read, unreadable) = load::read_files(&self.files, |file| &file.path, |file| read_one(file, self.pack()));
         let took = began.elapsed().as_millis();
-        crate::applog::event("start", &format!("songs: all {} files opened, in {took} ms", paths.len()));
-        return Start { songs, unreadable, next: None };
-    };
-    let listed = began.elapsed();
-    let folder = folder_key(songs);
-    let (pack, unused) = match Pack::read(place, &folder) {
-        Ok(pack) => (Some(pack), None),
-        Err(why) => (None, Some(why)),
-    };
-    let pack_read = began.elapsed();
-    let (read, unreadable) = load::read_files(&files, |file| &file.path, |file| read_one(file, pack.as_ref()));
-    let packed = read.iter().filter(|read| read.packed).count();
-    crate::applog::event(
-        "start",
-        &format!(
-            "songs: {packed} of {} files taken from the packed copy{}, the others opened; listed in {} ms, copy read in {} ms, songs read in {} ms",
-            files.len(),
-            unused.map(|why| format!(" (not used: {why})")).unwrap_or_default(),
-            listed.as_millis(),
-            (pack_read - listed).as_millis(),
-            (began.elapsed() - pack_read).as_millis(),
-        ),
-    );
-    let mut start = Start { unreadable, ..Start::default() };
-    let mut texts = HashMap::new();
-    for Read { song, text, .. } in read {
-        if let Some(text) = text
-            && let Some(name) = song.path.file_name().and_then(|name| name.to_str())
-        {
-            texts.insert(name.to_owned(), text);
+        let SongFiles { files, copy, opened } = self;
+        let early = if opened > 0 { format!(" ({opened} of them as the ids were settled)") } else { String::new() };
+        let Some(Copy { songs, place, folder, pack, listed, read: copy_read }) = copy else {
+            crate::applog::event("start", &format!("songs: all {} files opened{early}, in {took} ms", files.len()));
+            return Start { songs: read.into_iter().map(|read| read.song).collect(), unreadable, next: None };
+        };
+        let packed = read.iter().filter(|read| read.packed).count();
+        let (pack, unused) = match pack {
+            Ok(pack) => (Some(pack), String::new()),
+            Err(why) => (None, format!(" (not used: {why})")),
+        };
+        crate::applog::event(
+            "start",
+            &format!(
+                "songs: {packed} of {} files taken from the packed copy{unused}, the others opened{early}; listed in {} ms, copy read in {} ms, songs read in {took} ms",
+                files.len(),
+                listed.as_millis(),
+                copy_read.as_millis(),
+            ),
+        );
+        let mut start = Start { unreadable, ..Start::default() };
+        let mut texts = HashMap::new();
+        for Read { song, text, .. } in read {
+            if let Some(text) = text
+                && let Some(name) = song.path.file_name().and_then(|name| name.to_str())
+            {
+                texts.insert(name.to_owned(), text);
+            }
+            start.songs.push(song);
         }
-        start.songs.push(song);
+        let as_it_was = packed == files.len() && pack.as_ref().is_some_and(|pack| pack.songs.len() == packed);
+        if !as_it_was {
+            start.next = Some(Next { songs, place, folder, files, texts, pack });
+        }
+        start
     }
-    let as_it_was = packed == files.len() && pack.as_ref().is_some_and(|pack| pack.songs.len() == packed);
-    if !as_it_was {
-        start.next = Some(Next { songs: songs.to_path_buf(), place: place.to_path_buf(), folder, files, texts, pack });
-    }
-    start
 }
 
 fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
+    // (Its text joins the copy from where it is.)
+    if let Some(taken) = &file.taken {
+        let song = load::song_of(&file.path, &taken.text, taken.stamp, true)?;
+        return Ok(Read { song, text: None, packed: false });
+    }
     if let (Some(pack), Some(name), Some(look)) = (pack, file.name(), file.look)
         && let Some((text, _)) = pack.text(name, look)
         && let Ok(song) =
@@ -366,8 +473,7 @@ fn read_one(file: &Listed, pack: Option<&Pack>) -> Result<Read, NotRead> {
     }
     let ((text, stamp), look) = load::read_text(&file.path, Look::of_open)?;
     let song = load::song_of(&file.path, &text, stamp, true)?;
-    // Not a file changed since it was asked: its text may be from before or after.
-    let may_join = look.is_some() && look == file.look && look.is_some_and(|look| look.size == text.len() as u64);
+    let may_join = file.may_join(look, &text);
     Ok(Read { song, text: may_join.then_some(text), packed: false })
 }
 
@@ -377,7 +483,7 @@ pub struct Next {
     place: PathBuf,
     folder: String,
     files: Vec<Listed>,
-    /// The texts read from the files, by name.
+    /// The texts of the files opened as the songs were read, by name.
     texts: HashMap<String, String>,
     /// The copy this start used.
     pack: Option<Pack>,
@@ -415,7 +521,8 @@ impl Next {
             if !still.contains(&(file.path.clone(), look)) || settled.is_none_or(|settled| look.changed > settled) {
                 continue;
             }
-            let (text, sum) = match self.texts.get(name) {
+            let taken = file.taken.as_ref().filter(|taken| file.may_join(taken.look, &taken.text));
+            let (text, sum) = match taken.map(|taken| &taken.text).or_else(|| self.texts.get(name)) {
                 Some(text) => (text.as_str(), sum(text.as_bytes())),
                 None => match self.pack.as_ref().and_then(|pack| pack.text(name, look)) {
                     Some((text, song)) => (text, song.sum.clone()),

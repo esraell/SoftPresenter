@@ -21280,10 +21280,15 @@ fn main() -> ExitCode {
     // once, in whichever library folder is in use, and a song file copied in the Finder is given
     // an id of its own. The index lets this step reuse ids for unchanged files. Its time is
     // said in the log (`start_steps`). Not for a list of the displays.
-    let settled = if options.list_displays {
-        Vec::new()
-    } else {
-        bible_store::data_dir().map(|dir| song_ids::settle(&dir, true)).unwrap_or_default()
+    // The songs made in the app are kept in its Songs folder; they are always loaded (below). Each
+    // file is opened once, for this step or for its song. Of a large library, the text of each file
+    // not changed since comes from one packed copy. (A list of the displays leaves that copy alone.)
+    let pack = if options.list_displays { None } else { song_pack::place() };
+    let mut own =
+        bible_store::data_dir().map(|dir| (song_pack::SongFiles::at(&dir.join("Songs"), pack.as_deref()), dir));
+    let settled = match &mut own {
+        Some((files, dir)) if !options.list_displays => song_ids::settle(dir, true, files),
+        _ => Vec::new(),
     };
     start_steps::mark("song ids settled");
     // Not for a list of the displays, which may run beside the copy running on this folder: what
@@ -21361,11 +21366,8 @@ fn main() -> ExitCode {
         songs.into_iter().map(|loaded| (loaded.song, Some(loaded.path))).collect()
     };
     let (mut songs, mut sources): (Vec<_>, Vec<_>) = songs.into_iter().unzip();
-    // The songs made in the app are kept in its Songs folder; they are always loaded.
-    // Of a large library, the text of each file not changed since comes from one packed copy.
-    // (A list of the displays leaves that copy alone.)
-    let pack = if options.list_displays { None } else { song_pack::place() };
-    let own = bible_store::data_dir().map(|dir| song_pack::load(&dir.join("Songs"), pack.as_deref()));
+    // The library's own songs, from the files listed above.
+    let own = own.map(|(files, _)| files.songs());
     let song_pack::Start { songs: mut made_here, unreadable: unreadable_songs, next } = own.unwrap_or_default();
     if let Some(next) = next {
         next.write_soon();

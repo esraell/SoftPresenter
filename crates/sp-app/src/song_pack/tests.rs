@@ -59,7 +59,7 @@ impl Library {
         let listed = listing(&self.songs()).unwrap();
         let pack = Pack::read(&self.place(), &folder_key(&self.songs())).ok();
         let packed = listed.iter().filter(|file| read_one(file, pack.as_ref()).is_ok_and(|read| read.packed)).count();
-        let start = load(&self.songs(), Some(&self.place()));
+        let start = SongFiles::at(&self.songs(), Some(&self.place())).songs();
         let paths: Vec<PathBuf> = listed.into_iter().map(|file| file.path).collect();
         let (songs, unreadable) = load_library(&paths);
         let told = |songs: &[Loaded]| -> Vec<_> {
@@ -252,6 +252,31 @@ fn a_file_changed_as_the_copy_is_made_does_not_join_it() {
     assert!(!library.place().exists());
 }
 
+/// Texts read to settle the songs' ids come from the copy too, and join the next one from there; a
+/// file written since is read as it is now.
+#[test]
+fn a_text_read_before_the_songs_is_not_read_again() {
+    use crate::load::opened;
+    let library = Library::new("before");
+    library.save(20, "in the evening");
+    let files = [20, 21, 22].map(|n| library.file(n));
+    let paths = files.each_ref().map(PathBuf::as_path);
+    opened::take(&library.songs());
+    let mut start = SongFiles::at(&library.songs(), Some(&library.place()));
+    let seen = start.read_each(&paths, |_, text| text.is_ok_and(|text| text.contains("in the evening")));
+    assert_eq!(seen, [true, false, false]);
+    assert_eq!(opened::take(&library.songs()), 1, "the others came from the copy");
+    library.save(22, "at noon");
+    start.written(&files[2]);
+    let start = start.songs();
+    assert_eq!(opened::take(&library.songs()), 1);
+    let of = |n: usize| to_json(&start.songs.iter().find(|loaded| loaded.path == library.file(n)).unwrap().song);
+    assert!(of(20).contains("in the evening") && of(22).contains("at noon"));
+    start.next.unwrap().write(later()).unwrap();
+    assert!(library.copy_has("Field 0020 in the evening") && library.copy_has("Field 0022 at noon"));
+    library.assert_all_packed();
+}
+
 /// Windows' own listing of the folder doesn't tell of this one.
 #[test]
 fn a_file_another_program_has_written_and_still_holds_open_is_read_from_its_file() {
@@ -327,7 +352,7 @@ fn a_small_library_has_no_copy_and_leaves_none_behind() {
     }
     let partial = library.place().with_extension("part");
     std::fs::write(&partial, "half-written when the app ended").unwrap();
-    let start = load(&library.songs(), Some(&library.place()));
+    let start = SongFiles::at(&library.songs(), Some(&library.place())).songs();
     assert_eq!((start.songs.len(), start.next.is_none()), (FEWEST - 1, true));
     assert!(!library.place().exists() && !partial.exists());
 }
