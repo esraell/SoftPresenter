@@ -414,6 +414,15 @@ pub fn renumber(range: sp_bible::Range, from: Numbering, to: Numbering, bibles: 
         return sp_bible::Range { start: first, end: last };
     }
     let (from, to) = (Counted::among(from, bibles), Counted::among(to, bibles));
+    // A verse the other lacks (the Synodal's Proverbs 13:14) neither starts nor ends it there,
+    // unless it is all there is.
+    let (mut first, mut last) = (first, last);
+    if first != last && sp_bible::stands_alone(last, from, to) {
+        last.verse -= 1;
+    }
+    if first != last && sp_bible::stands_alone(first, from, to) {
+        first.verse += 1;
+    }
     let end = if last.verse == sp_bible::LAST {
         VerseRef { verse: sp_bible::LAST, ..convert(VerseRef { verse: 1, ..last }, from, to) }
     } else {
@@ -601,6 +610,12 @@ impl Making {
         &self.rows.first().unwrap_or(row).bible
     }
 
+    /// Whether a verse has words in a row's Bible.
+    fn has_words(&self, row: &RowChoice, place: VerseRef) -> bool {
+        !sp_bible::stands_alone(place, self.lead(row), &*row.bible)
+            && row.bible.verse(self.in_row(row, place)).is_some()
+    }
+
     fn in_row(&self, row: &RowChoice, place: VerseRef) -> VerseRef {
         convert(place, self.lead(row), &*row.bible)
     }
@@ -687,8 +702,10 @@ impl Making {
                 ReferenceStyle::PassageLast => last,
                 ReferenceStyle::VerseReferences | ReferenceStyle::PassageEach => true,
             };
-        // The verses the reference names: the slide's own, or the whole passage's.
+        // The verses the reference names: the slide's own, or the whole passage's. A Bible with no
+        // words here has no reference here; the one reference of a passage is for all its slides.
         let named = if self.reference == ReferenceStyle::VerseReferences { verses } else { &self.places };
+        let here = if self.reference == ReferenceStyle::PassageLast { named } else { verses };
         // What goes in each box, in the order the boxes are first named: every translation's
         // words first, then the references.
         let mut boxes: Vec<(Role, Vec<String>, Vec<String>)> = Vec::new();
@@ -712,11 +729,14 @@ impl Making {
                 }
             }
         }
-        if let (true, Some(from), Some(to)) = (reference_shown, named.first(), named.last()) {
-            for row in &self.rows {
-                if let Some(role) = &row.reference {
-                    put(role, None, Some(self.label(row, *from, *to, true)));
-                }
+        for row in self.rows.iter().filter(|_| reference_shown) {
+            let has_words = |place: &&VerseRef| self.has_words(row, **place);
+            // From the first verse it has to the last.
+            if let (Some(role), Some(from), Some(to)) =
+                (&row.reference, named.iter().find(has_words), named.iter().rfind(has_words))
+                && here.iter().any(|place| self.has_words(row, *place))
+            {
+                put(role, None, Some(self.label(row, *from, *to, true)));
             }
         }
         let objects: Vec<Object> = boxes
@@ -2698,6 +2718,10 @@ mod tests {
             ("2 Коринфянам 13:12", (13, 12), (13, 13)),
             ("Псалом 12:6", (13, 5), (13, 6)),
             ("1 Царств 20:42-43", (20, 42), (20, 42)),
+            // The proverb English Bibles haven't, at an end.
+            ("Притчи 13:10-14", (13, 10), (13, 13)),
+            ("Притчи 13:14-16", (13, 14), (13, 15)),
+            ("Притчи 13:13-14", (13, 13), (13, 13)),
         ] {
             assert_eq!(turned(typed, "ru", Synodal, English, &both), (start, end), "{typed}");
         }
@@ -2846,7 +2870,25 @@ mod tests {
         }
         let shown = slides("2 Corinthians 13:12-14", &english, false).remove(0);
         assert_eq!((count(&shown[1], "Приветствуйте"), count(&shown[1], "Благодать")), (1, 1), "{shown:?}");
-        // The proverb English Bibles haven't: nothing beside it, and the next has its own words.
+        // The proverb English Bibles haven't: no words of theirs and no reference, and the
+        // passage's reference in English is of the verses that are there.
+        let named = rows(&mut shelf, &[("syn", main(), reference()), ("kjv", translation(), reference())]);
+        let shown = slides("Притчи 13:14-15", &named, true);
+        assert_eq!(shown[0][1..], ["Притчи 13:14"], "{shown:?}");
+        assert_eq!(shown[1][2], "Притчи 13:15  ·  Proverbs 13:14", "{shown:?}");
+        for (typed, reference) in [
+            ("Притчи 13:13-14", "Притчи 13:13-14  ·  Proverbs 13:13"),
+            ("Притчи 13:14-16", "Притчи 13:14-16  ·  Proverbs 13:14-15"),
+            ("Притчи 4:27-29", "Притчи 4:27-29  ·  Proverbs 4:27"),
+        ] {
+            assert_eq!(slides(typed, &named, false)[0][2], reference);
+        }
+        // One reference at the end of the passage is there though the last verse has no words.
+        let options = BibleOptions { reference: ReferenceStyle::PassageLast, ..BibleOptions::default() };
+        let passage = build_passage("Притчи 13:13-14", &named, &options, None, &mut Asking::nothing()).unwrap();
+        let shown = texts(passage.slide(1).unwrap().1);
+        assert_eq!(shown[1..], ["Притчи 13:13-14  ·  Proverbs 13:13"], "{shown:?}");
+        // Nothing beside it, and the next has its own words.
         let shown = slides("Притчи 13:14-15", &russian, true);
         assert_eq!(shown[0].len(), 1, "{shown:?}");
         assert!(shown[1][1].starts_with("The law of the wise"), "{shown:?}");
