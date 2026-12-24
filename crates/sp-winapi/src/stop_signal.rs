@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use nix::errno::Errno;
 use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, raise, sigaction};
 
-/// The end of the pipe the handler writes to. Set before the handler is, and never closed.
+/// The end of the socket pair the handler writes to. Set before the handler is, and never closed.
 static TOLD: OnceLock<UnixStream> = OnceLock::new();
 
 /// Waits to be told to stop.
@@ -20,13 +20,14 @@ impl Told {
     }
 }
 
-/// All that happens inside the signal: a byte is written to the pipe.
+/// All that happens inside the signal: a byte is written to the socket.
 extern "C" fn told(_signal: std::ffi::c_int) {
     // What the interrupted code was about to read of its own last call is left as it was.
     let before = Errno::last_raw();
-    if let Some(mut pipe) = TOLD.get() {
-        // `write(2)`, which a handler may call; the pipe is empty, so it never waits.
-        let _ = pipe.write(&[1]);
+    if let Some(mut socket) = TOLD.get() {
+        // One write(2) or send(2), whichever std uses for a socket: a handler may call both. The
+        // socket is empty, and set never to wait.
+        let _ = socket.write(&[1]);
     }
     Errno::set_raw(before);
 }
@@ -43,7 +44,8 @@ pub fn take() -> std::io::Result<Told> {
     let action = SigAction::new(SigHandler::Handler(told), flags, SigSet::empty());
     // SAFETY: `told` has a handler's signature and lives as long as the program. All it does is
     // allowed in a handler: it reads a `OnceLock` set before this call and never changed after
-    // (no lock, no allocation), calls write(2), and puts errno back.
+    // (no lock, no allocation), makes one call of write(2) or send(2) (std chooses; POSIX allows both
+    // in a handler), and puts errno back.
     unsafe { sigaction(Signal::SIGTERM, &action) }?;
     Ok(Told(waits))
 }

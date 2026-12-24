@@ -17745,8 +17745,8 @@ impl App {
         el.exit();
     }
 
-    /// The system told the app to stop (`stop_signal`: a service stopped, a computer shutting down,
-    /// a log-out): everything the app's Quit does is done now (`leave_at_once`), with nobody asked
+    /// The system told the app to stop (`stop_signal`: a service stopped, a computer shutting down):
+    /// everything the app's Quit does is done now (`leave_at_once`), with nobody asked
     /// anything, then the loop is told to end.
     #[cfg(unix)]
     fn leave_as_told(&mut self, el: &ActiveEventLoop) {

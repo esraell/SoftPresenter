@@ -483,7 +483,7 @@ app runs (`applog/last_run.rs`); quitting removes it, and a start that finds one
 once that the last run ended without quitting (it crashed, or was closed from outside). Told to stop
 by the system (SIGTERM on a Mac and Linux: `systemctl stop`, a shut-down), the app saves and stops
 first, asking nobody anything (`stop_signal.rs`, `App::leave_as_told`); a second signal ends it at
-once. Changes a run could save nowhere as it ended stay in `running`, and the next start says which
+once. A start told to stop after 20 s without its window counts as one that never finished. Changes a run could save nowhere as it ended stay in `running`, and the next start says which
 in its notices. When a run
 ended before its window was up, the start says so in a message window too, with Continue and Open
 Folder (the log's), and goes on; after two in a row it tries software graphics (Windows and Linux),

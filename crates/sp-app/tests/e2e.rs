@@ -10059,6 +10059,81 @@ fn told_to_stop_while_it_starts_the_app_goes_and_no_crash_is_said() {
     assert_eq!(last_runs_said(&quitted.log), [""; 0], "{}", run.context());
 }
 
+/// Files that take longer to write than the app has for stopping (12 s) are waited for, and so is
+/// what it does after the last of them: it ends as it should, and isn't called a crash.
+#[cfg(unix)]
+#[test]
+fn told_to_stop_with_a_slow_disk_the_app_still_finishes_after_its_last_file() {
+    let name = "told_to_stop_with_a_slow_disk_the_app_still_finishes_after_its_last_file";
+    let Some(it) = Reporting::new(name, true) else { return };
+    let run = &it.run;
+    let songs = ["Alpha", "Beta", "Gamma", "Delta"];
+    let files: Vec<_> = songs.iter().map(|song| put_song(run, song, &format!("{song} words"))).collect();
+    let copy =
+        run.start(&[("SOFTPRESENTER_REPORTS_TEST_URL", it.address.as_str()), ("SOFTPRESENTER_SLOW_WRITES", "5000")]);
+    let app = copy.child.id();
+    it.wait("it has a watcher", || watchers_of(app) == 1);
+    for song in songs {
+        copy.ok(&["slide", "text", song, "1", &format!("{song} changed")]);
+    }
+    tell_to_stop(&[app]);
+    let began = Instant::now();
+    let ended = copy.ended_within(Duration::from_secs(90));
+    let took = began.elapsed();
+    say(&format!("{name}: gone {:.1} s after it was told to stop", took.as_secs_f64()));
+    assert!(took > Duration::from_secs(12), "the files took longer than the limit: {took:?}");
+    ended.assert_clean(run);
+    for (song, file) in songs.iter().zip(&files) {
+        let saved = std::fs::read_to_string(file).expect("its file");
+        assert!(saved.contains(&format!("{song} changed")), "{song}: {saved}");
+    }
+    assert!(!run.data.join("running").exists(), "it left no note of a run that ended badly{}", run.context());
+}
+
+/// A start that hangs, ended from outside by someone who gave up on it, counts as one that never
+/// finished: after two, the next says so and tries software graphics (where there are any).
+#[cfg(unix)]
+#[test]
+fn told_to_stop_after_it_hung_a_start_counts_as_one_that_never_finished() {
+    let name = "told_to_stop_after_it_hung_a_start_counts_as_one_that_never_finished";
+    let Some(run) = Run::new(name) else { return };
+    let running = run.data.join("running");
+    let note = || std::fs::read_to_string(&running).unwrap_or_default();
+    let signal = |signal: &str, app: u32| {
+        let sent = Command::new("/bin/kill").args([signal, &app.to_string()]).status();
+        assert!(sent.is_ok_and(|status| status.success()), "kill {signal}");
+    };
+    for before in 0..2 {
+        let _ = std::fs::remove_file(&run.socket);
+        let mut copy = run.launch(&[]);
+        let app = copy.child.id();
+        let began = Instant::now();
+        // (Its own note: the one left before it no longer says `quiet`.)
+        while !note().contains("\nquiet\n") || !note().contains("\nstarting\n") {
+            assert!(began.elapsed() < START_WITHIN, "it noted that it runs{}", run.context());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Held where it stands for longer than a start takes (20 s), then told.
+        signal("-STOP", app);
+        std::thread::sleep(Duration::from_secs(21));
+        tell_to_stop(&[app]);
+        signal("-CONT", app);
+        assert!(copy.ended_within(Duration::from_secs(30)).is_some(), "it didn't stop{}", run.context());
+        let left = note();
+        assert!(left.contains("\nstarting\n") && !left.contains("\nopened\n"), "{left:?}{}", run.context());
+        assert_eq!(left.contains("\nunfinished 1\n"), before == 1, "{left:?}");
+        // A quiet copy's start never counts: this one is made a person's.
+        std::fs::write(&running, left.replace("quiet\n", "")).expect("the note without it");
+    }
+    let _ = std::fs::remove_file(&run.socket);
+    let copy = run.start(&[]);
+    let log = run.log();
+    let last = log.rsplit("[start] SoftPresenter").next().unwrap_or_default();
+    assert!(last.contains("[start] unfinished starts: the last 2 times, "), "{}", run.context());
+    assert_eq!(last.contains("This start tries software graphics first"), !cfg!(target_os = "macos"), "{last}");
+    copy.quit().assert_clean(&run);
+}
+
 /// On Windows, a log-off, a restart and a shut-down end the app without its own Quit: Windows
 /// tells each window the session is ending, and may end the program as soon as it is answered.
 /// The app must save first what was changed a moment before (words, and a setting whose save
