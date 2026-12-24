@@ -354,7 +354,7 @@ screens and a few preferences, where you can see it and back it up. The log is i
 `~/.local/share/softpresenter/`; on Windows, in `%APPDATA%\SoftPresenter`.) Nothing of yours
 leaves the computer: SoftPresenter sends only small anonymous reports of how it runs and what
 goes wrong, which you can read and turn off in
-Settings › About ([PRIVACY.md](PRIVACY.md)). Before every update SoftPresenter copies your songs,
+Settings › About ([PRIVACY.md](PRIVACY.md)). With every update SoftPresenter copies your songs,
 playlists, themes, settings and screens, but not pictures, videos or Bibles. Settings › About puts
 a copy back or returns to the last version ([how to](docs/help/safety-copies.md)). A library kept in
 `~/Library/Application Support/SoftPresenter/`

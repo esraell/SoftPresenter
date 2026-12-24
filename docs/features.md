@@ -1948,7 +1948,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   time left until the target. It counts over midnight: to 12:00 AM on New Year's Eve, or to 9:00 AM
   from 9:00 PM the evening before. After its time it stays at zero (or runs over) for 12 hours, or
   for 6 hours when the target is between 6:00 PM and 6:00 AM, then counts to the next day's.
-  So a timer to 10:00 AM made on Saturday afternoon shows zero until 10:00 PM: start it after that.
+  So a timer to 10:00 AM made on Saturday afternoon shows zero (or runs over) until 10:00 PM,
+  then counts down by itself if it is running.
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show
   them in a band over the slides until Take off. With a stage screen set up, choose Stage to
   send a note to the people on stage. Each place keeps its own words and both can show at once.
