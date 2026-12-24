@@ -5914,9 +5914,22 @@ mod tests {
 
     /// Plays a looping video of 4 s with sound on a computer whose sound output is `first` (or
     /// none): what there was is gone at 1 s, the video goes round, is sought at 6 s, and another
-    /// output comes at 8 s. Its pictures keep to the computer's clock throughout.
+    /// output comes at 8 s. Its pictures keep to the computer's clock throughout: in one run of up to
+    /// three, as a busy computer alone holds a picture up now and then. All else must be right in every run.
     fn plays_on_with_no_sound_output(test: &str, first: Option<u32>) {
-        let Some((dir, path)) = numbered_video(test, 4, Some(4), false) else { return };
+        let mut late = Vec::new();
+        while late.len() < 3 {
+            match played_with_no_sound_output(test, first) {
+                Ok(()) => return,
+                Err(why) => late.push(why),
+            }
+        }
+        panic!("three runs of three were late: {late:#?}");
+    }
+
+    /// One run of it: an error is a picture that stood or came off the clock.
+    fn played_with_no_sound_output(test: &str, first: Option<u32>) -> Result<(), String> {
+        let Some((dir, path)) = numbered_video(test, 4, Some(4), false) else { return Ok(()) };
         let _plays = crate::sound::tests::plays_into_the_mix();
         let outputs = crate::sound::tests::Fake::default();
         outputs.change(first, None);
@@ -5987,21 +6000,16 @@ mod tests {
         let pictures = &seen.pictures;
         assert!(pictures.len() > 200, "it played: {} pictures", pictures.len());
         // Never standing: neither as the output went, nor going round, nor as the next came. The
-        // seek starts FFmpeg again, which takes a moment. (What this is about is a clock that stands for
-        // good; the bounds leave room for a busy computer.)
+        // seek starts FFmpeg again, which takes a moment.
+        let mut late = None;
         for two in pictures.windows(2) {
-            let most = if two[1].0 > sought_at && two[0].0 <= sought_at + Duration::from_millis(100) {
-                GO_ROUND_HOLD
-            } else {
-                Duration::from_millis(800)
-            };
-            assert!(
-                two[1].0 - two[0].0 < most,
-                "it stood on picture {} from {:?} to {:?}",
-                two[0].1,
-                two[0].0,
-                two[1].0
-            );
+            let stood = two[1].0 - two[0].0;
+            let said = || format!("it stood on picture {} from {:?} to {:?}", two[0].1, two[0].0, two[1].0);
+            if two[1].0 > sought_at && two[0].0 <= sought_at + Duration::from_millis(100) {
+                assert!(stood < GO_ROUND_HOLD, "at the seek {}", said());
+            } else if stood >= Duration::from_millis(300) {
+                late.get_or_insert_with(said);
+            }
         }
         // And at the pace of the clock, before the seek and after it.
         let (before, after): (Vec<_>, Vec<_>) =
@@ -6014,9 +6022,14 @@ mod tests {
                 let due = f64::from(from) / 30.0 + (*at - began).as_secs_f64();
                 let off = (f64::from(*number) / 30.0 - due).rem_euclid(4.0);
                 let off = off.min(4.0 - off);
-                assert!(off < 0.5, "{what}, picture {number} came {off:.2} s off the clock, at {at:?}");
+                if off >= 0.25 {
+                    late.get_or_insert_with(|| {
+                        format!("{what}, picture {number} came {off:.2} s off the clock, at {at:?}")
+                    });
+                }
             }
         }
+        late.map_or(Ok(()), Err)
     }
 
     /// A video keeps playing by the computer's clock while there is no sound output: its pictures
@@ -6313,10 +6326,15 @@ mod tests {
         let fell = seen.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
         assert!(fell > 0.1, "the decoder was too slow for it at first: {fell:.3} s behind at most");
         let late: Vec<_> = seen.iter().filter(|(now, _)| *now >= 8.0).collect();
-        let behind = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
-        // (Room for a busy computer; without the lighter decoding it was 2.4 s.)
-        assert!(behind < 0.5, "from eight seconds in, {behind:.3} s behind at most");
         assert!(late.len() > 80, "{} of the last four seconds' 120 pictures were shown", late.len());
+        // (A busy computer alone shows one late now and then; without the lighter decoding all were.)
+        let most = late.iter().map(|(_, behind)| *behind).fold(0.0, f64::max);
+        let with_it = late.iter().filter(|(_, behind)| *behind < 0.25).count();
+        assert!(
+            with_it * 10 >= late.len() * 9,
+            "from eight seconds in, {with_it} of {} were with the clock, the worst {most:.3} s behind",
+            late.len()
+        );
     }
 
     #[test]

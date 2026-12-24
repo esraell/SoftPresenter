@@ -1816,17 +1816,15 @@ pub(crate) mod tests {
             began.elapsed().as_secs_f64() - frame.load(Ordering::Relaxed) as f64 / f64::from(RATE)
         }
 
-        /// The same over 0.4 s, the middle of a hundred looks: a busy computer plays a moment late now and
-        /// then, and is with the clock again after it; sound that is out of step stays so.
-        fn behind_for_a_while(frame: &AtomicU64, began: &Mutex<Option<Instant>>) -> f64 {
-            let mut looks: Vec<f64> = (0..101)
-                .map(|_| {
-                    std::thread::sleep(Duration::from_millis(4));
-                    Counted::behind(frame, began)
-                })
-                .collect();
-            looks.sort_by(f64::total_cmp);
-            looks[looks.len() / 2]
+        /// That the sound is with its clock ([`WITH_ITS_CLOCK`]) in at least 90 of a hundred looks over
+        /// 0.4 s: a busy computer alone plays a moment late now and then; sound out of step stays so.
+        fn keeps_to_its_clock(what: &str, frame: &AtomicU64, began: &Mutex<Option<Instant>>) {
+            let looks = [(); 100].map(|()| {
+                std::thread::sleep(Duration::from_millis(4));
+                Counted::behind(frame, began)
+            });
+            let with_it = looks.iter().filter(|behind| behind.abs() < WITH_ITS_CLOCK).count();
+            assert!(with_it >= 90, "the video {what}: with its clock in {with_it} of 100 looks, {looks:.3?} s behind");
         }
     }
 
@@ -1969,18 +1967,13 @@ pub(crate) mod tests {
             assert!(gone_for(gone).is_some_and(|gone| gone >= Duration::from_millis(1400)));
             assert_eq!(track_at.load(Ordering::Relaxed), held, "the track waits");
             for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
-                let behind = Counted::behind_for_a_while(frame, began);
-                assert!(
-                    behind.abs() < WITH_ITS_CLOCK,
-                    "the video {what} is {behind:.3} s behind its clock with no output"
-                );
+                Counted::keeps_to_its_clock(&format!("{what} with no output"), frame, began);
             }
             fake.change(Some(2), None);
             until("the sound is back", || gone_for(gone).is_none());
             some_time();
             for (what, frame, began) in [("playing", &frame, &began), ("begun", &later_frame, &later_began)] {
-                let behind = Counted::behind_for_a_while(frame, began);
-                assert!(behind.abs() < WITH_ITS_CLOCK, "the video {what} is {behind:.3} s behind its clock after");
+                Counted::keeps_to_its_clock(&format!("{what}, after"), frame, began);
             }
             assert!(track_at.load(Ordering::Relaxed) > held + 10_000, "the track goes on");
         });
