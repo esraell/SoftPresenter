@@ -569,6 +569,16 @@ impl Reply {
         self.warnings.push(Warned { code: warning.word().to_owned(), text: text.into() });
     }
 
+    /// Says that what the command changed holds in the app but isn't on the disk, and why: a script
+    /// must be able to tell, and must not make the change again (`data.applied`).
+    pub(crate) fn not_saved(&mut self, why: impl Into<String>) {
+        let why = why.into();
+        self.text.push('\n');
+        self.text.push_str(&why);
+        self.warn(Warning::NotSaved, why);
+        self.put("applied", serde_json::json!(true));
+    }
+
     /// Puts `value` under `key` in `data`, when `data` is nothing yet or an object (a list's
     /// data is left as it is: a list has nothing to add).
     pub(crate) fn put(&mut self, key: &str, value: serde_json::Value) {
@@ -1618,6 +1628,19 @@ pub(crate) struct MixerReply {
     send: Box<dyn FnOnce(Reply)>,
 }
 
+/// The reply to a change of the live values' sources or the outputs, held until the thread that
+/// saves them is done, so it can say if it couldn't, or until [`SAVE_WAIT`] is up.
+pub(crate) struct SavingReply {
+    saving: Vec<crate::gear::here::Saving>,
+    until: Instant,
+    reply: Reply,
+    send: Box<dyn FnOnce(Reply)>,
+}
+
+/// How long such a reply waits: a save takes a few milliseconds, but a network folder may never
+/// answer.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
 /// A media show reply waiting for the capture thread to start giving pictures or report a failure.
 pub(crate) struct CaptureReply {
     item: sp_model::Uuid,
@@ -1758,6 +1781,9 @@ fn reply_json(mut reply: Reply) -> String {
     // Scripts read the replies: in English whatever language the window speaks, even where a
     // reply repeats what the window said.
     reply.text = crate::i18n::english_of(&reply.text);
+    for warning in &mut reply.warnings {
+        warning.text = crate::i18n::english_of(&warning.text);
+    }
     serde_json::to_string(&reply).unwrap_or_default()
 }
 
@@ -3672,6 +3698,7 @@ impl crate::App {
         self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
+        self.saves_due.clear();
         self.adding_reply_due = None;
         forget_noted();
         self.bringing.reply_due = None;
@@ -3874,16 +3901,11 @@ impl crate::App {
         }
         std::mem::take(&mut self.packs_asked).add_to(&mut reply);
         for at in self.held_songs.iter().filter(|at| !held_before.contains(at)) {
-            // The change is made in the app but not saved: a script must be able to tell, and
-            // must not make it again (`data.applied`).
             let title = self.show.presentations().get(*at).map_or("The song", |song| song.title.as_str());
             let said = format!(
                 "Not saved: {title}'s file was changed outside SoftPresenter. sp song reload {title} --now takes the file's version; sp song keep {title} saves this one."
             );
-            reply.text.push('\n');
-            reply.text.push_str(&said);
-            reply.warn(Warning::NotSaved, said);
-            reply.put("applied", serde_json::json!(true));
+            reply.not_saved(said);
         }
         // What it made, changed or removed, each with its new revision (`revs`).
         if let Some(before) = before.filter(|_| reply.ok) {
@@ -4613,6 +4635,41 @@ impl crate::App {
             }
         }
         self.held_mixer.iter().map(|held| held.until.min(now + Duration::from_millis(40))).min()
+    }
+
+    /// Holds the reply to a change until it is saved (`answer_saving`).
+    pub(crate) fn hold_saving_reply(
+        &mut self,
+        saving: Vec<crate::gear::here::Saving>,
+        reply: Reply,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        let until = Instant::now() + SAVE_WAIT;
+        self.held_saving.push(SavingReply { saving, until, reply, send: Box::new(send) });
+    }
+
+    /// Sends each reply held for a save that is done, or whose wait is up, saying so if what was
+    /// changed isn't on the disk. Says when to look again: the thread that saves wakes the app
+    /// before that, as a rule.
+    pub(crate) fn answer_saving(&mut self, quitting: bool) -> Option<Instant> {
+        let now = Instant::now();
+        for mut held in std::mem::take(&mut self.held_saving) {
+            let done: Vec<_> = held.saving.iter().map(crate::gear::here::Saving::done).collect();
+            let waits = done.iter().any(Option::is_none);
+            if waits && !quitting && now < held.until {
+                self.held_saving.push(held);
+                continue;
+            }
+            if waits {
+                held.reply.not_saved(crate::i18n::t(
+                    "notices.save.not_yet",
+                    "The change is made, but it isn't saved yet: the disk is slow to answer.",
+                ));
+            }
+            done.into_iter().flatten().filter_map(Result::err).for_each(|why| held.reply.not_saved(why));
+            (held.send)(held.reply);
+        }
+        self.held_saving.iter().map(|held| held.until).min()
     }
 
     pub(crate) fn answer_capture(&mut self, quitting: bool) -> Option<Instant> {
@@ -7100,6 +7157,23 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A reply's warnings are read by scripts too: in English whatever the window speaks.
+    #[test]
+    fn a_replys_warnings_are_in_english_on_the_wire() {
+        let german = crate::i18n::Language::German;
+        let (said, wire) = crate::i18n::with_language(german, || {
+            let full = std::io::Error::other("test 7141");
+            let said = crate::whole_file::What::Outputs.not_saved(&full);
+            let mut reply = super::Reply::done("Done.");
+            reply.not_saved(&said);
+            (said, super::reply_json(reply))
+        });
+        assert!(said.starts_with("Die Ausgaben konnten nicht gespeichert werden"), "{said}");
+        let wire: serde_json::Value = serde_json::from_str(&wire).expect("a reply");
+        let text = wire["warnings"][0]["text"].as_str().expect("its text");
+        assert!(text.starts_with("Could not save the outputs: "), "{text}");
     }
 
     #[test]

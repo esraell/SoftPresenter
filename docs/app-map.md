@@ -451,6 +451,7 @@ of this one copies it to Documents, checks the copy, and keeps the old folder as
 | `.softpresenter-library` | Says the folder is SoftPresenter's library |
 | `Not saved/` | SoftPresenter's version of a song or theme whose file changed outside the app, kept on quitting before Reload or Keep mine was chosen |
 | `<name> (could not be read).json` | A settings file the start couldn't read (cut short, zeros, not text, from a newer version), kept as it was beside where it was, with ` 2`, ` 3`… for later ones; the notices said where (`whole_file.rs`) |
+| `<name> (changed elsewhere DATE TIME).json` | A settings file, the playlists, the libraries or the media bin as another computer or program saved it while the app ran, kept before the app's own went over it, the newest five of each, the others for 30 days, 50 at most; the notices said where (`whole_file.rs`) |
 | `Backup before song ids/` | Files as they were before songs were named by id (only where that was done in place) |
 | `Backup before tidying DATE/` | Each song's file as it was before `sp library tidy --apply` changed it (`tidy_cli.rs`); a second tidy the same day makes `… DATE 2/` |
 | `Backup before replacing DATE/` | Each song's file as it was before a song pack's version went over it, and the app's version where the file isn't that (Replace; copied on a thread, `pack_keep.rs`); a second time the same day makes `… DATE 2/` |

@@ -27735,6 +27735,49 @@ fn timelychurchs_newer_version_waits_for_the_slide_open_in_the_editor() {
     copy.quit().assert_clean(&run);
 }
 
+/// The church above, which takes Open Field out of its services once changed.
+fn church_with_a_song_less(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
+    let (status, body) = church_answer(target, changed);
+    if !changed || !target.split('?').next().unwrap_or("").ends_with("/services") {
+        return (status, body);
+    }
+    let mut answer: Value = serde_json::from_slice(&body).expect("the services");
+    for service in answer["services"].as_array_mut().into_iter().flatten() {
+        service["items"].as_array_mut().expect("its items").truncate(1);
+    }
+    (status, answer.to_string().into_bytes())
+}
+
+/// TimelyChurch's newer version of a playlist the church changed, taken with `timelychurch
+/// use-newer`, is one step: Undo brings the church's back whole, and Redo takes the newer again.
+#[test]
+fn timelychurchs_newer_playlist_is_one_step_undo_takes_back() {
+    let Some(run) = Run::new("timelychurchs_newer_playlist_is_one_step_undo_takes_back") else { return };
+    let church = SourceStandIn::serve(church_with_a_song_less);
+    let address = format!("http://127.0.0.1:{}/api/v1/worship", church.port);
+    let copy = run.start(&[LOOK_OFF, ("SOFTPRESENTER_TIMELYCHURCH_URL", address.as_str())]);
+    pair_with_the_church(&run, &copy);
+    let made = || copy.ok(&["timelychurch", "services"]).data[0]["name"].as_str().map(str::to_owned);
+    wait_for(&run, "its playlist never came", &|| made().is_some());
+    let name = made().expect("the playlist's name");
+    let has = |what: &str| copy.ok(&["playlist", &name]).data.to_string().contains(what);
+    copy.ok(&["playlist", "header", "Ours only", "in", &name]);
+    church.change();
+    copy.ok(&["timelychurch", "check"]);
+    wait_for(&run, "never offered", &|| {
+        let waiting = copy.ok(&["timelychurch", "newer"]).data;
+        waiting["playlists"].as_array().is_some_and(|lists| lists.iter().any(|list| list["playlist"] == name.as_str()))
+    });
+    assert!(has("Ours only") && has("Open Field"), "{}", run.context());
+    copy.ok(&["timelychurch", "use-newer", &name]);
+    assert!(!has("Ours only") && !has("Open Field"), "{}", run.context());
+    copy.ok(&["undo"]);
+    assert!(has("Ours only") && has("Open Field"), "the church's own is back whole{}", run.context());
+    copy.ok(&["redo"]);
+    assert!(!has("Ours only") && !has("Open Field"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// The church above, which has deleted Quiet Harbour once changed: it is asked for and isn't there.
 fn church_without_harbour(target: &str, changed: bool) -> (&'static str, Vec<u8>) {
     let asked = target.split('?').next().unwrap_or("");

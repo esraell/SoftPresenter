@@ -1789,7 +1789,7 @@ and the copyright line keep their look.
 | `version list` (or `version`) | The versions, the themes that have each with their templates, and which is on |
 | `version add NAME to THEME [from TEMPLATE…]` | Gives a theme a version, starting from copies of the templates named (each one word, or quoted), or of its song templates. A name another theme's version has makes it that version, so the screens switch together |
 | `version rename OLD NEW` | Renames a version in every theme that has it (`version rename OLD to NEW` too) |
-| `version remove NAME from THEME` | Takes a version out of a theme, with its templates, at once (`sp undo` puts it back). A version no theme has any more is gone, and playlist items set to it show in the usual look |
+| `version remove NAME from THEME` | Takes a version out of a theme, with its templates, at once (`sp undo` puts it back). A version no theme has any more is gone, and playlist items set to it show in the usual look until it is back |
 | `version use NAME [--keep]`, `version off` | Shows every screen whose theme has it in that version, until the next item goes on screen (with `--keep`, until switched back); `off` is the usual look. With nothing on screen, it waits for the next item |
 | `version keep on\|off` | The version on stays after the next item, or ends with it |
 | `playlist item N show-with NAME\|usual [--keep] [in PLAYLIST]` | A song or passage of a playlist brings that version when it goes on screen (and keeps it after, with `--keep`); it is the playlist's, the song itself doesn't change |
@@ -2829,7 +2829,9 @@ With `--json`, every reply is one JSON object, with the same fields whatever the
 `ok` is false when the command was refused or not done; `text` then says why and `code` says
 what kind of refusal it is, in a word a script can match ([below](#codes-and-exit-codes)).
 `warnings` lists what went through but needs attention, each `{code, text}`: `not_saved` when a
-change was made in the app but not saved over its song's file, which changed outside the app
+change was made in the app but isn't on the disk: its song's file changed outside the app, so it
+isn't saved over it, or the settings of the mixer, the switcher, the live values' sources or the
+outputs couldn't be saved (a full disk, say), so the change holds until SoftPresenter quits
 (the reply is ok, and `data.applied` is true: don't make the change again). A change from the
 command line also gives `data.state`: `version`, the number of the last event said (the `seq` of
 [Remote Control's events](remote-api.md)), which every change moves on, and `token`, as `status`

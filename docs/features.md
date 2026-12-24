@@ -196,6 +196,17 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
+- **A settings file changed elsewhere is kept** (`whole_file.rs`). When another computer with the
+  library in a synced or shared folder, a person or a script saves the playlists, the libraries,
+  the media bin or a settings file (the live values' sources and the outputs too) while the app
+  runs, the app's next save of that file first keeps the other version beside it, as
+  `services (changed elsewhere 2026-12-23 23.20.05).json`: the newest five of each file, the
+  others for 30 days, 50 at most. One that can't be copied gets that name itself. The
+  notices say so once a run for each file, with where it is (one found as the app quits, at the
+  next start, from `not-told.json` beside `video-decoding.txt`); the log has each. The app goes on
+  with its own version: nothing is asked or put together, and nothing stops the save. A file a
+  sync program only touched, or copied again as it was, says nothing. The sound desk's and the
+  switcher's settings are each computer's own already.
 - **Going back a version keeps a copy of the settings** (`went_back.rs`). A development build or
   a pre-release notes its version in the library (`.last-used-by`). When an older one starts on
   a library a newer one used last, it first copies the settings files, as they are, into
@@ -2902,7 +2913,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     then it stays until switched back. Switched on with nothing on screen, it waits for the next
     item.
   - Each theme file keeps its versions' names and templates. A version no theme has any more is
-    gone, and items set to it go back to the usual look. An older SoftPresenter opening the file
+    gone, and items set to it show in the usual look, keeping their setting: put back (Undo),
+    the version shows them again. An older SoftPresenter opening the file
     draws the usual look.
 
 ![The theme editor: the Built-in theme's Two languages template with its main box selected, and a second theme, Lower Third, in the list](images/themes.png)
@@ -4567,6 +4579,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 ## A sound desk and a video switcher
 
+- What is set up here, and the outputs and the live values' sources, is said when it couldn't be
+  saved (a full disk, a disk pulled out): once in the notices, and in the command's reply (the
+  warning `not_saved`). It holds until SoftPresenter quits, and goes with the next change saved.
 - **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
   address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
   fill and key, and whether the graphics are on air; `sp atem` also says what is on program and
