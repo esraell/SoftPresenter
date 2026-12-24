@@ -1648,6 +1648,28 @@ mod tests {
         let _ = Retained::autorelease_ptr(made);
     }
 
+    /// HEVC in 4K stays with the system's player on a Mac that says it isn't playable there, as its
+    /// graphics chip doesn't decode it, and yet decodes it: FFmpeg is slower with it. The same file marked
+    /// "hev1", which the system's player gives no picture of, goes to FFmpeg. (Only on such a Mac, a Mac
+    /// mini of 2014 for one, is the first more than a formality: on newer ones it is playable too.)
+    #[test]
+    fn a_video_the_system_decodes_slowly_is_its_own_to_play_and_one_it_cannot_decode_is_not() {
+        let hevc = include_bytes!("../samples/hevc-2160p.mp4");
+        let marked = |kind: &[u8; 4]| {
+            let mut bytes = hevc.to_vec();
+            let at = bytes.windows(4).position(|four| four == b"hvc1").expect("the sample names its codec");
+            bytes[at..at + 4].copy_from_slice(kind);
+            let name = String::from_utf8_lossy(kind);
+            let path = std::env::temp_dir().join(format!("softpresenter-decodes-{name}-{}.mp4", std::process::id()));
+            std::fs::write(&path, bytes).expect("the sample written");
+            let plays = plays(&path);
+            let _ = std::fs::remove_file(&path);
+            plays
+        };
+        assert_eq!(marked(b"hvc1"), Some(true), "HEVC in 4K");
+        assert_eq!(marked(b"hev1"), Some(false), "the same marked hev1");
+    }
+
     /// The threads that read stills and pictures live as long as the app, and macOS empties such a
     /// thread's own pool only as it ends. (No file is needed: each asks for its address first, where
     /// the object is left. What the system itself leaves can't be seen from here.)
