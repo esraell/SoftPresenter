@@ -24,7 +24,9 @@
 //!
 //! **Publishing runs only while something reads.** Every reader holds a [`Subscription`] while it
 //! is there (a page connected, an output switched on); while none is held, the app publishes no
-//! parts and the engine costs nothing. A reader that asks once (a page saying hello) asks the
+//! parts and the engine costs nothing. A reader says which parts it reads
+//! ([`Subscription::read_only`]): those that grow with the library are made only while something
+//! reads them ([`Engine::reads`]). A reader that asks once (a page saying hello) asks the
 //! app for a fresh publish first. The pace is the app's `remote::state::Cadence`: a change at most
 //! every 50 ms, the seldom-changing parts each second, a command's change at once.
 //!
@@ -54,7 +56,7 @@ pub mod hub;
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -70,6 +72,34 @@ pub const API: u32 = 1;
 /// How many events are kept for readers coming back.
 pub const KEPT_EVENTS: usize = 1024;
 
+/// Who reads the state now.
+#[derive(Default)]
+struct Readers {
+    /// Each by its number, with the parts it reads (`None`: all of them).
+    there: Vec<(u64, Option<Vec<String>>)>,
+    /// The app has published since there began to be readers ([`Engine::kept_current`]).
+    published: bool,
+    /// The seldom-changing parts gone through for a publish since something began to read them:
+    /// what is published of one of these is no older than its next time ([`Engine::kept_up`]).
+    kept_up: HashSet<&'static str>,
+}
+
+impl Readers {
+    fn read(&self, part: &str) -> bool {
+        self.there.iter().any(|(_, parts)| parts.as_ref().is_none_or(|parts| parts.iter().any(|name| name == part)))
+    }
+
+    /// After a reader has gone or reads other parts: those nothing reads now aren't kept up, and with
+    /// no reader left nothing is.
+    fn changed(&mut self) {
+        self.published &= !self.there.is_empty();
+        let unread: Vec<&'static str> = self.kept_up.iter().copied().filter(|part| !self.read(part)).collect();
+        for part in unread {
+            self.kept_up.remove(part);
+        }
+    }
+}
+
 /// The show's state as published, the events as said, and who reads them.
 pub struct Engine {
     hub: Mutex<Hub>,
@@ -83,7 +113,8 @@ pub struct Engine {
     stirred: Mutex<u64>,
     stir: Condvar,
     /// The readers there are now, of every kind.
-    subscribers: AtomicUsize,
+    readers: Mutex<Readers>,
+    next_reader: AtomicU64,
 }
 
 #[derive(Default)]
@@ -163,7 +194,8 @@ impl Engine {
             seqs: watch::channel(0).0,
             stirred: Mutex::new(0),
             stir: Condvar::new(),
-            subscribers: AtomicUsize::new(0),
+            readers: Mutex::default(),
+            next_reader: AtomicU64::new(0),
         })
     }
 
@@ -256,24 +288,64 @@ impl Engine {
         self.seqs.subscribe()
     }
 
-    /// Counts a reader in for as long as the subscription lives.
+    /// Counts a reader in for as long as the subscription lives. It reads every part, until it
+    /// says which ([`Subscription::read_only`]).
     pub fn subscribe(self: &Arc<Self>) -> Subscription {
-        self.subscribers.fetch_add(1, Ordering::AcqRel);
-        Subscription { engine: self.clone() }
+        let reader = self.next_reader.fetch_add(1, Ordering::Relaxed);
+        self.readers().there.push((reader, None));
+        Subscription { engine: self.clone(), reader }
     }
 
     /// How many readers there are now: the app publishes only while there is one.
     pub fn subscribers(&self) -> usize {
-        self.subscribers.load(Ordering::Acquire)
+        self.readers().there.len()
+    }
+
+    /// Whether a reader there is now reads this part.
+    pub fn reads(&self, part: &str) -> bool {
+        self.readers().read(part)
+    }
+
+    /// The app has just published, and gone through these seldom-changing parts for it: each that
+    /// something reads is kept up from now on, until nothing does; and so is all the rest, while there
+    /// is any reader.
+    pub fn went_through(&self, parts: &[&'static str]) {
+        let mut readers = self.readers();
+        readers.published = !readers.there.is_empty();
+        for part in parts.iter().copied() {
+            if readers.read(part) {
+                readers.kept_up.insert(part);
+            }
+        }
+    }
+
+    /// Whether what is published is as it is now, but for the seldom-changing parts, each of which has
+    /// its own answer ([`Engine::kept_up`]). That there is a reader isn't enough, as there.
+    pub fn kept_current(&self) -> bool {
+        self.readers().published
+    }
+
+    /// Whether what is published of a seldom-changing part is as it is now, give or take its time.
+    /// That something reads it isn't enough: a reader is there before the app has published for it,
+    /// and what there is may be hours old then, or nothing.
+    pub fn kept_up(&self, part: &str) -> bool {
+        self.readers().kept_up.contains(part)
+    }
+
+    fn readers(&self) -> MutexGuard<'_, Readers> {
+        self.readers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// A reader for an output's own thread: the parts named (all of them with none) and the
     /// events matching `events` (none with none; see [`Patterns`]), from now on. It counts as a
     /// subscriber while it lives.
     pub fn listen(self: &Arc<Self>, parts: &[&str], events: &[&str]) -> Listener {
+        let subscription = self.subscribe();
+        let parts: Vec<String> = parts.iter().map(|name| (*name).to_owned()).collect();
+        subscription.read_only((!parts.is_empty()).then_some(parts.as_slice()));
         Listener {
-            subscription: self.subscribe(),
-            parts: parts.iter().map(|name| (*name).to_owned()).collect(),
+            subscription,
+            parts,
             events: Patterns(events.iter().map(|pattern| (*pattern).to_owned()).collect()),
             epoch: String::new(),
             version: 0,
@@ -306,11 +378,27 @@ impl Engine {
 /// A reader counted in: the app publishes while any is held. Dropped, it counts out.
 pub struct Subscription {
     engine: Arc<Engine>,
+    reader: u64,
+}
+
+impl Subscription {
+    /// Says which parts it reads from now on (`None`: all of them). One that isn't kept up
+    /// ([`Engine::kept_up`]) may be from long ago: the app is asked for a fresh publish before it
+    /// is taken.
+    pub fn read_only(&self, parts: Option<&[String]>) {
+        let mut readers = self.engine.readers();
+        if let Some((_, reads)) = readers.there.iter_mut().find(|(reader, _)| *reader == self.reader) {
+            *reads = parts.map(<[String]>::to_vec);
+        }
+        readers.changed();
+    }
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.engine.subscribers.fetch_sub(1, Ordering::AcqRel);
+        let mut readers = self.engine.readers();
+        readers.there.retain(|(reader, _)| *reader != self.reader);
+        readers.changed();
     }
 }
 
@@ -597,6 +685,64 @@ mod tests {
         drop(page);
         assert_eq!(engine.subscribers(), 1);
         drop(output);
+        assert_eq!(engine.subscribers(), 0);
+    }
+
+    #[test]
+    fn a_part_is_kept_up_once_published_for_a_reader_until_nothing_reads_it() {
+        let engine = Engine::with_epoch("e".to_owned());
+        engine.went_through(&["bin"]);
+        assert!(!engine.kept_up("bin"), "published once for nobody: it ages from now on");
+        let first = engine.subscribe();
+        assert!(engine.reads("bin") && !engine.kept_up("bin"), "read, and not published for it yet");
+        engine.went_through(&["bin"]);
+        assert!(engine.kept_up("bin") && !engine.kept_up("library"));
+        // It stays so while any reader of it is there.
+        let second = engine.subscribe();
+        drop(first);
+        assert!(engine.kept_up("bin"));
+        second.read_only(Some(&["now".to_owned()]));
+        second.read_only(None);
+        assert!(!engine.kept_up("bin"), "for a moment nothing read it");
+    }
+
+    #[test]
+    fn the_state_is_current_once_published_for_a_reader_until_none_is_left() {
+        let engine = Engine::with_epoch("e".to_owned());
+        engine.went_through(&[]);
+        assert!(!engine.kept_current(), "published once for nobody: it ages from now on");
+        let first = engine.listen(&["now"], &[]);
+        assert!(!engine.kept_current(), "a reader, and nothing published for it yet");
+        engine.went_through(&[]);
+        assert!(engine.kept_current());
+        let second = engine.subscribe();
+        drop(first);
+        assert!(engine.kept_current(), "one is left");
+        drop(second);
+        let _third = engine.subscribe();
+        assert!(!engine.kept_current(), "for a moment there was none");
+    }
+
+    #[test]
+    fn a_part_is_read_only_while_a_reader_that_reads_it_is_there() {
+        let engine = Engine::with_epoch("e".to_owned());
+        assert!(!engine.reads("bin") && !engine.reads("now"), "nobody reads");
+        // An output, as `App` has it: `now` alone, however long it stays.
+        let output = engine.listen(&["now"], &["*"]);
+        assert!(engine.reads("now") && !engine.reads("bin"));
+        // A page that names no parts reads them all; one that names some, those.
+        let page = engine.subscribe();
+        assert!(engine.reads("bin") && engine.reads("library"));
+        page.read_only(Some(&["bin".to_owned()]));
+        assert!(engine.reads("bin") && !engine.reads("library"));
+        page.read_only(None);
+        assert!(engine.reads("library"));
+        drop(page);
+        assert!(engine.reads("now") && !engine.reads("bin"));
+        // A listener that names none reads them all.
+        let all = engine.listen(&[], &[]);
+        assert!(engine.reads("bin"));
+        drop((output, all));
         assert_eq!(engine.subscribers(), 0);
     }
 

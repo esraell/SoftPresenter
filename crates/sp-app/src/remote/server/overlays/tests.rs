@@ -395,6 +395,7 @@ fn the_listeners_stream_gives_what_the_pages_draw_and_nothing_more() {
         assert!(first.get("you").is_none() && first.get("epoch").is_none(), "{first}");
         assert_eq!(test.local.as_ref().expect("running").streams(), 1);
         assert_eq!(test.engine.subscribers(), 1, "the app publishes while a page reads");
+        assert!(test.engine.reads("now") && !test.engine.reads("bin"), "and only what the pages draw from");
         assert!(test.fake.refreshed.load(Ordering::Acquire) >= 1, "asked to publish as the page connected");
         // A change in what the pages draw comes; one in anything else doesn't.
         test.publish(now("I have already come", "Wrap up"), 2);
@@ -785,6 +786,22 @@ fn the_listener_says_what_the_pages_draw_from_once_as_json() {
     assert!(said["now"].as_u64().is_some());
     assert_eq!(test.ask("GET", "/overlay/now", &[("Host", "evil.example")]).status, 421);
     assert_eq!(test.ask("GET", "/overlay/now", &[("Origin", "https://evil.example")]).status, 403);
+}
+
+/// A page that asks as another reader has only just come has the app publish first; once the app has
+/// published for that reader, what there is is kept up, and nobody asks it again.
+#[test]
+fn a_page_that_polls_has_the_app_asked_until_it_publishes_for_a_reader() {
+    let test = start_test("polls");
+    test.publish(serde_json::json!({"words": "A"}), 1);
+    let _output = test.engine.listen(&["now"], &[]);
+    assert_eq!(test.get("/overlay/now").status, 200);
+    let asked = test.fake.refreshed.load(Ordering::Acquire);
+    assert_eq!(asked, 1, "a reader is there, and nothing is published for it yet");
+    test.engine.went_through(&[]);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(test.get("/overlay/now").status, 200);
+    assert_eq!(test.fake.refreshed.load(Ordering::Acquire), asked);
 }
 
 #[test]

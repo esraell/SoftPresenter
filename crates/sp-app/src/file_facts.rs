@@ -36,6 +36,8 @@ struct Facts {
 pub struct FileFacts {
     of: HashMap<PathBuf, Facts>,
     changes: u64,
+    /// How many files are known to be missing.
+    missing: usize,
 }
 
 impl FileFacts {
@@ -53,17 +55,30 @@ impl FileFacts {
         changed
     }
 
+    /// Whether any file is known to be missing, and so is to be looked for: asked at every pass of the
+    /// window's loop, however many files there are.
+    pub fn any_missing(&self) -> bool {
+        self.missing > 0
+    }
+
+    fn put_picture(&mut self, path: &Path, now: Option<Unavailable>) -> bool {
+        let gone = |picture: Option<Unavailable>| usize::from(picture == Some(Unavailable::Missing));
+        self.missing -= gone(self.of.get(path).and_then(|facts| facts.picture));
+        self.missing += gone(now);
+        self.put(path, |facts| &mut facts.picture, now)
+    }
+
     /// Its picture couldn't be had. True when that is new. (One whose file has gone isn't being copied.)
     pub fn no_picture(&mut self, path: &Path, why: Unavailable) -> bool {
         if why == Unavailable::Missing {
             self.put(path, |facts| &mut facts.copying, false);
         }
-        self.put(path, |facts| &mut facts.picture, Some(why))
+        self.put_picture(path, Some(why))
     }
 
     /// Its picture was read, or it is no longer the bin's. True when it had been in the way.
     pub fn has_picture(&mut self, path: &Path) -> bool {
-        self.of.contains_key(path) && self.put(path, |facts| &mut facts.picture, None)
+        self.of.contains_key(path) && self.put_picture(path, None)
     }
 
     /// What its check answered. A video in which it found nothing that keeps it from being played can be
@@ -386,6 +401,24 @@ mod tests {
         assert!(facts.failed_to_play(&one) && !facts.failed_to_play(&other));
         assert!(!facts.forget_failures_but(std::slice::from_ref(&one)), "nothing more to let go of");
         assert!(facts.forget_failures_but(&[]) && !facts.any_failure());
+    }
+
+    #[test]
+    fn whether_any_file_is_missing_is_known_without_looking_through_them() {
+        let (one, other) = (Path::new("/one.png"), Path::new("/other.mp4"));
+        let mut facts = FileFacts::default();
+        facts.no_picture(one, Unavailable::Unreadable);
+        facts.checked(other, Marks::default());
+        assert!(!facts.any_missing(), "there, and refused or checked");
+        facts.no_picture(one, Unavailable::Missing);
+        facts.no_picture(one, Unavailable::Missing);
+        facts.no_picture(other, Unavailable::Missing);
+        assert!(facts.has_picture(one) && facts.any_missing(), "the other is still missing");
+        facts.no_picture(other, Unavailable::Unreadable);
+        assert!(!facts.any_missing(), "there again, though it can't be read");
+        facts.has_picture(other);
+        facts.has_picture(Path::new("/never.png"));
+        assert!(!facts.any_missing());
     }
 
     #[test]

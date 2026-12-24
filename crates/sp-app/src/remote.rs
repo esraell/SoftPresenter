@@ -341,6 +341,10 @@ pub struct Remote {
     /// When the state was last published, and its seldom-changing parts.
     pub(crate) published: Option<Instant>,
     pub(crate) published_slow: Option<Instant>,
+    /// What the library and the bin were made of when last published: neither is made again until
+    /// that changes.
+    library_from: Option<state::LibraryFrom<'static>>,
+    bin_from: Option<state::BinFrom<'static>>,
     /// Something has happened since the state was last published that may have changed it: an
     /// event came, or a clock's time ([`Remote::stir`]).
     pub(crate) stirred: bool,
@@ -460,6 +464,8 @@ impl Remote {
             thumbs_reading: Vec::new(),
             published: None,
             published_slow: None,
+            library_from: None,
+            bin_from: None,
             stirred: false,
             published_language: None,
             clock: Clock::new(),

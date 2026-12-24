@@ -66,7 +66,8 @@ const AGAIN_AT_MOST: Duration = Duration::from_secs(300);
 const TRIES: u32 = 12;
 /// How long after the start the library's own videos wait to be checked.
 const AFTER_START: Duration = Duration::from_secs(5);
-/// How often the window compares the library with what was asked about, at most.
+/// How often the window sees whether the library changed, at most; it is compared with what was
+/// asked about only then ([`Sources`]).
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// How many files are remembered.
 const REMEMBERED: usize = 5000;
@@ -1151,6 +1152,40 @@ impl Worker {
 /// A song as it was when it was looked through, and the videos in its boxes.
 type SongVideos = (Weak<sp_model::Presentation>, Vec<PathBuf>);
 
+/// What the library's videos, and what is known of their files, are read from. While all of it is
+/// as it was, so are they, and nothing of the library is gone through.
+///
+/// A file that vanishes, or comes back, without a change of the app's is not seen here but by the
+/// bin, which reads it when it is used and looks for the missing ones every few seconds
+/// (`App::tick_missing_media`): it writes what it finds into the files' facts, and so moves `files`.
+#[derive(PartialEq)]
+struct Sources {
+    /// The bin's items ([`sp_engine::Show::media_version`]), and the songs.
+    items: u64,
+    songs: u64,
+    /// The bin's small copies, and whether those of the start have all been read.
+    pictures: u64,
+    bin_read: bool,
+    /// What is known of the files ([`crate::file_facts::FileFacts::changes`]).
+    files: u64,
+    /// The videos in the boxes of themes, props and stage layouts: few, and they have no number that
+    /// says they changed.
+    boxes: Vec<PathBuf>,
+}
+
+impl Sources {
+    fn of(
+        show: &sp_engine::Show,
+        pictures: &crate::bin_pictures::BinPictures,
+        bin_read: bool,
+        files: &crate::file_facts::FileFacts,
+        boxes: Vec<PathBuf>,
+    ) -> Sources {
+        let (items, songs) = (show.media_version(), show.version());
+        Sources { items, songs, pictures: pictures.small_changes(), bin_read, files: files.changes(), boxes }
+    }
+}
+
 /// The checks as the window has them.
 #[derive(Default)]
 pub struct Checks {
@@ -1165,6 +1200,8 @@ pub struct Checks {
     at_start: Option<(Instant, Vec<PathBuf>)>,
     begun: bool,
     looked: Option<Instant>,
+    /// What the library was read from at the last look.
+    sources: Option<Sources>,
     /// The songs' version ([`sp_engine::Show::version`]) when the videos in boxes on their slides
     /// were last looked for, and what was found in each. A song is looked through again only when
     /// it is another than the one kept here, which holds nothing of it.
@@ -1281,6 +1318,13 @@ impl Checks {
         }
     }
 
+    /// Whether anything the library's videos are read from is another than at the last look.
+    fn changed(&mut self, now: Sources) -> bool {
+        let changed = self.sources.as_ref() != Some(&now);
+        self.sources = Some(now);
+        changed
+    }
+
     /// Asks about the videos not asked about yet, of all there are now.
     fn ask_new(&mut self, now: Vec<PathBuf>) {
         let there: HashSet<&PathBuf> = now.iter().collect();
@@ -1355,6 +1399,12 @@ pub fn made_up(look: &str, videos: Vec<PathBuf>, state: &mut crate::home::HomeSt
     }
 }
 
+/// Those that are still among the ones there are `now`, in their order.
+fn still_in<T: Eq + std::hash::Hash>(those: Vec<T>, now: &[T]) -> Vec<T> {
+    let now: HashSet<&T> = now.iter().collect();
+    those.into_iter().filter(|one| now.contains(one)).collect()
+}
+
 /// The videos in the boxes of some objects.
 fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl Iterator<Item = PathBuf> {
     objects.into_iter().filter_map(|object| match &object.kind {
@@ -1370,6 +1420,8 @@ impl crate::App {
     /// props and stage layouts. One whose file is known to be away is left out until it is back. And the
     /// bin's pictures, for whether they were read whole, once they have been read or refused: at a start
     /// all together, when the last has been, so what is wrong with them is told as one.
+    ///
+    /// Everything it reads has its place in [`Sources`].
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
@@ -1399,14 +1451,21 @@ impl crate::App {
             }
         }
         all.extend(songs.values().flat_map(|(_, boxes)| boxes.iter().cloned()));
+        all.extend(self.media_check.sources.iter().flat_map(|sources| sources.boxes.iter().cloned()));
+        let mut seen = HashSet::new();
+        all.retain(|path| seen.insert(path.clone()));
+        all
+    }
+
+    /// The videos in the boxes of themes, props and stage layouts.
+    fn videos_in_boxes(&self, state: &crate::home::HomeState) -> Vec<PathBuf> {
+        let mut all = Vec::new();
         for theme in &self.themes {
             let templates = theme.templates.iter().chain(theme.versions.iter().flat_map(|version| &version.templates));
             all.extend(templates.flat_map(|template| in_boxes(&template.objects)));
         }
         all.extend(state.props.iter().flat_map(|prop| in_boxes(&prop.slide.objects)));
         all.extend(state.stage_layouts.iter().flat_map(|layout| in_boxes(&layout.objects)));
-        let mut seen = HashSet::new();
-        all.retain(|path| seen.insert(path.clone()));
         all
     }
 
@@ -1431,6 +1490,14 @@ impl crate::App {
             return Some(due);
         }
         self.media_check.looked = Some(now);
+        let state = &self.running.as_ref()?.home_state;
+        let boxes = self.videos_in_boxes(state);
+        let sources = Sources::of(&self.show, &self.bin_pictures, self.bin_started.is_none(), &state.files, boxes);
+        let start_over =
+            self.bin_started.is_none() && self.media_check.at_start.as_ref().is_some_and(|(at, _)| *at <= now);
+        if !self.media_check.changed(sources) && !start_over {
+            return self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY));
+        }
         let videos = self.videos_named();
         if !self.media_check.begun {
             let waker = self.waker.clone();
@@ -1444,12 +1511,9 @@ impl crate::App {
             return self.media_check.at_start.as_ref().map(|(at, _)| *at);
         }
         // The library's own, once the bin's pictures are read and the start is over.
-        if self.media_check.at_start.as_ref().is_some_and(|(at, _)| *at <= now)
-            && self.bin_started.is_none()
-            && let Some((_, theirs)) = self.media_check.at_start.take()
-        {
+        if start_over && let Some((_, theirs)) = self.media_check.at_start.take() {
             // Those found to be away meanwhile are asked about when they are back.
-            let theirs: Vec<PathBuf> = theirs.into_iter().filter(|path| videos.contains(path)).collect();
+            let theirs = still_in(theirs, &videos);
             if !theirs.is_empty() {
                 self.media_check.ask(Ask::Library(theirs));
             }
@@ -1583,6 +1647,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a folder");
         dir
+    }
+
+    /// A big library's videos are looked up at the end of the start, not each compared with all the
+    /// others: 5,000 of them were 12 million comparisons in one pass of the window's loop.
+    #[test]
+    fn the_starts_videos_are_looked_up_not_compared_with_each_other() {
+        use std::cell::Cell;
+        thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+        #[derive(Debug, Eq)]
+        struct Video(usize);
+        impl PartialEq for Video {
+            fn eq(&self, other: &Video) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl std::hash::Hash for Video {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+        let at_start: Vec<Video> = (0..5_000).map(Video).collect();
+        let now: Vec<Video> = (0..5_001).filter(|n| *n != 4_000).map(Video).collect();
+        let still = still_in(at_start, &now);
+        let compared = COMPARED.get();
+        assert!(compared < 50_000, "{compared} comparisons");
+        assert!(still.iter().map(|video| video.0).eq((0..5_000).filter(|n| *n != 4_000)), "in their order");
+    }
+
+    /// The library is gone through when something of it, or what is known of its files, has changed,
+    /// and not at each look: at rest that was twice a second, all day. A file that vanished with no
+    /// change of the app's is among them, once the bin has found it gone.
+    #[test]
+    fn the_library_is_gone_through_only_when_it_or_its_files_changed() {
+        let mut show = sp_engine::Show::new(Vec::new());
+        let mut pictures = crate::bin_pictures::BinPictures::new(|| {});
+        let mut files = crate::file_facts::FileFacts::default();
+        let mut checks = Checks::default();
+        let sky = PathBuf::from("/bin/Sky.mp4");
+        let item = sp_model::MediaItem::new("Sky".to_owned(), sky.clone());
+        let id = item.id;
+        // How often it is gone through in fifty looks.
+        let mut walks = |show: &sp_engine::Show, pictures: &_, bin_read, files: &_, boxes: &[&str]| {
+            let boxes: Vec<PathBuf> = boxes.iter().map(PathBuf::from).collect();
+            (0..50).filter(|_| checks.changed(Sources::of(show, pictures, bin_read, files, boxes.clone()))).count()
+        };
+        assert_eq!(walks(&show, &pictures, false, &files, &[]), 1, "the first look");
+        assert_eq!(walks(&show, &pictures, false, &files, &[]), 0, "nothing happened");
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "the bin's pictures have been read");
+        show.add_media(item);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "a video added");
+        let picture = sp_render::Picture::from_rgba(1, 1, vec![0; 4]).expect("a picture");
+        pictures.set_small(id, picture, true);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "its picture read");
+        files.no_picture(&sky, crate::media::Unavailable::Missing);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "its file found gone");
+        files.no_picture(&sky, crate::media::Unavailable::Missing);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 0, "still gone");
+        files.has_picture(&sky);
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "there again");
+        show.add_presentation(Arc::new(sp_model::parse_song_text("One", "A\n")));
+        assert_eq!(walks(&show, &pictures, true, &files, &[]), 1, "a song added");
+        assert_eq!(walks(&show, &pictures, true, &files, &["/bin/Loop.mp4"]), 1, "a video in a theme's box");
+        assert_eq!(walks(&show, &pictures, true, &files, &["/bin/Loop.mp4"]), 0);
     }
 
     /// A file that was last changed long ago.

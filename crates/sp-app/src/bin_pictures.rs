@@ -368,6 +368,8 @@ struct Kept {
 /// the readers.
 pub struct BinPictures {
     small: HashMap<Uuid, Picture>,
+    /// See [`BinPictures::small_changes`].
+    small_changes: u64,
     /// Items whose small copy is the whole picture (or a video's still), which the screens show
     /// as it is.
     whole: HashSet<Uuid>,
@@ -413,6 +415,7 @@ impl BinPictures {
         let (done_tx, done_rx) = channel();
         BinPictures {
             small: HashMap::new(),
+            small_changes: 0,
             whole: HashSet::new(),
             stamps: HashMap::new(),
             last_stamp: 0,
@@ -445,6 +448,12 @@ impl BinPictures {
     /// The size an upright video's pictures are stored in, once its small copy is there.
     pub fn stored(&self, id: Uuid) -> Option<(u32, u32)> {
         self.stored.get(&id).copied()
+    }
+
+    /// Goes up each time a small copy comes or goes: tells whoever worked something out from which
+    /// items have one to look again.
+    pub fn small_changes(&self) -> u64 {
+        self.small_changes
     }
 
     /// True while any small copy is being read.
@@ -527,6 +536,7 @@ impl BinPictures {
         self.small_coming.remove(&id);
         self.small_readers.drop_waiting(|job| job.id == id);
         self.small.insert(id, picture);
+        self.small_changes += 1;
         if whole {
             self.whole.insert(id);
         } else {
@@ -615,7 +625,7 @@ impl BinPictures {
         }
         self.files.remove(&id);
         self.stored.remove(&id);
-        self.small.remove(&id);
+        self.small_changes += u64::from(self.small.remove(&id).is_some());
         self.whole.remove(&id);
         self.small_coming.remove(&id);
         self.short.remove(&id);
@@ -765,6 +775,7 @@ impl BinPictures {
                     Ok((picture, whole)) => {
                         self.short.remove(&id);
                         self.small.insert(id, picture);
+                        self.small_changes += 1;
                         if whole {
                             self.whole.insert(id);
                         } else {
@@ -831,6 +842,34 @@ impl BinPictures {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_small_copy_coming_or_going_is_counted() {
+        let mut pictures = BinPictures::new(|| {});
+        let (id, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let start = pictures.small_changes();
+        pictures.set_small(id, picture(4), true);
+        assert_eq!(pictures.small_changes(), start + 1);
+        pictures.forget(other);
+        assert_eq!(pictures.small_changes(), start + 1, "it had none");
+        pictures.forget(id);
+        assert_eq!(pictures.small_changes(), start + 2);
+        // One a reader has read.
+        pictures.read(id, Path::new("/no/such/picture.png"));
+        let stamp = pictures.stamps[&id].at;
+        let result = Ok((picture(4), true));
+        pictures.arrived(Read {
+            id,
+            stamp,
+            want: Want::Small,
+            result,
+            length: None,
+            file: None,
+            stored: None,
+            gone: false,
+        });
+        assert_eq!(pictures.small_changes(), start + 3);
+    }
 
     fn picture(side: u32) -> Picture {
         Picture::from_rgba(side, side, vec![0; (side * side * 4) as usize]).unwrap()
