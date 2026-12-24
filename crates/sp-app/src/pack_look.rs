@@ -1138,7 +1138,7 @@ impl App {
 
     /// What the library is known by, for a pack compared with it: how many imports have come in. `None`
     /// while one is coming in.
-    fn library_stands(&self) -> Option<u64> {
+    pub(crate) fn library_stands(&self) -> Option<u64> {
         (self.coming_in.is_empty() && self.packs_copying.is_empty()).then_some(self.imports_in)
     }
 

@@ -26842,6 +26842,41 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     copy.quit().assert_clean(&run);
 }
 
+/// While a song pack comes in, an import isn't taken back: the pack has passed over the songs that
+/// are here already. Once it is in, it is.
+#[test]
+fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
+    let Some(run) = Run::new("an_import_is_not_taken_back_while_a_song_pack_comes_in") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    for title in &lamps {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || lamps.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let reply = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        copy.refused(&["songs", "find", "--undo"], "being brought in already");
+        assert!(words("Lamp 0007").contains("at church"), "it was still coming in{}", run.context());
+        import.join().expect("the import")
+    });
+    assert!(reply.ok, "{}{}", reply.text, run.context());
+    assert!(words("Star 0000").contains("in the morning"), "it stayed{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    copy.quit().assert_clean(&run);
+}
+
 /// Two packs with the same songs, brought in together: the second is compared with what the first
 /// brought, so a song new in both, or different here in both, comes in once.
 #[test]

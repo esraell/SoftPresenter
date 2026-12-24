@@ -4722,7 +4722,7 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
-    /// How many imports have come in since the start (`App::library_stands`).
+    /// How many imports have come in since the start, and been taken back (`App::library_stands`).
     imports_in: u64,
     /// Every song pack opened whose job hasn't ended, with the file's name.
     packs_under_way: Vec<(u64, String)>,
@@ -12061,6 +12061,14 @@ impl App {
         if by_command
             && let Some(next) = self.history.peek_removed(redo)
             && let Err(why) = self.undo_leaves_open(next, redo)
+        {
+            return Some(Err(NotStepped::Waits(why)));
+        }
+        // Nor an import from Find songs, while others come in.
+        if !redo
+            && let Some(removed::Removed::Import(added)) = self.history.peek_removed(redo)
+            && matches!(&**added, file_import::Added::Whole(_))
+            && let Err(why) = self.no_songs_coming()
         {
             return Some(Err(NotStepped::Waits(why)));
         }
