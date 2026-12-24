@@ -311,7 +311,8 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 ui.painter().circle_filled(whole.min + vec2(4.0, status + row / 2.0), 4.0, ink);
                 ui.painter().galley(whole.min + vec2(16.0, status), stands, ink);
                 // The test line's key.
-                let covered = state.identify || state.test_pattern.is_some();
+                let covered = state.identify
+                    || state.test_picture().is_some_and(|test| adding.screen.is_some_and(|id| test.covers(id)));
                 let why = if !(audience_on && screen_on && matches!(sending, NdiStatus::On(..))) {
                     Some(t(
                         "quickhelp.stream.line.not_sending",

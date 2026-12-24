@@ -428,6 +428,11 @@ impl Notices {
         self.packs_said.push((job, crate::applog::plain_paths(words.trim()).into_owned()));
     }
 
+    /// Whether a song pack is on its way.
+    pub fn pack_under_way(&self) -> bool {
+        !self.packs_said.is_empty()
+    }
+
     /// A song pack is ready, in, or given up: what was said of it on its way goes, unless another of
     /// the same name is still there. Said among other words (of songs imported with it), those stay.
     pub fn came_that_far(&mut self, job: u64) {

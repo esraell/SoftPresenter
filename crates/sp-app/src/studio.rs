@@ -7071,7 +7071,7 @@ fn rows_in_use(show: &Show, state: &HomeState) -> bool {
     state.identify
         || row_video(state).is_some()
         || state.input_live.is_some()
-        || state.test_pattern.is_some()
+        || state.test_picture().is_some()
         || show.live_media().and_then(|at| show.media().get(at)).is_some_and(|item| item.ndi.is_some())
 }
 
@@ -7108,9 +7108,7 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         if let Some(asked) = asked {
             of.ask(state, asked);
         }
-    } else if let Some(live) =
-        state.input_live.clone().filter(|_| state.test_pattern.is_none() && state.wall_test.is_none())
-    {
+    } else if let Some(live) = state.input_live.clone().filter(|_| state.test_picture().is_none()) {
         // A video input on the Media layer has the video's two rows: its sound meter and its
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
@@ -7316,12 +7314,7 @@ fn video_fold_room(state: &HomeState) -> f32 {
             video_fold_height(video) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
-        (None, Some(live))
-            if state.input_stats_open
-                && !state.identify
-                && state.test_pattern.is_none()
-                && state.wall_test.is_none() =>
-        {
+        (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
             crate::video_inputs::stats_height(live) + VIDEO_FOLD_BELOW
         }
         _ => 0.0,
@@ -7370,7 +7363,7 @@ pub(crate) fn row_video(state: &HomeState) -> Option<(RowVideo, &crate::home::Vi
     }
 }
 
-/// Whether the row under the preview has the test pattern's line while one is on: Identify and a
+/// Whether the row under the preview has the test picture's line while one is on: Identify and a
 /// video take the row first.
 pub(crate) fn pattern_line_shows(state: &HomeState) -> bool {
     !state.identify && row_video(state).is_none()
@@ -14311,6 +14304,20 @@ pub mod tests {
             |state, asked| asked.is_empty() && state.picked_media.is_empty(),
             |_, asked| asked == [Command::ShowMedia(1)],
         );
+    }
+
+    /// The rows under the preview keep their room for the wall test picture's line, also in a low
+    /// window, as for a test pattern's.
+    #[test]
+    fn the_wall_test_picture_has_its_row() {
+        use crate::wall_test::WallTest;
+        let show = Show::new(Vec::new());
+        let mut state = HomeState::default();
+        assert!(!rows_in_use(&show, &state));
+        for test in [WallTest::All, WallTest::One(sp_model::Uuid::new_v4())] {
+            state.wall_test = Some(test);
+            assert!(rows_in_use(&show, &state), "{test:?}");
+        }
     }
 
     /// The keys that take Identify and the test pattern off the screens, under the preview, are

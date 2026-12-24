@@ -620,3 +620,83 @@ fn a_change_of_the_screens_or_a_song_is_seen_and_the_look_is_quick() {
     changed[150] = Arc::new(a_song(|slide| slide.enabled = false));
     assert!(first != look(&Show::new(changed), Health::GOOD));
 }
+
+/// The wall test picture is a test picture like any other: on every screen it is said as the test
+/// pattern is, and on one screen it is said by its name, with that screen's settings to go to.
+#[test]
+fn a_wall_test_picture_left_on_is_named_with_its_screen() {
+    let show = Show::new(Vec::new());
+    let screens = ["Hall", "Wall"].map(|name| Screen::new(name.to_owned(), Output::Display("Projector".to_owned())));
+    let wall = screens[1].id;
+    let mut state = HomeState { screens: screens.to_vec(), ..HomeState::default() };
+    let tests = |state: &HomeState| {
+        let facts = part(&show, state, |gather| gather.screens(&[], crate::on_screen::OnScreen::NOTHING));
+        let found = facts.report.findings.into_iter().filter(|finding| finding.fault.code().starts_with("test_p"));
+        found.map(|finding| (finding.fault.code(), finding.fault.text(), finding.goto)).collect::<Vec<_>>()
+    };
+    assert!(tests(&state).is_empty());
+
+    state.wall_test = Some(WallTest::One(wall));
+    let found = tests(&state);
+    let [(code, words, goto)] = found.as_slice() else { panic!("one finding: {found:?}") };
+    assert_eq!((*code, *goto), ("test_picture_on", Goto::Screen(wall)));
+    assert!(words.contains("Wall") && !words.contains("Hall"), "{words}");
+
+    state.wall_test = Some(WallTest::All);
+    let found = tests(&state);
+    let [(code, _, goto)] = found.as_slice() else { panic!("one finding: {found:?}") };
+    assert_eq!((*code, *goto), ("test_pattern", Goto::Window(crate::ready::Control::Playing)));
+
+    state.wall_test = Some(WallTest::One(Uuid::new_v4()));
+    assert!(tests(&state).is_empty(), "its screen was taken away: nobody sees it");
+}
+
+/// A screen that uses a part of its display is good, and said to; one whose part has no room
+/// there is found, with its settings to go to.
+#[test]
+fn a_screens_part_is_said_and_found_when_its_display_has_no_room_for_it() {
+    let show = Show::new(Vec::new());
+    let mut wall = Screen::new("Wall".to_owned(), Output::Display("Processor".to_owned()));
+    wall.part = Some(crate::screens::Part { used: true, wide: 1920, high: 384, left: 0, top: 0 });
+    let id = wall.id;
+    let good = [(id, Health { state: HealthState::Good, reason: None })];
+    let mut state = HomeState { screens: vec![wall], ..HomeState::default() };
+    let look =
+        |state: &HomeState| part(&show, state, |gather| gather.screens(&good, crate::on_screen::OnScreen::NOTHING));
+    for (size, fits) in [(None, true), (Some((1920, 1080)), true), (Some((1280, 720)), false)] {
+        state.screen_sizes = vec![size];
+        let facts = look(&state);
+        assert_eq!(codes(&facts), if fits { vec![] } else { vec!["part_doesnt_fit"] }, "{size:?}");
+        assert!(facts.report.findings.iter().all(|finding| finding.goto == Goto::Screen(id)));
+        let said = &facts.report.checked;
+        assert!(said.iter().any(|(_, words)| words.contains("1920 \u{d7} 384")), "{said:?}");
+    }
+}
+
+/// Songs still coming in, and an app about to start again, keep the check from being good until
+/// they are over.
+#[test]
+fn what_is_still_under_way_is_said_to_be_waited_for() {
+    let (show, mut state) = (Show::new(Vec::new()), HomeState::default());
+    let found = |state: &HomeState, coming, leaving| {
+        let facts = part(&show, state, |gather| gather.under_way(coming, leaving));
+        assert!(facts.report.findings.iter().all(|finding| finding.goto == Goto::Again));
+        codes(&facts)
+    };
+    assert_eq!(found(&state, false, false), [""; 0]);
+    assert_eq!(found(&state, true, false), ["coming_in"]);
+    assert_eq!(found(&state, false, true), ["about_to_restart"]);
+    state.notices.under_way(7, "The song pack is being opened.");
+    assert_eq!(found(&state, false, false), ["coming_in"]);
+    state.notices.came_that_far(7);
+    assert_eq!(found(&state, false, false), [""; 0]);
+}
+
+/// Why a video failed is said with its name, never with where it is kept.
+#[test]
+fn a_videos_failure_doesnt_tell_its_folder() {
+    let path = Path::new("/Users/someone/Movies/Welcome.mov");
+    let mut files = FileFacts::default();
+    files.play_failed(path, format!("{} has no picture.", path.display()));
+    assert_eq!(plays(&files, path, "Welcome.mov"), Plays::No("Welcome.mov has no picture.".to_owned()));
+}

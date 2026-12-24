@@ -61,7 +61,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - the screens: that one shows the slides to the congregation (a window on this computer isn't
     that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, that
     somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
-    the boxes in other rooms. A screen switched off while another shows is only named;
+    the boxes in other rooms. A test picture on one screen is named with that screen. A screen
+    switched off while another shows is only named, and one that uses a part of its display, unless
+    the part doesn't fit there;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
     SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
     is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned

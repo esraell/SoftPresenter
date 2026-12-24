@@ -175,5 +175,10 @@
   "ready.passage_doesnt_fit_screen": ["{name}: en {screen}, el texto no cabe en {n} diapositiva. Agranda su cuadro en el tema de esa pantalla.", "{name}: en {screen}, el texto no cabe en {n} diapositivas. Agranda su cuadro en el tema de esa pantalla."],
   "ready.passage_doesnt_fit_stage": ["{name}: en {screen}, el texto no cabe en {n} diapositiva. Elige un diseño de escenario con más espacio.", "{name}: en {screen}, el texto no cabe en {n} diapositivas. Elige un diseño de escenario con más espacio."],
   "ready.many.passage_doesnt_fit": ["El texto de {n} pasaje no cabe: {name}.", "El texto de {n} pasajes no cabe, el primero {name}."],
-  "ready.many.passage_doesnt_fit_screen": ["En una pantalla con su propio aspecto, el texto de {n} pasaje no cabe: {name}.", "En las pantallas con su propio aspecto, el texto de {n} pasajes no cabe, el primero {name}."]
+  "ready.many.passage_doesnt_fit_screen": ["En una pantalla con su propio aspecto, el texto de {n} pasaje no cabe: {name}.", "En las pantallas con su propio aspecto, el texto de {n} pasajes no cabe, el primero {name}."],
+  "ready.test_picture_on": "La imagen de prueba está en {name}. Quítala en los ajustes de esta pantalla.",
+  "ready.part_doesnt_fit": "La parte que usa {name} no cabe en su monitor, así que su imagen se mueve o se reduce. Cambia los números en los ajustes de esta pantalla.",
+  "ready.coming_in": "Todavía están entrando canciones o archivos. Espera a que terminen y comprueba de nuevo.",
+  "ready.about_to_restart": "SoftPresenter está a punto de cerrarse y volver a abrirse con otra versión. Espera a que lo haga y comprueba de nuevo.",
+  "ready.seen.part": "{seen}, solo {size} de él"
 }

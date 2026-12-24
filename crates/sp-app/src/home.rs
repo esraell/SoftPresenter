@@ -293,6 +293,23 @@ impl ObjectClipboard {
     }
 }
 
+/// A test picture on the screens, of either kind ([`HomeState::test_picture`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestPicture {
+    Pattern(crate::props::TestPattern),
+    Wall(crate::wall_test::WallTest),
+}
+
+impl TestPicture {
+    /// Whether it stands on this audience screen.
+    pub fn covers(self, screen: Uuid) -> bool {
+        match self {
+            TestPicture::Pattern(_) => true,
+            TestPicture::Wall(test) => test.covers(screen),
+        }
+    }
+}
+
 pub struct HomeState {
     /// How slides are laid out, and how many fit across the grid (2 to 7).
     pub slide_view: SlideView,
@@ -3497,9 +3514,17 @@ impl HomeState {
         self.screen_details_open = true;
     }
 
+    /// The test picture that is on, whichever kind it is. Whoever asks whether one stands on the
+    /// screens asks this, so that a new kind is forgotten nowhere. (The stream's test line is none:
+    /// it goes by itself after half a minute, and as Settings closes.)
+    pub fn test_picture(&self) -> Option<TestPicture> {
+        self.test_pattern.map(TestPicture::Pattern).or(self.wall_test.map(TestPicture::Wall))
+    }
+
     /// Whether a test picture stands over the show on every audience screen.
     pub fn test_covers_all(&self) -> bool {
-        self.test_pattern.is_some() || self.wall_test == Some(crate::wall_test::WallTest::All)
+        use crate::wall_test::WallTest;
+        !matches!(self.test_picture(), None | Some(TestPicture::Wall(WallTest::One(_))))
     }
 
     pub fn close_settings(&mut self) {

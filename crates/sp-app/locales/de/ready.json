@@ -175,5 +175,10 @@
   "ready.passage_doesnt_fit_screen": ["{name}: Auf {screen} passt der Text auf {n} Folie nicht. Vergrößere sein Feld im Design dieses Bildschirms.", "{name}: Auf {screen} passt der Text auf {n} Folien nicht. Vergrößere sein Feld im Design dieses Bildschirms."],
   "ready.passage_doesnt_fit_stage": ["{name}: Auf {screen} passt der Text auf {n} Folie nicht. Wähle ein Bühnenlayout mit mehr Platz dafür.", "{name}: Auf {screen} passt der Text auf {n} Folien nicht. Wähle ein Bühnenlayout mit mehr Platz dafür."],
   "ready.many.passage_doesnt_fit": ["Der Text von {n} Bibelstelle passt nicht: {name}.", "Der Text von {n} Bibelstellen passt nicht, zuerst {name}."],
-  "ready.many.passage_doesnt_fit_screen": ["Auf einem Bildschirm mit eigenem Aussehen passt der Text von {n} Bibelstelle nicht: {name}.", "Auf den Bildschirmen mit eigenem Aussehen passt der Text von {n} Bibelstellen nicht, zuerst {name}."]
+  "ready.many.passage_doesnt_fit_screen": ["Auf einem Bildschirm mit eigenem Aussehen passt der Text von {n} Bibelstelle nicht: {name}.", "Auf den Bildschirmen mit eigenem Aussehen passt der Text von {n} Bibelstellen nicht, zuerst {name}."],
+  "ready.test_picture_on": "Das Testbild ist auf {name}. Schalte es in den Einstellungen dieses Bildschirms aus.",
+  "ready.part_doesnt_fit": "Der Teil des Displays, den {name} nutzt, passt dort nicht, deshalb wird das Bild verschoben oder verkleinert. Ändere die Zahlen in den Einstellungen dieses Bildschirms.",
+  "ready.coming_in": "Lieder oder Dateien kommen noch herein. Warte, bis sie da sind, und prüfe dann noch einmal.",
+  "ready.about_to_restart": "SoftPresenter schließt sich gleich und startet mit einer anderen Version neu. Warte so lange und prüfe dann noch einmal.",
+  "ready.seen.part": "{seen}, davon nur {size}"
 }

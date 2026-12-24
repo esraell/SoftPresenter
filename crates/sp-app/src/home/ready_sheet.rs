@@ -352,6 +352,10 @@ fn mark(ui: &Ui, centre: egui::Pos2, level: Level) {
 fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, goto: Goto) {
     match goto {
         Goto::Settings(pane) => state.open_settings_at(pane),
+        Goto::Screen(id) => match state.screens.iter().position(|screen| screen.id == id) {
+            Some(at) => state.configure_screens(Some(at)),
+            None => state.open_settings_at(Pane::Screens),
+        },
         Goto::Audio => {
             state.preferences_open = false;
             state.live_tab = 5;
@@ -376,7 +380,7 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
         }
         // A video begun since the check has the line at the right that the test pattern had.
         Goto::Window(Control::Playing)
-            if state.test_pattern.is_some() && !state.identify && !crate::studio::pattern_line_shows(state) =>
+            if state.test_picture().is_some() && !state.identify && !crate::studio::pattern_line_shows(state) =>
         {
             state.open_settings_at(Pane::Screens);
         }
@@ -556,6 +560,27 @@ mod tests {
         state.theme_edit = Some(crate::home::ThemeEdit::of(0, themes[0].clone()));
         press(&mut state);
         assert!(state.theme_request.is_none() && state.theme_edit.as_ref().is_some_and(|edit| edit.leave));
+    }
+
+    /// Go to It for one screen opens that screen's own settings, and takes nothing off it. One taken
+    /// away since has the page of the screens.
+    #[test]
+    fn go_to_it_opens_the_screens_own_settings() {
+        use crate::wall_test::WallTest;
+        let screen = |name: &str| crate::screens::Screen::new(name.to_owned(), crate::screens::Output::Window);
+        let screens = vec![screen("Hall"), screen("Wall")];
+        let test = Some(WallTest::One(screens[1].id));
+        for (id, details) in [(screens[1].id, true), (sp_model::Uuid::new_v4(), false)] {
+            let mut state = HomeState { screens: screens.clone(), wall_test: test, ..HomeState::default() };
+            let output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+                go(ui, &Show::new(Vec::new()), &mut state, &mut Vec::new(), Goto::Screen(id));
+            });
+            output.drop_without_applying_deltas();
+            assert!(state.preferences_open && state.preferences_pane == Pane::Screens);
+            assert_eq!(state.screen_details_open, details);
+            assert!(!details || state.screen_selected == 1);
+            assert_eq!(state.wall_test, test, "nothing is taken off");
+        }
     }
 
     /// Go to It for a control of the window itself rings that control for a moment, and it alone,
