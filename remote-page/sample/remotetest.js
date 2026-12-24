@@ -104,7 +104,7 @@
       { const had = REMOTE.parts.bin, pl = { id: '0a0a0a0a-0000-4000-8000-0000000000f1', name: 'Welcome', items: [m0.id] }, view = state.mediaView, line = () => (q('.mh-ann') || {}).textContent || '';
         const show = (list, on) => { REMOTE.parts.bin = { ...had, playlists: [list] }; remoteApply(false, ['bin']); state.mediaView = on; render(); i = REMOTE.sent.length; };
         show({ ...pl, announce: true }, pl.id); click(`.bin .clip[data-a="media:${m0.id}"]`); playMediaPlaylist(pl.id);
-        ok('a tap in a media playlist set to the announcements plays it there from that picture, its Play from the first, and the strip says so', line() === 'Clicks here play on the Announcements layer' && sentSince(i).join('|') === `announce media-playlist ${pl.id} --from ${m0.id}|announce media-playlist ${pl.id}`);
+        ok('a tap in a media playlist set to the announcements plays it there from that picture, its Play asks the app as ever, and the strip says so', line() === 'Clicks here play on the Announcements layer' && sentSince(i).join('|') === `announce media-playlist ${pl.id} --from ${m0.id}|media-playlist play Welcome`);
         { const were = DOC.media.slice(), cam = { ...m0, id: m0.id + 'c', name: 'Camera', input: 'card:check' }; DOC.media = [...were, cam]; byId(DOC.mediaPlaylists, pl.id).items.push(cam.id); render();
           ok('with a video input in it, the strip says that goes behind the words', line() === 'Clicks here play on Announcements; video inputs go behind the words'); DOC.media = were; }
         show({ ...pl, announce: true }, null); A.media([m0.id]);
