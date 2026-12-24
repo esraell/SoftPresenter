@@ -9,8 +9,10 @@
 //!
 //! The parts stand one under another, each as tall as its words in this language need, and room is
 //! kept for the longer of two that take turns, so the window doesn't move as they do. Where the
-//! operator's window is too low for it, what is between the title and the foot scrolls, and DONE
-//! stays in sight. It draws again only for a change, and once when it has waited two minutes for a
+//! operator's window is too low for it, it gives way by that window's height ([`fit`]): the picture
+//! gets smaller, then stands away, so that how the screen stands and the test line's key stay in
+//! sight. Lower still, what is between the title and the foot scrolls, fading at the end that
+//! has more, and DONE stays in sight. It draws again only for a change, and once when it has waited two minutes for a
 //! receiver.
 
 use std::sync::Arc;
@@ -62,6 +64,8 @@ const FOOT_KEY: f32 = 96.0;
 const GAP: f32 = 14.0;
 /// The window's own frame, and the room kept round it in the operator's window.
 const AROUND: f32 = 48.0;
+/// The same in an operator's window too low for all of it: less room round it.
+const AROUND_LOW: f32 = 36.0;
 
 pub(crate) fn window_id() -> egui::Id {
     egui::Id::unique("Add a Screen for the Stream")
@@ -142,6 +146,62 @@ fn beside(ui: &egui::Ui, room: f32, added: bool) -> Beside {
         words.push((0.0, at, network));
     }
     Beside { words, mark, tall }
+}
+
+/// The picture and what stands beside it, as they are laid out for one size of the picture.
+struct Top {
+    /// The picture's size; none where it stands away.
+    picture: Option<egui::Vec2>,
+    /// Where the words beside it begin, from the left.
+    left: f32,
+    told: Beside,
+    /// Where the line under both is, from the top.
+    rule: f32,
+}
+
+fn top(ui: &egui::Ui, picture: Option<egui::Vec2>, added: bool) -> Top {
+    let left = picture.map_or(0.0, |picture| picture.x + 20.0);
+    let told = beside(ui, WIDE - left, added);
+    let rule = told.tall.max(picture.map_or(0.0, |picture| picture.y)) + GAP;
+    Top { picture, left, told, rule }
+}
+
+/// How the window stands in an operator's window `high`: its top, the room there is between the
+/// title and the foot, and whether the state line keeps its spare row.
+struct Fit {
+    top: Top,
+    room: f32,
+    spare_row: bool,
+}
+
+/// The window gives way to a low operator's window in this order, by that window's height alone,
+/// so that the state line and the test line's key stay in sight: the picture gets smaller (never
+/// too small for its line of words); then the room round the window and the state line's spare
+/// row go; then the picture stands away and the words take its place. `rest` is how tall
+/// everything under the line is, `spare` how much of that is the spare row. From the height
+/// that holds all of it, nothing changes.
+fn fit(ui: &egui::Ui, added: bool, rest: f32, spare: f32, high: f32) -> Fit {
+    let usual = (high - AROUND - HEAD - FOOT).max(80.0);
+    let whole = top(ui, Some(PICTURE), added);
+    let lacks = whole.rule + rest - usual;
+    if lacks <= 0.0 {
+        return Fit { top: whole, room: usual, spare_row: true };
+    }
+    // The least picture still holds its line of words whole.
+    let words = t("screens.stream.test_line", "The words stand here");
+    let line = ui.painter().layout_no_wrap(words.to_owned(), semibold(13.0), TEXT).size().x;
+    let least = ((line + 32.0 + 16.0) / PICTURE.x).clamp(0.6, 1.0);
+    let smaller = ((PICTURE.y - lacks) / PICTURE.y).clamp(least, 1.0);
+    let small = top(ui, Some(PICTURE * smaller), added);
+    if small.rule + rest <= usual {
+        return Fit { top: small, room: usual, spare_row: true };
+    }
+    let low = (high - AROUND_LOW - HEAD - FOOT).max(80.0);
+    let small = top(ui, Some(PICTURE * least), added);
+    if small.rule + rest - spare <= low {
+        return Fit { top: small, room: low, spare_row: false };
+    }
+    Fit { top: top(ui, None, added), room: low, spare_row: false }
 }
 
 /// A stand-in for the camera's picture, somebody at a pulpit in front of a lit wall, with a line
@@ -227,22 +287,22 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
         x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("import.close", "Close")));
         leave |= x.hint(t("quickhelp.sheet.close", "Close this window.")).clicked();
         // What is between the title and the foot: measured first, then drawn.
-        let left = PICTURE.x + 20.0;
-        let told = beside(ui, WIDE - left, screen.is_some());
-        let rule = told.tall.max(PICTURE.y) + GAP;
-        let under = rule + GAP;
-        let room = (high - AROUND - HEAD - FOOT).max(80.0);
         if here {
             let steps = steps(ui, screen.as_ref(), &sending);
             let (words, ink) = standing(audience_on, screen_on, &sending, waited);
             let row = ui.fonts_mut(|fonts| fonts.row_height(&body));
             let stands = ui.painter().layout(words, body, ink, WIDE - 16.0);
-            let steps_at = under + kit::STRIP + 10.0;
-            let status = steps_at + steps[0].size().y.max(steps[1].size().y) + GAP;
+            let steps_tall = steps[0].size().y.max(steps[1].size().y);
             // (Two rows at the least: the question about the network has that many.)
-            let test = status + stands.size().y.max(2.0 * row) + 10.0;
+            let spare = (2.0 * row - stands.size().y).max(0.0);
+            let rest = GAP + kit::STRIP + 10.0 + steps_tall + GAP + stands.size().y + spare + 10.0 + KEY + 4.0;
+            let Fit { top, room, spare_row } = fit(ui, screen.is_some(), rest, spare, high);
+            let under = top.rule + GAP;
+            let steps_at = under + kit::STRIP + 10.0;
+            let status = steps_at + steps_tall + GAP;
+            let test = status + stands.size().y + if spare_row { spare } else { 0.0 } + 10.0;
             between(ui, test + KEY + 4.0, room, |ui, whole| {
-                about(ui, whole, left, rule, &told);
+                about(ui, whole, &top);
                 let part = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(whole.min + vec2(x, y), vec2(w, h));
                 program(ui, part(0.0, under, WIDE, kit::STRIP), id, &mut adding.other_program);
                 let shown = &steps[usize::from(adding.other_program)];
@@ -307,9 +367,12 @@ pub fn window(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 "The words travel over your network with NDI, which is free from its maker. It isn\u{2019}t on this computer yet.",
             );
             let needs = ui.painter().layout(needs.to_owned(), body, TEXT, WIDE);
+            let rest = GAP + needs.size().y + GAP + KEY + 4.0;
+            let Fit { top, room, .. } = fit(ui, screen.is_some(), rest, 0.0, high);
+            let under = top.rule + GAP;
             let key = under + needs.size().y + GAP;
             between(ui, key + KEY + 4.0, room, |ui, whole| {
-                about(ui, whole, left, rule, &told);
+                about(ui, whole, &top);
                 ui.painter().galley(whole.min + vec2(0.0, under), needs, TEXT);
                 let words = crate::ndi_download::install_key();
                 let wide = kit::caps_key_width(ui, words, look).max(FOOT_KEY);
@@ -385,21 +448,40 @@ fn install_hint(there: bool) -> &'static str {
 }
 
 /// What is between the title and the foot, `tall` as it is laid out: whole where the operator's
-/// window has the `room`, and scrolling in that room where it hasn't.
+/// window has the `room`, and scrolling in that room where it hasn't, with no scroll bar and the
+/// fade of a page at each end that has more beyond it.
 fn between(ui: &mut egui::Ui, tall: f32, room: f32, contents: impl FnOnce(&mut egui::Ui, Rect)) {
     let tall = tall.ceil();
     let (place, _) = ui.allocate_exact_size(vec2(WIDE, tall.min(room.floor())), Sense::hover());
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(place));
-    egui::ScrollArea::vertical().id_salt("stream sheet's parts").auto_shrink([false, false]).show(&mut inside, |ui| {
-        let (whole, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
-        contents(ui, whole);
-    });
+    let shown = egui::ScrollArea::vertical()
+        .id_salt("stream sheet's parts")
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut inside, |ui| {
+            let (whole, _) = ui.allocate_exact_size(vec2(WIDE, tall), Sense::hover());
+            contents(ui, whole);
+        });
+    let view = shown.inner_rect;
+    let (above, below) = kit::more_each_way(shown.state.clamped_offset().y, shown.content_size.y, view.height());
+    let painter = ui.painter().with_clip_rect(view);
+    if above {
+        let band = Rect::from_min_max(view.min, pos2(view.max.x, view.min.y + kit::FADE));
+        kit::fade_band(&painter, band, false, kit::SHEET_FILL);
+    }
+    if below {
+        let band = Rect::from_min_max(pos2(view.min.x, view.max.y - kit::FADE), view.max);
+        kit::fade_band(&painter, band, true, kit::SHEET_FILL);
+    }
 }
 
 /// What it is, in a picture and in words beside it (from `left`), and the line under both.
-fn about(ui: &egui::Ui, whole: Rect, left: f32, rule: f32, told: &Beside) {
-    sample(ui, Rect::from_min_size(whole.min, PICTURE));
-    let column = whole.min + vec2(left, 0.0);
+fn about(ui: &egui::Ui, whole: Rect, top: &Top) {
+    let Top { picture, left, told, rule } = top;
+    if let Some(picture) = picture {
+        sample(ui, Rect::from_min_size(whole.min, *picture));
+    }
+    let column = whole.min + vec2(*left, 0.0);
     let mark = Rect::from_min_size(column + vec2(0.0, told.mark.0), vec2(3.0, told.mark.1));
     ui.painter().rect_filled(mark, 1.5, CARE);
     for (x, y, words) in &told.words {
@@ -774,8 +856,51 @@ mod tests {
         });
     }
 
-    /// The smallest the operator's window is made has all of it in sight, in every language. On a
-    /// lower one the title and Done stay in sight, and the wheel brings up the test line's key.
+    /// In a low operator's window (1080p at 200%) the window gives way, so that how the screen
+    /// stands and the test line's key are in sight without scrolling, in every language, whatever
+    /// is receiving it. From the usual height up nothing moves.
+    #[test]
+    fn a_low_window_keeps_the_state_line_and_the_test_key_in_sight() {
+        for language in crate::i18n::Language::ALL {
+            crate::i18n::with_language(language, || {
+                let title = t("screens.stream.title.there", "The Screen for the Stream").to_uppercase();
+                let done = t("screens.stream.done", "Done").to_uppercase();
+                let line = t("screens.stream.show_line", "Show a Test Line");
+                for receivers in [0, 1] {
+                    let (show, mut state, _) = opened_again(receivers);
+                    let (stands, _) = standing(true, true, &state.stream_status[0].1, Duration::ZERO);
+                    let drawn = |state: &mut HomeState, size: egui::Vec2| {
+                        let ctx = crate::studio::tests::styled();
+                        let mut all = Vec::new();
+                        for _ in 0..3 {
+                            all = pieces(&ctx, &show, state, size, Vec::new());
+                        }
+                        all
+                    };
+                    let low = drawn(&mut state, vec2(920.0, 428.0));
+                    for words in [title.as_str(), done.as_str(), stands.as_str(), line] {
+                        let piece = piece(&low, words);
+                        assert!(piece.seen, "{language:?}, {receivers} receiving: {words} at {:?}", piece.place);
+                    }
+                    // The key from the title, in the smallest usual window and in a higher one.
+                    let down = |all: &[Piece]| piece(all, line).place.min.y - piece(all, &title).place.min.y;
+                    let (usual, high) =
+                        (drawn(&mut state, vec2(1100.0, 700.0)), drawn(&mut state, vec2(1280.0, 900.0)));
+                    assert!(
+                        (down(&usual) - down(&high)).abs() < 0.01,
+                        "{language:?}: {} {}",
+                        down(&usual),
+                        down(&high)
+                    );
+                    assert!(down(&low) < down(&usual), "{language:?}: the low window's is shorter");
+                }
+            });
+        }
+    }
+
+    /// The smallest the operator's window is made has all of it in sight, in every language. On
+    /// one lower than it can give way to, the title and Done stay in sight, and the wheel brings
+    /// up the test line's key.
     #[test]
     fn it_fits_the_smallest_window_and_scrolls_in_a_lower_one() {
         for language in crate::i18n::Language::ALL {
@@ -793,7 +918,7 @@ mod tests {
                     assert!(piece.seen, "{language:?}: {} at {:?}", piece.words, piece.place);
                 }
                 let ctx = crate::studio::tests::styled();
-                let low = vec2(920.0, 428.0);
+                let low = vec2(920.0, 300.0);
                 for _ in 0..3 {
                     all = pieces(&ctx, &show, &mut state, low, Vec::new());
                 }

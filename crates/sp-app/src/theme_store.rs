@@ -84,9 +84,13 @@ pub fn shown_name(template: &sp_model::ThemeTemplate) -> Cow<'_, str> {
     template_name(template.id, &template.name)
 }
 
+/// A theme the app names: its id and the English name it is given, then the key and the English
+/// of what the window calls it.
+type AppTheme = ((Uuid, &'static str), (&'static str, &'static str));
+
 /// The themes the app names itself, with the words the window shows for each: the built-in theme
 /// ([`sp_model::BUILTIN_THEME`]) and the one for the stream ([`sp_model::STREAM_THEME`]).
-const APP_THEMES: [((Uuid, &str), (&str, &str)); 2] = [
+const APP_THEMES: [AppTheme; 2] = [
     (sp_model::BUILTIN_THEME, tk("themes.builtin.theme", "Built-in")),
     (sp_model::STREAM_THEME, tk("themes.builtin.stream", "Over the camera")),
 ];
