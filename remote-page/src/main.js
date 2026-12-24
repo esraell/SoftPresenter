@@ -291,7 +291,7 @@ function phLiveDraw() {
   // list of rows with an arrow
   put('phLiveRest', html`<div class="cap ph-cap">Clear from the screen</div><div class="ph-layers">${PH_ROWS.filter(r => !r[2]).map(([k, nm]) => html`<div class="layer ${layerOn(k) ? 'on' : ''}"><i class="led"></i><span class="nm" id="phNm-${k}">${nm}</span><button class="ph-act" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button></div>`)}</div><div class="cap ph-cap">Open</div>`,
     PH_ROWS.filter(([, , tab]) => tab && (tab !== 'VoxLive' || voxReady()) && !(PH_APP_LATER.includes(tab) && typeof REMOTE === 'object' && REMOTE.on)).map(([k, nm, tab]) => { const on = k ? layerOn(k) || !!lit[tab] : !!lit[tab], clr = k && (layerOn(k) || (k === 'messages' && state.stageMsg));
-    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm">${nm}</span></button>${clr ? html`<button class="ph-clr" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
+    return html`<div class="ph-row ${on ? 'on' : ''}"><button class="ph-open" data-a="phSec:${tab}"><i class="led"></i><span class="nm" id="phNm-${k || tab}">${nm}</span></button>${clr ? html`<button class="ph-clr" id="phClr-${k}" aria-labelledby="phClr-${k} phNm-${k}" data-a="clear:${k}">Clear</button>` : ''}<button class="ph-go" data-a="phSec:${tab}" aria-label="${nm}">${I.next}</button></div>`; }),
     html`<button class="ph-row-key ph-device" data-a="phSettings"><span>Settings</span>${I.next}</button>`,
     typeof REMOTE !== 'undefined' && REMOTE.on ? html`<button class="ph-row-key" data-a="menu:link"><span>This Device…</span></button>` : '');
 }

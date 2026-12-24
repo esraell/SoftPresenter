@@ -551,8 +551,11 @@
     const rows = all('#phLive .ph-layers .layer').filter(e => e.getClientRects().length), box = q('#phLive .ph-layers');
     ok('there are three of them, each as wide as the column', rows.length === 3 && !!box && rows.every(r => r.getBoundingClientRect().width > box.getBoundingClientRect().width - 2));
     ok('each says Clear on its key, as the Messages row does', rows.length === 3 && rows.every(r => { const k = r.querySelector('.ph-act'); return !!k && k.textContent.trim() === 'Clear'; }));
-    const spoken = rows.map(r => (r.querySelector('.ph-act').getAttribute('aria-labelledby') || '').split(' ').map(id => ((id && document.getElementById(id)) || {}).textContent || '').join(' '));      // what a screen reader calls each key
-    ok('and is called by its row’s name too, for a screen reader', spoken.join() === 'Clear Slide,Clear Media,Clear Announcements');
+    const spoken = keys => keys.map(k => (k.getAttribute('aria-labelledby') || '').split(' ').map(id => ((id && document.getElementById(id)) || {}).textContent || '').join(' ')).join();      // what a screen reader calls each key
+    ok('and is called by its row’s name too, for a screen reader', spoken(rows.map(r => r.querySelector('.ph-act'))) === 'Clear Slide,Clear Media,Clear Announcements');
+    { const had = [state.message, state.propsOn, state.audio.playing]; state.message = state.message || 'one'; state.propsOn = ['one']; state.audio.playing = true; phLiveDraw();
+      const said = spoken(all('#phLive .ph-clr')); [state.message, state.propsOn, state.audio.playing] = had; phLiveDraw();
+      ok('and so are the Clear keys of Messages, Props and Audio while they are on', said === 'Clear Messages,Clear Props,Clear Audio'); }
     const off = rows.filter(r => !r.classList.contains('on')), lit = rows.find(r => r.classList.contains('on'));
     ok('one with nothing on screen is dimmed, and can still be tapped', off.length > 0 && off.every(r => { const k = r.querySelector('.ph-act'); return !k.disabled && !!k.dataset.a && +getComputedStyle(k).opacity < 1; }));
     const light = c => { const [r, g, b] = (c.match(/[\d.]+/g) || []).map(Number); return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; };      // rough, enough to tell bright from grey
