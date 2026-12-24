@@ -1899,10 +1899,9 @@ impl BiblePage {
     /// language last typed at the computer or the translations have changed. It is only ever
     /// compared, never read back, and holds no `=` and no `--` a command could take for its own.
     pub fn mark(&mut self, typed: &str) -> Result<String, String> {
-        let (passage, saved, _) = self.passage_typed(typed)?;
-        let rows = self.row_choices()?;
-        let sp_bible::Range { start, end } =
-            sp_bible::parse_reference_in(&passage.title, &rows[0].bible.info.language)?;
+        // Its title, not `range`, whose last verse may only say "to the end".
+        let Typed { title, saved, rows, .. } = self.typed(typed)?;
+        let sp_bible::Range { start, end } = sp_bible::parse_reference_in(&title, &rows[0].bible.info.language)?;
         let bibles: Vec<String> = rows
             .iter()
             .map(|row| {
@@ -14226,6 +14225,41 @@ mod tests {
             page.rows.truncate(1);
             assert_ne!(page.mark("Псалом 22").as_ref(), Ok(&found));
         });
+    }
+
+    /// The mark is made without the passage's slides: it names the verses the slides have, with a
+    /// whole chapter's last verse as its number, whatever the options.
+    #[test]
+    fn a_passages_mark_names_the_verses_its_slides_have() {
+        let mut page = bible_page();
+        let syn = page.shelf.position("syn").expect("shipped");
+        page.rows = vec![BibleRow { bible: Some(syn), verse: Some(sp_model::Role::primary()), reference: None }];
+        for (one_a_verse, names) in [(true, false), (true, true), (false, false), (false, true)] {
+            page.options.break_on_new_verse = one_a_verse;
+            page.options.display_translation = names;
+            for (reference, verses) in [
+                ("Psalm 23", "PSA.22.1-22.6/"),
+                ("Пс 22:4", "PSA.22.4-22.4/"),
+                ("John 3:16-18", "JOH.3.16-3.18/"),
+                ("John 3:35-4:2", "JOH.3.35-4.2/"),
+                ("John 3", "JOH.3.1-3.36/"),
+            ] {
+                let mark = page.mark(reference).expect(reference);
+                assert!(mark.starts_with(verses), "{reference}: {mark}");
+                let title = page.passage_typed(reference).expect(reference).0.title;
+                let slides = sp_bible::parse_reference_in(&title, "ru").expect("read back");
+                let (from, to) = (slides.start, slides.end);
+                let named = format!(
+                    "{}.{}.{}-{}.{}/",
+                    sp_bible::BOOKS[from.book].code,
+                    from.chapter,
+                    from.verse,
+                    to.chapter,
+                    to.verse
+                );
+                assert_eq!(named, verses, "{reference}: its slides, {title}");
+            }
+        }
     }
 
     #[test]
