@@ -222,6 +222,7 @@ A.phBShow = () => { if (!phBReady()) return; const m = phBR(), f = m.found; m.wh
   return remoteSend(['bible', f.ref, '--show', '--expect', f.mark]).then(r => { if (r.ok) return; remoteOpen('');
     if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); };      // the words now name something else: it is shown here, never put up
 A.phBAgain = () => { const m = phBR(); m.want = null; m.why = ''; $('phBRef').value = m.found.passage; phBibleDraw(); };
+// Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
 // passage goes on through its whole chapter (the app names it so, "John 3:1-36"), but not when it is made as one slide or runs over
@@ -250,7 +251,7 @@ function phBibleRemoteDraw() {
   const other = !!f && phBTyped() !== f.passage;
   phBPart('phBHead', [m.why, f && [f.passage, f.bibles], other], () => [m.why ? html`<p class="ph-b-why" role="status">${m.why}</p>` : '',
     f ? other ? html`<button class="ph-b-up" data-a="phBAgain"><b class="rm-content">${f.passage}</b><span>Open Again</span></button>`
-      : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Back</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
+      : html`<button class="ph-b-up" data-a="phBBack">${I.prev}<span class="ph-b-back">Bible</span><span class="ph-b-name"><b class="rm-content">${f.passage}</b><span class="rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' · ')}</span></span></button>` : '']);
   const on = (REMOTE.parts.live || {}).live, up = on && on.kind === 'passage' ? on.words : null;
   phBPart('phBMid', f ? [f.slides, up] : m.recent, () => f
     ? html`<div class="ph-b-vs">${f.slides.map(sl => html`<div class="ph-b-v ph-b-v-read ${up && sl.words === up ? 'live' : ''}"><i class="rm-content">${phBVerseOf(sl.group)}</i><span class="rm-content">${String(sl.words || '').split(' / ').map(t => html`<span class="ph-b-line ${phBIsRef(t) ? 'ref' : ''}">${t}</span>`)}</span></div>`)}</div>`
