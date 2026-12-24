@@ -10,12 +10,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sp_model::carried::{
-    Carried, CarriedItem, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_SONGS, NotRead, Said,
+    Carried, CarriedFile, CarriedItem, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_SONGS, NotRead,
+    Said,
 };
-use sp_model::{LARGEST_PRO_FILE, NoWords, ProSongKnown, Reason, SongTextMode, match_pro_songs, read_pro_playlists};
+use sp_model::{
+    LARGEST_PRO_FILE, NoWords, ProSongKnown, Reason, SongTextMode, Uuid, match_pro_songs, read_pro_playlists,
+};
 
 use super::{NotImported, Refused, file_name, import_document_with, is_song_document, title_from_name, unreadable};
 use crate::find_songs;
+use crate::pro_media::{Found, Shown};
 
 const SONGS: &str = "Libraries";
 const LISTS: &str = "Playlists";
@@ -145,12 +149,14 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
         if until() {
             return Ok(());
         }
-        let song = if file.cloud {
+        let read = if file.cloud {
             Err(NoWords::InCloud)
         } else {
-            import_document_with(&file.path, SongTextMode::PairLanguages)
-                .map(|read| read.song)
-                .map_err(|refused| no_words(&refused))
+            import_document_with(&file.path, SongTextMode::PairLanguages).map_err(|refused| no_words(&refused))
+        };
+        let (song, shown) = match read {
+            Ok(read) => (Ok(read.song), read.shown.unwrap_or_default()),
+            Err(why) => (Err(why), Shown::default()),
         };
         if let Ok(song) = &song {
             known.push(ProSongKnown::of(file.key.as_str(), song));
@@ -160,9 +166,9 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
             key: file.key,
             library: file.library,
             song,
-            // The import reads the document itself again, with what its slides show.
-            behind: Vec::new(),
-            boxes: Vec::new(),
+            // One without words is known by these. The import reads the document itself again.
+            behind: files(shown.behind),
+            boxes: files(shown.boxes),
             wordless: Vec::new(),
             left: Vec::new(),
         })));
@@ -179,6 +185,12 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
     }
     playlists(folder, until, &known, each);
     Ok(())
+}
+
+/// The files a document shows, where the import looks for them.
+fn files(shown: Vec<(Uuid, Found)>) -> Vec<(Uuid, CarriedFile)> {
+    let file = |found: Found| CarriedFile { path: found.path, other: None, name: found.name, looping: found.looping };
+    shown.into_iter().map(|(at, found)| (at, file(found))).collect()
 }
 
 /// Why a document has no song to bring.

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use sp_model::Uuid;
 
 use crate::import_ahead::Read;
-use crate::load::import_key;
+use crate::load::{Files, import_key};
 use crate::pack::Brought;
 use crate::pack_keep::Waiting;
 use crate::{App, Bring, Bringing, By, Imported, IntoLibrary, SongRead, SongsTo, bundle, read_import_layout};
@@ -196,7 +196,7 @@ impl ComingIn {
     /// The library has this song already, though its words or title are no longer those it is known
     /// by: one like `song` that comes is that one.
     pub(crate) fn is_here(&mut self, song: &sp_model::Presentation, at: usize) {
-        self.known.have.insert(import_key(song), at);
+        self.known.have.insert(import_key(song, &Files::Untold), at);
     }
 
     /// Whether every song is in, and only the end is left to do.
@@ -284,6 +284,13 @@ impl App {
         }
     }
 
+    /// The key of a song of the library on the window's thread, which looks at no file: one without
+    /// words is known when it came in since the start.
+    fn key_now(&self, song: &sp_model::Presentation) -> (String, String) {
+        let came = self.came_without_words.get(&song.id).cloned();
+        came.unwrap_or_else(|| import_key(song, &Files::Untold))
+    }
+
     /// Looks at the songs added, deleted and brought back since the last look. False when there
     /// was no time to look at all of them.
     pub(crate) fn keep_up(&self, known: &mut Known, until: Instant) -> bool {
@@ -294,7 +301,7 @@ impl App {
             known.have.retain(|_, at| !gone.contains(at));
             for at in std::mem::replace(&mut known.removed, removed.to_vec()) {
                 if at < known.upto && !gone.contains(&at) {
-                    known.have.entry(import_key(&songs[at])).or_insert(at);
+                    known.have.entry(self.key_now(&songs[at])).or_insert(at);
                 }
             }
         }
@@ -306,7 +313,7 @@ impl App {
             known.upto += 1;
             known.ids.insert(songs[at].id);
             if self.is_listed(at) {
-                known.have.entry(import_key(&songs[at])).or_insert(at);
+                known.have.entry(self.key_now(&songs[at])).or_insert(at);
             }
         }
         true

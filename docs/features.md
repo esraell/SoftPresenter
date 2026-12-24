@@ -801,7 +801,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   songs show it, and shown behind that slide's words, and a video set to loop keeps looping.
   Dropped on a playlist, all of a bundle's songs go in, in that order, where the line shows (on
   a playlist's row in the chooser, at its end). A song the library has already, word for word
-  under the same title, isn't added again; the notice says how many were there. Bundles
+  under the same title, isn't added again; the notice says how many were there. A presentation
+  without words is known by what its slides show, in every import: two of one title with other
+  pictures are two, and the same one is found again under whatever name its pictures were copied. Bundles
   exported by the program (pictures kept under the paths they had on the computer they came
   from) and ones written by other tools (bare file names) are both read. A picture or video the
   bundle doesn't hold is named in the window's notice and the song's words come in all the same;

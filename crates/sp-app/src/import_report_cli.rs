@@ -124,6 +124,11 @@ fn for_whom<R>(job: Option<u64>, body: impl FnOnce() -> R) -> R {
     if job.is_some() { with_language(Language::English, body) } else { body() }
 }
 
+/// Where a song an import's playlist names is, unless it was deleted while the import went on.
+fn still_here(at: Option<usize>, removed: &[usize]) -> Option<usize> {
+    at.filter(|at| !removed.contains(at))
+}
+
 impl crate::App {
     /// An import starts: what its report needs of the library before it.
     pub(crate) fn gather_import(&self, sources: &[Source]) -> Gathered {
@@ -159,8 +164,7 @@ impl crate::App {
         let Some(running) = self.running.as_mut() else { return };
         let (songs, state) = (self.show.presentations(), &mut running.home_state);
         let song = |key: &str| {
-            // (One deleted while the import went on isn't there.)
-            let at = place(key).filter(|at| !state.removed_songs.contains(at))?;
+            let at = still_here(place(key), &state.removed_songs)?;
             Some(Item::song(state.song_keys.get(at)?.clone(), songs.get(at)?.title.clone()))
         };
         let (list, mut came) = playlists_in::made(&found.list, playlists_in::mark(gathered.id, at, &found.list), song);
@@ -547,6 +551,13 @@ impl crate::App {
 mod tests {
     use super::*;
     use crate::find_songs::tests::Tree;
+
+    #[test]
+    fn a_song_deleted_while_its_import_went_on_isnt_there_for_a_playlist() {
+        assert_eq!(still_here(Some(3), &[1, 4]), Some(3));
+        assert_eq!(still_here(Some(4), &[1, 4]), None);
+        assert_eq!(still_here(None, &[]), None);
+    }
 
     /// After a restart, only a file byte for byte as the import wrote it, holding the song the app
     /// has, says that nobody changed the song.

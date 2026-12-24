@@ -77,6 +77,8 @@ pub struct Staged {
     pub name: String,
     pub video: bool,
     pub looping: bool,
+    /// What tells it from another file (`load::Marks`), once a song without words shows it.
+    pub mark: String,
 }
 
 /// One of a bundle's songs, read, with the pictures and videos its slides show.
@@ -282,6 +284,15 @@ pub fn open_with(path: &Path, staging: &Path, limits: &Limits, until: &dyn Fn() 
         };
         opened.left_out.push(format!("{} ({why})", shown(file)));
     }
+    // A song without words is known by its pictures and videos.
+    let mut marks = crate::load::Marks::default();
+    for read in opened.songs.iter().filter(|read| !crate::load::has_words(&read.song)) {
+        for (_, at) in &read.slides {
+            if let Some(file) = opened.files.get_mut(*at) {
+                file.mark = marks.of(&file.file);
+            }
+        }
+    }
     Ok(opened)
 }
 
@@ -411,7 +422,8 @@ fn take_out(
         Ok(size) => {
             *written += size;
             let name = shown(&file);
-            opened.files.push(Staged { file: into, name, video, looping: video && media.looping });
+            let looping = video && media.looping;
+            opened.files.push(Staged { file: into, name, video, looping, mark: String::new() });
             Some(opened.files.len() - 1)
         }
         Err(why) => {

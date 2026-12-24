@@ -18660,6 +18660,60 @@ fn one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_ou
     copy.quit().assert_clean(&run);
 }
 
+/// Two presentations of pictures with one title are two, however often their library is brought in;
+/// and a playlist brought in later, with nothing else, has the songs that are here already.
+#[test]
+fn a_library_found_again_brings_its_playlists_with_the_songs_here_already() {
+    use sp_model::pro_example::{
+        PICTURE, field, item, number, presentation_of, slide_of, titled_song_showing, typed_media_action, uuid,
+    };
+    let Some(run) = Run::new("a_library_found_again_brings_its_playlists_with_the_songs_here_already") else {
+        return;
+    };
+    let church = run.file("Church");
+    let put = |file: &str, bytes: &[u8]| {
+        let file = church.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder");
+        std::fs::write(file, bytes).expect("the file");
+    };
+    for (library, rgb, end) in [("Main", [200, 30, 30], ""), ("Youth", [30, 30, 200], "a longer file")] {
+        let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+        let welcome = presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))]);
+        put(&format!("Libraries/{library}/Welcome.pro"), &welcome);
+        let picture = church.join(format!("Libraries/{library}/Slide1.png"));
+        write_png(&picture, rgb);
+        let mut bytes = std::fs::read(&picture).expect("the picture");
+        bytes.extend(end.as_bytes());
+        std::fs::write(&picture, bytes).expect("the picture");
+    }
+    put("Libraries/Main/Lantern Song.pro", &titled_song_showing("Lantern Song", &[]));
+    let named = |title: &str, library: &str| {
+        let place = format!("Libraries/{library}/{title}.pro");
+        let place = field(4, &[number(1, 10), field(2, place.as_bytes())].concat());
+        let song = [field(1, &uuid("item")), field(2, title.as_bytes()), field(4, &field(1, &place))].concat();
+        field(1, &song)
+    };
+    let items = [named("Welcome", "Youth"), named("Lantern Song", "Main"), named("Welcome", "Main")].concat();
+    let list = [field(1, &uuid("sunday")), field(2, b"Sunday"), number(3, 1), field(13, &items)].concat();
+    let root = [field(1, &uuid("root")), number(3, 4), field(12, &field(1, &list))].concat();
+    put("Playlists/Library", &[field(1, b""), number(2, 1), field(3, &root)].concat());
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    find();
+    copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--playlists"]).text;
+    assert_eq!((titles_like(&copy, "Welcome"), titles_like(&copy, "Lantern Song")), (2, 1), "{brought}");
+    let playlist = copy.ok(&["playlist", "Sunday"]).data;
+    let rows = playlist.as_array().cloned().unwrap_or_default();
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(kinds, ["song"; 3], "{playlist}{}", run.context());
+    assert_ne!(rows[0]["id"], rows[2]["id"], "each Welcome is its own: {playlist}");
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in() {
     let Some(run) = Run::new("songs_found_on_the_computer_are_listed_and_only_their_new_songs_come_in") else {

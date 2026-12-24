@@ -2294,19 +2294,20 @@ struct Bringing<'a> {
 /// How an import knows a song the library has (`load::import_key`).
 use load::import_key;
 
-/// Where the library (`songs`) has a song being imported already: the song with its title and
-/// words (`have`, by [`import_key`]), else the one with its id (`ids`).
+/// Where the library (`songs`) has a song being imported already: the song `look` names (`have`,
+/// by [`import_key`]), else the one with its id (`ids`).
 fn already_here(
-    song: &sp_model::Presentation,
+    look: &(String, String),
+    id: Uuid,
     other_keys: &[(String, String)],
     have: &HashMap<(String, String), usize>,
     ids: &std::collections::HashSet<Uuid>,
     songs: &[Arc<sp_model::Presentation>],
 ) -> Option<usize> {
-    have.get(&import_key(song))
+    have.get(look)
         .or_else(|| other_keys.iter().find_map(|key| have.get(key)))
         .copied()
-        .or_else(|| ids.contains(&song.id).then(|| songs.iter().position(|s| s.id == song.id)).flatten())
+        .or_else(|| ids.contains(&id).then(|| songs.iter().position(|s| s.id == id)).flatten())
 }
 
 /// Whether a song's file is one of the library's own, in its Songs folder.
@@ -4992,6 +4993,9 @@ struct App {
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
+    /// How an import knows the songs without words that came in by one in this run
+    /// (`load::import_key`), by their ids.
+    came_without_words: HashMap<Uuid, (String, String)>,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Opening errors by page key. A box with a translated refusal can try again when reopened.
@@ -14211,6 +14215,11 @@ impl App {
             .collect()
     }
 
+    /// Where the media bin's files are, to know the library's songs without words by what they show.
+    fn import_bin(&self) -> load::Bin {
+        self.show.media().iter().map(|item| (item.id, item.path.clone())).collect()
+    }
+
     /// Every id the library has given out, a deleted song's included: its id stays taken, so a
     /// song imported in its place gets an id of its own.
     fn import_ids(&self) -> std::collections::HashSet<Uuid> {
@@ -14276,8 +14285,14 @@ impl App {
             done.problems.push(format!("{}{}", song.title, unreadable_here()));
             return;
         }
-        let look = import_key(&song);
-        if let Some(at) = already_here(&song, other_keys, have, ids, self.show.presentations()) {
+        // (By the files it shows as they were read: none is looked at here.)
+        let files = match &from {
+            Some(Bring::Document(shown)) => load::Files::Document(shown),
+            Some(Bring::Bundle(bringing, read)) => load::Files::Bundle(read, &bringing.opened.files),
+            Some(Bring::AsWritten(_)) | None => load::Files::Untold,
+        };
+        let look = import_key(&song, &files);
+        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, self.show.presentations()) {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
@@ -14335,6 +14350,10 @@ impl App {
         let (index, key) = self.store_song(song);
         if let Some(written) = as_written {
             done.as_written.push(load::WrittenVersion::new(self.show.presentations()[index].clone(), written));
+        }
+        let song = &self.show.presentations()[index];
+        if !load::has_words(song) {
+            self.came_without_words.insert(song.id, look.clone());
         }
         have.insert(look, index);
         done.first.get_or_insert(index);
@@ -22423,6 +22442,7 @@ fn main() -> ExitCode {
         video_opening_said: false,
         slide_videos: Vec::new(),
         document_copies: HashMap::new(),
+        came_without_words: HashMap::new(),
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
@@ -25009,13 +25029,15 @@ mod tests {
         // The library has Evening Lantern already, from another import (so another id).
         let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
-        let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
+        let mut have: HashMap<(String, String), usize> =
+            HashMap::from([(import_key(&songs[0], &load::Files::Untold), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);
         let mut landed = Vec::new();
         for read in &opened.songs {
-            let at = already_here(&read.song, &[], &have, &ids, &songs).unwrap_or_else(|| {
+            let look = import_key(&read.song, &load::Files::Bundle(read, &opened.files));
+            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs).unwrap_or_else(|| {
                 songs.push(Arc::new(read.song.clone()));
-                have.insert(import_key(&read.song), songs.len() - 1);
+                have.insert(look.clone(), songs.len() - 1);
                 ids.insert(read.song.id);
                 songs.len() - 1
             });

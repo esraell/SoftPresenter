@@ -191,7 +191,7 @@ fn to_take(
             || without.is_some_and(|without| {
                 without.is_empty() || {
                     let song = crate::load::as_imported(read.song.clone(), path);
-                    !without.contains(&find_songs::key_hash(&crate::load::import_key(&song)))
+                    !without.contains(&find_songs::key_hash(&crate::load::import_key(&song, &read.files())))
                 }
             })
     })
@@ -344,6 +344,7 @@ impl crate::App {
         let library = find_songs::Library {
             songs: self.import_compares_with().into_iter().map(|(_, song)| song).collect(),
             ids: self.import_ids(),
+            bin: self.import_bin(),
         };
         self.finding.searches += 1;
         let id = self.finding.searches;
@@ -460,7 +461,7 @@ impl crate::App {
         if bringing == 0 && lists.is_empty() {
             return Err(t("settings.find.none_ticked", "Nothing ticked has songs new to your library.").to_owned());
         }
-        let (known, compare) = (Known::now(self), self.import_compares_with());
+        let (known, compare, bin) = (Known::now(self), self.import_compares_with(), self.import_bin());
         let mut ahead =
             crate::import_ahead::Ahead::new(crate::bible_store::data_dir().as_deref(), self.document_copies.clone());
         let (tx, rx) = channel();
@@ -480,8 +481,9 @@ impl crate::App {
                 // A panic in reading a file (ours, or a library's) ends the import as failed,
                 // never the app, and never as if every song had come in.
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let bin = crate::load::Files::Library(&bin);
                     let have: HashMap<_, _> =
-                        compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
+                        compare.iter().map(|(at, song)| (crate::load::import_key(song, &bin), *at)).collect();
                     let _ = tx.send(Taken::Have(have.clone()));
                     let ids = compare.iter().map(|(at, song)| (song.id, *at)).collect();
                     let mut look = find_songs::Wanted { have, ids, without, ..Default::default() };
@@ -1235,7 +1237,7 @@ mod tests {
         };
         let hash = |(read, path): &crate::find_songs::ReadSong| {
             let song = crate::load::as_imported(read.song.clone(), path);
-            crate::find_songs::key_hash(&crate::load::import_key(&song))
+            crate::find_songs::key_hash(&crate::load::import_key(&song, &read.files()))
         };
         let wanted = HashSet::from(["Old copy/Harbour".to_owned()]);
         let came = |songs: Vec<_>, without: Option<&HashSet<u64>>| -> Vec<String> {

@@ -18,7 +18,7 @@ use sp_model::{
 };
 
 use crate::coming_in::ComingIn;
-use crate::load::{self, import_key};
+use crate::load::{self, Files, import_key};
 use crate::pack::{self, Brought};
 use crate::{Imported, SongRead, SongsTo, already_here, bundle, i18n, pro_media, service};
 
@@ -33,6 +33,8 @@ pub(crate) struct Asked {
     pub(crate) data: Option<PathBuf>,
     pub(crate) songs: Vec<(usize, Arc<Presentation>)>,
     pub(crate) ids: HashSet<Uuid>,
+    /// The files of its media bin.
+    pub(crate) bin: load::Bin,
     /// The library's copies of files that song documents showed earlier in this run.
     pub(crate) copies: HashMap<PathBuf, PathBuf>,
     /// What came of the import so far.
@@ -240,7 +242,8 @@ impl Room {
 pub(crate) fn held(read: &load::ImportedFile) -> usize {
     let files = read.shown.iter().flat_map(|shown| [&shown.behind, &shown.boxes]);
     let files = files.map(|list| {
-        let names = list.iter().map(|(_, found)| found.path.as_os_str().len() + found.name.capacity());
+        let names =
+            list.iter().map(|(_, found)| found.path.as_os_str().len() + found.name.capacity() + found.mark.capacity());
         list.capacity() * size_of::<(Uuid, pro_media::Found)>() + names.sum::<usize>()
     });
     // (Each names the song by all its words.)
@@ -361,10 +364,11 @@ pub(crate) fn read(asked: Asked, stop: &AtomicBool) -> Read {
 
 fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
     let began = Instant::now();
-    let Asked { paths, mode, data, songs: library, ids, copies, mut done } = asked;
+    let Asked { paths, mode, data, songs: library, ids, bin, copies, mut done } = asked;
     let files = load::files_to_import(&paths);
     let mut ahead = Ahead::new(data.as_deref(), copies);
-    let have: HashMap<(String, String), usize> = library.iter().map(|(at, song)| (import_key(song), *at)).collect();
+    let bin = Files::Library(&bin);
+    let have: HashMap<_, _> = library.iter().map(|(at, song)| (import_key(song, &bin), *at)).collect();
     let mut songs = Vec::new();
     for (path, folder) in &files {
         if until() {
@@ -388,7 +392,10 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
                         let Some(shown) = &read.shown else { continue };
                         // What a song shows that the library has already isn't copied.
                         let song = load::as_imported(read.song.clone(), path);
-                        if ids.contains(&song.id) || already_here(&song, &read.other_keys, &have, &ids, &[]).is_some() {
+                        let look = import_key(&song, &read.files());
+                        if ids.contains(&song.id)
+                            || already_here(&look, song.id, &read.other_keys, &have, &ids, &[]).is_some()
+                        {
                             continue;
                         }
                         ahead.document(shown);
@@ -590,6 +597,7 @@ impl crate::App {
             data: crate::bible_store::data_dir(),
             songs: self.import_compares_with(),
             ids: self.import_ids(),
+            bin: self.import_bin(),
             copies: self.document_copies.clone(),
             done,
             paths,
@@ -630,6 +638,7 @@ mod tests {
             data: None,
             songs: Vec::new(),
             ids: HashSet::new(),
+            bin: load::Bin::new(),
             copies: HashMap::new(),
             done: Imported::default(),
         }

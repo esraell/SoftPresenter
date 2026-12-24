@@ -11,11 +11,14 @@ use sp_model::{
 };
 
 mod reasons;
+mod song_key;
 pub use reasons::{Why, said_words, words as reason_words};
 pub mod library;
 pub mod openlyrics;
 pub mod pro_library;
 pub mod song_pair;
+pub use song_key::{Bin, Files, import_key};
+pub(crate) use song_key::{Marks, has_words};
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
@@ -662,6 +665,11 @@ impl ImportedFile {
         }
     }
 
+    /// The files its slides show, for its key ([`import_key`]).
+    pub fn files(&self) -> Files<'_> {
+        self.shown.as_ref().map_or(Files::Untold, Files::Document)
+    }
+
     /// Gives back the memory its songs' lists have and don't use ([`Presentation::shrink_to_fit`]).
     pub fn shrink_to_fit(&mut self) {
         self.song.shrink_to_fit();
@@ -868,17 +876,17 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     let as_written = paired.then(|| Box::new(read(SongTextMode::AsWritten).0));
     let mut other_keys = Vec::new();
     if let Some(written) = &as_written {
-        other_keys.push(import_key(&as_imported((**written).clone(), path)));
+        other_keys.push(import_key(&as_imported((**written).clone(), path), &Files::Untold));
     } else if mode == SongTextMode::AsWritten {
         let (paired_song, paired) = read(SongTextMode::PairLanguages);
         if paired {
-            other_keys.push(import_key(&as_imported(paired_song, path)));
+            other_keys.push(import_key(&as_imported(paired_song, path), &Files::Untold));
         }
     }
     // A reading an older version may have given the file, titled by its name as those did.
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
-    other_keys.push(import_key(&as_imported(legacy, path)));
+    other_keys.push(import_key(&as_imported(legacy, path), &Files::Untold));
     Ok(ImportedFile { as_written, other_keys, ..ImportedFile::words(song) })
 }
 
@@ -1094,12 +1102,6 @@ pub fn as_imported(song: Presentation, path: &Path) -> Presentation {
         return song;
     }
     sp_model::tidy_song(&song, sp_model::TidyOptions::default()).song
-}
-
-/// How an import knows a song the library has: its title, in any case, and its words. A song
-/// the library has word for word under the same title is never brought in twice.
-pub fn import_key(song: &Presentation) -> (String, String) {
-    (song.title.trim().to_lowercase(), sp_model::to_song_text(song))
 }
 
 /// The SoftPresenter song file that belongs with a path: the path itself for a song file;
