@@ -18866,7 +18866,7 @@ fn a_macro_or_media_playlist_is_done_though_its_picture_cant_be_read() {
         copy.ok(&["media-playlist", "add", slow[3], "Blue.png", "to", "Later"]);
         copy.ok(&["playlist", "media-playlist", "Later", "in", "Sunday"]);
         copy.ok(&["playlist", "open", "Sunday"]);
-        let done = copy.ok(&["playlist", "go", "1"]);
+        let done = copy.ok(&["playlist", "go", "1", "1"]);
         assert!(done.text.starts_with("Done, but not all of it"), "{}{}", done.text, run.context());
         assert!(done.text.contains("Slow 4.png: could not be opened"), "{}{}", done.text, run.context());
         copy.wait_for("the playlist to go on", Duration::from_secs(20), |status| status["media"] == "Blue.png");
