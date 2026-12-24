@@ -885,7 +885,42 @@ pub fn bring_song_files(song: &mut Presentation, opened: &Opened, library: &Path
     }
 }
 
-/// The same for a theme from a pack.
+/// Holds a song from a file by itself, which brings no pictures or videos with it, to those of
+/// this computer: names in the library's folders, whole paths that stay on the computer
+/// ([`crate::pro_media::stays_on_any_computer`]), and whatever is `known` here already (the media
+/// bin's, or another song's: a church may keep its media on a server). Any other is shown as
+/// missing under its file's name, as a video left out of a pack is, or goes if that is no name;
+/// a file for it can then be chosen in the editor. Returns the names of those.
+pub fn hold_song_files(song: &mut Presentation, known: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut left_out: Vec<String> = Vec::new();
+    for slide in song.groups.iter_mut().flat_map(|group| &mut group.slides) {
+        slide.objects.retain_mut(|object| {
+            let ObjectKind::Image { file, file_name, .. } = &mut object.kind else { return true };
+            let in_library = file.is_empty() || file.split('/').all(|part| plain(part).is_some());
+            if in_library || crate::pro_media::stays_on_any_computer(file) || known(file) {
+                return true;
+            }
+            let name = file.rsplit(['/', '\\']).next().and_then(plain).map(str::to_owned);
+            let said = name.as_ref().unwrap_or(&object.name);
+            if !left_out.contains(said) {
+                left_out.push(said.clone());
+            }
+            let Some(name) = name else { return false };
+            *file = format!("{MEDIA_PREFIX}{name}");
+            file_name.get_or_insert(name);
+            true
+        });
+    }
+    left_out
+}
+
+/// Whether one of `songs` shows this file, named just so.
+pub fn shown_in<'a>(songs: impl IntoIterator<Item = &'a Presentation>, file: &str) -> bool {
+    let mut objects = songs.into_iter().flat_map(Presentation::slides).flat_map(|(_, slide)| &slide.objects);
+    objects.any(|object| matches!(&object.kind, ObjectKind::Image { file: shown, .. } if shown == file))
+}
+
+/// The same as [`bring_song_files`] for a theme from a pack.
 pub fn bring_theme_files(theme: &mut Theme, opened: &Opened, library: &Path, brought: &mut Brought) {
     for template in theme.all_templates_mut() {
         bring_objects(&mut template.objects, opened, library, brought);
@@ -1040,6 +1075,75 @@ mod tests {
         let gone = Uuid::new_v4();
         let with_video = plan(vec![Item::Media { id: gone, name: "Walk-in.mp4".to_owned() }]);
         assert_eq!((with_video.version(), with_video.missing), (2, 1), "a video not on this computer is counted");
+    }
+
+    /// A song file by itself keeps the pictures and videos of this computer, however they are
+    /// named there; the rest are shown as missing. The same on every system.
+    #[test]
+    fn a_song_file_keeps_only_the_pictures_and_videos_of_this_computer() {
+        // What the box shows once the song is held, by its file and file name, and what is said.
+        let held = |file: &str, known: &str| {
+            let mut song = sp_model::parse_song_text("Harbour", "[Verse 1]\nLight");
+            song.groups[0].slides[0].objects.push(Object::image(file.to_owned(), "Box".to_owned(), 16, 9));
+            let left_out = hold_song_files(&mut song, |file| file == known);
+            let objects = std::mem::take(&mut song.groups[0].slides[0].objects);
+            assert!(objects.iter().any(|object| matches!(object.kind, ObjectKind::Text { .. })), "its words stay");
+            let shown = objects.into_iter().find_map(|object| match object.kind {
+                ObjectKind::Image { file, file_name, .. } => Some((file, file_name)),
+                _ => None,
+            });
+            (shown, left_out)
+        };
+        for file in [
+            "",
+            "0b5e.png",
+            "Media/Walk-in.mp4",
+            "/Users/ann/Movies/Walk-in.mp4",
+            "/Volumes/Church/Who am I?.mp4",
+            "/home/ann/Walk-in.mp4",
+            r"C:\Users\Ann\Walk-in.mp4",
+            "d:/Church/Walk-in.mp4",
+        ] {
+            assert_eq!(held(file, "none"), (Some((file.to_owned(), None)), Vec::new()), "{file}");
+        }
+        for folder in [
+            r"\\server\share\",
+            "//server/share/",
+            r"\/server\share\",
+            r"/\server\share\",
+            "///server/share/",
+            r"\\?\UNC\server\share\",
+            r"\\?\C:\Users\",
+            "//?/UNC/server/share/",
+            "/??/UNC/server/share/",
+            r"\??\UNC\server\share\",
+            r"\\.\UNC\server\share\",
+            r"\\.\C:\",
+            "file://server/share/",
+            "FILE:///C:/",
+            "http://server/",
+            "/net/server/",
+            "/./NET/server/",
+            "/Network/Servers/",
+            "Media//server/",
+            r"Media/\\server\",
+            "Media/../../",
+            "../",
+            r"C:\..\",
+            "/Users/../../net/",
+            r"\Users\",
+            r"C:folder\",
+        ] {
+            let file = format!("{folder}Sky.png");
+            let missing = Some(("Media/Sky.png".to_owned(), Some("Sky.png".to_owned())));
+            assert_eq!(held(&file, "none"), (missing, vec!["Sky.png".to_owned()]), "{file}");
+            // One this computer shows already stays, wherever it is.
+            assert_eq!(held(&file, &file), (Some((file.clone(), None)), Vec::new()), "{file}, known here");
+        }
+        // With no name to be missing under, the box goes, and its own name is said.
+        for file in ["//server/share/", r"\\server\a.png:b.png", "C:Sky.png", "//server/share/.."] {
+            assert_eq!(held(file, "none"), (None, vec!["Box".to_owned()]), "{file}");
+        }
     }
 
     #[test]

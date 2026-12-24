@@ -1926,6 +1926,25 @@ fn already_here(
         .or_else(|| ids.contains(&song.id).then(|| songs.iter().position(|s| s.id == song.id)).flatten())
 }
 
+/// Whether a song's file is one of the library's own, in its Songs folder.
+fn in_songs_folder(path: &std::path::Path) -> bool {
+    bible_store::data_dir().is_some_and(|dir| path.starts_with(dir.join("Songs")))
+}
+
+/// What is said, in the notices and the log, of the pictures and videos a song from a file by
+/// itself names that aren't on this computer ([`pack::hold_song_files`]), if there are any.
+fn song_files_left_out(title: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", names.len()));
+    Some(crate::i18n::tf(
+        "notices.pro.missing",
+        "{title}: not on this computer: {list}.",
+        &[("title", title), ("list", &pro_media::named(names))],
+    ))
+}
+
 /// What an import did.
 #[derive(Default)]
 struct Imported {
@@ -4177,6 +4196,9 @@ struct App {
     /// The library's song files the start couldn't read, handed to the window's state (which
     /// lists them, "can't be read") and told in the notices once it is made.
     unreadable_songs: Vec<load::Unreadable>,
+    /// The song files opened with the app, by title, and the pictures and videos each names that
+    /// aren't on this computer, told in the notices once the window is made.
+    songs_left_out: Vec<(String, Vec<String>)>,
     /// A look for the media bin's missing files under way, on a thread of its own, and when the
     /// last began (`tick_missing_media`).
     missing_look: Option<std::sync::mpsc::Receiver<Vec<Uuid>>>,
@@ -11406,6 +11428,15 @@ impl App {
         })?;
         // (Before the two are compared: the mark alone is no change to keep.)
         let own = self.keep_as_the_churchs_own(index, &mut song);
+        // One opened from outside the library is held as when it was opened.
+        if !in_songs_folder(&target) {
+            let left_out = self.hold_song_files(&mut song);
+            if let Some(told) = song_files_left_out(&song.title, &left_out)
+                && let Some(running) = self.running.as_mut()
+            {
+                running.home_state.notices.trouble(told);
+            }
+        }
         let mine = self.show.presentations().get(index).filter(|mine| ***mine != song);
         let kept = match mine.filter(|_| self.holds_changes(index, &target)) {
             Some(mine) => {
@@ -13210,6 +13241,11 @@ impl App {
         if !load::is_song_file(path) {
             song.id = Uuid::new_v4();
         }
+        // A file that brings no pictures or videos with it shows only those of this computer.
+        let left_out = match from {
+            None | Some(Bring::AsWritten(_)) => self.hold_song_files(&mut song),
+            Some(Bring::Bundle(..) | Bring::Document(_)) => Vec::new(),
+        };
         // The pictures and videos it shows come into the library, and its slides show them.
         let as_written = match from {
             Some(Bring::Bundle(bringing, read)) => {
@@ -13220,9 +13256,14 @@ impl App {
                 self.bring_document_media(&mut song, shown, done);
                 None
             }
-            Some(Bring::AsWritten(written)) => Some(load::as_imported(*written, path)),
+            Some(Bring::AsWritten(written)) => {
+                let mut written = load::as_imported(*written, path);
+                self.hold_song_files(&mut written);
+                Some(written)
+            }
             None => None,
         };
+        done.notes.extend(song_files_left_out(&song.title, &left_out));
         done.titles.push(song.title.clone());
         ids.insert(song.id);
         let (index, key) = self.store_song(song);
@@ -13258,6 +13299,15 @@ impl App {
                 state.libraries_changed = true;
             }
         }
+    }
+
+    /// Holds a song from a file by itself to the pictures and videos of this computer
+    /// ([`pack::hold_song_files`]). Returns the names of the others.
+    fn hold_song_files(&self, song: &mut sp_model::Presentation) -> Vec<String> {
+        pack::hold_song_files(song, |file| {
+            self.show.media().iter().any(|item| images::names(file, &item.path))
+                || pack::shown_in(self.show.presentations().iter().map(|song| &**song), file)
+        })
     }
 
     /// Brings the pictures and videos a song imported from a bundle shows (`read`, as read from
@@ -18201,6 +18251,11 @@ impl ApplicationHandler<AppEvent> for App {
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {
                     running.home_state.notices.trouble(told);
                 }
+                for (title, names) in std::mem::take(&mut self.songs_left_out) {
+                    if let Some(told) = song_files_left_out(&title, &names) {
+                        running.home_state.notices.trouble(told);
+                    }
+                }
                 // Start-up belongs in macros: what Settings once said to play when the app opened
                 // becomes a macro that plays it (and runs below, as it did), said once.
                 // The macro is named in the notice as it is called.
@@ -20068,6 +20123,22 @@ fn main() -> ExitCode {
             repaired_lyrics.push((at, loaded.path));
         }
     }
+    // A song file opened from outside the library shows only the pictures and videos of this
+    // computer, as an imported one does; seen to before anything of it is drawn.
+    let mut songs_left_out = Vec::new();
+    if sources[..named].iter().any(Option::is_some) {
+        let in_bin = media::listed();
+        let (opened, library) = songs.split_at_mut(named);
+        for (song, source) in opened.iter_mut().zip(&sources) {
+            if source.as_ref().is_none_or(|path| in_songs_folder(path)) {
+                continue;
+            }
+            let left_out = pack::hold_song_files(song, |file| {
+                in_bin.iter().any(|path| images::names(file, path)) || pack::shown_in(&*library, file)
+            });
+            songs_left_out.push((song.title.clone(), left_out));
+        }
+    }
     // Four empty presentations after the songs hold Bible passages: the Bible page's two, and two
     // for those commands put on screen. They have no file.
     let bible_slots = [0, 1, 2, 3].map(|place| songs.len() + place);
@@ -20371,6 +20442,7 @@ fn main() -> ExitCode {
         media_playlists: Vec::new(),
         unread: Vec::new(),
         unreadable_songs,
+        songs_left_out,
         missing_look: None,
         missing_looked: Instant::now(),
         unavailable_said: None,
