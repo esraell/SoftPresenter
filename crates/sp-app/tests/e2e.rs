@@ -27922,7 +27922,7 @@ fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_comp
 fn a_quit_while_a_pack_copies_again_leaves_what_is_in_to_be_taken_back() {
     let Some(run) = Run::new("a_quit_while_a_pack_copies_again_leaves_what_is_in_to_be_taken_back") else { return };
     let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "2500"), ("SOFTPRESENTER_STANDS_STILL", "copies")]);
-    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 1)]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
     copy.ok(&["songs", "find", "--import", "1"]);
     copy.ok(&["song", "import", &songs_in(&run, "Lamp", 3)]);
     let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
