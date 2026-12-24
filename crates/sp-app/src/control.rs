@@ -5697,9 +5697,13 @@ impl crate::App {
                 // One missing, or that can't be read, isn't shown: said, and the screens stay.
                 let item = &self.show.media()[at];
                 let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
-                    if self.running.as_ref().is_some_and(|r| r.home_state.video_to_look_at(item)) {
-                        self.media_check.now(&item.path);
+                if let Some(running) = self.running.as_mut()
+                    && let Some(why) = running.home_state.media_refusal(item)
+                {
+                    running.home_state.asked_for_refused(item);
+                    if capture.is_some() {
+                        running.home_state.notices.refuse(why.clone());
+                        note_refusal(&why, Code::Failed, serde_json::json!({"camera": "not_connected"}));
                     }
                     return Err(why);
                 }
@@ -5710,15 +5714,6 @@ impl crate::App {
                     self.apply(vec![Command::ShowMedia(at)]);
                     let words = crate::ndi_in::getting_ready_words();
                     return Ok(Reply::with(words, serde_json::json!({"ndi": "getting_ready"})));
-                }
-                if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.ndi.media_reason(item)) {
-                    if let Some(source) = capture {
-                        let notice = crate::ndi_in::capture_open_notice(source, why);
-                        self.with_state(|state| state.notices.refuse(notice.clone()));
-                        note_refusal(&notice, Code::Failed, serde_json::json!({"camera": "not_connected"}));
-                        return Err(notice);
-                    }
-                    return Err(why.to_owned());
                 }
                 // A camera nothing shows now (Audience off, no preview) isn't opened, so not waited for.
                 let mut opened = true;
@@ -5822,12 +5817,12 @@ impl crate::App {
             _ => {
                 let names = self.media_names();
                 // Beside a name, what is wrong with that video on this computer.
-                let checks = self.running.as_ref().map(|running| &running.home_state.video_checks);
+                let state = self.running.as_ref().map(|running| &running.home_state);
                 let said: Vec<String> = names
                     .iter()
                     .zip(self.show.media())
-                    .map(|(name, item)| match checks.and_then(|checks| checks.get(&item.path)) {
-                        Some(marks) => format!("{name} ({})", marks.word()),
+                    .map(|(name, item)| match state.and_then(|state| state.files.wrong_with(&item.path, &item.name)) {
+                        Some(wrong) => format!("{name} ({wrong})"),
                         None => name.clone(),
                     })
                     .collect();
@@ -6012,7 +6007,7 @@ impl crate::App {
         let state = &self.running.as_ref()?.home_state;
         let item = |id: &sp_model::Uuid| self.show.media().iter().find(|item| item.id == *id);
         match step {
-            ShowAction::Media { id } => crate::media_refusal(state, item(id)?),
+            ShowAction::Media { id } => state.media_refusal(item(id)?),
             ShowAction::Announce { what: Announced::Media { id } } => state.media_refusal(item(id)?),
             _ => None,
         }

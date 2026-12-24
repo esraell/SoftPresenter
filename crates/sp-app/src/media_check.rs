@@ -1085,7 +1085,7 @@ impl Checks {
     }
 
     /// Someone tried to show a video whose answer isn't there yet, or can be another by now
-    /// ([`crate::home::HomeState::video_to_look_at`]): it is looked at now, whatever plays.
+    /// ([`crate::file_facts::FileFacts::to_look_at`]): it is looked at now, whatever plays.
     pub fn now(&mut self, path: &Path) {
         // Its tile's picture is read once more too, if it plays.
         self.read_again.remove(path);
@@ -1184,8 +1184,7 @@ pub fn made_up(look: &str, videos: Vec<PathBuf>, state: &mut crate::home::HomeSt
     for (path, marks) in videos.into_iter().zip(kinds.iter().cycle()).take(most) {
         let cant = marks.cant.clone().map(What::Cant);
         told.extend(cant.or(marks.silent.then_some(What::Silent)).map(|what| (path.clone(), what)));
-        state.videos_checked.insert(path.clone());
-        state.video_checks.insert(path, marks.clone());
+        state.files.checked(&path, marks.clone());
     }
     let mut checks = Checks::default();
     for some in told.chunks(if look == "videos-many" { told.len().max(1) } else { 1 }) {
@@ -1211,18 +1210,18 @@ impl crate::App {
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
-        let away = |id| state.media_unavailable.get(&id) == Some(&crate::media::Unavailable::Missing);
+        let away = |path: &Path| state.files.unavailable(path) == Some(crate::media::Unavailable::Missing);
         let mut all: Vec<PathBuf> = self
             .show
             .media()
             .iter()
             .filter(|item| {
                 let picture = || {
-                    let refused = state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable);
+                    let refused = state.files.unavailable(&item.path) == Some(crate::media::Unavailable::Unreadable);
                     self.bin_pictures.small(item.id).is_some() || refused
                 };
                 let read = self.bin_started.is_none();
-                item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(item.id) || read && picture())
+                item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(&item.path) || read && picture())
             })
             .map(|item| item.path.clone())
             .collect();
@@ -1260,8 +1259,8 @@ impl crate::App {
             || live.is_some_and(|item| item.ndi.is_some());
         self.media_check.set_busy(busy(plays, self.screens_in_use(), self.room_following()), plays);
         self.take_checked();
-        if let Some(path) = self.running.as_mut().and_then(|running| running.home_state.video_wanted.take()) {
-            self.media_check.now(&path);
+        if let Some(path) = self.running.as_mut().and_then(|running| running.home_state.look_again.take()) {
+            self.look_at_refused_again(&path);
         }
         let now = Instant::now();
         // Not at every pass of the loop: a look asked for too soon is made when its time comes.
@@ -1294,11 +1293,33 @@ impl crate::App {
         }
         self.media_check.ask_new(videos);
         let waits = |item: &&sp_model::MediaItem| {
-            self.running.as_ref().is_some_and(|running| running.home_state.video_unchecked(item))
+            self.running.as_ref().is_some_and(|running| running.home_state.files.unchecked(&item.path))
         };
         let waiting = self.show.media().iter().filter(waits).map(|item| item.path.clone()).collect();
         self.media_check.ask_without_picture(waiting);
         self.media_check.at_start.as_ref().map(|(at, _)| (*at).max(now + LOOK_EVERY))
+    }
+
+    /// Someone asked for a file that is refused: whatever was wrong with it, it is looked at again, as
+    /// it may be another by now under the same name. Its tile, and what `media show` says, follow once
+    /// that is done; one that failed as it played, and is still up, is opened again at once.
+    fn look_at_refused_again(&mut self, path: &Path) {
+        let Some(running) = self.running.as_mut() else { return };
+        let files = &mut running.home_state.files;
+        let unreadable = files.unavailable(path) == Some(crate::media::Unavailable::Unreadable);
+        let failed = files.forget_failure(path);
+        if unreadable {
+            if crate::media::is_video(path) {
+                self.media_check.now(path);
+            } else if let Some(item) = self.show.media().iter().find(|item| item.path == path)
+                && !self.bin_pictures.reading(item.id)
+            {
+                self.bin_pictures.read(item.id, path);
+            }
+        }
+        if failed {
+            self.refresh_output();
+        }
     }
 
     /// Takes in what the thread found.
@@ -1313,18 +1334,15 @@ impl crate::App {
             let state = &mut running.home_state;
             match found {
                 Found::Video { path, marks } => {
-                    state.videos_checked.insert(path.clone());
                     if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
                         if let Some(said) = self.media_check.said.remove(&path) {
                             state.notices.withdraw(&said);
                         }
-                        let unread = self.show.media().iter().find(|item| {
-                            item.path == path
-                                && crate::media::is_video(&path)
-                                && state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
-                        });
+                        let unread = crate::media::is_video(&path)
+                            && state.files.unavailable(&path) == Some(crate::media::Unavailable::Unreadable);
+                        let unread = self.show.media().iter().find(|item| unread && item.path == path);
                         // Once: read and refused again, it is let be.
                         if let Some(item) = unread
                             && self.media_check.read_again.insert(path.clone())
@@ -1334,18 +1352,13 @@ impl crate::App {
                     } else {
                         self.media_check.read_again.remove(&path);
                     }
-                    if marks == Marks::default() {
-                        state.video_checks.remove(&path);
-                    } else {
-                        state.video_checks.insert(path.clone(), marks);
-                    }
+                    state.files.checked(&path, marks);
                 }
                 Found::Unknown(path) => {
                     if let Some(said) = self.media_check.said.remove(&path) {
                         state.notices.withdraw(&said);
                     }
-                    state.video_checks.remove(&path);
-                    state.videos_checked.insert(path);
+                    state.files.checked(&path, Marks::default());
                 }
                 Found::Quiet(path, now) => {
                     if let Some(item) = self.show.media().iter().find(|item| item.path == path) {
@@ -1354,14 +1367,7 @@ impl crate::App {
                 }
                 Found::Tell(mut told) => {
                     // A picture of which nothing can be drawn has a notice of its own: it can't be read.
-                    told.retain(|(path, what)| {
-                        *what != What::Cut
-                            || !self
-                                .show
-                                .media()
-                                .iter()
-                                .any(|item| item.path == *path && state.media_unavailable.contains_key(&item.id))
-                    });
+                    told.retain(|(path, what)| *what != What::Cut || state.files.unavailable(path).is_none());
                     self.media_check.tell(&told, &mut state.notices);
                 }
             }
@@ -2007,21 +2013,6 @@ mod tests {
         }
         assert!(next_look(tries, false).is_some(), "and is watched after, should the copy only have stood still");
         assert_eq!(next_look(TRIES, false), None, "a file that stays damaged is let be");
-    }
-
-    /// One marked as damaged, or as having only sound, may have been copied whole since: trying to show
-    /// it has it looked at again. One with no decoder here doesn't change by itself.
-    #[test]
-    fn trying_to_show_a_damaged_video_has_it_looked_at_again() {
-        let item = sp_model::MediaItem::new("a.mp4".to_owned(), PathBuf::from("/a.mp4"));
-        let mut state = crate::home::HomeState::default();
-        state.media_unavailable.insert(item.id, crate::media::Unavailable::Unreadable);
-        for (why, looked_at) in
-            [(Cant::Unreadable, true), (Cant::OnlySound, true), (Cant::NoDecoder("AV1".to_owned()), false)]
-        {
-            state.video_checks.insert(item.path.clone(), Marks { cant: Some(why.clone()), ..Marks::default() });
-            assert_eq!(state.video_to_look_at(&item), looked_at, "{why:?}");
-        }
     }
 
     #[test]

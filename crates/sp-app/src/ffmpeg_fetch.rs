@@ -780,8 +780,8 @@ impl crate::App {
                     .live_media()
                     .and_then(|index| self.show.media().get(index))
                     .is_some_and(|item| crate::media::is_video(&item.path));
-                if live_video && self.video.is_none() {
-                    self.video_refused = None;
+                let failed = self.running.as_mut().is_some_and(|r| r.home_state.files.forget_failures_but(&[]));
+                if failed || (live_video && self.video.is_none()) {
                     self.refresh_output();
                 }
             }

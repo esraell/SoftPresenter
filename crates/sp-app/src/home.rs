@@ -456,16 +456,11 @@ pub struct HomeState {
     /// The library's song files that couldn't be read at start: listed after the songs, marked
     /// "can't be read", never dropped, and never written over (`load::Unreadable`).
     pub unreadable_songs: Vec<crate::load::Unreadable>,
-    /// The media bin's items that can't be shown now (missing, or can't be read), by id: their
-    /// tiles say so, with Locate…. Worked out at each start, never saved.
-    pub media_unavailable: std::collections::HashMap<sp_model::Uuid, crate::media::Unavailable>,
-    /// The videos something is wrong with on this computer, by their files (`media_check`).
-    pub video_checks: std::collections::HashMap<std::path::PathBuf, crate::media_check::Marks>,
-    /// The videos that check has answered for, good ones too: until then nobody can say that one whose
-    /// picture couldn't be read can't be.
-    pub videos_checked: std::collections::HashSet<std::path::PathBuf>,
-    /// One that someone just tried to show and that is to be looked at for it (`video_to_look_at`).
-    pub video_wanted: Option<std::path::PathBuf>,
+    /// What stands in the way of showing the media bin's files, each by its path. Worked out anew at
+    /// each start, never saved. [`HomeState::media_refusal`] says it.
+    pub files: crate::file_facts::FileFacts,
+    /// A refused file that someone just asked for, and that is to be looked at again for it.
+    pub look_again: Option<std::path::PathBuf>,
     /// NDI items whose tiles can be seen in the strip.
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
     /// The window that chooses a video input, while it is open.
@@ -2773,10 +2768,8 @@ impl Default for HomeState {
             picked_media: Vec::new(),
             media_lengths: std::collections::HashMap::new(),
             unreadable_songs: Vec::new(),
-            media_unavailable: std::collections::HashMap::new(),
-            video_checks: std::collections::HashMap::new(),
-            videos_checked: std::collections::HashSet::new(),
-            video_wanted: None,
+            files: crate::file_facts::FileFacts::default(),
+            look_again: None,
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
             camera: crate::camera_access::Help::default(),
@@ -3002,43 +2995,28 @@ fn same_words(now: &sp_model::Presentation, after: &sp_model::Presentation, id: 
 }
 
 impl HomeState {
-    /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
-    /// the matter with it, if anything.
-    pub fn video_unchecked(&self, item: &sp_model::MediaItem) -> bool {
-        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
-            && crate::media::is_video(&item.path)
-            && !self.videos_checked.contains(&item.path)
-    }
-
-    /// Whether trying to show this video is to have it looked at again: its picture couldn't be read
-    /// and its check hasn't said why, the app wasn't allowed to open its file and may be by now, or the file
-    /// was damaged, as one is whose copy stood still, and may be whole by now (for one that hasn't changed,
-    /// the check says the same again and does nothing).
-    pub fn video_to_look_at(&self, item: &sp_model::MediaItem) -> bool {
-        use crate::media_check::Cant;
-        let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
-        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
-            && crate::media::is_video(&item.path)
-            && matches!(cant, None | Some(Cant::NotAllowed { .. } | Cant::Unreadable | Cant::OnlySound))
-    }
-
-    /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't
-    /// be read (for a video, with why, once it has been checked). `None` when it can.
+    /// Why a picture, video or video input of the media bin can't be shown now, in words: the file is
+    /// missing or can't be read, playing it failed, or the input isn't there. `None` when it can, and
+    /// for an NDI source kept until NDI is ready. Nothing else says it, and nothing keeps a copy.
     pub fn media_refusal(&self, item: &sp_model::MediaItem) -> Option<String> {
-        use crate::media::Unavailable;
-        let why = self.media_unavailable.get(&item.id)?;
-        if self.video_unchecked(item) {
-            return Some(crate::i18n::tf(
-                "notices.video.checking",
-                "{name} is still being checked, so it can't be shown yet.",
-                &[("name", &crate::i18n::quoted(&item.name))],
-            ));
+        if item.ndi.is_none() {
+            return self.files.refusal(&item.path, &item.name);
         }
-        let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
-        Some(match cant.filter(|_| *why == Unavailable::Unreadable) {
-            Some(cant) => cant.said(&item.name),
-            None => why.refusal(&item.name),
+        if self.ndi.keeps_show_of(item) {
+            return None;
+        }
+        let why = self.ndi.media_reason(item)?;
+        Some(match item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
+            Some(source) => crate::ndi_in::capture_open_notice(source, why),
+            None => why.to_owned(),
         })
+    }
+
+    /// Someone asked for a file that is refused: it is looked at again (`App::look_at_refused_again`).
+    pub fn asked_for_refused(&mut self, item: &sp_model::MediaItem) {
+        if item.ndi.is_none() && self.files.to_look_at(&item.path) {
+            self.look_again = Some(item.path.clone());
+        }
     }
 
     /// What the theme at `at` (in the order of `theme_names`) is called in the window: the
@@ -18026,8 +18004,8 @@ mod tests {
             show.add_media(item.clone());
         }
         let mut state = HomeState::default();
-        state.media_unavailable.insert(items[0].id, crate::media::Unavailable::Missing);
-        state.media_unavailable.insert(items[1].id, crate::media::Unavailable::Unreadable);
+        state.files.no_picture(&items[0].path, crate::media::Unavailable::Missing);
+        state.files.no_picture(&items[1].path, crate::media::Unavailable::Unreadable);
         let ctx = egui::Context::default();
         let output = crate::i18n::with_language(crate::i18n::Language::English, || {
             ctx.run_ui(input(None), |ui| {
@@ -18079,11 +18057,11 @@ mod tests {
         }
         let items = show.media().to_vec();
         let mut state = HomeState::default();
-        state.media_unavailable.insert(items[0].id, Unavailable::Missing);
+        state.files.no_picture(&items[0].path, Unavailable::Missing);
         for item in &items[1..] {
-            state.media_unavailable.insert(item.id, Unavailable::Unreadable);
+            state.files.no_picture(&item.path, Unavailable::Unreadable);
         }
-        state.videos_checked.insert(items[3].path.clone());
+        state.files.checked(&items[3].path, crate::media_check::Marks::default());
         for language in crate::i18n::Language::ALL {
             crate::i18n::with_language(language, || {
                 let ctx = egui::Context::default();

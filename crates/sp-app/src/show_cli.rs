@@ -178,7 +178,7 @@ impl crate::App {
                         .position(|media| media.id == *id)
                         .ok_or_else(|| format!("{title} is no longer in the media bin."))?;
                     let state = self.running.as_ref().map(|running| &running.home_state);
-                    let refused = state.and_then(|state| crate::media_refusal(state, &self.show.media()[at]));
+                    let refused = state.and_then(|state| state.media_refusal(&self.show.media()[at]));
                     // `apply` leaves out what is refused, and says why in the window.
                     self.apply(vec![Command::ShowMedia(at)]);
                     refused.map_or_else(|| Ok(Reply::done(format!("Showing {title}."))), Err)
@@ -255,7 +255,7 @@ impl crate::App {
                     self.announce_clicked(what, from)?;
                     return Ok(format!("Playing {title} on the Announcements layer."));
                 }
-                let refused = crate::media_refusal(state, &media[place]);
+                let refused = state.media_refusal(&media[place]);
                 // `apply` leaves out what is refused, and says why in the window.
                 self.apply(vec![Command::ShowMedia(place)]);
                 return refused.map_or_else(|| Ok(format!("Showing {title}.")), Err);

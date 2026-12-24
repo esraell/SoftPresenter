@@ -44,6 +44,7 @@ mod end_look;
 mod end_mark;
 mod ffmpeg_fetch;
 mod file_drop;
+mod file_facts;
 mod file_import;
 mod find;
 mod find_songs;
@@ -168,6 +169,7 @@ mod updates;
 mod upkeep_cli;
 mod versions;
 mod video_inputs;
+mod video_sound;
 mod video_wait;
 mod voxlive;
 mod web_notices;
@@ -708,15 +710,6 @@ fn video_range(settings: sp_model::VideoSettings) -> sp_video::PlaybackRange {
     sp_video::PlaybackRange { starts_at: settings.starts_at, ends_at: settings.ends_at }
 }
 
-fn open_slide_box_video(path: &std::path::Path, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
-    let begin = sp_video::Begin { looping: true, ..Default::default() };
-    if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(path, lend_over(), begin)
-    } else {
-        sp_video::Player::open(path, lend_over(), begin)
-    }
-}
-
 /// Settings › Sound shows the video's level: open, it is drawn again when the sound changes.
 fn redraw_video_sound(running: &Running) {
     if running.home_state.preferences_open && running.home_state.preferences_pane == home::Pane::Sound {
@@ -724,26 +717,20 @@ fn redraw_video_sound(running: &Running) {
     }
 }
 
-/// Gives a video player `volume` (0 to 100: how loud every video plays), or silence.
-fn set_video_volume(player: &mut sp_video::Player, volume: u8, silent: bool) {
-    player.set_volume(if silent { 0.0 } else { f32::from(volume.min(100)) / 100.0 });
-}
-
 /// Plays a video that is up already from `from` again, as loud as `volume` says.
-fn start_video_again(player: &mut sp_video::Player, from: f64, volume: u8, silent: bool) {
-    set_video_volume(player, volume, silent);
+fn start_video_again(player: &mut sp_video::Player, from: f64, volume: f32) {
+    player.set_volume(volume);
     player.seek(from);
     player.play();
 }
 
 /// Does what the operator asked of a playing video (on the media layer or the Announcements
-/// layer), returning settings to save with its item when changed. `level` is how loud every
-/// video plays, for its sound coming back on.
+/// layer), returning settings to save with its item when changed. How loud it plays then
+/// (muted, or not) is for the caller to give it (`video_sound::volume`).
 fn ask_of_video(
     player: &mut sp_video::Player,
     live: &mut home::VideoLive,
     request: home::VideoRequest,
-    (level, quiet): (u8, bool),
 ) -> Option<sp_model::VideoSettings> {
     use home::VideoRequest;
     let before = live.settings;
@@ -791,9 +778,6 @@ fn ask_of_video(
         VideoRequest::Seek(to) => player.seek(to),
         VideoRequest::Scrub(to) if !player.uses_ffmpeg() => player.seek(to),
         VideoRequest::Scrub(_) => {}
-    }
-    if matches!(request, VideoRequest::Muted(_)) {
-        set_video_volume(player, level, quiet || live.muted);
     }
     live.playing = player.playing();
     live.position = player.position();
@@ -4013,10 +3997,10 @@ struct NextLineAt {
     announced_last: Option<announcements::Announce>,
     asked_picture: Option<Uuid>,
     // An open picture or video that can't be shown is gone past (`App::item_refused`), and a
-    // media playlist plays past those of its own: the files and the inputs that can't be shown
-    // now, each as the sum of their ids (which another in place of one changes, as a count
-    // wouldn't), and whether the open item is refused.
-    unavailable: u128,
+    // media playlist plays past those of its own: the changes to what is known of the files, the
+    // inputs that can't be shown now as the sum of their ids (which another in place of one
+    // changes, as a count wouldn't), and whether the open item is refused.
+    files: u64,
     inputs_out: u128,
     open_refused: bool,
     language: i18n::Language,
@@ -4078,36 +4062,23 @@ impl NextLineAt {
             words_cleared_over: state.words_cleared_over,
             gone_on_from: state.gone_on_from,
             announced_last: state.announced_last,
-            unavailable: ids_sum(state.media_unavailable.keys().copied()),
-            inputs_out: ids_sum(
-                show.media().iter().filter(|item| state.ndi.media_reason(item).is_some()).map(|item| item.id),
-            ),
+            files: state.files.changes(),
+            inputs_out: show
+                .media()
+                .iter()
+                .filter(|item| state.ndi.media_reason(item).is_some())
+                .fold(0, |sum, item| sum.wrapping_add(item.id.as_u128())),
             open_refused: open_media_refused(show, state),
             language: i18n::current(),
         }
     }
 }
 
-/// The sum of some ids, whatever their order: to tell a set that has changed from what it was.
-fn ids_sum(ids: impl Iterator<Item = Uuid>) -> u128 {
-    ids.fold(0, |sum, id| sum.wrapping_add(id.as_u128()))
-}
-
-/// Why a picture, video or video input can't be shown now, in words: missing, unreadable, or an
-/// input that isn't there. `None` when it can, and for an NDI source kept until NDI is ready.
-fn media_refusal(state: &HomeState, item: &MediaItem) -> Option<String> {
-    if state.ndi.keeps_show_of(item) {
-        return None;
-    }
-    let unavailable = state.media_refusal(item);
-    unavailable.or_else(|| state.ndi.media_reason(item).map(str::to_owned))
-}
-
 /// Whether the open item of the playlist in front is a picture or video that can't be shown now.
 fn open_media_refused(show: &Show, state: &HomeState) -> bool {
     let open = state.services.chosen.and_then(|at| state.services.front().items.get(at));
     let Some(service::Item::Media { id, .. }) = open else { return false };
-    show.media().iter().find(|item| item.id == *id).is_some_and(|item| media_refusal(state, item).is_some())
+    show.media().iter().find(|item| item.id == *id).is_some_and(|item| state.media_refusal(item).is_some())
 }
 
 /// What is on the Media layer: the media playlist going round there, else the picture or video.
@@ -4430,10 +4401,8 @@ struct App {
     /// Whether the screens' thread was last told that a video is opening
     /// (`OutputMsg::VideoOpening`).
     video_opening_said: bool,
-    /// A video in a box on the slide on screen, by the file the box names, playing.
-    slide_videos: Vec<(String, sp_video::Player)>,
-    /// Box videos neither the system nor FFmpeg could play, so they aren't tried again.
-    slide_video_refused: std::collections::HashSet<String>,
+    /// The videos playing in boxes, on the slide on screen or a stage screen's layout.
+    slide_videos: Vec<video_sound::BoxVideo>,
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
@@ -4519,9 +4488,6 @@ struct App {
     /// For each of those layers, the wait for a file lined up to follow its video to give its
     /// first picture, and what the operator was told when it didn't (see `video_wait::LinedUp`).
     lined_up_wait: [video_wait::LinedUp; 2],
-    /// The video on the media layer that FFmpeg (or the system) said can't play, by its media
-    /// bin item: a playing media playlist goes on from it.
-    video_refused: Option<Uuid>,
     /// The videos the operator was told this computer doesn't keep up with: once each while the app
     /// runs.
     videos_behind: std::collections::HashSet<std::path::PathBuf>,
@@ -5591,8 +5557,36 @@ impl App {
         }
     }
 
-    /// The media bin places of a media playlist's files, in its order (as its view shows them).
+    /// Whether `layer` itself has a player for this media bin item. A file's failure to play is one
+    /// record, wherever it failed (the other layer, a box on a slide or on a stage screen): it says
+    /// nothing of a player that has the file open already and plays on.
+    fn layer_plays(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        match layer {
+            followed::OnLayer::Media => self.video.as_ref().is_some_and(|(id, _)| *id == item),
+            followed::OnLayer::Announcements => {
+                self.announcing.as_ref().is_some_and(|on| on.item == Some(item) && on.video.is_some())
+            }
+        }
+    }
+
+    /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read, or
+    /// playing it failed and the layer doesn't play it. (One that failed on the Media layer itself is
+    /// still the item shown until the playlist goes on from it: a whole round of those stops it.)
+    fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
+        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
+        let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
+        state.files.unavailable(&item.path).is_some()
+            || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
+    }
+
+    /// The media bin places of a media playlist's files, in its order (as its view shows them), for
+    /// playing it on the Media layer.
     fn playlist_media(&self, id: Uuid) -> Vec<usize> {
+        self.playlist_media_on(id, followed::OnLayer::Media)
+    }
+
+    /// The same, for playing it on `layer`.
+    fn playlist_media_on(&self, id: Uuid, layer: followed::OnLayer) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         // Items missing or that can't be read are gone past, as if not in it; so are those
@@ -5603,7 +5597,7 @@ impl App {
             .into_iter()
             .filter(|at| {
                 self.show.media().get(*at).is_none_or(|item| {
-                    !state.media_unavailable.contains_key(&item.id)
+                    !self.playlist_goes_past(state, item, layer)
                         && self.bin_pictures.short(item.id).is_none()
                         && state.ndi.media_reason(item).is_none()
                 })
@@ -5611,15 +5605,20 @@ impl App {
             .collect()
     }
 
-    /// The same with the items switched off in it too: for telling an item switched off
-    /// (still in the playlist) from one taken out, or gone missing.
+    /// Those for the Media layer with the items switched off in it too: for telling an item switched
+    /// off (still in the playlist) from one taken out, or gone missing.
     fn playlist_media_all(&self, id: Uuid) -> Vec<usize> {
+        self.playlist_media_all_on(id, followed::OnLayer::Media)
+    }
+
+    /// The same, for `layer`.
+    fn playlist_media_all_on(&self, id: Uuid, layer: followed::OnLayer) -> Vec<usize> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let Some(playlist) = running.home_state.media_playlists.iter().find(|p| p.id == id) else { return Vec::new() };
         let state = &running.home_state;
         media::playlist_places(&playlist.files, self.show.media())
             .into_iter()
-            .filter(|at| self.show.media().get(*at).is_none_or(|item| !state.media_unavailable.contains_key(&item.id)))
+            .filter(|at| self.show.media().get(*at).is_none_or(|item| !self.playlist_goes_past(state, item, layer)))
             .collect()
     }
 
@@ -5689,9 +5688,9 @@ impl App {
                     keeping = Some(item.name.clone());
                     return false;
                 }
-                if let Some(why) = media_refusal(state, item) {
+                if let Some(why) = state.media_refusal(item) {
                     refused = Some(why);
-                    look_at = state.video_to_look_at(item).then(|| item.path.clone());
+                    look_at = Some(*at);
                     ended_stays = clear_after && self.video.as_ref().is_some_and(|(_, player)| player.ended());
                     return false;
                 }
@@ -5712,8 +5711,8 @@ impl App {
         if ended_stays {
             kept.push(Command::Clear(sp_engine::Layer::Media));
         }
-        if look_at.is_some() {
-            running.home_state.video_wanted = look_at;
+        if let Some(item) = look_at.and_then(|at| self.show.media().get(at)) {
+            running.home_state.asked_for_refused(item);
         }
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
@@ -5919,7 +5918,7 @@ impl App {
                 self.read_ahead_in_cycle();
                 return;
             }
-            if let Some(why) = media_refusal(&running.home_state, &self.show.media()[at]) {
+            if let Some(why) = running.home_state.media_refusal(&self.show.media()[at]) {
                 running.home_state.notices.refuse(why);
                 running.home_window.request_redraw();
             }
@@ -5938,7 +5937,7 @@ impl App {
         // A video that is there and can't be read is told of by its check (`media_check`), by name
         // and with why; a picture that came with a song, by name (`say_unread_with_songs`).
         let state = &running.home_state;
-        let count = self.show.media().iter().filter(|item| match state.media_unavailable.get(&item.id) {
+        let count = self.show.media().iter().filter(|item| match state.files.unavailable(&item.path) {
             Some(media::Unavailable::Unreadable) => {
                 !media::is_video(&item.path) && !self.came_with_songs.contains(&item.id)
             }
@@ -5986,14 +5985,14 @@ impl App {
             }
         }
         let running = self.running.as_ref()?;
-        let missing: Vec<(Uuid, std::path::PathBuf)> = running
-            .home_state
-            .media_unavailable
+        let files = &running.home_state.files;
+        let missing: Vec<(Uuid, std::path::PathBuf)> = self
+            .show
+            .media()
             .iter()
-            .filter(|(id, why)| **why == media::Unavailable::Missing && !self.bin_pictures.reading(**id))
-            .filter_map(|(id, _)| {
-                self.show.media().iter().find(|item| item.id == *id).map(|item| (*id, item.path.clone()))
-            })
+            .filter(|item| files.unavailable(&item.path) == Some(media::Unavailable::Missing))
+            .filter(|item| !self.bin_pictures.reading(item.id))
+            .map(|item| (item.id, item.path.clone()))
             .collect();
         if missing.is_empty() {
             return None;
@@ -6063,14 +6062,13 @@ impl App {
     /// that couldn't be read for want of it can be now).
     pub(crate) fn read_unreadable_media_again(&mut self) {
         let Some(running) = self.running.as_ref() else { return };
-        let again: Vec<(Uuid, std::path::PathBuf)> = running
-            .home_state
-            .media_unavailable
+        let files = &running.home_state.files;
+        let again: Vec<(Uuid, std::path::PathBuf)> = self
+            .show
+            .media()
             .iter()
-            .filter(|(_, why)| **why == media::Unavailable::Unreadable)
-            .filter_map(|(id, _)| {
-                self.show.media().iter().find(|item| item.id == *id).map(|item| (*id, item.path.clone()))
-            })
+            .filter(|item| files.unavailable(&item.path) == Some(media::Unavailable::Unreadable))
+            .map(|item| (item.id, item.path.clone()))
             .collect();
         for (id, path) in again {
             self.bin_pictures.read(id, &path);
@@ -6101,6 +6099,7 @@ impl App {
         self.show.set_media_file(index, name, path.clone());
         media::relocated_in_playlists(&mut running.home_state.media_playlists, &old, &path);
         running.home_state.media_lengths.remove(&id);
+        running.home_state.files.has_picture(&old);
         running.home_window.request_redraw();
         self.bin_pictures.read(id, &path);
         self.save_media_list();
@@ -6215,12 +6214,10 @@ impl App {
             && let Some((_, player)) = self.video.as_mut().filter(|(_, player)| player.ready())
         {
             let state = self.running.as_ref().map(|running| &running.home_state);
-            let muted = state.and_then(|state| state.video_live.as_ref()).is_some_and(|live| live.muted);
-            let level = state.map_or(100, |state| state.video_level);
             let from = self.show.media()[shown].video.starts_at.unwrap_or(0.0);
             let had_its_time = self.video_had_its_time.take().is_some_and(|id| id == self.show.media()[shown].id);
             if had_its_time || player.ended() {
-                start_video_again(player, from, level, quiet || muted);
+                start_video_again(player, from, video_sound::volume(state, quiet, video_sound::Place::Media));
             }
             self.loop_as_playlist_asks(followed::OnLayer::Media);
         }
@@ -6258,7 +6255,9 @@ impl App {
             let ended = self.video.as_ref().is_some_and(|(_, player)| player.ended());
             let overdue = self.video.as_ref().is_some_and(|(id, _)| Some(*id) == shown_id)
                 && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
-            let refused = shown_id.is_some() && self.video_refused == shown_id;
+            let refused = (self.show.media().get(shown)).is_some_and(|item| {
+                self.failed_to_play(&item.path) && !self.layer_plays(followed::OnLayer::Media, item.id)
+            });
             let wont_play = !ended && (overdue || refused);
             // Its own time counts while it is seen playing: from its first picture on the
             // screens, not while paused or waiting for the sound's output, and only with another
@@ -6514,6 +6513,11 @@ impl App {
         self.running.as_ref().map_or(100, |running| running.home_state.video_level)
     }
 
+    /// How loud a video in `place` plays now (see [`video_sound::volume`]).
+    fn video_volume(&self, place: video_sound::Place) -> f32 {
+        video_sound::volume(self.running.as_ref().map(|running| &running.home_state), self.quiet(), place)
+    }
+
     /// Whether the video on the media layer loops now (see [`video_loops`]).
     fn loops_now(&self, item: &MediaItem) -> bool {
         let others = self.media_cycle.as_ref().map(|cycle| self.playlist_has_others(cycle.playlist, cycle.shown));
@@ -6612,12 +6616,11 @@ impl App {
             .and_then(|index| self.show.media().get(index))
             .filter(|item| media::is_video(&item.path))
             .cloned();
-        if self.video_refused.is_some() && self.video_refused != live.as_ref().map(|item| item.id) {
-            self.video_refused = None;
-        }
+        self.forget_failures_gone();
         // One that said it can't play isn't opened again while it stays on screen: each try
         // runs FFmpeg's prober, and the screens would be told something new each time.
-        if self.video.is_none() && self.video_refused.is_some() {
+        let failed = live.as_ref().is_some_and(|item| self.failed_to_play(&item.path));
+        if self.video.is_none() && failed {
             return;
         }
         if self.video.as_ref().map(|(id, _)| *id) == live.as_ref().map(|item| item.id) {
@@ -6648,12 +6651,12 @@ impl App {
         self.end_video_wait();
         let Some(running) = self.running.as_mut() else { return };
         running.home_state.video_live = None;
-        let Some(item) = live else { return };
+        let Some(item) = live.filter(|_| !failed) else { return };
         let started = Instant::now();
         let loops = self.loops_now(&item);
         let end_action = self.media_end_action(&item);
         let in_playlist = self.media_cycle.is_some();
-        let quiet = self.quiet();
+        let volume = self.video_volume(video_sound::Place::Media);
         let Some(running) = self.running.as_mut() else { return };
         // The video behind the slide goes to the GPU from this thread only (the screens'), so
         // FFmpeg may give its pictures as planes the GPU turns into colours. A video is never
@@ -6661,11 +6664,10 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match sp_video::Player::open(&item.path, lend_behind(item.fit), begin) {
+        match video_sound::open(&item.path, false, lend_behind(item.fit), begin, volume) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
-                set_video_volume(&mut player, running.home_state.video_level, quiet);
                 player.play();
                 running.home_state.video_live = Some(home::VideoLive {
                     name: item.name.clone(),
@@ -6686,23 +6688,57 @@ impl App {
             }
             Err(problem) => {
                 applog::event("video", &format!("could not open {}: {problem}", item.path.display()));
-                // A file just taken out of a followed folder: the layer goes on to what is left
-                // (see `followed`), with nothing to tell the operator.
-                if !self.gone_from_followed_folder(&item.path) {
-                    self.video_refused = Some(item.id);
-                    // FFmpeg missing: fetched again where it can be, and said so (once, for a
-                    // media playlist coming back to it every round).
-                    let problem = self.video_problem(&item.path, problem);
-                    let in_playlist = self.playlist_shows_live_media();
-                    if let Some(running) = self.running.as_mut() {
-                        if in_playlist {
-                            running.home_state.notices.lasting_trouble(problem);
-                        } else {
-                            running.home_state.notices.trouble(problem);
-                        }
-                    }
-                }
+                self.refuse_video(&item.path, problem);
             }
+        }
+    }
+
+    fn failed_to_play(&self, path: &std::path::Path) -> bool {
+        self.running.as_ref().is_some_and(|running| running.home_state.files.failed_to_play(path))
+    }
+
+    /// The video on the media layer can't be played, by the system or by FFmpeg: kept, with why, so
+    /// it isn't opened again while it stays up and a playing media playlist goes on from it
+    /// (`tick_media_cycle`); and the operator is told.
+    fn refuse_video(&mut self, path: &std::path::Path, problem: String) {
+        // A file just taken out of a followed folder: the layer goes on to what is left (see
+        // `followed`), with nothing to tell the operator.
+        if self.gone_from_followed_folder(path) {
+            return;
+        }
+        // FFmpeg missing: fetched again where it can be, and said so.
+        let problem = self.video_problem(path, problem);
+        let in_playlist = self.playlist_shows_live_media();
+        let Some(running) = self.running.as_mut() else { return };
+        running.home_state.files.play_failed(path, problem.clone());
+        // A media playlist comes back to it every round: said once.
+        if in_playlist {
+            running.home_state.notices.lasting_trouble(problem);
+        } else {
+            running.home_state.notices.trouble(problem);
+        }
+    }
+
+    /// The same for a video in a box on a slide, which comes back with its slide: said once.
+    fn refuse_box_video(&mut self, path: &std::path::Path, problem: String) {
+        applog::event("video", &format!("could not play {} in a box on the slide: {problem}", path.display()));
+        let problem = self.video_problem(path, problem);
+        let Some(running) = self.running.as_mut() else { return };
+        running.home_state.files.play_failed(path, problem.clone());
+        running.home_state.notices.lasting_trouble(problem);
+    }
+
+    /// Lets go of the failures to play of files no longer up, on the media layer or in a box, so they
+    /// are tried again when they are next shown.
+    fn forget_failures_gone(&mut self) {
+        if !self.running.as_ref().is_some_and(|running| running.home_state.files.any_failure()) {
+            return;
+        }
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.path.clone());
+        let boxes = self.box_videos_up();
+        let up: Vec<_> = live.into_iter().chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.files.forget_failures_but(&up);
         }
     }
 
@@ -6716,7 +6752,9 @@ impl App {
         layout_behind(slide, theme, version)
     }
 
-    fn sync_slide_video(&mut self) {
+    /// The files of the videos in boxes on the slide on screen, in its theme's layout behind it and on
+    /// the stage screens, each with where it plays.
+    fn box_videos_up(&self) -> Vec<(String, video_sound::Place)> {
         // Every video in a box on the slide on screen, and in its theme's layout behind it: each
         // plays, looping, while the slide is on screen.
         let videos_in = |objects: &[sp_model::Object], into: &mut Vec<String>| {
@@ -6729,54 +6767,44 @@ impl App {
                 }
             }
         };
-        let mut wanted: Vec<String> = Vec::new();
+        let mut on_slide: Vec<String> = Vec::new();
         // Behind the gate of a box that follows a main computer, its own slide's videos don't
         // play (nor are heard): they start again with its own show (`room::follow`).
         if let Some((_, slide)) = self.show.live_slide().filter(|_| !self.room_following()) {
-            videos_in(&slide.objects, &mut wanted);
+            videos_in(&slide.objects, &mut on_slide);
             if let Some(behind) = self.live_layout_objects() {
-                videos_in(&behind.objects, &mut wanted);
+                videos_in(&behind.objects, &mut on_slide);
             }
         }
-        // A video on a stage screen's layout plays too, without its sound (the room hears the
-        // slide's).
-        let for_the_room = wanted.clone();
-        let on_stage = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
-        videos_in(&on_stage.unwrap_or_default(), &mut wanted);
-        let playing: Vec<&String> = self.slide_videos.iter().map(|(file, _)| file).collect();
-        if playing.len() == wanted.len() && playing.iter().zip(&wanted).all(|(have, want)| *have == want) {
-            return;
-        }
-        // Those no longer wanted stop; those still wanted go on from where they are.
-        let before = self.slide_videos.len();
-        self.slide_videos.retain(|(file, _)| wanted.contains(file));
-        if self.slide_videos.len() < before {
-            applog::event("video", "stopped a video on the slide");
-        }
+        // A video on a stage screen's layout plays too.
+        let mut on_stage: Vec<String> = Vec::new();
+        let layouts = self.running.as_ref().map(|running| stage::shown_objects(&running.home_state));
+        videos_in(&layouts.unwrap_or_default(), &mut on_stage);
+        video_sound::boxes(on_slide, on_stage)
+    }
+
+    fn sync_slide_video(&mut self) {
+        self.forget_failures_gone();
+        let wanted = self.box_videos_up();
         let quiet = self.quiet();
-        let mut kept = std::mem::take(&mut self.slide_videos);
-        for file in wanted {
-            if let Some(at) = kept.iter().position(|(have, _)| *have == file) {
-                self.slide_videos.push(kept.remove(at));
-                continue;
-            }
-            let Some(path) = images::resolve(&file) else { continue };
-            match open_slide_box_video(&path, false) {
-                Ok(mut player) => {
+        let mut playing = std::mem::take(&mut self.slide_videos);
+        let stopped = video_sound::bring_to(&mut playing, wanted, quiet, |file, place| {
+            // (One that couldn't be played isn't tried again while it is up.)
+            let path = images::resolve(&file).filter(|path| !self.failed_to_play(path))?;
+            match video_sound::BoxVideo::play(file, &path, place, quiet) {
+                Ok(video) => {
                     applog::event("video", &format!("playing {} in a box on the slide", path.display()));
-                    if quiet || !for_the_room.contains(&file) {
-                        player.set_volume(0.0);
-                    }
-                    player.play();
-                    self.slide_videos.push((file, player));
+                    Some(video)
                 }
                 Err(problem) => {
-                    let problem = self.video_problem(&path, problem);
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.trouble(problem);
-                    }
+                    self.refuse_box_video(&path, problem);
+                    None
                 }
             }
+        });
+        self.slide_videos = playing;
+        if stopped {
+            applog::event("video", "stopped a video on the slide");
         }
     }
 
@@ -7835,45 +7863,35 @@ impl App {
         let quiet = self.quiet();
         let mut wait = Duration::from_secs(1);
         let mut switched = false;
-        let mut troubles: Vec<(String, String)> = Vec::new();
-        for (file, player) in &mut self.slide_videos {
+        let mut failed: Vec<(String, std::path::PathBuf, String)> = Vec::new();
+        for video in &mut self.slide_videos {
+            let video_sound::BoxVideo { file, player, .. } = &mut *video;
             wait = wait.min(player.tick());
             while let Some(note) = player.take_note() {
                 applog::event("video", &note);
             }
-            // A video FFmpeg can't play says so a moment after it was opened: the operator is
-            // told once.
-            if player.uses_ffmpeg()
-                && let Some(problem) = player.problem()
-                && self.slide_video_refused.insert(file.clone())
-            {
-                troubles.push((file.clone(), problem));
-            }
-            // A video FFmpeg couldn't take over either isn't tried again on every tick.
-            if player.problem().is_none() || player.uses_ffmpeg() || self.slide_video_refused.contains(file) {
+            let Some(problem) = player.problem() else { continue };
+            let path = images::resolve(file).unwrap_or_else(|| std::path::PathBuf::from(file.as_str()));
+            // (A video FFmpeg can't play says so a moment after it was opened.)
+            if player.uses_ffmpeg() {
+                failed.push((file.clone(), path, problem));
                 continue;
             }
-            let fallback = images::resolve(file).map(|path| (open_slide_box_video(&path, true), path));
-            let Some((Ok(mut fallback), path)) = fallback else {
-                self.slide_video_refused.insert(file.clone());
-                continue;
-            };
-            {
-                applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
-                if quiet {
-                    fallback.set_volume(0.0);
+            match video.go_to_ffmpeg(&path, quiet) {
+                Ok(()) => {
+                    applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
+                    switched = true;
                 }
-                fallback.play();
-                *player = fallback;
-                switched = true;
+                Err(problem) => failed.push((video.file.clone(), path, problem)),
             }
         }
-        for (file, problem) in troubles {
-            applog::event("video", &format!("could not play {file} in a box on the slide: {problem}"));
-            let problem = self.video_problem(std::path::Path::new(&file), problem);
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.trouble(problem);
-            }
+        // A player that failed is let go with that said once, as the Media layer's is: the file's
+        // record alone keeps it from being tried again (`sync_slide_video`), so that once the record
+        // is let go of, the box opens the file anew.
+        for (file, path, problem) in failed {
+            self.slide_videos.retain(|video| video.file != file);
+            self.refuse_box_video(&path, problem);
+            switched = true;
         }
         if switched {
             self.refresh_output();
@@ -8101,14 +8119,12 @@ impl App {
             {
                 say_video_pace(&mut failed, true);
                 let loops = self.loops_now(&item);
-                let quiet = self.quiet();
+                let volume = self.video_volume(video_sound::Place::Media);
                 let running = self.running.as_mut()?;
                 let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match sp_video::Player::open_with_ffmpeg(&item.path, lend_behind(item.fit), begin) {
+                match video_sound::open(&item.path, true, lend_behind(item.fit), begin, volume) {
                     Ok(mut fallback) => {
                         applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
-                        let muted = running.home_state.video_live.as_ref().is_some_and(|live| live.muted);
-                        set_video_volume(&mut fallback, running.home_state.video_level, quiet || muted);
                         if plays_on_after_fallback(running.home_state.video_live.as_ref()) {
                             fallback.play();
                         }
@@ -8120,16 +8136,8 @@ impl App {
                         self.refresh_output();
                     }
                     Err(problem) => {
-                        // Refused, as one FFmpeg can't play is: not opened again while it stays up,
-                        // and a playing media playlist goes on from it (`tick_media_cycle`), which
-                        // comes back to it every round: said once.
-                        self.video_refused = Some(id);
                         running.home_state.video_live = None;
-                        if in_playlist {
-                            running.home_state.notices.lasting_trouble(problem);
-                        } else {
-                            running.home_state.notices.trouble(problem);
-                        }
+                        self.refuse_video(&item.path, problem);
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -8139,23 +8147,11 @@ impl App {
             if let Some((_, mut player)) = self.video.take() {
                 say_video_pace(&mut player, true);
             }
-            // A file just taken out of a followed folder: the layer goes on to what is left
-            // (see `followed`), with nothing to tell the operator. Anything else is said (a
-            // video FFmpeg plays says what is wrong with it here, a moment after it was shown,
-            // not as it is opened).
+            // A video FFmpeg plays says what is wrong with it here, a moment after it was shown, not as
+            // it is opened.
             let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
-            if !path.is_some_and(|path| self.gone_from_followed_folder(&path)) {
-                // A playing media playlist goes on from it (`tick_media_cycle`).
-                self.video_refused = Some(id);
-                let in_playlist = self.playlist_shows_live_media();
-                if let Some(running) = self.running.as_mut() {
-                    // A media playlist comes back to it every round: said once.
-                    if in_playlist {
-                        running.home_state.notices.lasting_trouble(problem);
-                    } else {
-                        running.home_state.notices.trouble(problem);
-                    }
-                }
+            if let Some(path) = path {
+                self.refuse_video(&path, problem);
             }
             return None;
         }
@@ -8201,7 +8197,10 @@ impl App {
             return;
         };
         let id = *id;
-        let settings = ask_of_video(player, live, request, (running.home_state.video_level, quiet));
+        let settings = ask_of_video(player, live, request);
+        if matches!(request, home::VideoRequest::Muted(_)) {
+            player.set_volume(video_sound::volume(Some(&running.home_state), quiet, video_sound::Place::Media));
+        }
         running.home_window.request_redraw();
         redraw_video_sound(running);
         // Started over in a media playlist playing: the time it has of its own starts again.
@@ -8227,15 +8226,12 @@ impl App {
             return;
         }
         if let Some((_, player)) = self.video.as_mut() {
-            let muted = state.video_live.as_ref().is_some_and(|live| live.muted);
-            set_video_volume(player, state.video_level, quiet || muted);
+            player.set_volume(video_sound::volume(Some(state), quiet, video_sound::Place::Media));
         }
         if let Some(on) = self.announcing.as_mut()
-            && let Some(player) = on.video.as_mut()
+            && let (Some(player), Some(item)) = (on.video.as_mut(), on.item)
         {
-            let shown = state.announcement_media.as_ref().filter(|shown| Some(shown.item) == on.item);
-            let muted = shown.and_then(|shown| shown.video.as_ref()).is_some_and(|live| live.muted);
-            set_video_volume(player, state.video_level, quiet || muted);
+            player.set_volume(video_sound::volume(Some(state), quiet, video_sound::Place::Announcements(item)));
         }
         running.home_window.request_redraw();
         redraw_video_sound(running);
@@ -9255,7 +9251,7 @@ impl App {
         }
         let refused = match (stops.get(item), self.running.as_ref()) {
             (Some(running::Stop::Media(Some(at))), Some(running)) => {
-                self.show.media().get(*at).and_then(|item| media_refusal(&running.home_state, item))
+                self.show.media().get(*at).and_then(|item| running.home_state.media_refusal(item))
             }
             _ => None,
         };
@@ -9275,7 +9271,7 @@ impl App {
         let (Some(running), Some(running::Stop::Media(Some(at)))) = (self.running.as_ref(), stops.get(item)) else {
             return false;
         };
-        self.show.media().get(*at).is_some_and(|item| media_refusal(&running.home_state, item).is_some())
+        self.show.media().get(*at).is_some_and(|item| running.home_state.media_refusal(item).is_some())
     }
 
     /// Whether an item of the playlist in front is a picture or video on the Media layer now (a
@@ -9467,7 +9463,7 @@ impl App {
         let slide_video: Vec<(String, sp_video::Frames)> = self
             .slide_videos
             .iter()
-            .map(|(file, player)| (file.clone(), player.frames()))
+            .map(|video| (video.file.clone(), video.player.frames()))
             .chain(self.web_pages.iter().filter(|web| web.live).map(|web| (web.key.clone(), web.page.frames())))
             .collect();
         let ndi_media = self.live_ndi_media().map(str::to_owned);
@@ -9583,7 +9579,7 @@ impl App {
         // The picture or video the slide Next would show is read ahead, so it goes on sharp.
         if let Some(item) =
             next_media.and_then(|id| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()))
-            && self.running.as_ref().is_none_or(|running| !running.home_state.media_unavailable.contains_key(&item.id))
+            && self.running.as_ref().is_none_or(|running| running.home_state.files.unavailable(&item.path).is_none())
         {
             self.bin_pictures.read_ahead(item.id, &item.path);
         }
@@ -10420,7 +10416,7 @@ impl App {
                     if there && media::is_video(&path) && self.add_from_folder(id, path.clone(), changed) {
                         added = true;
                         if let Some(running) = self.running.as_mut() {
-                            running.home_state.media_unavailable.insert(id, media::Unavailable::Unreadable);
+                            running.home_state.files.no_picture(&path, media::Unavailable::Unreadable);
                         }
                     } else {
                         self.bin_pictures.forget(id);
@@ -10449,9 +10445,16 @@ impl App {
                     self.upload_read(id, None);
                     // One that was missing, or couldn't be read, is here again: its tile shows it.
                     if let Some(running) = self.running.as_mut()
-                        && running.home_state.media_unavailable.remove(&id).is_some()
+                        && let Some(item) = self.show.media().iter().find(|item| item.id == id)
+                        && running.home_state.files.has_picture(&item.path)
                     {
                         applog::event("media", "an item missing from the bin's files is back");
+                    }
+                    // Read anew, it may be another file than the one that failed as it played.
+                    if let Some(running) = self.running.as_mut()
+                        && let Some(item) = self.show.media().iter().find(|item| item.id == id)
+                    {
+                        refresh |= running.home_state.files.forget_failure(&item.path);
                     }
                     // The screens take a new small copy only while it stands in for the full one.
                     if live == Some(id) {
@@ -10505,10 +10508,12 @@ impl App {
                     if never_read {
                         let why = if gone { media::Unavailable::Missing } else { media::Unavailable::Unreadable };
                         applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
-                        if let Some(running) = self.running.as_mut() {
-                            running.home_state.media_unavailable.insert(id, why);
-                        }
-                        if !gone
+                        let item = self.show.media().get(index);
+                        let new = item
+                            .zip(self.running.as_mut())
+                            .is_some_and(|(item, running)| running.home_state.files.no_picture(&item.path, why));
+                        if new
+                            && !gone
                             && self.came_with_songs.contains(&id)
                             && let Some(item) = self.show.media().get(index)
                         {
@@ -10668,7 +10673,9 @@ impl App {
     /// bin items by their place (the media playlist playing, the items picked out) along with
     /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
-        let Some(id) = self.show.media().get(index).map(|item| item.id) else { return false };
+        let Some((id, path)) = self.show.media().get(index).map(|item| (item.id, item.path.clone())) else {
+            return false;
+        };
         // One waited for on the screens: the wait ends at the next look (`tick_asked_picture`).
         if self.asked_picture().is_some_and(|asked| asked.id == id) {
             for held in &mut self.held_adding {
@@ -10692,7 +10699,7 @@ impl App {
             let state = &mut running.home_state;
             state.media_removed(index);
             state.media_lengths.remove(&id);
-            state.media_unavailable.remove(&id);
+            state.files.has_picture(&path);
             running.thumbs.forget(id);
         }
         self.remote_bin_changed();
@@ -11228,7 +11235,7 @@ impl App {
             && let Some(item) = self.show.media().iter().find(|item| item.id == id)
         {
             let still = self.bin_pictures.small(id);
-            match images::for_the_editor(item, still, || media_refusal(state, item)) {
+            match images::for_the_editor(item, still, || state.media_refusal(item)) {
                 Ok(picture) => state.picture_to_add.push(picture),
                 Err(problem) => state.notices.trouble(problem),
             }
@@ -16135,9 +16142,9 @@ impl App {
         }
         // A video put on (or taken off) a stage layout starts (or stops) at once.
         if stage_changed {
-            let before: Vec<String> = self.slide_videos.iter().map(|(file, _)| file.clone()).collect();
+            let before: Vec<String> = self.slide_videos.iter().map(|video| video.file.clone()).collect();
             self.sync_slide_video();
-            if !self.slide_videos.iter().map(|(file, _)| file).eq(before.iter()) {
+            if !self.slide_videos.iter().map(|video| &video.file).eq(before.iter()) {
                 self.refresh_output();
             }
         }
@@ -21670,7 +21677,6 @@ fn main() -> ExitCode {
         video_wait: None,
         video_opening_said: false,
         slide_videos: Vec::new(),
-        slide_video_refused: std::collections::HashSet::new(),
         document_copies: HashMap::new(),
         copy_left: bundle::MOST_COPIED_AT_ONCE,
         copy_told: false,
@@ -21731,7 +21737,6 @@ fn main() -> ExitCode {
         followed_items: std::collections::HashSet::new(),
         following: Default::default(),
         lined_up_wait: Default::default(),
-        video_refused: None,
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
         cycle_failed: 0,
@@ -22100,11 +22105,6 @@ mod tests {
         assert_eq!(wanted(&state, true, true, true), network_only, "both leave the slide layer out");
     }
 
-    #[test]
-    fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
-        assert_box_video_formats("slide-box", super::open_slide_box_video);
-    }
-
     /// A video above the slide gives ready pixels only where slides are painted on the
     /// processor for a display's planes; everywhere else its planes go to the GPU as before.
     #[test]
@@ -22123,6 +22123,19 @@ mod tests {
         assert_eq!(lend_over_where(false, false), sp_video::Lend::Planes);
         // (In a test no display is driven.)
         assert_eq!(lend_over(), sp_video::Lend::Planes);
+    }
+
+    /// A test that can't check something here (no FFmpeg, say) says so where it is seen, past the
+    /// harness, which holds back what a passing test prints; and on a Linux GitHub run, which installs
+    /// FFmpeg, it fails instead.
+    pub(super) fn skipped(what: &str) {
+        use std::io::Write;
+        let on_github = std::env::var_os("GITHUB_ACTIONS").is_some();
+        assert!(!(on_github && cfg!(target_os = "linux")), "{what}: the Linux job installs FFmpeg");
+        let _ = writeln!(std::io::stderr(), "sp-app: skipped: {what}");
+        if on_github {
+            let _ = writeln!(std::io::stdout(), "::notice title=App test skipped::{what}");
+        }
     }
 
     pub(super) fn assert_box_video_formats(
@@ -26901,13 +26914,13 @@ mod tests {
         let begin = sp_video::Begin { looping: false, range: video_range(sp_model::VideoSettings::default()) };
         let file = std::path::Path::new("/x/none.mkv");
         let Ok(mut player) = sp_video::Player::open_with_ffmpeg(file, sp_video::Lend::Planes, begin) else {
-            println!("skipped: this computer has no FFmpeg");
+            skipped("a video started again has its sound back: this computer has no FFmpeg");
             return;
         };
         player.set_volume(0.0);
-        start_video_again(&mut player, 0.0, 80, false);
+        start_video_again(&mut player, 0.0, 0.8);
         assert!((player.volume() - 0.8).abs() < 0.001, "{}", player.volume());
-        start_video_again(&mut player, 0.0, 80, true);
+        start_video_again(&mut player, 0.0, 0.0);
         assert!(player.volume() < 0.001, "a muted one stays silent");
     }
 
@@ -26942,12 +26955,12 @@ mod tests {
     fn the_next_line_is_worked_out_again_when_another_file_goes_missing_in_place_of_one() {
         let show = Show::new(vec![Arc::new(parse_song_text("Song", "One\n\nTwo\n"))]);
         let mut state = home::HomeState::default();
-        let (one, other) = (Uuid::new_v4(), Uuid::new_v4());
-        state.media_unavailable.insert(one, media::Unavailable::Missing);
+        let (one, other) = (std::path::Path::new("/one.png"), std::path::Path::new("/other.png"));
+        state.files.no_picture(one, media::Unavailable::Missing);
         let from = NextLineFrom::of(&show, &state);
         assert!(from.holds(&show, &state));
-        state.media_unavailable.remove(&one);
-        state.media_unavailable.insert(other, media::Unavailable::Missing);
+        state.files.has_picture(one);
+        state.files.no_picture(other, media::Unavailable::Missing);
         assert!(!from.holds(&show, &state), "as many as before, but not the same ones");
     }
 

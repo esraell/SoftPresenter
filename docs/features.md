@@ -880,7 +880,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   start of the sound, the way the video would be played. One that can't be played on this
   computer is told of at once in the notices, by name and with why, and its tile says **Can't
   play here** (or **Needs FFmpeg**, **No picture in it**, or **Not allowed** for a file the app may
-  not open, which is looked at again when it is shown) with Locate… in its ⋯ menu; its file and its place in the bin are
+  not open) with Locate… in its ⋯ menu. Asked for again, a picture or video that is refused is looked at
+  again, as another may have been saved under its name. Its file and its place in the bin are
   kept, as another computer may play it. One whose sound can't be
   played here says **No sound here**, with a notice. While nothing is on the screens it is also
   measured how fast the video decodes, with the decoder playing would use: only when two readings

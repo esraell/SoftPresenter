@@ -8182,27 +8182,17 @@ fn seconds_chip(seconds: u32) -> String {
 /// `announcements::for_media`), otherwise behind the words.
 pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, commands: &mut Vec<Command>) {
     let Some(item) = show.media().get(index) else { return };
-    // One missing, or that can't be read, goes nowhere (the media layer or the announcements):
-    // a cue says why, and the screens stay as they are.
-    if let Some(why) = state.media_refusal(item) {
-        if state.video_to_look_at(item) {
-            state.video_wanted = Some(item.path.clone());
-        }
-        state.notices.refuse(why);
-        return;
-    }
     // A video input with no input chosen has nothing to show: the click opens the window that
     // chooses one.
     if item.ndi.is_some() && item.ndi_source().is_none() {
         state.choosing_input = Some(crate::video_inputs::Choosing { item: Some(item.id) });
         return;
     }
-    if let Some(why) = state.ndi.media_reason(item) {
-        if let Some(source) = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source)) {
-            state.notices.refuse(crate::ndi_in::capture_open_notice(source, why));
-        } else {
-            state.notices.refuse(why);
-        }
+    // One that can't be shown goes nowhere (the media layer or the announcements): a cue says why,
+    // and the screens stay as they are.
+    if let Some(why) = state.media_refusal(item) {
+        state.asked_for_refused(item);
+        state.notices.refuse(why);
         return;
     }
     if item.ndi_source().is_some_and(crate::ndi_in::is_capture) {
@@ -8419,7 +8409,7 @@ pub fn media_strip(
                             // One that can't be shown now (missing, or can't be read): what it is,
                             // in place of its picture, in amber so a file gone before a service
                             // stands out, and Locate… to find its file.
-                            let unavailable = state.media_unavailable.get(&item.id).copied();
+                            let unavailable = state.files.unavailable(&item.path);
                             // A video input's badge, and whether it has a picture (its lamp).
                             let badge = crate::video_inputs::badge(&state.ndi, item);
                             let dark = badge.as_ref().is_some_and(|(_, lit)| !lit);
@@ -8432,9 +8422,9 @@ pub fn media_strip(
                                 // Its file is there and can't be played: the words have the
                                 // tile, and Locate… is in its menu.
                                 (Some(crate::media::Unavailable::Unreadable), _)
-                                    if state.video_checks.get(&item.path).is_some_and(|on| on.cant.is_some()) =>
+                                    if state.files.cant(&item.path).is_some() =>
                                 {
-                                    let words = state.video_checks[&item.path].word().to_owned();
+                                    let words = state.files.marks(&item.path).map_or("", |marks| marks.word()).to_owned();
                                     let font = FontId::proportional(12.0);
                                     let mut job = egui::text::LayoutJob::simple(words, font, CARE, image.width() - 16.0);
                                     job.halign = egui::Align::Center;
@@ -8442,7 +8432,7 @@ pub fn media_strip(
                                     let at = pos2(image.center().x, image.center().y + 7.0 - galley.size().y / 2.0);
                                     ui.painter().galley(at, galley, CARE);
                                 }
-                                (Some(_), _) if state.video_unchecked(item) => {
+                                (Some(_), _) if state.files.unchecked(&item.path) => {
                                     let words = crate::media_check::checking();
                                     let at = pos2(image.center().x, image.center().y + 7.0);
                                     let font = FontId::proportional(12.0);
@@ -8524,7 +8514,7 @@ pub fn media_strip(
                             }
                             // A video that plays with something wrong on this computer says what.
                             if unavailable.is_none()
-                                && let Some(marks) = state.video_checks.get(&item.path)
+                                && let Some(marks) = state.files.marks(&item.path)
                             {
                                 check_tag(ui, image, item, marks);
                             }
@@ -8598,12 +8588,14 @@ pub fn media_strip(
                             let response = response.full_name_and_hint(hint, cut.then_some(item.name.as_str()));
                             // Why it can't be shown, always, on one that can't: an input with no
                             // picture says that it comes back by itself.
-                            let response = if let Some(why) = state.media_refusal(item) {
-                                response.greyed(why)
-                            } else if let Some(why) = crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen) {
-                                response.greyed(why)
+                            let why = if item.ndi.is_some() {
+                                crate::video_inputs::dark_hint(&state.ndi, item).filter(|_| chosen).map(str::to_owned)
                             } else {
-                                response
+                                state.media_refusal(item)
+                            };
+                            let response = match why {
+                                Some(why) => response.greyed(why),
+                                None => response,
                             };
                             let menu = |ui: &mut egui::Ui| crate::media_row::item_menu(ui, show, state, index, item);
                             asked |= kit::context_menu(&response, menu).unwrap_or(false);
@@ -12047,6 +12039,37 @@ pub mod tests {
             }
             assert!(matches!(commands.as_slice(), [Command::ShowMedia(3)]), "{}", commands.len());
         });
+    }
+
+    /// A click on a tile that can't be shown says why and shows nothing, and has the file looked at
+    /// again, whatever was wrong with it: another may have been saved under its name. A missing one is
+    /// looked for by itself.
+    #[test]
+    fn a_click_on_a_refused_tile_has_its_file_looked_at_again() {
+        use crate::media::Unavailable;
+        let mut show = Show::new(Vec::new());
+        for name in ["a.mp4", "b.png", "c.mp4", "d.png", "e.png"] {
+            show.add_media(sp_model::MediaItem::new(name.into(), name.into()));
+        }
+        let path = |at: usize| show.media()[at].path.clone();
+        let mut state = HomeState::default();
+        state.files.no_picture(&path(0), Unavailable::Unreadable);
+        let marks = crate::media_check::Marks {
+            cant: Some(crate::media_check::Cant::NoDecoder("AV1".to_owned())),
+            ..Default::default()
+        };
+        state.files.checked(&path(0), marks);
+        state.files.no_picture(&path(1), Unavailable::Unreadable);
+        state.files.play_failed(&path(2), "c.mp4: it failed.".to_owned());
+        state.files.no_picture(&path(3), Unavailable::Missing);
+        for (at, looked_at) in [(0, true), (1, true), (2, true), (3, false), (4, false)] {
+            let mut commands = Vec::new();
+            let refused = state.media_refusal(&show.media()[at]);
+            assert_eq!(refused.is_some(), at != 4, "{at}: {refused:?}");
+            show_media_item(&show, &mut state, at, &mut commands);
+            assert_eq!(commands.is_empty(), refused.is_some(), "{at}");
+            assert_eq!(state.look_again.take(), looked_at.then(|| path(at)), "{at}");
+        }
     }
 
     /// At the End offers the four choices of the playing video's controls, in their order.
