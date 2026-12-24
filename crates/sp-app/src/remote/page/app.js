@@ -10685,6 +10685,8 @@ function remoteFind(want) {
   clearTimeout(REMOTE.findSoon); REMOTE.findSoon = setTimeout(remoteFindAsk, FIND_AFTER);
   return REMOTE.find;
 }
+// What the app is still looking for: the words in the box now
+const remoteLooking = () => { const f = REMOTE.find; return REMOTE.on && f && f.wait && f.want === $('find').value.trim() ? f : null; };
 function remoteFindAsk() {
   const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
   const asked = REMOTE.finding = remoteSend(['search', '--limit', FIND_ROOM, f.want], true); asked.then(r => {
@@ -10693,7 +10695,8 @@ function remoteFindAsk() {
     if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
     const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
     f.songs = all.slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
-    f.wait = false; if ($('find').value.trim() === f.want) renderFind();
+    f.wait = false; if ($('find').value.trim() !== f.want) return;
+    renderFind(); const first = f.enter && document.activeElement === $('find') && firstFound(); if (first) first.click();      // Return was pressed while it was looked for; opened only, as Return does
   });
 }
 // A song found there opens as one found on the page does: nothing goes on screen. One that is an item of the open playlist opens there.
@@ -11930,7 +11933,7 @@ function typedKey(k, e, el) {
   const r = phBRemote() ? null : parseRef(el.value);      // the app reads references for the remote page, from the find box's own row
   if (el.id === 'find' && does === 'addToPlaylist') return findAdd(), true;
   if (r && !r.missing) { clearTimeout(brefTimer); if (el.id === 'find') { noteTyped(el.value); el.value = ''; renderFind(); } el.blur(); lookUp(r); return runKeyAction(does, e); }      // as Enter does in each
-  const first = el.id === 'find' && firstFound(); if (!first) { refuse(el.id === 'find' ? 'Nothing found to show' : 'Type a reference to show'); return true; }
+  const first = el.id === 'find' && firstFound(); if (!first) { refuse(el.id === 'find' ? (remoteLooking() ? 'Looking…' : 'Nothing found to show') : 'Type a reference to show'); return true; }
   first.click(); return runKeyAction(does, e);
 }
 document.addEventListener('keydown', e => {
@@ -11954,7 +11957,7 @@ document.addEventListener('keydown', e => {
     if (typedKey(k, e, el)) return;
     if (k === 'Escape') { el.value = ''; renderFind(); el.blur(); }
     if (k === 'Enter' && cmd) { e.preventDefault(); return findAdd(); }
-    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = firstFound(); if (first) first.click(); }
+    if (k === 'Enter') { const r = !phBRemote() && parseRef(el.value); if (r && !r.missing) { noteTyped(el.value); el.value = ''; renderFind(); el.blur(); return lookUp(r); } const first = firstFound(), looking = remoteLooking(); if (first) first.click(); else if (looking) looking.enter = true; }      // still looked for: the first one opens as the answer comes
     return;
   }
   if (el.id === 'bRef' && phBRemote()) { const does = isFKey(k) && keyAction(k);      // the app reads what is typed: Enter asks it
@@ -12265,7 +12268,7 @@ for (const over of ['pointerup', 'pointercancel', 'dragend']) document.addEventL
 function renderFind() {
   const box = $('found'), text = $('find').value, want = text.trim().toLowerCase(), ref = parseRef(text);
   if (want && foundPress.on) { foundPress.late = true; return; }
-  box.hidden = !want; if (!want) return;
+  box.hidden = !want; if (!want) { $('foundSay').textContent = $('foundSay').said = ''; return; }
   // each result says what kind it is at a glance: a note in the library tint for a song, an open book in the scripture tint for the Bible
   const row = (a, title, tag, line) => { const kind = a.startsWith('bible') ? 'bible' : 'song', drag = kind === 'bible' ? 'passage,' + a.slice(10) : 'song,' + a.slice(9).split(',')[0];
     return html`<button class="fd-row ${kind}" data-a="${a}" draggable="true" data-drag="find:${drag}" title="Drag it into a playlist${kind === 'song' ? ' or a library' : ''}"><i class="fd-ico">${kind === 'bible' ? I.book : I.note}</i><b>${title}</b><span class="mono">${tag}</span><em>${line}</em></button>`; };
@@ -12287,6 +12290,8 @@ function renderFind() {
   // box's words dim, and / shows in the box again. The rows still drag, for the next song. (SoftPresenter2's ask, 27 November.)
   const resting = document.activeElement !== $('find');
   box.classList.toggle('resting', resting); $('find').classList.toggle('resting', resting);
+  // a screen reader hears it from a line that is always there: one put in with its words already in it isn't read out
+  const says = rows.length ? '' : lib && lib.wait ? 'Looking…' : 'Nothing found'; if ($('foundSay').said !== says) $('foundSay').textContent = $('foundSay').said = says;
   put(box, rows.length ? rows : lib && lib.wait ? html`<div class="none">Looking…</div>` : html`<div class="none">Nothing found</div>${REMOTE.on ? html`<button class="fd-row song" data-a="findAll"><i class="fd-ico">${I.library}</i><b>All Songs</b></button>` : ''}`, resting
     ? html`<div class="fd-foot rest"><span>The keys run the slides again.</span><span><b>Drag</b> another in</span><span><kbd>/</kbd> or a click in the box to search again</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`
     : html`<div class="fd-foot"><span><kbd>↵</kbd> Open</span><span><kbd>${keyText('⌘↵')}</kbd> Add to Playlist</span><span><kbd>${keyText('esc')}</kbd> Close</span></div>`);
@@ -12308,7 +12313,7 @@ function findAdd() {
   else if (first && first.dataset.a.startsWith('findLib:')) { item = { kind: 'song' }; name = first.querySelector('b').textContent; }      // refused with the rest: see mutate, in remote.js
   else if (first && first.dataset.a.startsWith('findCat:')) { const key = first.dataset.a.slice(12).split(',')[0]; item = { kind: 'song', catKey: key }; name = catSong(key).title; }      // from the catalog: it joins the library as it goes in
   else if (first && first.dataset.a.startsWith('bibleOpen:')) { const [book, ch, v] = first.dataset.a.slice(10).split(','); item = { kind: 'passage', passage: { book, chapter: +ch, from: +v, to: +v } }; name = refTitle(item.passage); }
-  if (!item) return refuse('Nothing to add');
+  if (!item) return refuse(remoteLooking() ? 'Looking…' : 'Nothing to add');
   mutate(() => { if (item.catKey) { item.song = catJoin(item.catKey).id; delete item.catKey; } p.items.push({ id: newId('it'), ...item }); }); f.value = ''; renderFind(); f.blur(); if (!(state.mode === 'show' && state.src.type === 'pl' && p === playlist())) toast(`${name} added to ${p.name}`);      // only when it went out of sight
 }
 A.findSong = ([id, k]) => {       // jump to it and cue that slide; nothing goes on screen until Enter

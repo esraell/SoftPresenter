@@ -309,6 +309,7 @@ body.next-held .tbtn.nextbtn { background: linear-gradient(var(--key-hi), var(--
 .findwrap { position: relative; width: min(440px, 100%); }
 .find { width: 100%; height: 34px; border: 0; border-radius: 999px; background: var(--panel); color: var(--ink); font: inherit; padding: 0 16px; user-select: text; -webkit-user-select: text; }
 .find::placeholder { color: var(--faint); }
+.heard-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }      /* for a screen reader only */
 .found { position: absolute; left: 0; right: 0; top: 40px; z-index: 40; background: var(--panel); border-radius: 14px; padding: 6px; box-shadow: 0 0 0 1px var(--line), 0 24px 60px rgba(0,0,0,.55); }
 .found button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 9px; }
 .found button:hover { background: var(--well); }

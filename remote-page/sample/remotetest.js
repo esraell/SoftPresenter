@@ -892,11 +892,20 @@
         ok('a song of the service opens there', state.src.type === 'pl' && state.openItem === HK()); }
       type('zzz'); await until(() => last().words === 'zzz'); last().done({ ok: false, busy: true, text: 'x' }); await wait(60); const n = asked.length;
       ok('not asked for being busy, it is asked again, and nothing is said to be missing', !/Nothing found/.test(says()) && await until(() => asked.length === n + 1, 2000) && last().words === 'zzz');
+      const heard = () => q('#foundSay').textContent, looking = heard();
       last().done(none); await wait(60); const k = q('#found [data-a="findAll"]');
+      ok('a screen reader hears that it is looked for, and that nothing was found', looking === 'Looking…' && heard() === 'Nothing found' && q('#foundSay').getAttribute('role') === 'status');
       ok('found nowhere: it says so, with All Songs under it', /Nothing found/.test(says()) && !!k && /All Songs/.test(k.textContent) && k.offsetHeight >= (onPhone ? 44 : 20) && k.scrollWidth <= k.clientWidth + 1);
       { const keys = DOC.settings.keyDoes, i = REMOTE.sent.length, press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })); DOC.settings.keyDoes = { ...keys, F5: 'showSelected' };
         try { press('F5'); press('Enter'); await wait(80); ok('neither Enter nor Show Selected takes that key for a result', state.src.type === 'pl' && !q('#found').hidden && !sentSince(i).some(x => /^(go|songs)\b/.test(x))); } finally { DOC.settings.keyDoes = keys; } }
-      const j = REMOTE.sent.length; if (k) click(k); await wait(150);
+      { const press = key => find.dispatchEvent(new KeyboardEvent('keydown', { key, code: key, bubbles: true, cancelable: true })), front = DOC.playlists.find(p => p.front).id, i = REMOTE.sent.length, up = REMOTE.parts.live, moon = { ok: true, data: [hit(7, 'Moon over Water', true)] };
+        type('moon'); press('Enter'); await until(() => last().words === 'moon'); const still = !q('#found').hidden; last().done(moon); await wait(120);
+        ok('Return before the answer opens the first one as it comes, and shows nothing', still && find.value === '' && (songById(state.openSong) || {}).title === 'Moon over Water' && REMOTE.parts.live === up && !sentSince(i).some(x => /^(go|show|select)\b/.test(x)));
+        A.src(['pl', front]); REMOTE.library = REMOTE.found = null; if (onPhone) click('phTab:remote'); await wait();
+        type('moo'); press('Enter'); type('moor'); await until(() => last().words === 'moor'); last().done(moon); await wait(120);
+        ok('but not once something else is typed', find.value === 'moor' && !q('#found').hidden && state.src.type === 'pl');
+        type('zzz'); await until(() => last().words === 'zzz'); last().done(none); await wait(60); }
+      const j = REMOTE.sent.length, k2 = q('#found [data-a="findAll"]'); if (k2) click(k2); await wait(150);
       ok('which opens All Songs and shows nothing', state.src.type === 'lib' && state.src.id === 'all' && find.value === '' && q('#found').hidden && (!onPhone || document.body.dataset.ph === 'playlist') && sentSince(j).every(x => /^(slides|songs)\b/.test(x)));
       const m = asked.length; type('John 3:16'); await wait(450); ok('a Bible verse is not looked for among the songs, nor is one letter', asked.length === m && (type('a'), await wait(450), asked.length === m));
     } finally { window.remoteSend = orig; for (const a of asked) a.done(none); find.value = ''; renderFind(); find.blur(); REMOTE.found = REMOTE.library = null; A.src([was.src.type, was.src.id]); state.openItem = was.item; state.openSong = was.song; if (onPhone) click('phTab:' + was.tab); render(); await wait(60); }

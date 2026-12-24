@@ -580,6 +580,8 @@ function remoteFind(want) {
   clearTimeout(REMOTE.findSoon); REMOTE.findSoon = setTimeout(remoteFindAsk, FIND_AFTER);
   return REMOTE.find;
 }
+// What the app is still looking for: the words in the box now
+const remoteLooking = () => { const f = REMOTE.find; return REMOTE.on && f && f.wait && f.want === $('find').value.trim() ? f : null; };
 function remoteFindAsk() {
   const f = REMOTE.find; if (!f || !f.wait || REMOTE.finding || $('find').value.trim() !== f.want) return;
   const asked = REMOTE.finding = remoteSend(['search', '--limit', FIND_ROOM, f.want], true); asked.then(r => {
@@ -588,7 +590,8 @@ function remoteFindAsk() {
     if (r.busy || r.code === 'rate_limited' || r.text === 'Not connected to SoftPresenter.') { REMOTE.findSoon = setTimeout(remoteFindAsk, 1000); return; }      // not asked, so nothing is known
     const all = r.ok && Array.isArray(r.data) ? r.data.filter(x => x && okId(x.id) && typeof x.song === 'string') : [];
     f.songs = all.slice(0, FIND_ROOM).map(x => ({ id: x.id, num: x.number, title: x.song, at: Array.isArray(x.slides) && x.slides[0] > 0 ? x.slides[0] - 1 : 0 }));
-    f.wait = false; if ($('find').value.trim() === f.want) renderFind();
+    f.wait = false; if ($('find').value.trim() !== f.want) return;
+    renderFind(); const first = f.enter && document.activeElement === $('find') && firstFound(); if (first) first.click();      // Return was pressed while it was looked for; opened only, as Return does
   });
 }
 // A song found there opens as one found on the page does: nothing goes on screen. One that is an item of the open playlist opens there.
