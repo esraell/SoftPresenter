@@ -755,6 +755,15 @@ fade as a `Fade`: the two scenes, and, when the fade is cached, a texture of eac
   first drawing over a video (no slide kept yet); the kinds that clip or move; and whatever the next
   point leaves out. The fade's log line ends "from textures of the two slides, over the video's
   pictures".
+- **The picture behind the slide, without the renderer** (`Output::lay_media`): where the part under a
+  slide is one whole picture on whole pixels over one flat colour (`UnderOf::lone_media`), a pass puts
+  it into the window's picture (`sp_render::MediaPass`) and the slide's texture is laid over it by
+  `FadeBlend::draw_over`, or by nothing where the slide draws nothing. For a video's pictures under a
+  kept slide and in a fade between two slides over it, and in windows for a live input on the Media
+  layer (`Output::steady_input`). The renderer still paints a picture that is cut at the slide's
+  edges, a slide area between two pixels (1366 x 768), a theme's or the Backdrop's picture under it, an input that is fading, and
+  see-through screens. Not on a display's planes, nor where slides are painted on the processor.
+  `SOFTPRESENTER_MEDIA_PASS=0` has the renderer paint all.
 - **A slide over a playing video** (`Output::steady_scene`): the screens used to lay out and draw the
   whole picture again for every picture of the video. Now, once only the video is moving (the
   drawing `draw_video` asks for with `moving_only`), the part above the media (`sp_render::build_layer_parts`:

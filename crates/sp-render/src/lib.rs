@@ -10,6 +10,7 @@ mod fade_blend;
 mod fonts;
 mod gpu;
 mod lost;
+mod media_pass;
 mod picture;
 mod pictures;
 mod scene;
@@ -28,6 +29,7 @@ pub use gpu::{
     forget_frame_textures, moving_textures_made, read_pixels, read_pixels_gently, target_texture, target_texture_for,
 };
 pub use lost::{device_lost, drawing, lost_from_now_on, panic_is_the_loss, set_device_lost, unless_lost};
+pub use media_pass::{LoneMedia, MediaPass};
 pub use picture::{Picture, PixelOrder};
 pub use pictures::{MIRROR_SOURCE, forget_mirror, keep_mirror, mirror_quiet, set_mirror_receiving, show_mirror};
 pub use pictures::{
@@ -43,7 +45,7 @@ pub use pictures::{
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, Placement, ScreenPicture, UnderOf, build_layer_parts,
     build_layers, build_layers_for_editor, build_overlay, build_scene, build_under, cross_fade, fade_cacheable,
-    fit_rect, layout_objects, object_frame, plain_black, scrolls, set_ndi_tag_words, set_web_stand_in,
+    fit_rect, input_behind, layout_objects, object_frame, plain_black, scrolls, set_ndi_tag_words, set_web_stand_in,
     shade_empty_boxes, show_placeholders, take_end_mark_left_out, transition, under_of, with_screen_pictures,
     words_overflow,
 };
