@@ -95,10 +95,12 @@ impl Pace {
     }
 }
 
-/// Testing aid: SOFTPRESENTER_SCREEN_PACE=0 leaves the pace of the screens' windows on a Mac to
-/// the system, as it was, to compare the two on one computer with no new build.
-pub(super) fn paced_on_macs() -> bool {
-    crate::testing_aids::var("SOFTPRESENTER_SCREEN_PACE").is_none_or(|asked| asked.trim() != "0")
+/// Whether a screen's window set up with `mode` has its pictures paced here (see
+/// [`NextPicture::new`]): one whose surface never waits for its display, on any system, and
+/// every one on a Mac (`mac`). `asked` is the testing aid SOFTPRESENTER_SCREEN_PACE: 0 leaves a
+/// Mac's to the system, as it was, to compare the two on one computer with no new build.
+pub(super) fn paced_here(mode: wgpu::PresentMode, mac: bool, asked: Option<&str>) -> bool {
+    mode == wgpu::PresentMode::Mailbox || (mac && asked.is_none_or(|asked| asked.trim() != "0"))
 }
 
 /// For a window whose pictures are paced here (see [`NextPicture::new`]): how long to wait now
@@ -369,6 +371,20 @@ mod tests {
         assert_eq!(paced(Some(now), pace, now + ms(4)), (pace - ms(4), now + pace));
         // One asked for a little late is given at once, and the next is still due on the beat.
         assert_eq!(paced(Some(now), pace, now + ms(20)), (Duration::ZERO, now + pace));
+    }
+
+    #[test]
+    fn a_macs_screens_are_paced_here_and_others_only_where_nothing_else_paces_them() {
+        use wgpu::PresentMode::{Fifo, Mailbox};
+        // A Mac's surface is asked to wait for its display, and gives pictures faster all the same.
+        assert!(paced_here(Fifo, true, None), "a Mac's");
+        // Windows and Linux under X11: the system's own wait paces them.
+        assert!(!paced_here(Fifo, false, None), "one that waits for its display");
+        assert!(paced_here(Mailbox, false, None), "a Wayland desktop's");
+        // The testing aid turns a Mac's off, and no other.
+        assert!(!paced_here(Fifo, true, Some("0")));
+        assert!(paced_here(Fifo, true, Some("1")));
+        assert!(paced_here(Mailbox, false, Some("0")));
     }
 
     #[test]

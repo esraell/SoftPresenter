@@ -4600,7 +4600,9 @@ impl Output {
         // a second seen in a fade on a 60 Hz iMac). There the operator's window's thread says
         // which display it is: asked of the window here, the answer would wait for that thread.
         let mailbox = config.present_mode == wgpu::PresentMode::Mailbox;
-        let refresh = (mailbox || (cfg!(target_os = "macos") && next_picture::paced_on_macs())).then_some(move || {
+        let asked = crate::testing_aids::var("SOFTPRESENTER_SCREEN_PACE");
+        let here = next_picture::paced_here(config.present_mode, cfg!(target_os = "macos"), asked.as_deref());
+        let refresh = here.then_some(move || {
             let display = if mailbox { window.upgrade()?.current_monitor() } else { on.now() };
             display?.refresh_rate_millihertz()
         });
