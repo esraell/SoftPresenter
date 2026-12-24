@@ -817,7 +817,7 @@ const QH_HINTS = {
   'mcpLevel:off': 'No AI assistant can connect.', 'mcpLevel:prep': 'An assistant can find songs and passages and prepare playlists. It can’t change the screens.', 'mcpLevel:run': 'An assistant can also change what is on screen, asking you each time.', mcpLevel: 'What an AI assistant may do.',
   endLookSet: 'Use this for the end mark.', endLookSize: 'Make the end mark smaller or larger.',
   uiSize: 'How large the buttons and words are in your windows.',
-  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
+  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
   keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
   cvFilter: 'Show only these rows.',
   brVerse: 'Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.',

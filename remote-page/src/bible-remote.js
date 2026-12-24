@@ -105,7 +105,7 @@ function brBody(m, f) {
   // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
   if (held) { renderWaiting = true; return; }
   if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-    <p class="br-say">${brOneClick() ? 'A click on a verse puts it on the screens.' : 'A click on a verse rings it, and another click on it puts it on the screens.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
+    <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
   const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
   phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
@@ -169,13 +169,15 @@ document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPr
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
   return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
-// verse puts it up, for as long as nothing else has been looked up; a verse ringed as it was found hasn't been clicked yet. The second
+// verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
+// been clicked yet, and on the verse on the screens a click adds nothing. The second
 // click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
   if (!plain) return A.brPick([n], el, ev);
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
   const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
+  if (!brOneClick() && brOn({ slides: row.slides.slice(0, 1) }) && !(state.on && state.on.hidden)) { m.picked = false; return phBRedraw(); }      // it is on the screens already: as at the computer, nothing more, and the ring goes
   if (brOneClick() || again) { brNow.showed = { at, x: ev.clientX, y: ev.clientY }; return brShow(row, ref, at); }
   phBAsk(ref); brNow.clicked = ref;
 };

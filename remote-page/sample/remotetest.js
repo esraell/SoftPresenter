@@ -581,7 +581,8 @@
     await p.up(16); i = REMOTE.sent.length; await p.verse(17); ok('with this passage on screen the first click only rings too', !shown(i).length && p.ring() === '17' && p.onScreen() === '16');
     { const ring = q('#brBody .cued'), on = q('#brBody .live'), look = e => getComputedStyle(e); ok('the ring and the verse on screen look different, each on its own verse', ring !== on && look(ring).boxShadow !== 'none' && look(on).boxShadow === 'none' && look(ring).backgroundColor !== look(on).backgroundColor); await p.fresh(); }
     await p.verse(17); ok('and the second puts it up', shown(i).join('|') === putsUp(17)); await p.up(17); ok('up, it has no ring any more', !p.ring() && p.onScreen() === '17'); await p.fresh();
-    i = REMOTE.sent.length; await p.verse(17); ok('the verse on screen can have the ring as well, and still looks on screen', !shown(i).length && p.ring() === '17' && p.onScreen() === '17' && getComputedStyle(q('#brBody .live.cued')).boxShadow !== 'none'); await p.fresh();
+    i = REMOTE.sent.length; await p.verse(17); await p.fresh(); await p.verse(17); await p.verse(17); ok('clicks on the verse on screen do nothing more', !sentSince(i).length && !p.ring() && p.onScreen() === '17'); await p.fresh();
+    await p.look('John 3:17'); ok('looked up, it has the ring as well, and still looks on screen', p.ring() === '17' && p.onScreen() === '17' && getComputedStyle(q('#brBody .live.cued')).boxShadow !== 'none'); await p.verse(18); await p.verse(17); ok('a click on it takes the ring away from another', !shown(i).length && !p.ring()); await p.fresh();
     await p.live(song); for (const [name, o] of [['a drag', { moved: 40 }], ['a press held', { held: 900 }], ['a click no pointer made', { bare: true }]]) { i = REMOTE.sent.length; await p.verse(15, o); await p.fresh(); await p.verse(15); ok(`${name} isn’t the first click`, !shown(i).length && p.ring() === '15'); await p.fresh(); await p.look('John 3:16'); }
     i = REMOTE.sent.length; window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus')); await p.verse(15); await p.fresh(); await p.verse(15); ok('nor is the one that brings the window to the front', !shown(i).length); await p.fresh();
     i = REMOTE.sent.length; await p.verse(18); await p.verse(18, { moved: 40 }); ok('and a drag isn’t the second', !shown(i).length); await p.fresh();
@@ -759,8 +760,8 @@
   await run('The wide page’s Bible: with nothing on screen, no key puts the service’s song up', () => deskBible(async p => {
     await p.live(null); const none = []; let r0 = refusals;
     for (const k of [' ', 'PageDown', 'ArrowRight', 'ArrowLeft', 'PageUp', 'ArrowDown', 'ArrowUp', 'Enter', 'Home', 'End']) await press(k, none);
-    ok(`before anything is looked up, none sends anything (${none.join(', ')})`, !none.length); ok('and Next says to click a verse', refusals > r0 && /then click a verse to put it on screen/.test(q('#hint').textContent)); ok('as the empty page does', /A click on a verse puts it on the screens/.test(q('#brBody').textContent) && !/Show/.test(q('#brBody').textContent));
-    await p.clicks('double'); ok('and otherwise where it takes two', /another click on it/.test(q('#brBody').textContent)); await stepped(); A.step([1]); await wait(60); ok('Next too', /click a verse twice/.test(q('#hint').textContent)); await p.clicks('one');
+    ok(`before anything is looked up, none sends anything (${none.join(', ')})`, !none.length); ok('and Next says to click a verse', refusals > r0 && /then click a verse to put it on screen/.test(q('#hint').textContent)); ok('as the empty page does', /Click a verse to put it on screen/.test(q('#brBody').textContent) && !/Show/.test(q('#brBody').textContent));
+    await p.clicks('double'); ok('and otherwise where it takes two', /click it again to put it on screen/.test(q('#brBody').textContent)); await stepped(); A.step([1]); await wait(60); ok('Next too', /click a verse twice/.test(q('#hint').textContent)); await p.clicks('one');
     await p.look('John 3:16-17'); const show = 'bible John 3:16-17 --show --expect mark:John 3:16-17', still = [];
     for (const k of ['ArrowRight', 'ArrowLeft', 'PageUp', 'ArrowDown', 'ArrowUp']) await press(k, still);
     ok(`with a passage open, the arrows and Page Up put nothing up (${still.join(', ')})`, !still.length);
@@ -793,7 +794,7 @@
     state.picked = { deck: HK(), set: [0] }; key('Delete'); await wait(); ok('Delete asks nothing', !state.sheet); if (state.sheet) closeSheet(); state.picked = { deck: null, set: [] };
   }));
   await run('The wide page’s Bible in the page’s language', () => deskBible(async p => {
-    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); for (const how of ['one', 'double']) { await p.clicks(how); ok(`the empty page is in it (${l}, ${how})`, !/Type a book|A click on|puts up the verse/.test(q('#brBody').textContent) && q('#brBody').textContent.length > 120); } } await UI.set('en'); await p.clicks('one');
+    for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); for (const how of ['one', 'double']) { await p.clicks(how); ok(`the empty page is in it (${l}, ${how})`, !/Type a book|Click a verse|puts up the verse/.test(q('#brBody').textContent) && q('#brBody').textContent.length > 120); } } await UI.set('en'); await p.clicks('one');
     await p.look('John 3:16'); const words = { de: ['Bücher', 'Verlauf', 'Seite', 'Kapitel'], es: ['Libros', 'Historial', 'Página', 'capítulo'], ru: ['Книги', 'История', 'Страница', 'глава'], uk: ['Книги', 'Історія', 'Сторінка', 'розділ'] };
     for (const l of ['de', 'es', 'ru', 'uk']) { await UI.set(l); await wait(60); const says = q('#slides .bn-top').textContent + q('#left').textContent;
       ok(`its words are in it (${l})`, words[l].every(w => says.includes(w)) && !/Look Up|Add to Playlist|Books|History|Lists|for a passage/.test(says)); ok(`and the app’s references as they are (${l})`, /John 3:16/.test(q('#brHead .bi-title').textContent));

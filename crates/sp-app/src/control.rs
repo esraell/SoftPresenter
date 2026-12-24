@@ -3952,10 +3952,8 @@ impl crate::App {
                 let (words, aim) = aim_words(args.get(1..).unwrap_or_default())?;
                 let stepping = matches!(word.as_str(), "next" | "previous" | "prev" | "back");
                 if !words.is_empty() || (aim.is_some() && !stepping) {
-                    return Err(format!(
-                        "{word}{}",
-                        if stepping { " [--aim ITEM [--rev REV]] [--going-on]" } else { "" }
-                    ));
+                    let more = if stepping { " [--aim ITEM [--rev REV]] [--going-on]" } else { "" };
+                    return Err(format!("{word}{more}"));
                 }
                 let aimed = aim.map(|aim| self.aimed_item(&aim)).transpose()?;
                 let (aim, left) = aimed.map_or((None, false), |item| self.aim_as_seen(item));

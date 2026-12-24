@@ -5032,7 +5032,7 @@ const keyStyleLine = () => keyStyle() === 'softprojector'
 const keyTable = () => { const K = DOC.settings.keyDoes, none = ['next', 'previous', 'first', 'last'].filter(a => !keysDoing(a).length).map(keyDoName);
   return html`<div class="st-kt" role="table" aria-label="What each key does">
     <div class="st-kt-style"><span class="cap">Key layout</span><div class="seg st-kt-seg" role="radiogroup" aria-label="Key layout">${[['softpresenter', 'Standard'], ['softprojector', 'Like SoftProjector']].map(([v, n]) => html`<button class="${keyStyle() === v ? 'on' : ''}" role="radio" aria-checked="${keyStyle() === v ? 'true' : 'false'}" data-a="keyStyle:${v}">${n}</button>`)}</div><span class="st-kt-sline">${keyStyleLine()}</span></div>
-    <div class="st-kt-style"><span class="cap">Show a slide with</span><div class="seg st-kt-seg" role="radiogroup" aria-label="Show a slide with">${[['one', 'One Click'], ['double', 'A Double-Click']].map(([v, n]) => html`<button class="${clickMode() === v ? 'on' : ''}" role="radio" aria-checked="${clickMode() === v ? 'true' : 'false'}" data-a="clickMode:${v}">${n}</button>`)}</div><span class="st-kt-sline">${clickMode() === 'double' ? 'As in SoftProjector. Within the item already on screen, one click still shows.' : 'A click on any slide puts it on screen.'}</span></div>
+    <div class="st-kt-style"><span class="cap">Show a slide with</span><div class="seg st-kt-seg" role="radiogroup" aria-label="Show a slide with">${[['one', 'One Click'], ['double', 'A Double-Click']].map(([v, n]) => html`<button class="${clickMode() === v ? 'on' : ''}" role="radio" aria-checked="${clickMode() === v ? 'true' : 'false'}" data-a="clickMode:${v}">${n}</button>`)}</div><span class="st-kt-sline">${clickMode() === 'double' ? 'As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.' : 'A click on any slide puts it on screen.'}</span></div>
     <div class="st-kt-r st-kt-h" role="row"><span class="cap" role="columnheader">Key</span><span class="cap" role="columnheader">Does</span><span class="st-kt-say" role="status">${state.keySay || ''}</span></div>
     ${keyRows().map(k => { const base = keyBase().includes(k), was = base && K[k] !== keyDefault(k);
       return html`<div class="st-kt-r ${was ? 'was' : ''} ${base ? '' : 'added'} ${state.keyFlash === k ? 'flash' : ''}" role="row" data-key="${k === ' ' ? 'Space' : k}"><span role="cell"><span class="st-key mono">${keyText(keyLabel(k))}</span></span>
@@ -6467,8 +6467,10 @@ const REMOTE_WORDS = {
    "Look up a passage and press Show to put it on screen.": "Schlage eine Bibelstelle nach und drücke „Zeigen“, um sie auf den Bildschirm zu bringen.",
    "Look up a passage, then click a verse to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann auf einen Vers, um ihn auf den Bildschirm zu bringen.",
    "Look up a passage, then click a verse twice to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann zweimal auf einen Vers, um ihn auf den Bildschirm zu bringen.",
-   "A click on a verse puts it on the screens.": "Ein Klick auf einen Vers bringt ihn auf die Bildschirme.",
-   "A click on a verse rings it, and another click on it puts it on the screens.": "Ein Klick auf einen Vers umrahmt ihn, ein weiterer Klick darauf bringt ihn auf die Bildschirme.",
+   "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Klicke auf einen Vers, um ihn auf die Bildschirme zu bringen. Mit der Leertaste und den Pfeiltasten geht es weiter durchs Kapitel.",
+   "Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.": "Klicke auf einen Vers, um ihn auszuwählen; ein weiterer Klick darauf bringt ihn auf die Bildschirme. Mit der Leertaste und den Pfeiltasten geht es weiter durchs Kapitel.",
+   "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.": "Ein Doppelklick bringt eine Folie auf die Bildschirme. Im Eintrag, der schon live ist, genügt ein Klick; auf der Bibelseite sind es immer zwei.",
+   "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.": "Wie in SoftProjector. Im Eintrag, der schon live ist, genügt weiterhin ein Klick; auf der Bibelseite sind es immer zwei.",
    "Enter or Space puts up the verse with the ring.": "Enter oder die Leertaste zeigt den umrahmten Vers.",
    "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Bringt diesen Vers auf die Bildschirme. Wo Folien mit einem Doppelklick gezeigt werden, umrahmt ihn der erste Klick und der nächste zeigt ihn.",
    "SoftPresenter is older than this page. Load the page again.": "SoftPresenter ist älter als diese Seite. Lade die Seite neu.",
@@ -7458,8 +7460,10 @@ const REMOTE_WORDS = {
    "Look up a passage and press Show to put it on screen.": "Busca un pasaje y pulsa «Mostrar» para ponerlo en pantalla.",
    "Look up a passage, then click a verse to put it on screen.": "Busca un pasaje y haz clic en un versículo para ponerlo en pantalla.",
    "Look up a passage, then click a verse twice to put it on screen.": "Busca un pasaje y haz clic dos veces en un versículo para ponerlo en pantalla.",
-   "A click on a verse puts it on the screens.": "Un clic en un versículo lo pone en las pantallas.",
-   "A click on a verse rings it, and another click on it puts it on the screens.": "Un clic en un versículo lo enmarca, y otro clic en él lo pone en las pantallas.",
+   "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Haz clic en un versículo para ponerlo en pantalla. Espacio y las flechas siguen por el capítulo.",
+   "Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.": "Haz clic en un versículo para elegirlo; otro clic en él lo pone en pantalla. Espacio y las flechas siguen por el capítulo.",
+   "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.": "Un doble clic pone una diapositiva en pantalla. En el elemento que ya está en pantalla, basta un clic; en la página de la Biblia siempre son dos.",
+   "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.": "Como en SoftProjector. En el elemento que ya está en pantalla, sigue bastando un clic; en la página de la Biblia siempre son dos.",
    "Enter or Space puts up the verse with the ring.": "Intro o Espacio muestra el versículo enmarcado.",
    "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Pone este versículo en las pantallas. Si las diapositivas se muestran con doble clic, el primer clic lo enmarca y el siguiente lo muestra.",
    "SoftPresenter is older than this page. Load the page again.": "SoftPresenter es más antiguo que esta página. Vuelve a cargar la página.",
@@ -8449,8 +8453,10 @@ const REMOTE_WORDS = {
    "Look up a passage and press Show to put it on screen.": "Найдите отрывок и нажмите «Показать», чтобы вывести его на экран.",
    "Look up a passage, then click a verse to put it on screen.": "Найдите отрывок и щёлкните стих, чтобы вывести его на экран.",
    "Look up a passage, then click a verse twice to put it on screen.": "Найдите отрывок и щёлкните стих дважды, чтобы вывести его на экран.",
-   "A click on a verse puts it on the screens.": "Щелчок по стиху выводит его на экраны.",
-   "A click on a verse rings it, and another click on it puts it on the screens.": "Щелчок по стиху обводит его рамкой, ещё один щелчок по нему выводит его на экраны.",
+   "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Нажмите на стих, чтобы вывести его на экран. Пробел и стрелки ведут дальше по главе.",
+   "Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.": "Щёлкните стих, чтобы выбрать его; ещё один щелчок по нему выводит его на экран. Пробел и стрелки ведут дальше по главе.",
+   "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.": "Двойной щелчок выводит слайд на экран. В пункте, который уже на экране, хватает одного щелчка; на странице Библии всегда нужны два.",
+   "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.": "Как в SoftProjector. В пункте, который уже на экране, по-прежнему хватает одного щелчка; на странице Библии всегда нужны два.",
    "Enter or Space puts up the verse with the ring.": "Enter или пробел выводит стих в рамке.",
    "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Выводит этот стих на экраны. Если слайды показываются двойным щелчком, первый щелчок обводит стих рамкой, а следующий выводит его.",
    "SoftPresenter is older than this page. Load the page again.": "SoftPresenter старше этой страницы. Загрузите страницу заново.",
@@ -9440,8 +9446,10 @@ const REMOTE_WORDS = {
    "Look up a passage and press Show to put it on screen.": "Знайдіть уривок і натисніть «Показати», щоб вивести його на екран.",
    "Look up a passage, then click a verse to put it on screen.": "Знайдіть уривок і клацніть вірш, щоб вивести його на екран.",
    "Look up a passage, then click a verse twice to put it on screen.": "Знайдіть уривок і клацніть вірш двічі, щоб вивести його на екран.",
-   "A click on a verse puts it on the screens.": "Клацання на вірші виводить його на екрани.",
-   "A click on a verse rings it, and another click on it puts it on the screens.": "Клацання на вірші обводить його рамкою, ще одне клацання на ньому виводить його на екрани.",
+   "Click a verse to put it on screen. Space and the arrows go on through the chapter.": "Клацніть вірш, щоб показати його на екрані. Пробіл і стрілки ведуть далі розділом.",
+   "Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.": "Клацніть вірш, щоб вибрати його; ще одне клацання на ньому показує його на екрані. Пробіл і стрілки ведуть далі розділом.",
+   "A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.": "Подвійне клацання показує слайд на екрані. У пункті, що вже на екрані, досить одного клацання; на сторінці Біблії завжди потрібні два.",
+   "As in SoftProjector. Within the item already on screen, one click still shows; on the Bible page it always takes two.": "Як у SoftProjector. У пункті, що вже на екрані, як і раніше досить одного клацання; на сторінці Біблії завжди потрібні два.",
    "Enter or Space puts up the verse with the ring.": "Enter або пробіл виводить вірш у рамці.",
    "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Виводить цей вірш на екрани. Якщо слайди показуються подвійним клацанням, перше клацання обводить вірш рамкою, а наступне виводить його.",
    "SoftPresenter is older than this page. Load the page again.": "SoftPresenter старіший за цю сторінку. Завантажте сторінку знову.",
@@ -10917,7 +10925,7 @@ function brBody(m, f) {
   // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
   if (held) { renderWaiting = true; return; }
   if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-    <p class="br-say">${brOneClick() ? 'A click on a verse puts it on the screens.' : 'A click on a verse rings it, and another click on it puts it on the screens.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
+    <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
   const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
   phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
@@ -10981,13 +10989,15 @@ document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPr
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
   return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
 // A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
-// verse puts it up, for as long as nothing else has been looked up; a verse ringed as it was found hasn't been clicked yet. The second
+// verse puts it up, for as long as nothing else has been looked up (two_clicks_do, in key_table.rs); a verse ringed as it was found hasn't
+// been clicked yet, and on the verse on the screens a click adds nothing. The second
 // click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
   const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
   if (!plain) return A.brPick([n], el, ev);
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
   const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
+  if (!brOneClick() && brOn({ slides: row.slides.slice(0, 1) }) && !(state.on && state.on.hidden)) { m.picked = false; return phBRedraw(); }      // it is on the screens already: as at the computer, nothing more, and the ring goes
   if (brOneClick() || again) { brNow.showed = { at, x: ev.clientX, y: ev.clientY }; return brShow(row, ref, at); }
   phBAsk(ref); brNow.clicked = ref;
 };
@@ -11861,7 +11871,7 @@ const QH_HINTS = {
   'mcpLevel:off': 'No AI assistant can connect.', 'mcpLevel:prep': 'An assistant can find songs and passages and prepare playlists. It can’t change the screens.', 'mcpLevel:run': 'An assistant can also change what is on screen, asking you each time.', mcpLevel: 'What an AI assistant may do.',
   endLookSet: 'Use this for the end mark.', endLookSize: 'Make the end mark smaller or larger.',
   uiSize: 'How large the buttons and words are in your windows.',
-  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
+  'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does; on the Bible page it always takes two.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
   keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
   cvFilter: 'Show only these rows.',
   brVerse: 'Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.',

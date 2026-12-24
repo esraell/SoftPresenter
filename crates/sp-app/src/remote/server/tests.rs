@@ -438,7 +438,7 @@ fn the_page_and_the_sign_in_page_say_the_apps_language_before_anything_else_come
 #[test]
 fn the_page_shows_a_replys_warnings_where_it_shows_a_refusal() {
     assert!(APP_JS.contains("r.warnings.map(w => w && w.text)"), "the page reads a reply's warnings");
-    assert!(APP_JS.contains("const says = quiet ? '' : remoteSays(r); if (says) refuse(says);"), "and shows them");
+    assert!(APP_JS.contains("const says = how ? '' : remoteSays(r); if (says) refuse(says);"), "and shows them");
 }
 
 #[test]
