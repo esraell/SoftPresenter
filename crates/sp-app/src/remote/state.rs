@@ -358,6 +358,7 @@ impl crate::App {
             ndi_media: None,
             announcement: None,
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         let Some(texture) = running.thumbs.draw_alone(&running.gpu, &layers, &theme)? else { return Ok(None) };
         let (device, queue) = (running.gpu.device.clone(), running.gpu.queue.clone());

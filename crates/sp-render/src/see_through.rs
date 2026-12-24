@@ -64,7 +64,7 @@ pub fn see_through_weights(kind: TransitionKind, amount: f32) -> crate::Weights 
     crate::Weights { from, to, plus: [0.0; 3] }
 }
 
-/// How a picture painted see-through is shown in a window, always solid.
+/// How a picture painted see-through is shown in a window: solid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Solid {
     /// The colours as they are, at full strength right to the soft edges of the words; black
@@ -76,6 +76,8 @@ pub enum Solid {
     /// How solid each pixel is, as a grey: white where solid, black where clear, greys at the
     /// soft edges. The key.
     Key,
+    /// As it is, how solid it is beside it: a picture that is solid already, copied.
+    AsIs,
 }
 
 const SHADER: &str = r"
@@ -96,6 +98,11 @@ fn whole(@builtin(vertex_index) index: u32) -> Out {
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var sampled: sampler;
+
+@fragment
+fn as_is(in: Out) -> @location(0) vec4<f32> {
+    return textureSample(picture, sampled, in.place);
+}
 
 @fragment
 fn straight(in: Out) -> @location(0) vec4<f32> {
@@ -123,7 +130,10 @@ fn key(in: Out) -> @location(0) vec4<f32> {
 pub struct SolidPass {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// Between the picture's pixels where it is scaled, and one of them for each of the
+    /// target's where it is not, so what is copied at its own size is copied to the bit.
     sampler: wgpu::Sampler,
+    exact: wgpu::Sampler,
     shown: Solid,
     format: wgpu::TextureFormat,
 }
@@ -134,6 +144,10 @@ impl SolidPass {
             label: Some("sp-render solid pass"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let exact = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sp-render solid pass, pixel for pixel"),
             ..Default::default()
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -167,6 +181,7 @@ impl SolidPass {
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let fragment = match shown {
+            Solid::AsIs => "as_is",
             Solid::Straight => "straight",
             Solid::Premultiplied => "premultiplied",
             Solid::Key => "key",
@@ -192,7 +207,7 @@ impl SolidPass {
             multiview_mask: None,
             cache: None,
         });
-        SolidPass { pipeline, layout, sampler, shown, format }
+        SolidPass { pipeline, layout, sampler, exact, shown, format }
     }
 
     /// How it shows pictures.
@@ -214,12 +229,40 @@ impl SolidPass {
         picture: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
+        self.record(device, encoder, (picture, &self.sampler), target, None);
+    }
+
+    /// Records drawing `picture` into a part of `target` (left, top, width, height in its
+    /// pixels, inside it), with black everywhere else. A picture of the part's own size is
+    /// copied pixel for pixel. A part of no size leaves the target black.
+    pub fn draw_in(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        picture: &wgpu::Texture,
+        target: &wgpu::TextureView,
+        part: [u32; 4],
+    ) {
+        let own_size = (picture.width(), picture.height()) == (part[2], part[3]);
+        let sampler = if own_size { &self.exact } else { &self.sampler };
+        let picture = picture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.record(device, encoder, (&picture, sampler), target, Some(part));
+    }
+
+    fn record(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        (picture, sampler): (&wgpu::TextureView, &wgpu::Sampler),
+        target: &wgpu::TextureView,
+        part: Option<[u32; 4]>,
+    ) {
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render solid pass"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(picture) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -235,6 +278,13 @@ impl SolidPass {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some([left, top, wide, tall]) = part {
+            if wide == 0 || tall == 0 {
+                return;
+            }
+            pass.set_viewport(left as f32, top as f32, wide as f32, tall as f32, 0.0, 1.0);
+            pass.set_scissor_rect(left, top, wide, tall);
+        }
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.draw(0..3, 0..1);

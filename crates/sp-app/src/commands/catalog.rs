@@ -863,6 +863,9 @@ const SCREEN_KEYS: &[Key] = &[
     Key { key: "layers", value: ANY_WORD },
     Key { key: "color", value: COLOUR },
     Key { key: "edges", value: ANY_WORD },
+    // For a screen of another shape than the slides.
+    Key { key: "picture", value: Param::Choice { key: "picture", values: &["whole", "fill"] } },
+    Key { key: "keep", value: Param::Choice { key: "keep", values: &["top", "middle", "bottom", "left", "right"] } },
     Key { key: "theme", value: ANY_WORD },
     Key { key: "layout", value: ANY_WORD },
     Key { key: "background", value: Param::Choice { key: "background", values: &["solid", "see-through"] } },

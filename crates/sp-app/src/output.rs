@@ -579,6 +579,9 @@ pub enum OutputMsg {
     Overlay(Overlay),
     /// How each audience screen that has a look of its own shows the show.
     Looks(Vec<(Uuid, crate::screens::Look)>),
+    /// How each screen of another shape than the slides shows them (`Placings`). It changes at
+    /// once, as a screen's look does.
+    Placings(Placings),
     /// The Backdrop: the one picture that stands where the audience screens would be black
     /// (`crate::screens::shows_backdrop` says on which), or `None` for black. It changes at
     /// once, as a screen's look does.
@@ -1689,13 +1692,51 @@ pub struct LivePreview {
     closing: std::sync::atomic::AtomicBool,
 }
 
-/// A whole picture of a screen, with its size: what [`LivePreview::pixels`] gives.
-pub type PreviewPixels = (sp_render::Pixels, u32, u32);
+/// A whole picture of a screen as pixels: what [`LivePreview::pixels`] gives.
+#[derive(Clone)]
+pub struct PreviewPixels {
+    pixels: sp_render::Pixels,
+    size: (u32, u32),
+    /// The screen's own width and height: the picture may be a still of another shape.
+    screen: (u32, u32),
+}
+
+impl PreviewPixels {
+    /// The picture made small enough for a preview of a size, the screen keeping its shape in
+    /// the middle, with black beside it where the two are not alike.
+    pub fn small(&self, into: (u32, u32)) -> Option<Vec<u8>> {
+        let [left, top, wide, tall] = place_inside(self.screen, into);
+        let small = scaled_down(self.pixels.bytes(), self.size, (wide, tall))?;
+        if (wide, tall) == into {
+            return Some(small);
+        }
+        let row = into.0 as usize * 4;
+        let mut whole = [0, 0, 0, 255].repeat(into.0 as usize * into.1 as usize);
+        let below = whole.chunks_exact_mut(row).skip(top as usize);
+        for (into, from) in below.zip(small.chunks_exact(wide as usize * 4)) {
+            into[left as usize * 4..][..from.len()].copy_from_slice(from);
+        }
+        Some(whole)
+    }
+}
+
+/// The largest place inside `into` of the shape of `shape`, in the middle, on whole pixels:
+/// left, top, width, height. All of `into` for a shape of nothing.
+fn place_inside(shape: (u32, u32), into: (u32, u32)) -> [u32; 4] {
+    let (w, h) = (f64::from(shape.0), f64::from(shape.1));
+    if shape.0 == 0 || shape.1 == 0 {
+        return [0, 0, into.0, into.1];
+    }
+    let scale = (f64::from(into.0) / w).min(f64::from(into.1) / h);
+    let side = |length: f64, most: u32| ((length * scale).round() as u32).clamp(1.min(most), most);
+    let (wide, tall) = (side(w, into.0), side(h, into.1));
+    [(into.0 - wide) / 2, (into.1 - tall) / 2, wide, tall]
+}
 
 /// A whole picture (rows of four bytes a pixel, no padding) made smaller: each pixel of the
 /// result is the mean of the block of the picture it covers. `None` when the picture is not
 /// its size, or either is empty.
-pub fn scaled_down(picture: &[u8], (w, h): (u32, u32), (to_w, to_h): (u32, u32)) -> Option<Vec<u8>> {
+fn scaled_down(picture: &[u8], (w, h): (u32, u32), (to_w, to_h): (u32, u32)) -> Option<Vec<u8>> {
     let (w, h, to_w, to_h) = (w as usize, h as usize, to_w as usize, to_h as usize);
     if w == 0 || h == 0 || to_w == 0 || to_h == 0 || picture.len() != w * h * 4 {
         return None;
@@ -3509,6 +3550,8 @@ struct Output {
     dark: Vec<Uuid>,
     /// The audience screens with a look of their own.
     looks: Vec<(Uuid, crate::screens::Look)>,
+    /// How each screen shows the slide on its own shape (see `OutputMsg::Placings`).
+    placings: Placings,
     /// The Backdrop, if one is set (see `OutputMsg::Backdrop`).
     backdrop: Option<Backdrop>,
     /// The waiting screen, if this copy shows one (see `OutputMsg::Waiting`).
@@ -3608,6 +3651,8 @@ struct Output {
     /// What a screens-only copy copies the audience window's picture into the live preview's
     /// with (`copy_preview_from`), made the first time.
     preview_blitter: Option<wgpu::util::TextureBlitter>,
+    /// The same, for a screen of another shape than the preview.
+    preview_place: Option<SolidPass>,
     previewed_at: Instant,
     /// Where the playing video's newest picture is, for a screen that shows it on a display
     /// plane of its own.
@@ -4601,6 +4646,7 @@ impl Output {
             stage: Vec::new(),
             stage_on: true,
             looks: Vec::new(),
+            placings: Placings::default(),
             backdrop: None,
             waiting: None,
             for_another: false,
@@ -4659,6 +4705,7 @@ impl Output {
             waker,
             preview_targets: Vec::new(),
             preview_blitter: None,
+            preview_place: None,
             previewed_at: Instant::now(),
             #[cfg(target_os = "linux")]
             video_room: planes::VideoRoom::default(),
@@ -4989,6 +5036,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                     output.overlay = overlay;
                 }
                 OutputMsg::Looks(looks) => output.looks = looks,
+                OutputMsg::Placings(placings) => output.placings = placings,
                 OutputMsg::Backdrop(backdrop) => {
                     let same = match (&output.backdrop, &backdrop) {
                         (Some(was), Some(now)) => was.same_as(now),
@@ -5305,6 +5353,27 @@ impl NdiPictures {
     }
 }
 
+/// How each screen shows the slide: the screens the slide fills, whether audience or stage
+/// ([`sp_model::Placing`]; one not named here shows it whole), and the screen "What the room
+/// sees" is drawn as (`screens::room_screen`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Placings {
+    pub screens: Vec<(Uuid, sp_model::Placing)>,
+    pub room: Option<Uuid>,
+}
+
+impl Placings {
+    /// The screen whose shape a picture drawn for `id` has: itself, or for "What the room sees"
+    /// (nil) the room's screen.
+    fn drawn_as(&self, id: Uuid) -> Uuid {
+        self.room.filter(|_| id.is_nil()).unwrap_or(id)
+    }
+
+    fn of(&self, id: Uuid) -> sp_model::Placing {
+        self.screens.iter().find(|(have, _)| *have == id).map(|(_, placing)| *placing).unwrap_or_default()
+    }
+}
+
 /// The look and state used to assemble a screen's drawing layers.
 #[derive(Default)]
 struct ScreenLayers {
@@ -5321,6 +5390,8 @@ struct ScreenLayers {
     /// A message, prop, copyright line or announcement is on the screens: the waiting screen is
     /// not shown whole, only its corner card, if it has one.
     over_shown: bool,
+    /// How it shows the slide on its own shape.
+    placement: sp_render::Placement,
 }
 
 impl ScreenLayers {
@@ -5383,6 +5454,7 @@ impl ScreenLayers {
             ndi_media: self.ndi_media(frame),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
             waiting: self.waiting_screen(frame, content),
+            placement: self.placement,
         }
     }
 }
@@ -5809,6 +5881,7 @@ impl Output {
         }
         fresh.next_live_values = self.next_live_values.take();
         fresh.looks = std::mem::take(&mut self.looks);
+        fresh.placings = std::mem::take(&mut self.placings);
         // The Backdrop stays under what stays; taken off with everything else, the screens are
         // black, in case its picture was what they stopped on (it is back at the next start,
         // or when it is chosen again).
@@ -6177,7 +6250,31 @@ impl Output {
             dark: self.dark.contains(&id),
             stage,
             test_pattern: self.overlay.test_pattern.is_some(),
+            placement: self.placement_of(id),
         }
+    }
+
+    /// How a screen shows the slide on its own shape: whole, unless it is set to fill. The shape
+    /// is its window's or display's; one sent over NDI or DeckLink is drawn at its own size.
+    fn placement_of(&self, id: Uuid) -> sp_render::Placement {
+        let id = self.placings.drawn_as(id);
+        let placing = self.placings.of(id);
+        if placing.is_whole() {
+            return sp_render::Placement::default();
+        }
+        let screen = self
+            .targets
+            .iter()
+            .find(|target| target.id == id)
+            .map(|target| (target.config.width, target.config.height));
+        sp_render::Placement { placing, screen }
+    }
+
+    /// The size a screen's picture is drawn at when it is made for something else to show, no
+    /// larger than `most`: the screen's own shape where the slide fills it, else `most`.
+    fn size_within(&self, id: Uuid, most: (u32, u32)) -> (u32, u32) {
+        let (_, _, w, h) = self.placement_of(id).screen_area(most.0, most.1);
+        ((w.round() as u32).max(1), (h.round() as u32).max(1))
     }
 
     /// How an audience screen shows the show: its own look, or every layer.
@@ -6268,9 +6365,14 @@ impl Output {
         let mut scene = if self.key_of(id).is_some() { black(w, h) } else { self.show_for(id, frame, w, h) };
         // Its colour and border, then its name on top, clear of the colour.
         if let Some((name, color)) = identified {
-            identify_marks(&mut scene, color, identify_strength(self.identify_since.elapsed().as_secs_f32()), w, h);
-            let label = sp_render::build_overlay(&mut self.fonts, &name, &self.identify_theme, w, h);
-            scene.append(&label, None);
+            // (On the screen itself, where a preview shows it with black beside it.)
+            let (x, y, ..) = self.placement_of(id).screen_area(w, h);
+            let (w, h) = self.size_within(id, (w, h));
+            let mut marks = vello::Scene::new();
+            identify_marks(&mut marks, color, identify_strength(self.identify_since.elapsed().as_secs_f32()), w, h);
+            marks.append(&sp_render::build_overlay(&mut self.fonts, &name, &self.identify_theme, w, h), None);
+            let onto = (x != 0.0 || y != 0.0).then(|| vello::kurbo::Affine::translate((x, y)));
+            scene.append(&marks, onto);
         }
         scene
     }
@@ -6283,7 +6385,7 @@ impl Output {
         let mask = if self.is_stage(id) { crate::screens::Look::default().mask } else { self.look_of(id).mask };
         let scene = self.show_with(id, frame, |fonts, layers, theme| build_layers(fonts, layers, theme, w, h).scene);
         // Covered with clear is not covered at all: a see-through screen's edges are cut away.
-        if see_through { cut_covered_edges(scene, mask, w, h) } else { scene }
+        if see_through { cut_covered_edges(scene, mask, self.placement_of(id), w, h) } else { scene }
     }
 
     /// Lays out what a screen shows now for a target of a size, as [`Output::show_for`] does, and
@@ -8756,7 +8858,7 @@ impl Output {
             let (scene, width, height) = match shown {
                 Some(shown) => shown,
                 None => {
-                    let (w, h) = NDI_SIZE;
+                    let (w, h) = self.size_within(screen, NDI_SIZE);
                     self.for_another = true;
                     let scene = self.scene_for(screen, frame, w, h);
                     self.for_another = false;
@@ -9504,11 +9606,20 @@ impl Output {
         let blitter = self.preview_blitter.get_or_insert_with(|| {
             wgpu::util::TextureBlitterBuilder::new(device, into.format()).sample_type(wgpu::FilterMode::Linear).build()
         });
-        let from = self.targets[index].texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let from = &self.targets[index].texture;
         let to = into.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder =
             self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("live preview copy") });
-        blitter.copy(&self.device, &mut encoder, &from, &to);
+        let place = place_inside((from.width(), from.height()), (into.width(), into.height()));
+        if place == [0, 0, into.width(), into.height()] {
+            let from = from.create_view(&wgpu::TextureViewDescriptor::default());
+            blitter.copy(&self.device, &mut encoder, &from, &to);
+        } else {
+            // A screen of another shape keeps its shape, with black beside it.
+            let pass =
+                self.preview_place.get_or_insert_with(|| SolidPass::new(&self.device, into.format(), Solid::AsIs));
+            pass.draw_in(&self.device, &mut encoder, from, &to, place);
+        }
         self.queue.submit([encoder.finish()]);
         self.held.since(Part::Paint, For::Preview, copying);
         self.previewed_at = Instant::now();
@@ -9733,13 +9844,19 @@ fn black(w: u32, h: u32) -> vello::Scene {
 
 /// A see-through screen's covered edges are clear: what is drawn there is cut away, where a
 /// solid screen covers it with its colour.
-fn cut_covered_edges(scene: vello::Scene, mask: [f32; 4], w: u32, h: u32) -> vello::Scene {
+fn cut_covered_edges(
+    scene: vello::Scene,
+    mask: [f32; 4],
+    placement: sp_render::Placement,
+    w: u32,
+    h: u32,
+) -> vello::Scene {
     use vello::kurbo::{Affine, Rect};
     let [left, top, right, bottom] = mask.map(|edge| f64::from(edge.max(0.0)));
     if left + top + right + bottom <= 0.0 {
         return scene;
     }
-    let (x, y, fitted, _) = sp_render::fit_rect(w, h);
+    let (x, y, fitted, _) = placement.slide_area(w, h);
     let (slide_w, slide_h) = (f64::from(sp_model::SLIDE_WIDTH), f64::from(sp_model::SLIDE_HEIGHT));
     let to_target = Affine::translate((x, y)) * Affine::scale(fitted / slide_w);
     let mut cut = vello::Scene::new();

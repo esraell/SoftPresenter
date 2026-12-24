@@ -779,6 +779,9 @@ pub struct HomeState {
     pub screens_changed: bool,
     /// What each screen is doing now, in words, and whether it is being shown somewhere.
     pub screen_status: Vec<(String, bool)>,
+    /// How many pixels wide and high each screen's picture is, where that is known: its display
+    /// or window, or the size it is sent out at.
+    pub screen_sizes: Vec<Option<(u32, u32)>>,
     /// The screen chosen in the Screens window.
     pub screen_selected: usize,
     /// A service header being renamed, by its place, and its name as typed so far.
@@ -2812,6 +2815,7 @@ impl Default for HomeState {
             screens: crate::screens::starting(None),
             screens_changed: false,
             screen_status: Vec::new(),
+            screen_sizes: Vec::new(),
             screen_selected: 0,
             show_notes: false,
 
@@ -9257,12 +9261,14 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         let index = state.screen_selected;
         let Some(screen) = state.screens.get(index).cloned() else { return };
         let (status, shown) = state.screen_status.get(index).cloned().unwrap_or_default();
+        let size = state.screen_sizes.get(index).copied().flatten();
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(screen.name.as_str()).font(crate::studio::semibold(18.0)).color(TEXT));
+            let what = crate::screens::size_words(size);
             let what = if screen.kind == Kind::Stage {
-                t("screens.detail.stage_size", "Stage  ·  1920 × 1080")
+                tf("screens.detail.stage_size", "Stage  ·  {size}", &[("size", &what)])
             } else {
-                "1920 × 1080"
+                what
             };
             ui.label(egui::RichText::new(what).size(13.0).color(TEXT_DIM));
         });
@@ -9271,9 +9277,13 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         // Where the picture goes, as a little screen.
         let width = ui.available_width();
         let (picture, _) = ui.allocate_exact_size(vec2(width, (width * 9.0 / 16.0).min(190.0)), Sense::hover());
-        let frame_rect = Rect::from_center_size(picture.center(), vec2(picture.height() * 16.0 / 9.0, picture.height()));
+        let (frame_rect, slide_rect) = crate::screens::little_screen(picture, size, screen.picture);
         ui.painter().rect_filled(frame_rect, 8.0, Color32::BLACK);
         crate::screens::paint_background(ui.painter(), frame_rect, &screen.look);
+        // Where the slide sits on a screen of another shape that shows it whole.
+        if let Some(slide) = slide_rect {
+            ui.painter().rect_filled(slide, 0.0, CARD);
+        }
         ui.painter().rect_stroke(frame_rect, 8.0, Stroke::new(1.0, LINE), StrokeKind::Inside);
         let target = match &screen.output {
             Output::Automatic => t("screens.target.automatic", "Automatic").to_owned(),
@@ -9421,6 +9431,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                     ui.end_row();
                 }
             });
+            changed |= crate::screens::picture_rows(ui, &mut state.screens, index, size);
         });
         ui.add_space(10.0);
         let about = match &screen.output {
@@ -25696,6 +25707,60 @@ mod tests {
             state.voxlive.screens.clear();
             assert!(!shown(&screens_window(&ctx, &mut state, 1100.0, Vec::new())), "VoxLive not connected");
             assert!(!state.screens_changed, "looking changes nothing");
+        });
+    }
+
+    /// An LED wall's screen, a tall one, and one sent out: the Picture rows say what they do on
+    /// each, filling and choosing the part to keep moves nothing, and the wall alone changes.
+    #[test]
+    fn a_wall_is_filled_by_a_click_and_nothing_moves() {
+        use sp_model::{Keep, Placing};
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let ctx = crate::studio::tests::styled();
+            let mut state = with_voxlive();
+            state.screen_sizes = vec![Some((1920, 384)), Some((1920, 1080)), Some((256, 1152))];
+            state.voxlive.screens.clear();
+            state.screen_selected = 0;
+            let place = |words: &[(String, Rect, usize)], word: &str| {
+                words.iter().find(|(text, ..)| text == word).unwrap_or_else(|| panic!("no {word}")).1
+            };
+            let click = |at: egui::Pos2| {
+                let press = |pressed| Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                vec![vec![Event::PointerMoved(at)], vec![press(true)], vec![press(false)], Vec::new()]
+            };
+            let whole = screens_window(&ctx, &mut state, 1100.0, Vec::new());
+            place(&whole, "1920 \u{d7} 384");
+            place(&whole, "This screen is wider than the slides: it is empty at the left and right.");
+            // While the whole slide is shown there is nothing to keep: the key does nothing.
+            screens_window(&ctx, &mut state, 1100.0, click(place(&whole, "Top").center()));
+            assert_eq!(state.screens[0].picture, Placing::Whole);
+            assert!(!state.screens_changed);
+            let filled = screens_window(&ctx, &mut state, 1100.0, click(place(&whole, "Fill the screen").center()));
+            assert_eq!(state.screens[0].picture, Placing::Fill(Keep::Middle));
+            assert!(state.screens_changed);
+            place(&filled, "This screen is wider than the slides: part of their height is cut off.");
+            for word in ["Show the whole slide", "Fill the screen", "Top", "Middle", "Bottom"] {
+                assert_eq!(place(&whole, word), place(&filled, word), "{word} moved");
+            }
+            screens_window(&ctx, &mut state, 1100.0, click(place(&filled, "Bottom").center()));
+            assert_eq!(state.screens[0].picture, Placing::Fill(Keep::End));
+            assert!(state.screens[1..].iter().all(|screen| screen.picture.is_whole()), "that screen alone");
+            // One sent out is always of the slides' shape: said, and the key does nothing.
+            state.screen_selected = 1;
+            let sent = screens_window(&ctx, &mut state, 1100.0, Vec::new());
+            place(&sent, "This screen is sent out in the slides\u{2019} own shape");
+            screens_window(&ctx, &mut state, 1100.0, click(place(&sent, "Fill the screen").center()));
+            assert_eq!(state.screens[1].picture, Placing::Whole);
+            // A tall one keeps its left, middle or right.
+            state.screen_selected = 2;
+            let tall = screens_window(&ctx, &mut state, 1100.0, Vec::new());
+            place(&tall, "Left");
+            place(&tall, "This screen is taller than the slides: it is empty above and below.");
         });
     }
 

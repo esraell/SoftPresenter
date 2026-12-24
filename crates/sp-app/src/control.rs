@@ -2892,6 +2892,8 @@ Screens and settings
                                see-through and premultiplied unless alpha= says; off, solid)
                                kind=audience|stage layers=slides,media,… color=#RRGGBB
                                edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT
+                               picture=whole|fill keep=top|middle|bottom|left|right (a screen
+                               of another shape: the whole slide, or filled, and what is kept)
                                background=solid|see-through alpha=straight|premultiplied
                                key=SCREEN|none (shows that screen's key: white where solid)
                                sound=on|off (an NDI screen sends what the app plays; on)
@@ -4977,6 +4979,7 @@ impl crate::App {
         let Some(state) = self.running.as_ref().map(|r| &r.home_state) else {
             return Reply::with("", serde_json::json!([]));
         };
+        let size_of = |at: usize| state.screen_sizes.get(at).copied().flatten();
         let shown: Vec<bool> = state.screen_status.iter().map(|(_, shown)| *shown).collect();
         // Scripts read this: in English whatever the window speaks. What each screen is doing
         // was said in the window's language; the key's trouble is said again in English.
@@ -5020,6 +5023,9 @@ impl crate::App {
                 }
                 if let Some(background) = crate::screens::background_words(&state.screens, at) {
                     line.push_str(&format!("; {background}"));
+                }
+                if let Some(picture) = screen.picture_words(size_of(at)) {
+                    line.push_str(&format!("; {picture}"));
                 }
                 if screen.kind == crate::screens::Kind::Audience && !screen.look.voxlive {
                     line.push_str("; no VoxLive captions");
@@ -5075,6 +5081,14 @@ impl crate::App {
                     "background": if see_through.is_some() { "see-through" } else { "solid" },
                     "alpha": see_through.map(crate::screens::Alpha::name),
                     "key_of": key_of,
+                    // How it shows the slide on its own shape, the part kept where it is filled,
+                    // and its size, where that is known.
+                    "picture": if screen.picture.is_whole() { "whole" } else { "fill" },
+                    "keep": match screen.picture {
+                        sp_model::Placing::Whole => None,
+                        sp_model::Placing::Fill(keep) => Some(crate::screens::keep_word(keep, size_of(at))),
+                    },
+                    "size": size_of(at).map(|(w, h)| [w, h]),
                     // Whether it shows VoxLive's captions while they are on screen (an audience
                     // screen's switch; a stage screen never does).
                     "voxlive": audience.then_some(screen.look.voxlive),

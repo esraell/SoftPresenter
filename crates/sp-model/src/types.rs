@@ -383,6 +383,51 @@ fn is_zero_lines(value: &u8) -> bool {
     *value == 0
 }
 
+/// How a screen of another shape than the slides (16:9) shows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placing {
+    /// All of the slide shows, as large as fits, in the middle; the rest of the screen is its
+    /// own colour.
+    #[default]
+    Whole,
+    /// The slide fills the screen, keeping its shape; what hangs over is cut off, and this is
+    /// the part that is kept.
+    Fill(Keep),
+}
+
+impl Placing {
+    pub fn is_whole(&self) -> bool {
+        *self == Placing::Whole
+    }
+}
+
+/// Which part of the slide a screen that is filled keeps: along the height of a screen wider
+/// than the slide, along the width of a taller one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Keep {
+    /// The top, or the left.
+    Start,
+    #[default]
+    Middle,
+    /// The bottom, or the right.
+    End,
+}
+
+impl Keep {
+    pub const ALL: [Keep; 3] = [Keep::Start, Keep::Middle, Keep::End];
+
+    /// How much of what is cut off comes off the start (the top, or the left).
+    pub fn share(self) -> f64 {
+        match self {
+            Keep::Start => 0.0,
+            Keep::Middle => 0.5,
+            Keep::End => 1.0,
+        }
+    }
+}
+
 /// How a picture sits in its object's place.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

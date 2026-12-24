@@ -3785,6 +3785,7 @@ struct Running {
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
+    placings_sent: output::Placings,
     /// The stage screens the output was last told of, and whether they were on.
     stage_sent: Option<(Vec<(Uuid, sp_model::ThemeTemplate)>, bool)>,
     /// The audience screens' own themes last sent to the output.
@@ -5097,6 +5098,7 @@ impl App {
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
             looks_sent: Vec::new(),
+            placings_sent: output::Placings::default(),
             stage_sent: None,
             themes_sent: Vec::new(),
             overlay_sent: None,
@@ -9214,6 +9216,7 @@ impl App {
             ndi_media: self.ndi_media_on_screens.as_deref().filter(|_| self.show.output_enabled()),
             announcement: announcement.as_ref().map(|shown| (&*shown.slide, &*shown.theme)),
             waiting: None,
+            placement: sp_render::Placement::default(),
         };
         running.stage_preview_at = Instant::now();
         running.preview_shows_stage = state.preview_stage;
@@ -9245,6 +9248,7 @@ impl App {
                 ndi_media: None,
                 announcement: None,
                 waiting: None,
+                placement: sp_render::Placement::default(),
             };
             // A picture of an audience screen in the layout shows what the audience preview
             // shows, as the stage screens show that screen's own picture.
@@ -15194,6 +15198,7 @@ impl App {
             identify_sent,
             home_state,
             looks_sent,
+            placings_sent,
             themes_sent,
             decklink_sent,
             decklink_notice_states,
@@ -15236,6 +15241,18 @@ impl App {
             output.send(OutputMsg::Looks(looks.clone()));
             output.send(OutputMsg::Redraw);
             *looks_sent = looks;
+        }
+
+        // The screens the slide fills, and the one the Program preview stands for. (With none
+        // filled there is nothing to say of the room's.)
+        let placings = output::Placings {
+            screens: list.iter().filter(|s| !s.picture.is_whole()).map(|s| (s.id, s.picture)).collect(),
+            room: screens::room_screen(&list).filter(|screen| !screen.picture.is_whole()).map(|screen| screen.id),
+        };
+        if placings != *placings_sent {
+            output.send(OutputMsg::Placings(placings.clone()));
+            output.send(OutputMsg::Redraw);
+            *placings_sent = placings;
         }
 
         // NDI: start, rename and stop sources. A source that found no NDI starts again once
@@ -15415,6 +15432,22 @@ impl App {
                 }
                 Placed::Fullscreen(_) | Placed::Window => (screens::describe(place, &displays), true),
                 Placed::Nothing(_) => (screens::describe(place, &displays), false),
+            })
+            .collect();
+        // How large each one's picture is: its window's pixels (a display's own, filled), or the
+        // size it is sent out at.
+        home_state.screen_sizes = list
+            .iter()
+            .zip(&placed)
+            .map(|(screen, place)| match place {
+                Placed::Ndi(_) | Placed::DeckLink(_) => Some(output::NDI_SIZE),
+                Placed::Fullscreen(_) | Placed::Window => running
+                    .screen_windows
+                    .iter()
+                    .find(|have| have.screen == screen.id)
+                    .map(|have| have.window.inner_size())
+                    .map(|size| (size.width, size.height)),
+                Placed::Nothing(_) => None,
             })
             .collect();
         // A screen switched off on NDI or a DeckLink output sends black: it isn't going out.
@@ -19396,6 +19429,14 @@ impl App {
                 WindowEvent::Resized(size) => {
                     if let Some(output) = &running.output {
                         output.send(OutputMsg::Resized(screen, size.width, size.height));
+                    }
+                    let state = &mut running.home_state;
+                    if let Some(at) = state.screens.iter().position(|have| have.id == screen)
+                        && let Some(known) = state.screen_sizes.get_mut(at)
+                        && size.width > 0
+                        && size.height > 0
+                    {
+                        *known = Some((size.width, size.height));
                     }
                     running.displays_seen = None;
                     check_displays = true;

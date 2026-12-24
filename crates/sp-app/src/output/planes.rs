@@ -884,7 +884,7 @@ impl Output {
             if self.see_through(target.id).is_some() {
                 continue;
             }
-            screens.push((target.id, size, plane_fit(fit), slide));
+            screens.push((target.id, size, self.placement_of(target.id), fit, slide));
         }
         if !self.left.is_empty() {
             crate::applog::event("output", &left_on_plane_words(self.left.len()));
@@ -907,9 +907,9 @@ impl Output {
                     chroma_row: planes.chroma_row(),
                     colours: planes.colours,
                 };
-                let whole = |(id, size, fit, slide): (Uuid, (u32, u32), sp_kms::plan::Fit, sp_render::Pixels)| {
+                let whole = |(id, size, placement, fit, slide): KeptSlide| {
                     let (w, h) = (u16::try_from(size.0).ok()?, u16::try_from(size.1).ok()?);
-                    let placed = sp_kms::plan::place(video, fit, slide_area(size))?;
+                    let placed = video_place(video, fit, placement, size)?;
                     let pixels = sp_render::Pixels::filled(w, h, |into| {
                         compose_whole(&picture, placed, slide.bytes(), size, into);
                     });
@@ -1432,8 +1432,9 @@ impl Output {
         let Some((buffer, shown)) = crate::planes::video_rooms().and_then(|rooms| rooms.shown(number)) else {
             return Err("the video's picture is not in the display's memory");
         };
-        let area = slide_area((target.config.width, target.config.height));
-        let placed = sp_kms::plan::place(size, plane_fit(fit), area).ok_or("the video's picture has no size")?;
+        let screen = (target.config.width, target.config.height);
+        let placed =
+            video_place(size, fit, self.placement_of(target.id), screen).ok_or("the video's picture has no size")?;
         let frames = self.frame.video.as_ref();
         let (feed, due) = (frames.and_then(sp_video::Frames::feed), frames.and_then(sp_video::Frames::lent_due));
         let live = frames.is_some_and(sp_video::Frames::is_live);
@@ -1710,7 +1711,7 @@ impl Output {
         compose_still(&room.small, (w, h), slide.bytes(), screen, placed, video, &mut still);
         let (Ok(wide), Ok(tall)) = (u16::try_from(w), u16::try_from(h)) else { return };
         let Some(pixels) = sp_render::Pixels::from_bytes(&still, wide, tall) else { return };
-        self.live_preview.set_pixels(Some((pixels, w, h)));
+        self.live_preview.set_pixels(Some(PreviewPixels { pixels, size: (w, h), screen }));
         self.previewed_at = Instant::now();
         self.preview_state.painted();
         let front = self.live_preview.newest().0;
@@ -1725,7 +1726,7 @@ impl Output {
         if !copies_preview() || !self.previewed(index) {
             return;
         }
-        self.live_preview.set_pixels(Some((pixels.clone(), w, h)));
+        self.live_preview.set_pixels(Some(PreviewPixels { pixels: pixels.clone(), size: (w, h), screen: (w, h) }));
         self.previewed_at = Instant::now();
         self.preview_state.painted();
         let front = self.live_preview.newest().0;
@@ -2084,6 +2085,37 @@ fn slide_area(screen: (u32, u32)) -> [u32; 4] {
     let (x, y, wide, tall) = sp_render::fit_rect(screen.0, screen.1);
     [x, y, wide, tall].map(|side| side.round().max(0.0) as u32)
 }
+
+/// Where a video behind the slide is shown on a screen, as the painter draws it there: on the
+/// slide, as it is fitted; on a screen the slide fills, over all of it, cut at its edges
+/// ([`sp_render::Placement`]).
+fn video_place(
+    video: (u32, u32),
+    fit: sp_model::ImageFit,
+    placement: sp_render::Placement,
+    screen: (u32, u32),
+) -> Option<sp_kms::plan::Placed> {
+    if placement.placing.is_whole() {
+        return sp_kms::plan::place(video, plane_fit(fit), slide_area(screen));
+    }
+    let slide = placement.slide_area(screen.0, screen.1);
+    let over = match fit {
+        sp_model::ImageFit::Fill => placement.background_area(video, screen.0, screen.1)?,
+        sp_model::ImageFit::Stretch => slide,
+        sp_model::ImageFit::Fit => {
+            let (x, y, w, h) = slide;
+            let (video_w, video_h) = (f64::from(video.0.max(1)), f64::from(video.1.max(1)));
+            let scale = (w / video_w).min(h / video_h);
+            let (wide, tall) = (video_w * scale, video_h * scale);
+            (x + (w - wide) / 2.0, y + (h - tall) / 2.0, wide, tall)
+        }
+    };
+    sp_kms::plan::place_over(video, [over.0, over.1, over.2, over.3], screen)
+}
+
+/// The slide a screen keeps over the video on its plane, with the screen's size and how the
+/// video is placed on it.
+type KeptSlide = (Uuid, (u32, u32), sp_render::Placement, sp_model::ImageFit, sp_render::Pixels);
 
 /// What a screen showed as the video on its plane left for another, as one whole picture
 /// (`Output::keep_left_video`): what a dissolve to the next video starts from.

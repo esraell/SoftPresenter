@@ -2,15 +2,17 @@
 //! in `screens.json` in the app's folder.
 
 use serde::{Deserialize, Serialize};
-use sp_model::{Rgba, Uuid};
+use sp_model::{Placing, Rgba, Uuid};
 
 use crate::displays::{DisplayInfo, Kept, Placement, choose_output, for_automatic, kept_for_operator};
 use crate::i18n::{t, tf, tgf};
 
 mod background_ui;
 mod decklink_ui;
+mod shape_ui;
 pub use background_ui::{background_rows, paint_background};
 pub use decklink_ui::decklink_rows;
+pub use shape_ui::{keep_word, little_screen, parse_keep, picture_rows, size_words};
 
 /// Where a screen's picture goes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -195,6 +197,10 @@ pub struct Screen {
     /// For an audience screen, which layers it shows, its colour, and its covered edges.
     #[serde(default, skip_serializing_if = "Look::is_default")]
     pub look: Look,
+    /// How a screen of another shape than the slides shows them: whole, or filling it. The whole
+    /// slide unless another is chosen, so only another is written.
+    #[serde(default, skip_serializing_if = "Placing::is_whole")]
+    pub picture: Placing,
     /// For an audience screen, the theme its slides are drawn with, by its id: the same words
     /// laid out another way (a lower third for the stream, say). `None` uses the main theme, or
     /// a song's own.
@@ -482,9 +488,13 @@ pub fn voxlive_wanted(screens: &[Screen], pictured: &[Uuid]) -> bool {
 /// switched to leave them out is never shown with them in the operator's window, whatever
 /// another screen (a stream) shows.
 pub fn room_look(screens: &[Screen]) -> Look {
-    let room =
-        screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off());
-    Look { voxlive: room.is_some_and(shows_voxlive), ..Look::default() }
+    Look { voxlive: room_screen(screens).is_some_and(shows_voxlive), ..Look::default() }
+}
+
+/// The room's screen, whose picture "What the room sees" stands for ([`room_look`]): its shape,
+/// and how it shows the slide on it, are the preview's too.
+pub fn room_screen(screens: &[Screen]) -> Option<&Screen> {
+    screens.iter().find(|screen| screen.kind == Kind::Audience && screen.look.key_of.is_none() && !screen.is_off())
 }
 
 /// Why a screen doesn't show the Backdrop (the one picture that stands where the audience
@@ -578,6 +588,15 @@ pub enum Placed {
 }
 
 impl Screen {
+    /// How the slide is shown on it, for a list of the screens: nothing where it is whole, as
+    /// usual.
+    pub fn picture_words(&self, size: Option<(u32, u32)>) -> Option<String> {
+        match self.picture {
+            Placing::Whole => None,
+            Placing::Fill(keep) => Some(format!("the slide fills it, keeping the {}", keep_word(keep, size))),
+        }
+    }
+
     pub fn new(name: String, output: Output) -> Screen {
         Screen {
             id: Uuid::new_v4(),
@@ -586,6 +605,7 @@ impl Screen {
             kind: Kind::Audience,
             stage_layout: None,
             look: Look::default(),
+            picture: Placing::Whole,
             theme: None,
             sound: true,
             rate: NdiRate::default(),
@@ -1383,6 +1403,23 @@ mod tests {
         let key = Screen { look: Look { key_of: Some(stream.id), ..Look::default() }, ..main.clone() };
         let stage = Screen::stage("Stage".to_owned(), Output::Window);
         assert!(!voxlive_wanted(&[no_slides, key, stage, stream], &[]));
+    }
+
+    /// A screen saved before it had a Picture shows the whole slide, as it did, and is written
+    /// back without one; a filled one keeps the part it keeps.
+    #[test]
+    fn an_older_screen_shows_the_whole_slide_and_a_filled_one_survives_its_file() {
+        use sp_model::Keep;
+        let old: Screen =
+            serde_json::from_str(r#"{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e01","name":"Main","output":"off"}"#)
+                .unwrap();
+        assert_eq!(old.picture, Placing::Whole);
+        assert!(!serde_json::to_string(&old).unwrap().contains("picture"), "nothing new in the file");
+        for keep in Keep::ALL {
+            let filled = Screen { picture: Placing::Fill(keep), ..old.clone() };
+            let back: Screen = serde_json::from_str(&serde_json::to_string(&filled).unwrap()).unwrap();
+            assert_eq!(back.picture, Placing::Fill(keep));
+        }
     }
 
     #[test]

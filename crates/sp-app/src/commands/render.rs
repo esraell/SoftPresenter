@@ -1500,6 +1500,8 @@ pub const SECTIONS: &[Section] = &[
                     "see-through and premultiplied unless alpha= says; off, solid)",
                     "kind=audience|stage layers=slides,media,… color=#RRGGBB",
                     "edges=L,T,R,B theme=THEME|main layout=STAGE-LAYOUT",
+                    "picture=whole|fill keep=top|middle|bottom|left|right (a screen",
+                    "of another shape: the whole slide, or filled, and what is kept)",
                     "background=solid|see-through alpha=straight|premultiplied",
                     "key=SCREEN|none (shows that screen's key: white where solid)",
                     "sound=on|off (an NDI screen sends what the app plays; on)",

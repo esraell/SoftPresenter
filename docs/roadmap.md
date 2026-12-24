@@ -143,7 +143,7 @@ feature, but no church on Windows can use the app without them.
 ## Screens and outputs
 
 - **Corner pin (keystone).** Pull each output's four corners to square up a projector that is off-axis. · M · Medium
-- **Screen sizes, and NDI size and frame rate.** LED walls, a wide lyric banner, 720p or 4K NDI, 1080p at 60 frames a second. (started: everything at 1920 × 1080, and NDI at 30 frames a second) · L · Medium
+- **Screen sizes, and NDI size and frame rate.** A wide lyric banner of its own shape, 720p or 4K NDI, 1080p at 60 frames a second. (started: a screen of any shape is filled by the slide or shows it whole; NDI at 1920 × 1080 and 30 frames a second) · L · Medium
 - **Colour correction per output.** Red, green, blue, gamma and black level, to match projectors and TVs. · M · Low
 - **Video delay per output.** · S–M · Low
 - **Part of a display per screen.** Send half or a quarter of a display (2×1, 2×2, 3×1 or your own split) for splitters. · S–M · Low

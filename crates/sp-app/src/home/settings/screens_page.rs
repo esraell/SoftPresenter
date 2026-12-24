@@ -595,7 +595,9 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
             .or(state.stage_layouts.first())
             .map(|layout| layout.name.clone())
             .unwrap_or_default();
-        return vec![output, tf("settings.screens.tech.layout", "Layout: {name}", &[("name", &layout)])];
+        let layout = tf("settings.screens.tech.layout", "Layout: {name}", &[("name", &layout)]);
+        let filled = (!screen.picture.is_whole()).then(|| format!(" \u{b7} {}", filled_words()));
+        return vec![output, layout + &filled.unwrap_or_default()];
     }
     let look = &screen.look;
     let mut parts: Vec<String> = Vec::new();
@@ -639,6 +641,9 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
     if !look.voxlive {
         parts.push(t("settings.screens.tech.no_voxlive", "no VoxLive captions").to_owned());
     }
+    if !screen.picture.is_whole() {
+        parts.push(filled_words().to_owned());
+    }
     if look.mask.iter().any(|edge| *edge > 0.0) {
         let edges: Vec<String> = look.mask.iter().map(|edge| format!("{}", edge.round() as i32)).collect();
         parts.push(tf("settings.screens.tech.edges", "edges {edges}", &[("edges", &edges.join("\u{b7}"))]));
@@ -648,6 +653,11 @@ fn technical(screen: &Screen, state: &HomeState) -> Vec<String> {
         parts.push(tf("settings.screens.tech.colour", "colour {hex}", &[("hex", &hex)]));
     }
     vec![output, parts.join(" \u{b7} ")]
+}
+
+/// Said on the card of a screen the slide fills.
+fn filled_words() -> &'static str {
+    t("settings.screens.tech.filled", "fills the screen")
 }
 
 /// The cards, three across where there is room (fewer in a narrower window), then Add a screen.

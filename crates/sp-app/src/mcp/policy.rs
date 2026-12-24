@@ -1097,6 +1097,8 @@ mod tests {
             "colour=#123456",
             "edges=1,2,3,4",
             "mask=1,2,3,4",
+            "picture=fill",
+            "keep=top",
             "theme=main",
             "layout=Words Only",
             "output=display:Second Display",

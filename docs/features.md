@@ -3429,6 +3429,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - Each audience screen has a look: which layers it shows (slides, media, props, messages; a
   lobby screen might show only the media), its colour where nothing is drawn, and how much of
   each edge to cover for a screen that cuts them off.
+- **Screens of another shape, such as an LED wall.** Each screen, audience or stage, has a
+  Picture: **Show the whole slide** (as usual: nothing is cut off, and what the slide doesn't
+  cover shows only the screen's colour) or **Fill the screen** (the slide covers all of it, and
+  what doesn't fit is cut off), with **Keep** Top, Middle or Bottom for the part that stays on a
+  wide screen, and Left, Middle or Right on a tall one. The slide is drawn at the screen's own
+  size, never stretched. On a filled screen a background that covers its slide (the media layer's
+  picture or video, an NDI source, a theme's or a slide's own background picture, the backdrop)
+  covers the screen's own shape instead, so one made as wide as the wall shows whole; the words
+  and everything else placed on the slide stay where the slide has them. The covered edges are
+  counted from the slide's edges. The preview is that screen's own picture, with black beside it.
+  A line says what the choice does on that very screen, and the little picture there has the
+  screen's shape and shows where the slide sits. A screen of the slides' own shape looks the same
+  either way. NDI and DeckLink outputs are sent in the slides' own shape, and a key follows the
+  screen it is the key of, so there the choice is greyed and says so.
+  `sp screen set SCREEN picture=whole|fill keep=top|middle|bottom|left|right`, and `sp screens`
+  says it.
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
   screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while

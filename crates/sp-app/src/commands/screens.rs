@@ -16,7 +16,7 @@
 //! (`App::ctl_screen`, `App::ctl_test`), so there is one way of reading them.
 
 use serde_json::{Value, json};
-use sp_model::Uuid;
+use sp_model::{Keep, Placing, Uuid};
 
 use super::codes::Code;
 use super::ids::find as find_by_id;
@@ -295,11 +295,12 @@ fn taken(screens: &[Screen], name: &str) -> bool {
     screens.iter().any(|screen| screen.name.eq_ignore_ascii_case(name))
 }
 
-/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, theme,
+/// `screen set SCREEN key=value…`: name, output, kind, layers, voxlive, color, edges, picture,
+/// keep, theme,
 /// layout, background, alpha, key.
 fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
     let usage = "screen set SCREEN name=… output=display:NAME|window|ndi:NAME|decklink:NAME|automatic|off mode=FORMAT keyer=off|external|internal kind=audience|stage \
-                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM theme=THEME|main layout=STAGE-LAYOUT \
+                 layers=slides,media,props,messages,announcements voxlive=on|off color=#RRGGBB edges=LEFT,TOP,RIGHT,BOTTOM picture=whole|fill keep=top|middle|bottom|left|right theme=THEME|main layout=STAGE-LAYOUT \
                  background=solid|see-through alpha=straight|premultiplied key=SCREEN|none sound=on|off rate=29.97|30|59.94|60|25|50 \
                  on=on|off";
     let at = words.iter().position(|w| w.contains('=')).filter(|at| *at > 0).ok_or(usage)?;
@@ -312,6 +313,7 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
     let (mut background, mut alpha): (Option<bool>, Option<crate::screens::Alpha>) = (None, None);
     let mut keyer_given = None;
     let mut voxlive_given = false;
+    let mut kept = None;
     let mut switched = None;
     for setting in &words[at..] {
         let (key, value) = setting.split_once('=').ok_or(usage)?;
@@ -537,6 +539,28 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
                 screen.look.mask = [*left, *top, *right, *bottom];
                 said.push(format!("edges covered {left},{top},{right},{bottom}"));
             }
+            // For a screen of another shape than the slides: the whole slide, or the screen
+            // filled, and which part of the slide is then kept.
+            "picture" => {
+                screen.picture = match value.to_lowercase().as_str() {
+                    "whole" => Placing::Whole,
+                    "fill" => Placing::Fill(match screen.picture {
+                        Placing::Fill(keep) => keep,
+                        Placing::Whole => Keep::default(),
+                    }),
+                    _ => return Err(format!("picture is whole or fill, not {value}.")),
+                };
+                said.push(match screen.picture {
+                    Placing::Whole => "shows the whole slide".to_owned(),
+                    Placing::Fill(_) => "the slide fills it".to_owned(),
+                });
+            }
+            "keep" => {
+                kept = Some(crate::screens::parse_keep(value).ok_or_else(|| {
+                    format!("keep is top, middle or bottom (left, middle or right for a tall screen), not {value}.")
+                })?);
+                said.push(format!("keeping the {}", value.trim().to_lowercase()));
+            }
             "theme" => {
                 screen.theme = if value.eq_ignore_ascii_case("main") || value.eq_ignore_ascii_case("none") {
                     None
@@ -555,6 +579,15 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
             }
             other => return Err(format!("{other} isn't a screen setting. {usage}")),
         }
+    }
+    if let Some(keep) = kept {
+        if screen.picture.is_whole() {
+            return Err(format!(
+                "{} shows the whole slide, so nothing is cut off: say picture=fill with keep=.",
+                screen.name
+            ));
+        }
+        screen.picture = Placing::Fill(keep);
     }
     said.extend(weigh_background(&mut screen, keyer_given, background, alpha)?);
     if (background == Some(true) || screen.look.key_of.is_some()) && screen.kind != Kind::Audience {
@@ -814,6 +847,27 @@ mod tests {
             "Add the audience screen Foyer. The display named isn't connected now, so the screen waits for it."
         );
         assert_eq!(add(&["window"]).words(), "Add the audience screen Foyer. It is assigned to the output named.");
+    }
+
+    /// How a screen shows the slide: whole or filled, and the part kept, whichever order they
+    /// are given in; a part to keep of a slide shown whole is refused, and says what to add.
+    #[test]
+    fn a_screens_picture_is_set_by_its_words() {
+        let state = a_state();
+        let set = |words: &[&str]| {
+            let words = [&["screen", "set", "Main"], words].concat();
+            read(&look(&state, None), &resolved(&words).words).map(|planned| match planned.0 {
+                Change::Set { after, .. } => after.picture,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(set(&["picture=fill"]), Ok(Placing::Fill(Keep::Middle)));
+        assert_eq!(set(&["picture=fill", "keep=top"]), Ok(Placing::Fill(Keep::Start)));
+        assert_eq!(set(&["keep=right", "picture=fill"]), Ok(Placing::Fill(Keep::End)));
+        assert_eq!(set(&["picture=whole"]), Ok(Placing::Whole));
+        assert!(set(&["keep=top"]).unwrap_err().contains("picture=fill"));
+        assert!(set(&["picture=wide"]).unwrap_err().contains("whole or fill"));
+        assert!(set(&["picture=fill", "keep=up"]).unwrap_err().contains("top, middle or bottom"));
     }
 
     /// `test` and `identify` are read from their words alone: nothing else is looked at.
