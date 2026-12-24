@@ -63,6 +63,7 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 - **Next and Previous that start nothing.** `sp next --going-on` and `sp previous --going-on` go on only while a slide is on screen. With none there, they do nothing and say so.
 - **For programs.** A program can be paired to read only, and follow what is on screen over HTTP. The remote API guide says how.
 - **Commands that work differently now.** If you have scripts or buttons, check these. `audio previous` starts the track again when it has played for more than three seconds. `timer set` with a new length keeps a running timer running. `message hide NAME` takes off only that message. `video mute` mutes what the SOUND key mutes. `screen add` without `on …` makes a screen that goes nowhere until you say where. A refused command used to exit with 1. It now exits with a number from 1 to 7 that says why, and docs/cli.md lists them.
+- **Whole names in the media bin on a phone.** A long name now goes on over the next lines instead of being cut.
 
 ### Fixed
 
