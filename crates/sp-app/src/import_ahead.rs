@@ -393,7 +393,8 @@ fn read_within(asked: Asked, until: &dyn Fn() -> bool, mut room: Room) -> Read {
             done.problems.push(said);
         }
     }
-    done.problems.extend(room.said());
+    // First, as the notice says only the first problem.
+    crate::find_songs::tell_first(&mut done.problems, room.said());
     Read { songs, done, files: files.len(), began, brought: ahead.hand_over(), have: Some(have) }
 }
 
@@ -759,5 +760,21 @@ mod tests {
         let left: Vec<PathBuf> =
             std::fs::read_dir(&data).unwrap().filter_map(|entry| Some(entry.ok()?.path())).collect();
         assert!(left.iter().all(|path| !name_of(path).starts_with(".opening-pack-")), "{left:?}");
+    }
+
+    /// The notice says only the first problem: a bundle that can't be read, before it by name,
+    /// doesn't hide what there was no room for.
+    #[test]
+    fn what_there_was_no_room_for_is_told_before_a_bundle_that_cant_be_read() {
+        let (tree, files) = folder("room-first", &["One", "Two"]);
+        tree.write("Hymns/A Broken.proBundle", b"not a bundle");
+        let data = tree.0.join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        let asked = Asked { data: Some(data), ..asked(&tree.0.join("Hymns")) };
+        let read = read_within(asked, &|| false, Room::of(size(&files[0])));
+        assert_eq!(titles(&read), ["One"]);
+        let [first, second] = read.done.problems.as_slice() else { panic!("{:?}", read.done.problems) };
+        assert_eq!(*first, too_large_together("B.pro", 1));
+        assert!(second.contains("A Broken.proBundle"), "{second}");
     }
 }
