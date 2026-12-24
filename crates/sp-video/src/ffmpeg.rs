@@ -6527,7 +6527,13 @@ mod tests {
         // By the pictures' clock, whatever sound outputs the computer has.
         direct.stream = None;
         direct.set_paused(false);
-        direct.start_at(0.0).expect("FFmpeg starts");
+        direct
+            .start_at(
+                0.0,
+                #[cfg(target_os = "linux")]
+                &Arc::default(),
+            )
+            .expect("FFmpeg starts");
         let began = Instant::now();
         while direct.position() < 3.0 && began.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(5));
