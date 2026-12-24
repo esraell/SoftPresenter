@@ -2668,7 +2668,7 @@ impl crate::App {
             .iter()
             .map(|(_, player)| player)
             .chain(self.announcing.as_ref().and_then(|on| on.video.as_ref()))
-            .chain(self.slide_videos.iter().map(|(_, player)| player));
+            .chain(self.slide_videos.iter().map(|video| &video.player));
         for player in players {
             playing.push(player.path().to_owned());
             playing.extend(player.next_file().map(Path::to_path_buf));

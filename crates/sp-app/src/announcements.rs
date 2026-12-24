@@ -28,27 +28,20 @@ use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
 
 use crate::i18n::{t, tf};
 use crate::output::{Announcement, OutputMsg};
+use crate::video_sound::{self, Place};
 
 fn announcement_end_action(item: &MediaItem) -> VideoEnd {
     item.video.end_action.unwrap_or(VideoEnd::Loop)
 }
 
-fn announcement_video_player(item: &MediaItem, looping: bool, with_ffmpeg: bool) -> Result<sp_video::Player, String> {
-    let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
-    announcement_video_player_as(item, begin, with_ffmpeg, crate::lend_announced())
-}
-
-fn announcement_video_player_as(
+fn announcement_video_player(
     item: &MediaItem,
-    begin: sp_video::Begin,
+    looping: bool,
     with_ffmpeg: bool,
-    lend: sp_video::Lend,
+    volume: f32,
 ) -> Result<sp_video::Player, String> {
-    if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(&item.path, lend, begin)
-    } else {
-        sp_video::Player::open(&item.path, lend, begin)
-    }
+    let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
+    video_sound::open(&item.path, with_ffmpeg, crate::lend_announced(), begin, volume)
 }
 
 /// The layer's video opened a second time, to lend its pictures the other way
@@ -826,7 +819,7 @@ impl crate::App {
         }
     }
 
-    /// Opens a video for the layer: playing, looping or not, silent on a quiet run (a test).
+    /// Opens a video for the layer: playing, looping or not.
     fn open_announcement_video(
         &self,
         item: &MediaItem,
@@ -834,8 +827,8 @@ impl crate::App {
         with_ffmpeg: bool,
     ) -> Result<sp_video::Player, String> {
         let path = &item.path;
-        let mut player = announcement_video_player(item, looping, with_ffmpeg)?;
-        crate::set_video_volume(&mut player, self.video_level(), self.quiet());
+        let volume = self.video_volume(Place::Announcements(item.id));
+        let mut player = announcement_video_player(item, looping, with_ffmpeg, volume)?;
         player.play();
         crate::applog::event(
             "announcements",
@@ -1078,16 +1071,7 @@ impl crate::App {
                 } else {
                     announcement_end_action(item) == VideoEnd::Loop
                 };
-                self.open_announcement_video(item, looping, true).map(|mut player| {
-                    let muted = self
-                        .running
-                        .as_ref()
-                        .and_then(|r| r.home_state.announcement_media.as_ref())
-                        .and_then(|shown| shown.video.as_ref())
-                        .is_some_and(|live| live.muted);
-                    crate::set_video_volume(&mut player, self.video_level(), self.quiet() || muted);
-                    player
-                })
+                self.open_announcement_video(item, looping, true)
             }
             _ => Err(problem),
         };
@@ -1144,12 +1128,8 @@ impl crate::App {
     fn step_announcement_relend(&mut self) -> Option<Instant> {
         let wanted = crate::lend_announced();
         let seen = crate::announced_seen();
-        let level = self.video_level();
-        let silent = self.quiet()
-            || (self.running.as_ref())
-                .and_then(|running| running.home_state.announcement_media.as_ref())
-                .and_then(|shown| shown.video.as_ref())
-                .is_some_and(|live| live.muted);
+        let item = self.announcing.as_ref().and_then(|on| on.item)?;
+        let volume = self.video_volume(Place::Announcements(item));
         let now = Instant::now();
         let on = self.announcing.as_mut()?;
         let player = on.video.as_mut()?;
@@ -1265,9 +1245,8 @@ impl crate::App {
                 // opened with other points is started again when it is given these.)
                 let begin = sp_video::Begin { looping: player.looping(), range };
                 on.relend_tries += 1;
-                match announcement_video_player_as(item, begin, player.uses_ffmpeg(), wanted) {
+                match video_sound::open(&item.path, player.uses_ffmpeg(), wanted, begin, 0.0) {
                     Ok(mut copy) => {
-                        copy.set_volume(0.0);
                         // (It goes round at its end by itself, where FFmpeg plays it.)
                         copy.join_start();
                         copy.seek(at);
@@ -1314,7 +1293,7 @@ impl crate::App {
             }
             RelendStep::Swap => {
                 let Relend { player: mut copy, lend, at, opened, across, .. } = on.relend.take()?;
-                crate::set_video_volume(&mut copy, level, silent);
+                copy.set_volume(volume);
                 copy.play();
                 if let Some((_, frames)) = on.shown.video.as_mut() {
                     *frames = copy.frames();
@@ -1469,7 +1448,10 @@ impl crate::App {
             .filter(|shown| shown.item == id)
             .and_then(|shown| shown.video.as_mut());
         let (Some(player), Some(shown)) = (on.video.as_mut(), shown) else { return };
-        let settings = crate::ask_of_video(player, shown, request, (running.home_state.video_level, quiet));
+        let settings = crate::ask_of_video(player, shown, request);
+        if matches!(request, crate::home::VideoRequest::Muted(_)) {
+            player.set_volume(video_sound::volume(Some(&running.home_state), quiet, Place::Announcements(id)));
+        }
         running.home_window.request_redraw();
         crate::redraw_video_sound(running);
         // Started over in a media playlist going round: the time it has of its own starts again.
@@ -1484,18 +1466,12 @@ impl crate::App {
 
     pub(crate) fn sync_announcement_video_settings(&mut self) {
         let quiet = self.quiet();
-        let level = self.video_level();
         let has_others = self.announcement_has_others();
         let Some(on) = self.announcing.as_mut() else { return };
         let Some(item) = on.item.and_then(|id| self.show.media().iter().find(|item| item.id == id)) else { return };
         let Some(player) = on.video.as_mut() else { return };
-        let muted = self
-            .running
-            .as_ref()
-            .and_then(|r| r.home_state.announcement_media.as_ref())
-            .filter(|shown| shown.item == item.id)
-            .and_then(|shown| shown.video.as_ref())
-            .is_some_and(|live| live.muted);
+        let state = self.running.as_ref().map(|running| &running.home_state);
+        let volume = video_sound::volume(state, quiet, Place::Announcements(item.id));
         let loops = if matches!(on.what, Announce::MediaPlaylist(_)) {
             !has_others
         } else {
@@ -1503,7 +1479,7 @@ impl crate::App {
         };
         player.set_looping(loops);
         player.set_playback_range(crate::video_range(item.video));
-        crate::set_video_volume(player, level, quiet || muted);
+        player.set_volume(volume);
     }
 
     /// The video of a media bin item playing on the layer has a new file: it is opened now and
@@ -1686,7 +1662,7 @@ mod tests {
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {
         crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
             let item = MediaItem::new("Notices".to_owned(), path.to_owned());
-            announcement_video_player(&item, true, with_ffmpeg)
+            announcement_video_player(&item, true, with_ffmpeg, 0.0)
         });
     }
 
