@@ -513,9 +513,9 @@ impl crate::App {
         let busy = self.catalog.busy.iter().map(|(lang, progress)| (lang.clone(), progress.per_cent())).collect();
         let Some(running) = self.running.as_mut() else { return };
         let known = &mut running.home_state.songbooks.known;
-        known.busy = busy;
-        if let Some(installed) = installed {
-            known.installed = installed;
+        // This comes after the drawing: what is new is shown by the next, asked for here.
+        if known.take_in(busy, installed) {
+            running.home_window.request_redraw();
         }
         for sizes in answers {
             known.take_sizes(sizes);
@@ -957,6 +957,8 @@ impl crate::App {
                 "That takes the {name} songs off this computer ({copies} already in your library stay). Add --yes to do it."
             ));
         }
+        // The windows' list of songbooks is looked at again.
+        self.catalog.stale = true;
         engine.remove(&lang)?;
         crate::applog::event("catalog", &format!("removed the {lang} songs"));
         Ok(Reply::done(format!(
