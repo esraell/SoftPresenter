@@ -11289,6 +11289,17 @@ fn a_song_pack_with_a_broken_picture_comes_in_and_names_it() {
     }
     let status = copy.status();
     assert!(status.to_string().contains("A light upon the water"), "{status}");
+    // Its file is found to be cut short as well, a little later: its line says so, and no second notice.
+    let cut = || copy.ok(&["media"]).text.contains("Broken.png (Looks cut off)");
+    wait_until(&run, "the broken picture found to be cut short", Duration::from_secs(40), cut);
+    let told = || {
+        let kept = std::fs::read(run.data.join("video-checks.json")).unwrap_or_default();
+        let kept: Value = serde_json::from_slice(&kept).unwrap_or_default();
+        kept["videos"].as_array().is_some_and(|all| all.iter().any(|one| one["told"] == serde_json::json!(["cut"])))
+    };
+    wait_until(&run, "that told to the window", Duration::from_secs(10), told);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(named().len(), 1, "{:?}", named());
     copy.quit().assert_clean(&run);
 }
 
