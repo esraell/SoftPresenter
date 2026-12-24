@@ -26,7 +26,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sp_model::{Object, ObjectKind, Presentation, ShowAction, Theme, Uuid};
+use sp_model::{MediaItem, Object, ObjectKind, Presentation, ShowAction, Theme, Uuid, VideoEnd, VideoSettings};
 
 use crate::i18n::{t, tf, tn};
 use crate::media;
@@ -73,6 +73,51 @@ pub struct MediaEntry {
     pub file: String,
     pub fit: sp_model::ImageFit,
     pub looping: bool,
+    /// Where a video starts and ends, and what it does then. Always written for a video; missing
+    /// from a pack made before it was, which says nothing of it. (A SoftPresenter from before
+    /// passes over it.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<VideoSettings>,
+}
+
+/// No video is longer than a day: a point past it is none.
+const LONGEST_VIDEO: f64 = 86_400.0;
+
+/// A video's settings with only the points a video can have, whatever a pack says.
+fn with_real_points(video: VideoSettings) -> VideoSettings {
+    let real = |at: Option<f64>| at.filter(|at| *at > 0.0 && *at <= LONGEST_VIDEO);
+    let range = sp_video::PlaybackRange { starts_at: real(video.starts_at), ends_at: real(video.ends_at) };
+    let (start, ends_at) = range.bounds(None);
+    VideoSettings { starts_at: Some(start).filter(|start| *start > 0.0), ends_at, ..video }
+}
+
+impl MediaEntry {
+    /// The item it is in the media bin here, with its file at `path`.
+    pub(crate) fn item(&self, path: PathBuf) -> MediaItem {
+        let mut item = MediaItem::new(self.name.chars().filter(|c| !c.is_control()).collect(), path);
+        (item.fit, item.looping) = (self.fit, self.looping);
+        if media::is_video(&item.path) {
+            item.video = self.video.map(with_real_points).unwrap_or_default();
+        }
+        item
+    }
+
+    /// Whether a video here starts, ends and goes on after its end as this one. (A pack that
+    /// doesn't say is never different by it.)
+    pub(crate) fn plays_as(&self, here: &MediaItem) -> bool {
+        let Some(home) = self.video else { return true };
+        // With nothing chosen for its end, it loops on the Announcements layer whatever it is set to.
+        let at_end = |video: VideoSettings, looping: bool| {
+            (video.end_action.unwrap_or(VideoEnd::from_looping(looping)), video.end_action.unwrap_or(VideoEnd::Loop))
+        };
+        // (To the hundredth of a second: a point can come out of a file a hair from what went in.)
+        let hundredths = |at: Option<f64>| at.map(|at| (at * 100.0).round());
+        let points = |video: VideoSettings| {
+            let video = with_real_points(video);
+            (hundredths(video.starts_at), hundredths(video.ends_at))
+        };
+        at_end(home, self.looping) == at_end(here.video, here.looping) && points(home) == points(here.video)
+    }
 }
 
 /// A media playlist in a pack's playlist (an announcement loop, say): its name and the media bin
@@ -169,9 +214,8 @@ impl MediaPlaylistEntry {
     }
 }
 
-/// What a media bin item is, for a pack: its name, its file, how it fills the screen and whether
-/// it loops. `None` for an id the bin doesn't have.
-pub type MediaOf<'a> = dyn Fn(Uuid) -> Option<(String, PathBuf, sp_model::ImageFit, bool)> + 'a;
+/// The media bin item of an id, for a pack. `None` for an id the bin doesn't have.
+pub type MediaOf<'a> = dyn Fn(Uuid) -> Option<MediaItem> + 'a;
 
 /// A pack ready to write: copies of the songs and themes, pointing at the pictures and videos by
 /// the names the pack gives them.
@@ -336,18 +380,21 @@ impl Export {
             return true;
         }
         match media_of(id) {
-            Some((name, path, fit, looping)) if path.is_file() && crate::media::is_media(&path) => {
+            Some(MediaItem { name, path, fit, looping, video, .. })
+                if path.is_file() && crate::media::is_media(&path) =>
+            {
                 let ending =
                     path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
                 let packed = format!("{}{ending}", Uuid::new_v4());
-                let file = if crate::media::is_video(&path) {
+                let video = crate::media::is_video(&path).then_some(video);
+                let file = if video.is_some() {
                     self.videos.push((packed.clone(), path));
                     format!("media/{packed}")
                 } else {
                     self.pictures.push((packed.clone(), path));
                     format!("images/{packed}")
                 };
-                self.media_items.push(MediaEntry { id, name, file, fit, looping });
+                self.media_items.push(MediaEntry { id, name, file, fit, looping, video });
                 true
             }
             _ => {

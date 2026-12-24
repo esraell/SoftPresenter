@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sp_model::{Announced, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
+use sp_model::{Announced, MediaItem, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
 
 use crate::home::pack_sheet::Bringing;
 use crate::i18n::{t, tf, tn};
@@ -141,7 +141,9 @@ pub(crate) struct Here {
     /// The library's songs whose files can't be read: they stay as they are.
     pub(crate) unreadable: Vec<Uuid>,
     pub(crate) themes: Vec<Theme>,
-    pub(crate) media: Vec<(Uuid, PathBuf)>,
+    pub(crate) media: Vec<MediaItem>,
+    /// The library's own folder, where a pack's pictures and videos are put.
+    pub(crate) folder: PathBuf,
     pub(crate) lists: Vec<media::Playlist>,
     pub(crate) fonts: Arc<Vec<String>>,
     pub(crate) bibles: Vec<String>,
@@ -207,6 +209,8 @@ pub(crate) struct Look {
     pub(crate) beside: HashMap<Uuid, Vec<SlideBeside>>,
     pub(crate) themes: Vec<Beside>,
     pub(crate) lists: Vec<Beside>,
+    /// The videos here that play otherwise at home: they stay as they are.
+    pub(crate) videos: Vec<String>,
     /// Fonts, Bibles and other things it needs that aren't on this computer.
     pub(crate) fonts: Vec<String>,
     pub(crate) bibles: Vec<String>,
@@ -398,6 +402,7 @@ impl Look {
                 &[("names", &names(&self.lists))],
             ));
         }
+        said.extend(self.videos_told());
         said.extend(self.lacking_told());
         if !self.missing.is_empty() {
             said.push(tf("pack.look.missing", "Not on this computer: {names}.", &[("names", &listed(&self.missing))]));
@@ -435,6 +440,19 @@ impl Look {
             ));
         }
         said
+    }
+
+    /// The videos here that play otherwise at home.
+    fn videos_told(&self) -> Option<String> {
+        (!self.videos.is_empty()).then(|| {
+            tn(
+                "pack.look.videos",
+                self.videos.len() as u64,
+                "The video {names} starts, ends or repeats differently at home. Yours stays as it is.",
+                "The videos {names} start, end or repeat differently at home. Yours stay as they are.",
+                &[("names", &listed(&self.videos))],
+            )
+        })
     }
 
     /// The fonts and Bibles it needs that aren't here.
@@ -476,7 +494,7 @@ impl Look {
             ));
         }
         match how {
-            How::All(_) => said.extend(self.lacking_told()),
+            How::All(_) => said.extend(self.videos_told().into_iter().chain(self.lacking_told())),
             How::Each(_) => said.extend(self.rest_told()),
         }
         said
@@ -663,7 +681,7 @@ impl Comparing<'_> {
     /// Whether an item of the media bin at home and one here are the same.
     fn same_item(&mut self, home: Uuid, here: Uuid) -> bool {
         let church = self.here;
-        let path = church.media.iter().find(|(id, _)| *id == here).map(|(_, path)| path);
+        let path = church.media.iter().find(|item| item.id == here).map(|item| &item.path);
         home == here || path.is_some_and(|path| self.same_media(home, path))
     }
 
@@ -681,7 +699,7 @@ impl Comparing<'_> {
         let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == home) else { return false };
         let same = entry.items.len() == here.files.len() && entry.same_time(here);
         same && entry.items.iter().zip(&here.files).all(|(item, file)| {
-            let known = church.media.iter().any(|(id, path)| id == item && path == file);
+            let known = church.media.iter().any(|have| have.id == *item && have.path == *file);
             entry.same_own(*item, here, file) && (known || self.same_media(*item, file))
         })
     }
@@ -846,6 +864,7 @@ impl Here {
         }
         let themes = self.themes_beside(&mut comparing, &songs);
         let lists = self.lists_beside(&mut comparing);
+        let videos = self.videos_otherwise(&mut comparing);
         let mut look = Look {
             file: shown(&opened.name),
             playlist: opened.playlist.as_ref().map(|playlist| shown(&playlist.name)),
@@ -853,6 +872,7 @@ impl Here {
             beside: beside_here,
             themes,
             lists,
+            videos,
             damaged: opened.ignored.iter().map(|name| clean(name)).collect(),
             ..Look::default()
         };
@@ -907,6 +927,21 @@ impl Here {
             beside.push(Beside { id: entry.id, name: shown(&entry.name), here, kept_as });
         }
         beside
+    }
+
+    /// The media bin's videos that the pack has too, and that play otherwise at home.
+    fn videos_otherwise(&self, comparing: &mut Comparing<'_>) -> Vec<String> {
+        let folder = self.folder.join("Media");
+        let mut names = Vec::new();
+        for entry in comparing.opened.media_items.iter().filter(|entry| entry.video.is_some()) {
+            // The one an import takes for it: the same item, or the one of the same file in the library.
+            let have = self.media.iter().find(|item| item.id == entry.id).or_else(|| {
+                let mut ours = self.media.iter().filter(|item| item.path.parent() == Some(folder.as_path()));
+                ours.find(|item| comparing.same_media(entry.id, &item.path))
+            });
+            names.extend(have.filter(|have| !entry.plays_as(have)).map(|have| shown(&have.name)));
+        }
+        once(names.into_iter())
     }
 
     /// What the pack needs that isn't here, and what its slides do by themselves.
@@ -1088,8 +1123,8 @@ impl App {
     }
 
     /// What this computer has, for a pack to be compared with on a thread: the songs are shared,
-    /// not copied. `None` with no window yet.
-    pub(crate) fn pack_here(&self) -> Option<Here> {
+    /// not copied. `folder` is the library's own. `None` with no window yet.
+    pub(crate) fn pack_here(&self, folder: &Path) -> Option<Here> {
         let state = &self.running.as_ref()?.home_state;
         let songs = self.import_compares_with();
         let own_keys = songs.iter().filter_map(|(at, song)| {
@@ -1105,7 +1140,8 @@ impl App {
             songs: songs.into_iter().map(|(_, song)| song).collect(),
             unreadable: self.unreadable_song_ids(),
             themes: self.themes.clone(),
-            media: self.show.media().iter().map(|item| (item.id, item.path.clone())).collect(),
+            media: self.show.media().to_vec(),
+            folder: folder.to_owned(),
             lists: state.media_playlists.clone(),
             fonts: state.fonts.clone(),
             bibles: state.bible.shelf.bibles.iter().map(|bible| bible.id.clone()).collect(),
@@ -1344,9 +1380,7 @@ mod tests {
         let (list, member) = (Uuid::new_v4(), Uuid::new_v4());
         let mut home = song("River Song");
         home.groups[0].slides[0].actions = vec![ShowAction::Announce { what: Announced::MediaPlaylist { id: list } }];
-        let bin = |id: Uuid| {
-            (id == member).then(|| ("Bay".to_owned(), picture.clone(), sp_model::ImageFit::default(), false))
-        };
+        let bin = |id: Uuid| (id == member).then(|| MediaItem::new("Bay".to_owned(), picture.clone()));
         let mut at_home = media::Playlist::new("Welcome".to_owned());
         (at_home.id, at_home.files) = (list, vec![picture.clone()]);
         let lists =
@@ -1382,7 +1416,7 @@ mod tests {
         assert!(at_home.set_own_seconds(&files[2], Some(30)));
         let bin = |id: Uuid| {
             let at = ids.iter().position(|have| *have == id)?;
-            Some(("Item".to_owned(), files[at].clone(), sp_model::ImageFit::default(), false))
+            Some(MediaItem::new("Item".to_owned(), files[at].clone()))
         };
         let members = || ids.into_iter().zip(files.iter().map(|file| file.as_path()));
         let lists = |id: Uuid| (id == at_home.id).then(|| pack::MediaPlaylistEntry::of(&at_home, members()));
@@ -1441,5 +1475,74 @@ mod tests {
         wild["settings"]["items"][ids[0].to_string()]["seconds"] = serde_json::json!(u32::MAX);
         let made = filled(&serde_json::from_value(wild).unwrap());
         assert_eq!((made.seconds, made.own_seconds(&files[0])), (Some(1), Some(media::LONGEST_PICTURE)));
+    }
+    #[test]
+    fn a_video_plays_as_it_did_at_home_and_one_here_keeps_its_own_settings() {
+        use sp_model::{VideoEnd, VideoSettings};
+        let dir = TestDir::new("look-video-settings");
+        let clip = dir.0.join("River.mp4");
+        std::fs::write(&clip, vec![7u8; 5000]).unwrap();
+        let mut at_home = MediaItem::new("River.mp4".to_owned(), clip.clone());
+        at_home.video = VideoSettings { end_action: Some(VideoEnd::Next), starts_at: Some(12.3), ends_at: Some(40.7) };
+        at_home.looping = false;
+        let items = vec![Item::Media { id: at_home.id, name: "River.mp4".to_owned() }];
+        let list = PlaylistFile { name: "Sunday".to_owned(), items };
+        let bin = |id: Uuid| (id == at_home.id).then(|| at_home.clone());
+        let mut opened = reopened(&dir.0, &Export::plan(Vec::new(), &[], Some(list), |_| None, &bin, |_| None));
+        let entry = opened.media_items[0].clone();
+        // A video that isn't here comes with them.
+        let came = entry.item(clip.clone());
+        assert_eq!((came.video.end_action, came.looping), (Some(VideoEnd::Next), false));
+        assert!(came.id != at_home.id && entry.plays_as(&came));
+
+        // One here stays as it is, and is told of: the same item, or the same file in the library.
+        let media = dir.0.join("library").join("Media");
+        std::fs::create_dir_all(&media).unwrap();
+        let (ours, elsewhere) = (media.join("ours.mp4"), dir.0.join("elsewhere.mp4"));
+        for copy in [&ours, &elsewhere] {
+            std::fs::copy(&clip, copy).unwrap();
+        }
+        let told = |opened: &Opened, have: MediaItem| {
+            let mut here = church(Vec::new(), Vec::new());
+            (here.media, here.folder) = (vec![have], dir.0.join("library"));
+            in_english(|| here.look(opened).told_after(&How::All(Same::Skip)))
+        };
+        let differs = ["The video River.mp4 starts, ends or repeats differently at home. Yours stays as it is."];
+        assert!(told(&opened, at_home.clone()).is_empty());
+        for change in [
+            VideoSettings { end_action: Some(VideoEnd::Stop), ..at_home.video },
+            VideoSettings { starts_at: None, ..at_home.video },
+            VideoSettings { ends_at: Some(41.0), ..at_home.video },
+        ] {
+            assert_eq!(told(&opened, MediaItem { video: change, ..at_home.clone() }), differs);
+        }
+        let usual = |path: &Path| MediaItem::new("River.mp4".to_owned(), path.to_owned());
+        assert_eq!(told(&opened, usual(&ours)), differs);
+        // (One from another folder isn't taken for it: the video comes in beside it.)
+        assert!(told(&opened, usual(&elsewhere)).is_empty());
+
+        // A SoftPresenter from before reads the rest; a pack from before says nothing of it.
+        #[derive(serde::Deserialize)]
+        struct Before {
+            id: Uuid,
+            looping: bool,
+        }
+        let written = serde_json::to_value(&entry).unwrap();
+        let before: Before = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!((before.id, before.looping), (at_home.id, false));
+        let mut old = written.clone();
+        old.as_object_mut().unwrap().remove("video").unwrap();
+        opened.media_items = vec![serde_json::from_value(old).unwrap()];
+        assert_eq!(opened.media_items[0].item(clip.clone()).video, VideoSettings::default());
+        assert!(told(&opened, usual(&ours)).is_empty());
+
+        // Points no video can have are let go.
+        for (starts, ends) in [(-5.0, 1e300), (1e300, -5.0), (0.0, 0.0)] {
+            let mut wild = written.clone();
+            wild["video"]["starts_at"] = serde_json::json!(starts);
+            wild["video"]["ends_at"] = serde_json::json!(ends);
+            let video = serde_json::from_value::<pack::MediaEntry>(wild).unwrap().item(clip.clone()).video;
+            assert_eq!((video.starts_at, video.ends_at), (None, None));
+        }
     }
 }

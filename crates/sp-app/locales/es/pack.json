@@ -20,6 +20,7 @@
   "pack.look.unreadable": "Se queda como está aquí, porque no se puede leer su archivo: {names}.",
   "pack.look.themes": ["El tema {names} es distinto aquí. Las canciones que entran usan el de casa; el tuyo se queda como está.", "Los temas {names} son distintos aquí. Las canciones que entran usan los de casa; los tuyos se quedan como están."],
   "pack.look.lists": ["La lista multimedia {names} es distinta aquí. La de casa entra junto a ella.", "Las listas multimedia {names} son distintas aquí. Las de casa entran junto a ellas."],
+  "pack.look.videos": ["El vídeo {names} empieza, termina o se repite de otra forma en casa. El tuyo se queda como está.", "Los vídeos {names} empiezan, terminan o se repiten de otra forma en casa. Los tuyos se quedan como están."],
   "pack.look.missing": "No está en este ordenador: {names}.",
   "pack.look.main_theme": "El tema principal sigue siendo el de este ordenador: con él se muestran los pasajes bíblicos y las canciones sin tema propio.",
   "pack.look.sites": "Sus diapositivas abren páginas web de {names}.",

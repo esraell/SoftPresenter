@@ -13215,13 +13215,7 @@ impl App {
         if songs.is_empty() && playlist_file.is_none() {
             return Err(crate::i18n::t("notices.pack.no_songs", "No songs to pack.").to_owned());
         }
-        let media_of = |id: Uuid| {
-            self.show
-                .media()
-                .iter()
-                .find(|item| item.id == id && item.ndi.is_none())
-                .map(|item| (item.name.clone(), item.path.clone(), item.fit, item.looping))
-        };
+        let media_of = |id: Uuid| self.show.media().iter().find(|item| item.id == id && item.ndi.is_none()).cloned();
         // A media playlist, with the bin items in it, in its order.
         let media_playlist_of = |id: Uuid| {
             state.media_playlists.iter().find(|playlist| playlist.id == id).map(|playlist| {
@@ -13327,7 +13321,7 @@ impl App {
         let staging = dir.join(format!(".opening-pack-{}", Uuid::new_v4()));
         let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         // With no window yet, there is nothing to keep going.
-        let Some(here) = self.pack_here() else {
+        let Some(here) = self.pack_here(&dir) else {
             let same = match asked {
                 pack_look::Asked::All(same) => same,
                 pack_look::Asked::Window | pack_look::Asked::Different => pack::Same::Skip,

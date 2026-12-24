@@ -20,6 +20,7 @@
   "pack.look.unreadable": "Bleibt hier, wie es ist, weil die Datei nicht gelesen werden kann: {names}.",
   "pack.look.themes": ["Das Design {names} ist hier anders. Lieder, die dazukommen, verwenden das von zu Hause; deins bleibt, wie es ist.", "Die Designs {names} sind hier anders. Lieder, die dazukommen, verwenden die von zu Hause; deine bleiben, wie sie sind."],
   "pack.look.lists": ["Die Medienliste {names} ist hier anders. Die von zu Hause kommt daneben.", "Die Medienlisten {names} sind hier anders. Die von zu Hause kommen daneben."],
+  "pack.look.videos": ["Das Video {names} beginnt, endet oder wiederholt sich zu Hause anders. Deins bleibt, wie es ist.", "Die Videos {names} beginnen, enden oder wiederholen sich zu Hause anders. Deine bleiben, wie sie sind."],
   "pack.look.missing": "Nicht auf diesem Computer: {names}.",
   "pack.look.main_theme": "Das Hauptdesign bleibt das dieses Computers: Bibelstellen und Lieder ohne eigenes Design werden darin gezeigt.",
   "pack.look.sites": "Die Folien öffnen Webseiten von {names}.",

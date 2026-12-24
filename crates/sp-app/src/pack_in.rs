@@ -18,7 +18,7 @@ use crate::coming_in::{Coming, Pace, part_in};
 use crate::pack_keep::{Kept, Step, Waiting};
 use crate::pack_look::How;
 use crate::put_song::{Change, Kind};
-use crate::{App, MediaItem, applog, load, media, outside, pack, service, studio, theme_store, writer};
+use crate::{App, applog, load, media, outside, pack, service, studio, theme_store, writer};
 
 /// Media bin items a pack brings in, as they come: the id each had where the pack was made, and
 /// its id in this bin (`None` when the pack didn't have it); and how many were added to the bin.
@@ -722,7 +722,8 @@ impl App {
 
     /// Where a media bin item a pack names (by the id it had on the computer it came from) is in
     /// this bin: the same item, if this bin has it; else its file brought from the pack (or the
-    /// same file here already) as an item of this bin. `None` if the pack doesn't have it.
+    /// same file here already) as an item of this bin. An item this bin has stays as it is, a video's
+    /// settings too (`Look::videos` tells of those). `None` if the pack doesn't have it.
     fn pack_media_here(
         &mut self,
         id: Uuid,
@@ -748,11 +749,7 @@ impl App {
             if !media::is_video(&path) && !brought.picture_opens(&path) {
                 return None;
             }
-            let mut name = entry.name.clone();
-            name.retain(|c| !c.is_control());
-            let mut item = MediaItem::new(name, path);
-            item.fit = entry.fit;
-            item.looping = entry.looping;
+            let item = entry.item(path);
             let new = item.id;
             if !media::is_video(&item.path) {
                 self.came_with_songs.insert(new);
