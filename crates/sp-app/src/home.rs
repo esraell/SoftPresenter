@@ -461,6 +461,9 @@ pub struct HomeState {
     /// The videos that check has answered for, good ones too: until then nobody can say that one whose
     /// picture couldn't be read can't be.
     pub videos_checked: std::collections::HashSet<std::path::PathBuf>,
+    /// Those whose check found that they play here: they can be shown, whether or not their tiles have a
+    /// picture ([`HomeState::no_picture`]).
+    pub videos_that_play: std::collections::HashSet<std::path::PathBuf>,
     /// One that someone just tried to show and that is to be looked at for it (`video_to_look_at`).
     pub video_wanted: Option<std::path::PathBuf>,
     /// NDI items whose tiles can be seen in the strip.
@@ -2706,6 +2709,7 @@ impl Default for HomeState {
             media_unavailable: std::collections::HashMap::new(),
             video_checks: std::collections::HashMap::new(),
             videos_checked: std::collections::HashSet::new(),
+            videos_that_play: std::collections::HashSet::new(),
             video_wanted: None,
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
@@ -2933,6 +2937,54 @@ impl HomeState {
     /// Whether this video's file is still being copied, as its check says.
     pub fn video_copying(&self, item: &sp_model::MediaItem) -> bool {
         self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Copying)
+    }
+
+    /// The picture of a media bin item couldn't be had. Whether that stands in the way of showing it: not
+    /// for a video that is there and is known to play. (That one is still being copied, its check says.)
+    pub fn no_picture(&mut self, item: &sp_model::MediaItem, why: crate::media::Unavailable) -> bool {
+        use crate::media::Unavailable;
+        if why == Unavailable::Unreadable && self.videos_that_play.contains(&item.path) {
+            self.media_unavailable.remove(&item.id);
+            return false;
+        }
+        if why == Unavailable::Missing || !self.video_copying(item) {
+            self.media_unavailable.insert(item.id, why);
+        }
+        true
+    }
+
+    /// What the check of the video at `path` says of it now: that it plays, or else (`why_not`) what stands
+    /// in the way of showing it while its tile has no picture. `tile` is its item in the media bin, and
+    /// whether that has none. True when it was refused for that until now, or is now: one that plays has its
+    /// picture read again then, and only once, as a second refusal doesn't stand in the way.
+    pub fn video_found(
+        &mut self,
+        path: &std::path::Path,
+        why_not: Option<crate::media::Unavailable>,
+        tile: Option<(sp_model::Uuid, bool)>,
+    ) -> bool {
+        use crate::media::Unavailable;
+        let known = self.videos_that_play.contains(path);
+        if why_not.is_none() && crate::media::is_video(path) {
+            self.videos_that_play.insert(path.to_owned());
+        } else {
+            self.videos_that_play.remove(path);
+        }
+        let Some((id, no_picture)) = tile else { return false };
+        let refused = match self.media_unavailable.get(&id) {
+            Some(mark) => *mark != Unavailable::Missing,
+            None => why_not.is_some() && known && no_picture,
+        };
+        match why_not {
+            Some(why) if refused => {
+                self.media_unavailable.insert(id, why);
+            }
+            None if refused => {
+                self.media_unavailable.remove(&id);
+            }
+            _ => {}
+        }
+        refused
     }
 
     /// Its check has ended the copying of a video, with nothing found of it: its tile is only one whose

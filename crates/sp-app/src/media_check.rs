@@ -1135,9 +1135,6 @@ pub struct Checks {
     songs: (u64, HashMap<Uuid, SongVideos>),
     /// The notices that say one video can't play, to take back if it can after all.
     said: HashMap<PathBuf, String>,
-    /// The videos whose tiles' pictures were read again because they turned out to play, since their
-    /// files last changed.
-    read_again: HashSet<PathBuf>,
     /// The videos whose tiles had no picture at the last look, and wait for their check.
     no_picture: HashSet<PathBuf>,
 }
@@ -1211,9 +1208,7 @@ impl Checks {
 
     /// Someone tried to show a video whose answer isn't there yet, or can be another by now
     /// ([`crate::home::HomeState::video_to_look_at`]): it is looked at now, whatever plays.
-    pub fn now(&mut self, path: &Path) {
-        // Its tile's picture is read once more too, if it plays.
-        self.read_again.remove(path);
+    pub fn now(&self, path: &Path) {
         self.ask(Ask::Now(path.to_owned()));
     }
 
@@ -1437,10 +1432,10 @@ impl crate::App {
         for found in found {
             let Some(running) = self.running.as_mut() else { return };
             let state = &mut running.home_state;
-            // The mark of the tile that has no picture for this file, if there is one.
-            let no_picture = |path: &Path| {
+            // The media bin's item with this video, and whether its tile has no picture.
+            let tile = |path: &Path| {
                 let item = self.show.media().iter().find(|item| item.path == path && crate::media::is_video(path))?;
-                Some(item.id)
+                Some((item.id, self.bin_pictures.small(item.id).is_none()))
             };
             match found {
                 Found::Copying(path) => {
@@ -1451,15 +1446,11 @@ impl crate::App {
                     if state.video_checks.get(&path).is_some_and(|marks| marks.cant.is_some()) {
                         state.video_checks.remove(&path);
                     }
-                    self.media_check.read_again.remove(&path);
-                    let mark = no_picture(&path).and_then(|id| state.media_unavailable.get_mut(&id));
-                    if let Some(mark) = mark.filter(|mark| **mark == Unavailable::Unreadable) {
-                        *mark = Unavailable::Copying;
-                    }
+                    state.video_found(&path, Some(Unavailable::Copying), tile(&path));
                 }
                 Found::NotCopying(path) => {
                     // Its tile is read once more, which says whether the file is there at all.
-                    if let Some(id) = no_picture(&path)
+                    if let Some((id, _)) = tile(&path)
                         && state.copying_is_over(id)
                     {
                         self.bin_pictures.read(id, &path);
@@ -1467,28 +1458,17 @@ impl crate::App {
                 }
                 Found::Video { path, marks } => {
                     state.videos_checked.insert(path.clone());
-                    let unread = no_picture(&path).filter(|id| {
-                        let mark = state.media_unavailable.get(id);
-                        mark.is_some_and(|mark| *mark != Unavailable::Missing)
-                    });
+                    let tile = tile(&path);
+                    let why_not = marks.cant.is_some().then_some(Unavailable::Unreadable);
+                    let refused = state.video_found(&path, why_not, tile);
                     if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
                         if let Some(said) = self.media_check.said.remove(&path) {
                             state.notices.withdraw(&said);
                         }
-                        // Once: read and refused again, it is let be.
-                        if let Some(id) = unread {
-                            if self.media_check.read_again.insert(path.clone()) {
-                                self.bin_pictures.read(id, &path);
-                            } else if !self.bin_pictures.reading(id) {
-                                state.media_unavailable.insert(id, Unavailable::Unreadable);
-                            }
-                        }
-                    } else {
-                        self.media_check.read_again.remove(&path);
-                        if let Some(id) = unread {
-                            state.media_unavailable.insert(id, Unavailable::Unreadable);
+                        if let Some((id, _)) = tile.filter(|_| refused) {
+                            self.bin_pictures.read(id, &path);
                         }
                     }
                     if marks == Marks::default() {
@@ -1502,9 +1482,7 @@ impl crate::App {
                         state.notices.withdraw(&said);
                     }
                     state.video_checks.remove(&path);
-                    if let Some(id) = no_picture(&path) {
-                        state.copying_is_over(id);
-                    }
+                    state.video_found(&path, Some(Unavailable::Unreadable), tile(&path));
                     state.videos_checked.insert(path);
                 }
                 Found::Quiet(path, now) => {
@@ -2297,6 +2275,44 @@ mod tests {
             let said = state.media_refusal(&item);
             assert!(said.as_ref().is_some_and(|said| said.contains("can't be read")), "{said:?}");
         });
+    }
+
+    #[test]
+    fn a_video_that_plays_can_be_shown_though_no_still_of_it_can_be_read() {
+        let item = sp_model::MediaItem::new("a.mp4".to_owned(), PathBuf::from("/a.mp4"));
+        let (video, tile) = (item.path.as_path(), Some((item.id, true)));
+        let mut state = crate::home::HomeState::default();
+        assert!(state.no_picture(&item, Unavailable::Unreadable), "not known yet");
+        assert!(state.media_refusal(&item).is_some());
+        assert!(state.video_found(video, None, tile), "its still is read again");
+        assert_eq!(state.media_refusal(&item), None);
+        assert!(!state.no_picture(&item, Unavailable::Unreadable), "refused again, it isn't in the way");
+        assert!(!state.video_found(video, None, tile), "nor read over and over");
+        assert_eq!(state.media_refusal(&item), None);
+        // Its file goes, and is back.
+        assert!(state.no_picture(&item, Unavailable::Missing), "whatever its check said before");
+        assert_eq!(state.media_unavailable[&item.id], Unavailable::Missing);
+        assert!(!state.no_picture(&item, Unavailable::Unreadable));
+        assert!(state.media_unavailable.is_empty());
+        // Another file is being copied over it, is found damaged, and then nothing can be said of it.
+        for why in [Unavailable::Copying, Unavailable::Unreadable] {
+            assert!(state.video_found(video, Some(why), tile));
+            assert_eq!(state.media_unavailable[&item.id], why);
+        }
+        state.video_found(video, None, tile);
+        state.video_found(video, Some(Unavailable::Unreadable), tile);
+        assert_eq!(state.media_unavailable[&item.id], Unavailable::Unreadable, "nothing is known of it");
+        // One whose tile has a picture isn't marked for what its check says.
+        state.media_unavailable.clear();
+        state.video_found(video, None, Some((item.id, false)));
+        assert!(!state.video_found(video, Some(Unavailable::Copying), Some((item.id, false))));
+        assert!(state.media_unavailable.is_empty());
+        // A picture is its file: there is nothing else of it to show.
+        let picture = sp_model::MediaItem::new("a.png".to_owned(), PathBuf::from("/a.png"));
+        assert!(state.no_picture(&picture, Unavailable::Unreadable));
+        assert!(!state.video_found(&picture.path, None, None));
+        assert!(state.no_picture(&picture, Unavailable::Unreadable));
+        assert!(state.media_refusal(&picture).is_some());
     }
 
     /// A file that is there and can't be opened for another reason: nothing is told, and its tile doesn't

@@ -9748,8 +9748,19 @@ impl App {
                     // it has.
                     if never_read {
                         let why = if gone { media::Unavailable::Missing } else { media::Unavailable::Unreadable };
+                        let in_the_way = self
+                            .show
+                            .media()
+                            .get(index)
+                            .zip(self.running.as_mut())
+                            .is_none_or(|(item, running)| running.home_state.no_picture(item, why));
+                        // A video its check has played can be shown without its still: it stays up, and its
+                        // media playlist goes on.
+                        if !in_the_way {
+                            applog::event("media", "the still of a video that plays couldn't be read: it can be shown");
+                            continue;
+                        }
                         // A video that is there may only be still on its way: its check says, not this.
-                        let copying = Some(&media::Unavailable::Copying);
                         if gone || !checked {
                             applog::event("media", &format!("{problem}: kept in the bin, marked {why:?}"));
                         } else if let Some(item) = self.show.media().get(index) {
@@ -9758,12 +9769,6 @@ impl App {
                                 "media",
                                 &format!("{name}: kept in the bin, with no picture until it is checked"),
                             );
-                        }
-                        if let Some(running) = self.running.as_mut() {
-                            let marks = &mut running.home_state.media_unavailable;
-                            if gone || marks.get(&id) != copying {
-                                marks.insert(id, why);
-                            }
                         }
                         if !gone
                             && self.came_with_songs.contains(&id)

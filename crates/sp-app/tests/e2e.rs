@@ -15642,6 +15642,48 @@ fn a_video_that_plays_stays_up_when_its_still_cant_be_read() {
     copy.quit().assert_clean(&run);
 }
 
+/// A video whose check says that it plays can be shown while its still is read once more. That still
+/// being refused, before the video has given a picture, takes nothing off the screens: its media playlist
+/// waits for it (it was taken off, and the playlist started again).
+#[test]
+fn a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture() {
+    let name = "a_video_known_to_play_stays_up_when_its_still_is_refused_before_its_first_picture";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 5) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    std::fs::write(&video, "not a video at all").expect("junk");
+    // Testing aids: the bin's readers take 40 s for its still, FFmpeg never comes to play it, and the
+    // screens wait for it.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "40000:Slow"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "300000"),
+    ]);
+    std::thread::scope(|scope| {
+        adding(scope, &run, &["Slow grey.mkv"]);
+        wait_for_log(&run, 0, "with no picture until it is checked", Duration::from_secs(120));
+    });
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "Slow grey.mkv", "to", "Alone"]);
+    // Whole, it is found to play once it is asked for, and its still is read again.
+    let from = run.log().len();
+    std::fs::write(&video, whole).expect("the video");
+    wait_until(&run, "it in the playlist", Duration::from_secs(60), || {
+        let _ = copy.sp(&["media", "show", "Slow grey.mkv"]);
+        copy.sp(&["media-playlist", "play", "Alone"]).ok
+    });
+    std::fs::write(&video, "not a video at all").expect("junk again");
+    let started = run.log().len();
+    wait_for_log(&run, from, "the still of a video that plays couldn't be read", Duration::from_secs(120));
+    std::thread::sleep(Duration::from_secs(1));
+    let status = copy.status();
+    assert_eq!(status["media"], "Slow grey.mkv", "it stays up{}", run.context());
+    assert!(!status["media_playlist"].is_null(), "and so does its playlist: {status}{}", run.context());
+    let again = run.log()[started..].matches("playing media playlist").count();
+    assert_eq!(again, 0, "which isn't started again{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A video goes up while its still is being read. Its file turns out to be missing before its first picture
 /// came, so it is taken off, and a picture asked for since still comes.
 #[test]
