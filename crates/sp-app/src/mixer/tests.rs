@@ -999,6 +999,36 @@ fn an_answer_from_before_a_scene_that_comes_very_late_settles_nothing() {
     }
 }
 
+/// A slow desk isn't taken for the engineer: its answer to a reading after a scene comes after the
+/// get was given up on, with the mute it had, and the rules still move that mic. A mute changed at
+/// the desk is still the engineer's, and left alone.
+#[test]
+fn a_slow_desks_answer_is_not_the_engineers_hand() {
+    const APART: &[Duration] = &[Duration::from_millis(200), Duration::from_millis(400)];
+    let fake = Fake::start(Mode::Answer);
+    let mic = (0x00, 0x00); // ch1's mute
+    fake.set(mic.0, mic.1, 0x00, 0x01);
+    // Given up on after 400 ms.
+    let mut mixer = Connection::with(None, Timing { answer: Duration::from_millis(100), scene: APART, ..quick() });
+    (mixer.settings.allow.scenes, mixer.settings.allow.mutes) = (true, true);
+    let mut seen = Vec::new();
+    mixer.connect(Some(&fake.typed())).expect("connect");
+    assert!(until(&mut mixer, &mut seen, Connection::read_through), "{:?}", mixer.status);
+    mixer.arm(true);
+    fake.desk().late = vec![(mic, Duration::from_millis(1200))];
+    let read = mixer.desk_word(Param::Mute(ch(1))).0;
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    // Both readings' answers.
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.desk_word(Param::Mute(ch(1))).0 >= read + 2));
+    let by_rule = |mixer: &mut Connection, n: u8, on: bool| {
+        mixer.act(Action::Mute { strip: ch(n), on }, Origin::Automation { because: None }).map(|_| ())
+    };
+    assert_eq!(by_rule(&mut mixer, 1, false), Ok(()), "nobody touched it");
+    fake.change(0x00, 0x01, 0x00, 0x01);
+    assert!(until(&mut mixer, &mut seen, |mixer| mixer.muted(ch(2)) == Some(true)));
+    assert!(matches!(by_rule(&mut mixer, 2, false), Err(Refused::DeskWins { .. })), "the engineer's");
+}
+
 /// A connection opened just after a scene, whichever way: the line dropped, the desk was let go and
 /// taken again by hand, or the app was started again (which knows of no scene, as when one was
 /// recalled at the desk while nobody was connected). What is read may still be from before it, so

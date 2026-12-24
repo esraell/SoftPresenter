@@ -77,6 +77,14 @@ impl Belief {
         step: 0,
     };
 
+    /// Whether a value found where nothing says who changed it (read as a connection opens, or in
+    /// what may be a late answer) was changed on the desk by hand, which rules leave alone for a
+    /// while: when it is neither what the desk last said nor what was last sent to it. A scene's is
+    /// taken for one too, as nothing tells them apart and the engineer is to win.
+    fn by_hand(&self, value: Value) -> bool {
+        self.from_desk.is_some_and(|said| said != value) && self.value != Some(value)
+    }
+
     fn doubt(&mut self, doubt: Doubt) {
         if self.source != Source::Doubtful(Doubt::Scene) {
             self.source = Source::Doubtful(doubt);
@@ -105,14 +113,13 @@ impl Beliefs {
         let mut before = std::mem::take(&mut self.held);
         for (param, value, raw) in mutes.chain(levels).chain(pans) {
             let was = before.remove(&param).unwrap_or(Belief::NONE);
-            let by_hand = was.from_desk.is_some_and(|said| said != value) && was.value != Some(value);
             let belief = Belief {
                 value: Some(value),
                 raw,
                 source: Source::Desk,
                 said: true,
                 from_desk: Some(value),
-                changed: if by_hand { Some(now) } else { was.changed },
+                changed: if was.by_hand(value) { Some(now) } else { was.changed },
                 step: 0,
             };
             self.held.insert(param, belief);
@@ -151,7 +158,7 @@ impl Beliefs {
     pub(super) fn heard(&mut self, param: Param, raw: u16, value: Value, by: By, now: Instant) -> bool {
         let belief = self.held.entry(param).or_insert(Belief::NONE);
         let since = self.done >= belief.step;
-        if by == By::Desk {
+        if by == By::Desk || (by == By::LateOrDesk && belief.by_hand(value)) {
             belief.changed = Some(now);
         } else if !since {
             return false;
@@ -170,7 +177,7 @@ impl Beliefs {
         belief.source = match by {
             _ if scene && (level || !since) => Source::Doubtful(Doubt::Scene),
             By::Us => Source::Sent,
-            By::Answer | By::Desk => Source::Desk,
+            By::Answer | By::Desk | By::LateOrDesk => Source::Desk,
         };
         since
     }
@@ -406,6 +413,36 @@ mod tests {
         assert_eq!((desk.level(late), desk.sure().level(late)), (Some(-3.0), Err(Refused::AfterScene)));
         desk.settled(Param::Level(late));
         assert_eq!(desk.sure().level(late), Ok(Some(-3.0)));
+    }
+
+    /// A slow desk is no engineer: what may be a late answer counts as a hand on the desk only when
+    /// it says something new of a value that was sure. What can only be a hand always counts.
+    #[test]
+    fn what_may_be_a_late_answer_is_a_hand_only_if_it_says_something_new() {
+        let changed = |desk: &Beliefs| desk.changed(Param::Mute(CH1)).is_some();
+        let mut desk = read();
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk), "as it was");
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(changed(&desk) && desk.sure().muted(CH1) == Ok(false), "unmuted at the desk");
+
+        let mut desk = read();
+        scene(&mut desk);
+        mute(&mut desk, false, By::LateOrDesk);
+        assert!(changed(&desk), "the scene's or a hand's: nothing tells, and the engineer is to win");
+
+        let mut desk = read();
+        let step = desk.next_step();
+        desk.sent(Param::Mute(CH1), 0, Value::Mute(false), step);
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk) && desk.sure().muted(CH1) == Ok(false), "from before the step");
+        desk.done(step);
+        mute(&mut desk, true, By::LateOrDesk);
+        assert!(!changed(&desk), "the same, come after it");
+
+        let mut desk = read();
+        mute(&mut desk, true, By::Desk);
+        assert!(changed(&desk), "said unasked");
     }
 
     #[test]

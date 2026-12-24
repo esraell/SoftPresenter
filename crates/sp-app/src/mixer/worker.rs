@@ -32,7 +32,8 @@
 //! - **An answer that comes very late** (the desk or the network was held up for seconds) can't be
 //!   told from a change made on the desk: the protocol marks neither. A get given up on is
 //!   remembered for a while ([`Timing::late`]), and what the desk says of its value until then is
-//!   taken to be as old as that get, so it settles no level a scene may have changed since.
+//!   taken to be as old as that get, so it settles no level a scene may have changed since, and is
+//!   no change made by hand unless it says something new ([`By::LateOrDesk`]).
 //! - **A connection opened counts as a scene.** One may have been recalled just before: at the desk
 //!   while nobody was connected, or here before the line dropped, the desk was let go or the app
 //!   was started again. So what is read on connecting is shown, and asked for again the same way
@@ -171,6 +172,8 @@ pub enum By {
     Us,
     /// A change made on the desk, or in an app connected to it.
     Desk,
+    /// Either of those: said unasked, while an answer given up on may still come.
+    LateOrDesk,
 }
 
 /// What the worker tells the window.
@@ -1056,6 +1059,8 @@ impl Session<'_> {
                                 {
                                     By::Us
                                 }
+                                // (A step being read back goes on being: that says which it was.)
+                                None if given_up.is_some() => By::LateOrDesk,
                                 None => {
                                     // Changed on the desk: that is its value now.
                                     pending.remove(&param);
