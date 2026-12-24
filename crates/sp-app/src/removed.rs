@@ -1033,7 +1033,8 @@ impl Removed {
     }
 
     /// Whether a command may put this back as it was (`back`), or do it again: refused when that
-    /// would delete the prop, stage layout or template open in the editor, or the box held there.
+    /// would delete the prop, stage layout or template open in the editor, or the box held there, or
+    /// a prop, layout, message, timer or macro whose name or words are being typed.
     pub fn leaves_open(&self, state: &HomeState, themes: &[sp_model::Theme], back: bool) -> Result<(), String> {
         let in_theme = |id: Uuid| {
             let Some(mut after) = themes.iter().find(|theme| theme.id == id).cloned() else { return Ok(()) };
@@ -1042,6 +1043,9 @@ impl Removed {
         match self {
             Removed::Prop { prop, .. } if !back => state.leaves_open_item(prop.id, &prop.name),
             Removed::StageLayout { layout, .. } if !back => state.leaves_open_item(layout.id, &layout.name),
+            Removed::Message { message, .. } if !back => state.leaves_open_item(message.id, &message.name),
+            Removed::Timer { timer, .. } if !back => state.leaves_open_item(timer.id, &timer.name),
+            Removed::Macro { made, .. } if !back => state.leaves_open_item(made.id, &made.name),
             Removed::PropDesign { prop, name, was, now } | Removed::PropLinks { prop, name, was, now } => {
                 state.keeps_box_of_item(*prop, name, if back { was } else { now })
             }

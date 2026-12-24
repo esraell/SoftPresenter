@@ -190,6 +190,25 @@ fn page_to_draw(ui: &egui::Ui, chosen: usize, count: usize) -> usize {
     }
 }
 
+/// The fields that take typing in the settings of the message, timer, prop or macro `id`: its name,
+/// its words and its times.
+pub(crate) fn fields_of(id: sp_model::Uuid) -> [egui::Id; 11] {
+    let timer = egui::Id::unique(("timer settings", id));
+    [
+        egui::Id::unique(("message name", id)),
+        egui::Id::unique(("message words", id)),
+        egui::Id::unique(("message seconds", id)),
+        egui::Id::unique(("prop name", id)),
+        egui::Id::unique(("prop seconds", id)),
+        egui::Id::unique(("macro name", id)),
+        egui::Id::unique(("timer name", id)),
+        timer.with("duration"),
+        timer.with("time"),
+        timer.with("start"),
+        timer.with("end"),
+    ]
+}
+
 /// Notes, at the foot of the page, the text field of the page that has the keyboard, if one has,
 /// for [`page_to_draw`]: found by where it was drawn, across the page's width (nothing else in
 /// the right column takes typing; a field in a fold still growing, or scrolled away, is the
