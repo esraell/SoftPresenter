@@ -2361,6 +2361,19 @@ pub(crate) fn song_import_paths(words: &[String]) -> (Vec<std::path::PathBuf>, s
     (paths, mode)
 }
 
+/// Refuses `song import`'s `--check` and `--keep-different` unless every file is a song pack: only a
+/// pack can be looked at, or compared, before it comes in, and `--check` promises that nothing does.
+fn only_for_packs(words: &[String], paths: &[std::path::PathBuf]) -> Result<(), String> {
+    let told = ["--check", "--keep-different"].into_iter().find(|told| words.iter().any(|word| word == told));
+    match (told, paths.iter().find(|path| !crate::pack::is_pack(path))) {
+        (Some(told), Some(other)) => {
+            let name = other.file_name().unwrap_or(other.as_os_str()).to_string_lossy();
+            Err(format!("{told} is for song packs (.sppack), and {name} isn't one. Nothing was imported."))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The app doesn't share the terminal's folder, so a file or folder a command's row takes is sent
 /// as a full path. Only those: elsewhere a word that happens to match a file in the folder (a song
 /// called "notes") is meant as words. A file after an option (`--to FILE`, `--in FOLDER`,
@@ -6447,6 +6460,7 @@ impl crate::App {
                 if paths.is_empty() {
                     return Err("song import FILE…".to_owned());
                 }
+                only_for_packs(&words, &paths)?;
                 if options.any() && paths.iter().any(|path| crate::pack::is_pack(path)) {
                     return Err("--playlist, --name and --theme aren't for song packs: import a pack on its own.".to_owned());
                 }
@@ -6933,6 +6947,26 @@ pub(crate) fn setting_value(field: &serde_json::Value, key: &str, typed: &str) -
 
 #[cfg(test)]
 mod tests {
+    /// `song import --check` and `--keep-different` bring in nothing of a file that is no pack, alone
+    /// or among packs.
+    #[test]
+    fn only_a_song_pack_is_looked_at_before_it_comes_in() {
+        let refused = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+            super::only_for_packs(&words, &super::song_import_paths(&words).0).err()
+        };
+        assert_eq!(
+            refused(&["notes.txt", "--check"]).as_deref(),
+            Some("--check is for song packs (.sppack), and notes.txt isn't one. Nothing was imported.")
+        );
+        assert!(
+            refused(&["--keep-different", "Sunday.sppack", "songs"]).is_some_and(|why| why.contains("songs isn't"))
+        );
+        assert_eq!(refused(&["--check", "Sunday.sppack", "Evening.SPPACK"]), None);
+        assert_eq!(refused(&["--keep-different", "Sunday.sppack"]), None);
+        assert_eq!(refused(&["notes.txt", "--replace"]), None);
+    }
+
     /// `songs` asks the disk about each song's file once, and marks the one that changed in its
     /// words and in its data.
     #[test]
