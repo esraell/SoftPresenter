@@ -238,12 +238,14 @@ impl Run {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         // A short path, so the socket's stays under the limit: /tmp on a Mac and Linux (a Mac's
-        // own temporary folder is long), the user's temporary folder on Windows.
+        // own temporary folder is long), the user's temporary folder on Windows. By its real name
+        // (a Mac's /tmp is a link to /private/tmp), as `sp` sends the files it is given so: a file
+        // a test names in the copy's data is then the one it adds.
         // Testing aid: SOFTPRESENTER_E2E_FOLDER=<folder> puts the tests' folders in that one
         // instead, on a computer that isn't ours to write all over.
         let base = match std::env::var_os("SOFTPRESENTER_E2E_FOLDER").filter(|folder| !folder.is_empty()) {
             Some(folder) => PathBuf::from(folder),
-            None if cfg!(unix) => PathBuf::from("/tmp"),
+            None if cfg!(unix) => std::fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp")),
             None => std::env::temp_dir(),
         };
         let root = base.join(format!("spe2e-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
