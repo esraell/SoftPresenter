@@ -12354,6 +12354,84 @@ fn stage_pictures(log: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// When each picture of a stage screen on NDI was handed over, in seconds of the day, with how bright
+/// the parts named by `SOFTPRESENTER_NDI_SAMPLE` were, as the log has it.
+fn stage_picture_times(log: &str) -> Vec<(f64, String)> {
+    log.lines()
+        .filter_map(|line| {
+            let (head, rest) = line.split_once("Testing aid: the NDI picture of the stage screen ")?;
+            let mut time = head.split_whitespace().nth(1)?.split(':').map(|part| part.parse::<f64>().ok());
+            let (hours, minutes, seconds) = (time.next()??, time.next()??, time.next()??);
+            Some((hours * 3600.0 + minutes * 60.0 + seconds, rest.split_once(" is ")?.1.to_owned()))
+        })
+        .collect()
+}
+
+/// A stage screen's clock goes on through the audience's fade. While a fade was under way only its
+/// steps were drawn, so the clock stood until the second after its end: 2 to 3 s with a fade of 1 s.
+#[test]
+fn a_stage_clock_on_ndi_goes_on_through_a_fade() {
+    let name = "a_stage_clock_on_ndi_goes_on_through_a_fade";
+    let Some(run) = Run::new(name) else { return };
+    // A layout with nothing but a large clock that shows its seconds, sampled in five parts, so that
+    // one figure for another shows.
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    std::fs::write(
+        run.data.join("stage-layouts.json"),
+        r#"[{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e41","name":"Large clock","boxes":[],"objects":[{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e42","name":"Clock","role":"clock","frame":{"x":460.0,"y":390.0,"w":1000.0,"h":300.0},"shows":{"hours_24":true,"seconds":true},"kind":"text","text":""}]}]"#,
+    )
+    .expect("the stage layouts");
+    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM")]);
+    let file = run.file("Two slides.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_PRETEND_NDI", "1"),
+        (
+            "SOFTPRESENTER_NDI_SAMPLE",
+            "460,390,200,300;660,390,200,300;860,390,200,300;1060,390,200,300;1260,390,200,300",
+        ),
+    ]);
+    if draws_in_software(&copy) {
+        say_skipped(name, "this computer draws in software, too slowly for a fade to keep its time");
+        copy.quit().assert_clean(&run);
+        return;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Large clock"]);
+    copy.ok(&["screen", "set", "Choir", "layout=Large clock"]);
+    copy.ok(&["settings", "set", "transition=dissolve:5"]);
+    copy.ok(&["go", "Two slides", "1"]);
+    let fades = || run.log().matches(" fade of ").count();
+    let wait_for_fade = |ended: usize| {
+        let began = Instant::now();
+        while fades() < ended && began.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(fades() >= ended, "the fade never ended{}", run.context());
+    };
+    // The first slide may fade in, or not: it is over by then.
+    std::thread::sleep(Duration::from_secs(7));
+    let (before, from) = (fades(), run.log().len());
+    copy.ok(&["next"]);
+    wait_for_fade(before + 1);
+    std::thread::sleep(Duration::from_millis(2500));
+    let pictures = stage_picture_times(run.log().get(from..).unwrap_or_default());
+    // The longest time one clock stayed on the screen. Handed over again unchanged, it still stood.
+    let (mut longest, mut changes) = (0.0_f64, 0);
+    let mut stood_since = pictures.first().unwrap_or_else(|| panic!("no picture was sent{}", run.context())).clone();
+    for (at, clock) in &pictures {
+        if *clock != stood_since.1 {
+            longest = longest.max(at - stood_since.0);
+            stood_since = (*at, clock.clone());
+            changes += 1;
+        }
+    }
+    // 5 s of fade and 2.5 s after it. A second passed over makes it 2 s; the rest is left to a busy computer.
+    assert!(changes >= 5, "the clock changed {changes} times in the fade and after: {pictures:?}{}", run.context());
+    assert!(longest < 1.8, "the clock stood for {longest:.2} s: {pictures:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// How far each of a stage screen's pictures had got from one whole picture (`old`, 0) to another
 /// (`new`, 1): the picture of the audience screen on it, and its own words.
 fn stage_fade(pictures: &[(f64, f64)], old: (f64, f64), new: (f64, f64)) -> Vec<(f64, f64)> {
