@@ -17809,7 +17809,7 @@ fn adding<'s>(scope: &'s std::thread::Scope<'s, '_>, run: &'s Run, names: &[&str
 fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there() {
     let name = "a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_is_there";
     let Some(run) = Run::new(name) else { return };
-    for name in ["Blue.png", "Slow 1.png", "Slow 2.png", "Slow 3.png", "Slow 4.png"] {
+    for name in ["Blue.png", "Slow 1.png", "Slow 2.png", "Slow 3.png"] {
         write_png(&run.file(name), [30, 90, 200]);
     }
     let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow")]);
@@ -17851,16 +17851,70 @@ fn a_picture_asked_for_while_it_is_read_leaves_the_screens_as_they_are_until_it_
             }
         });
     }
-    // A macro that asks for one and then for another: the page isn't told that the first is to come.
-    std::thread::scope(|scope| {
-        adding(scope, &run, &["Slow 4.png"]);
-        copy.ok(&["macro", "new", "Both"]);
-        copy.ok(&["macro", "add", "Both", "media", "Slow 4.png"]);
-        copy.ok(&["macro", "add", "Both", "media", "Blue.png"]);
-        let reply = page.command(&mut socket, 2, &["macro", "run", "Both"]);
-        assert_eq!((&reply["ok"], &reply["data"]["media"]), (&true.into(), &"not_shown".into()), "{reply}");
-        assert_eq!(copy.status()["media"], "Blue.png", "{}", run.context());
-    });
+    copy.quit().assert_clean(&run);
+}
+
+/// A macro that asks for a picture still being read and then for another: the page isn't told that the
+/// first is to come.
+#[test]
+fn a_page_isnt_told_that_a_picture_comes_when_its_macro_went_on_to_another() {
+    let name = "a_page_isnt_told_that_a_picture_comes_when_its_macro_went_on_to_another";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png"], &[]);
+    copy.ok(&["macro", "new", "Both"]);
+    copy.ok(&["macro", "add", "Both", "media", "Slow.png"]);
+    copy.ok(&["macro", "add", "Both", "media", "Blue.png"]);
+    copy.quit().assert_clean(&run);
+    // (Longer than the test takes, however busy the computer is.)
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "60000:Slow")]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let reply = page.command(&mut socket, 1, &["macro", "run", "Both"]);
+    assert_eq!((&reply["ok"], &reply["data"]["media"]), (&true.into(), &"not_shown".into()), "{reply}");
+    let status = copy.status();
+    assert!(status["media"] == "Blue.png" && status["media_coming"].is_null(), "{status}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// The picture asked for last comes up though a media playlist was waiting for another, which turns out
+/// not to be readable: the playlist doesn't start again over it, but stops, as for any other media shown.
+/// Whether the refused one stays in the bin (it was there as the app started) or leaves it (just added).
+#[test]
+fn a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since() {
+    let name = "a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_for_since";
+    let Some(run) = Run::new(name) else { return };
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow 1.png"], &[]);
+    copy.quit().assert_clean(&run);
+    for name in ["Slow 1.png", "Slow 3.png"] {
+        std::fs::write(run.file(name), "no picture").expect("a broken one");
+    }
+    for name in ["Slow 2.png", "Slow 4.png"] {
+        write_png(&run.file(name), [30, 90, 200]);
+    }
+    // (Each is read for as long, so the one asked for, added last, is there last.)
+    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+    let copy = run.start(&aids);
+    for (list, refused, asked) in [("Stays", "Slow 1.png", "Slow 2.png"), ("Leaves", "Slow 3.png", "Slow 4.png")] {
+        std::thread::scope(|scope| {
+            if list == "Leaves" {
+                adding(scope, &run, &[refused]);
+            }
+            copy.ok(&["media-playlist", "new", list]);
+            copy.ok(&["media-playlist", "add", refused, "Blue.png", "to", list]);
+            scope.spawn(|| run.sp(&["media-playlist", "play", list]));
+            let coming = |picture: &'static str| {
+                copy.wait_for("it asked for", Duration::from_secs(10), move |status| status["media_coming"] == picture)
+            };
+            coming(refused);
+            adding(scope, &run, &[asked]);
+            scope.spawn(|| run.sp(&["media", "show", asked]));
+            coming(asked);
+            copy.wait_for("the picture asked for", Duration::from_secs(40), |status| status["media"] == asked);
+            let status = copy.status();
+            assert!(status["media_playlist"].is_null(), "{list}: {status}{}", run.context());
+            let refusal = format!("{refused}: could not be opened");
+            assert!(run.log().contains(&refusal), "{list}: the other was refused{}", run.context());
+        });
+    }
     copy.quit().assert_clean(&run);
 }
 

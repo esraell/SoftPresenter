@@ -5860,7 +5860,8 @@ impl App {
         }
     }
 
-    /// Clears the Media layer as an ended video asks.
+    /// Clears the Media layer of what can't stay there (a video at its end, a picture that turned out
+    /// not to be readable).
     fn clear_media_for_asked(&mut self) {
         self.keeping_asked_picture(|app| app.apply(vec![Command::Clear(sp_engine::Layer::Media)]));
     }
@@ -10535,9 +10536,10 @@ impl App {
                             self.unread_with_songs.push(item.name.clone());
                         }
                         // On screen already (asked for before its file was found to be missing,
-                        // at the start): taken off, as the item leaving the bin took it off.
+                        // at the start): taken off, as the item leaving the bin took it off. Another
+                        // asked for since still comes.
                         if live == Some(id) {
-                            self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
+                            self.clear_media_for_asked();
                         }
                         start_again = playing.or(start_again);
                     }
@@ -10545,7 +10547,14 @@ impl App {
             }
         }
         if let Some(playlist) = start_again {
-            self.play_again_without_it(playlist);
+            // Not over a picture the operator has asked for since, still being read: the playlist stops,
+            // as it would once that is up. (It can't be left waiting: its place in the bin may name
+            // another item by now, the refused one having left it.)
+            if self.asked_picture().is_some_and(|asked| asked.playlist.is_none()) {
+                self.stop_media_playlist();
+            } else {
+                self.play_again_without_it(playlist);
+            }
         }
         if let Some((started, count)) = self.bin_started
             && !self.bin_pictures.any_coming()
