@@ -29,14 +29,14 @@ use crate::outside::Waiting;
 /// How long a command's reply waits for its file: less than the command line waits for it.
 const COMMAND_WAITS: Duration = Duration::from_secs(12);
 
-/// Told of an import whose songs are still being read as the app quits.
+/// Told of an import asked for, or whose songs are still being read, as the app quits.
 pub(crate) const SONGS_AT_QUIT: &str = "SoftPresenter is quitting, so its songs didn't come in.";
 
 /// Told of a picture still being copied as the app quits.
 const PICTURE_AT_QUIT: &str = "SoftPresenter is quitting, so the picture didn't go in.";
 
-/// Told of slides still being made as the app quits.
-const SLIDES_AT_QUIT: &str = "SoftPresenter is quitting, so its slides didn't come in.";
+/// Told of slides asked for or still being made as the app quits.
+pub(crate) const SLIDES_AT_QUIT: &str = "SoftPresenter is quitting, so its slides didn't come in.";
 
 /// How long a file may take before the window says that it is still being copied.
 const LONG: Duration = Duration::from_secs(5);
@@ -340,7 +340,8 @@ impl App {
         (job.then)(self, Some(said));
     }
 
-    /// The app quits: nothing more comes into the library. The songs that did go where they were
+    /// The app quits: nothing more comes into the library. Done as the quit begins, and again for what
+    /// was asked for since, while it waits for the saves (`hand_over_since`). The songs that did go where they were
     /// asked for, and whoever waits is told. Gives what the next start is to say didn't come.
     pub(crate) fn stop_all_coming(&mut self) -> Vec<String> {
         let mut lost = self.leave_files_not_begun();

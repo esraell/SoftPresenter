@@ -388,7 +388,7 @@ impl App {
             running.home_state.unreadable_songs.retain(|unreadable| unreadable.path != path);
         }
         if copy {
-            self.write_song(index, path, false, None);
+            self.write_song(index, path, false, None, false);
         }
         index
     }

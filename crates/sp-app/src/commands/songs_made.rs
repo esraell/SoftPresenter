@@ -393,9 +393,7 @@ fn a_new_song(desk: &impl Maker, words: &[String], library: Option<Option<Uuid>>
         return Err("song new TITLE [FILE.txt]".to_owned());
     }
     let words = match (file, given) {
-        (Some(file), _) => {
-            sp_model::decode_text(&std::fs::read(file).map_err(|e| format!("Could not read {file}: {e}"))?)
-        }
+        (Some(file), _) => crate::load::words_for_a_command(file, file)?,
         (None, Some(given)) => given,
         (None, None) => String::new(),
     };

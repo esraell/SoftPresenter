@@ -20,7 +20,7 @@
 # others may send there what they may elsewhere.
 #
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
-# a room phone's undo or redo of a change no such phone made;
+# a room phone's undo or redo of a change no such phone made, or its redo of one undone elsewhere;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
 # draws with as its own; what an operator has open in an editor; two channels linked where a
@@ -420,7 +420,7 @@ yes         yes         yes         yes         role        role        role    
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new "Morning Song" --words "Wake up" --theme Hymns --playlist Sunday at 2
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Welcome --blank --template Title --playlist Sunday
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --theme Classic
-yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --template Words
+yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --blank --template Words
 yes         yes         yes         yes         role        role        role        role        yes         yes         role        yes         role        no          no          yes         song.new-into: song new Hymn --playlist Sunday
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import: song import hymns.txt
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import: song import hymns
@@ -431,7 +431,7 @@ yes         yes         yes         yes         role        yes         role    
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find: songs find
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find: songs find --in hymns
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-import: songs find --import 1 2
-yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-import: songs find --import 1 --playlists
+yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-import: songs find --import 1 --library Main --playlists
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-report: songs find --report
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-report: songs find --report 2 --names
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        songs.find-undo: songs find --undo
@@ -558,6 +558,7 @@ yes         ask         ask         ask         role        ask         role    
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.export: song export "Amazing Grace" --to grace.sppack
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import-pack: song import grace.sppack --keep-both
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import-pack: song import grace.sppack --check
+yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import-pack: song import sunday.sppack --without "Amazing Grace"
 yes         yes         yes         yes         yes         yes         role        role        yes         yes         yes         yes         role        yes         yes         yes         job: job 1
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import-pptx: song import talk.pptx
 yes         here        here        here        here        here        here        role        here        here        here        here        here        no          no          here        song.import-pptx: song import talk.pptx --as pictures

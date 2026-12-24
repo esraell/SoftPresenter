@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use sp_model::Uuid;
 
 use crate::import_ahead::Read;
-use crate::load::import_key;
+use crate::load::{Files, import_key};
 use crate::pack::Brought;
 use crate::pack_keep::Waiting;
 use crate::{App, Bring, Bringing, By, Imported, IntoLibrary, SongRead, SongsTo, bundle, read_import_layout};
@@ -196,7 +196,7 @@ impl ComingIn {
     /// The library has this song already, though its words or title are no longer those it is known
     /// by: one like `song` that comes is that one.
     pub(crate) fn is_here(&mut self, song: &sp_model::Presentation, at: usize) {
-        self.known.have.insert(import_key(song), at);
+        self.known.have.insert(import_key(song, &Files::Untold), at);
     }
 
     /// Whether every song is in, and only the end is left to do.
@@ -284,6 +284,13 @@ impl App {
         }
     }
 
+    /// The key of a song of the library on the window's thread, which looks at no file: one without
+    /// words is known when it came in since the start.
+    fn key_now(&self, song: &sp_model::Presentation) -> (String, String) {
+        let came = self.came_without_words.get(&song.id).cloned();
+        came.unwrap_or_else(|| import_key(song, &Files::Untold))
+    }
+
     /// Looks at the songs added, deleted and brought back since the last look. False when there
     /// was no time to look at all of them.
     pub(crate) fn keep_up(&self, known: &mut Known, until: Instant) -> bool {
@@ -294,7 +301,7 @@ impl App {
             known.have.retain(|_, at| !gone.contains(at));
             for at in std::mem::replace(&mut known.removed, removed.to_vec()) {
                 if at < known.upto && !gone.contains(&at) {
-                    known.have.entry(import_key(&songs[at])).or_insert(at);
+                    known.have.entry(self.key_now(&songs[at])).or_insert(at);
                 }
             }
         }
@@ -306,7 +313,7 @@ impl App {
             known.upto += 1;
             known.ids.insert(songs[at].id);
             if self.is_listed(at) {
-                known.have.entry(import_key(&songs[at])).or_insert(at);
+                known.have.entry(self.key_now(&songs[at])).or_insert(at);
             }
         }
         true
@@ -321,10 +328,12 @@ impl App {
         let (mut waiting, mut changed) = (false, false);
         self.with_state(|state| waiting = std::mem::take(&mut state.libraries_changed));
         let one = slow_songs().is_some();
+        self.importing = true;
         let mut more = next(self, until);
         while more && !one && Instant::now() < until {
             more = next(self, until);
         }
+        self.importing = false;
         // The libraries are written whole: not at each pass, but now and then, and at the end.
         self.with_state(|state| changed = state.libraries_changed);
         pace.unsaved |= changed;
@@ -474,7 +483,7 @@ impl App {
                 let (ms, refused) = (read_from.elapsed().as_millis(), (done.refused, done.empty));
                 let line = crate::imported_line(done.titles.len(), files, ms, refused, here);
                 crate::applog::event("songs", &line);
-                app.say_imported(&done);
+                app.say_imported(&mut done);
                 let (read, end) = (read.as_millis(), began.elapsed().as_millis());
                 let took = format!("read in {read} ms; {}, and {end} ms at the end", pace.said());
                 crate::applog::event("songs", &took);
@@ -542,6 +551,23 @@ pub(crate) fn part_in(name: &str, came: usize, all: usize) -> String {
     let [came, all] = [came, all].map(|n| crate::i18n::count(n as u64));
     let words = [("name", name), ("n", came.as_str()), ("all", all.as_str())];
     crate::i18n::tf("notices.import.part_in", "{name} ({n} of {all} songs are in the library)", &words)
+}
+
+/// The same of an import that brings playlists too, made once its songs are in: how many of each came.
+pub(crate) fn part_in_with_lists(name: &str, songs: (usize, usize), lists: (usize, usize)) -> String {
+    let [came, all, lists, all_lists] = [songs.0, songs.1, lists.0, lists.1].map(|n| crate::i18n::count(n as u64));
+    let words = [
+        ("name", name),
+        ("n", came.as_str()),
+        ("all", all.as_str()),
+        ("lists", lists.as_str()),
+        ("all_lists", all_lists.as_str()),
+    ];
+    crate::i18n::tf(
+        "notices.import.part_in_lists",
+        "{name} ({n} of {all} songs and {lists} of {all_lists} playlists are in)",
+        &words,
+    )
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_SONGS=<ms> takes in one song a pass, that long apart.

@@ -160,18 +160,31 @@ struct Job {
     asked: Asked,
 }
 
-/// When a picture was last asked for: in which asking for a drawing waited for now, and in
-/// which asking ahead (0 for never). A scene waiting to be painted is wanted while either is
-/// the asker's newest; a finished picture is kept one asking longer.
+/// What a picture is asked for. Each is asked anew by itself ([`Worker::anew`]), and gives up
+/// nothing that was asked for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum For {
+    /// A drawing waited for now.
+    Now,
+    /// Later: the next slide.
+    Ahead,
+    /// The time on a stage screen, drawn beside a fade: anew for each second.
+    Time,
+}
+
+/// When a picture was last asked for: in which asking for a drawing waited for now, in which
+/// asking ahead, and in which asking for the time (0 for never). A scene waiting to be painted is
+/// wanted while any is the asker's newest; a finished picture is kept one asking longer.
 #[derive(Clone, Copy, Default)]
 struct Asked {
     now: u64,
     ahead: u64,
+    time: u64,
 }
 
 impl Asked {
     fn wanted(self, newest: Asked) -> bool {
-        self.now == newest.now || self.ahead == newest.ahead
+        self.now == newest.now || self.ahead == newest.ahead || self.time == newest.time
     }
 
     /// True for a finished picture asked for in the newest asking or the one before. The
@@ -180,15 +193,20 @@ impl Asked {
     /// or it would be painted twice.
     fn kept(self, newest: Asked) -> bool {
         let lately = |asked: u64, newest: u64| asked != 0 && asked + 1 >= newest;
-        lately(self.now, newest.now) || lately(self.ahead, newest.ahead)
+        lately(self.now, newest.now) || lately(self.ahead, newest.ahead) || lately(self.time, newest.time)
     }
 
-    fn again(&mut self, ahead: bool, newest: Asked) {
-        if ahead {
-            self.ahead = newest.ahead;
-        } else {
-            self.now = newest.now;
+    fn again(&mut self, what: For, newest: Asked) {
+        match what {
+            For::Now => self.now = newest.now,
+            For::Ahead => self.ahead = newest.ahead,
+            For::Time => self.time = newest.time,
         }
+    }
+
+    /// The later of two notes of one picture.
+    fn later(self, other: Asked) -> Asked {
+        Asked { now: self.now.max(other.now), ahead: self.ahead.max(other.ahead), time: self.time.max(other.time) }
     }
 }
 
@@ -251,7 +269,7 @@ impl Worker {
             painting: None,
             kept: Vec::new(),
             // (Never 0, which says "never asked for".)
-            newest: Asked { now: 1, ahead: 1 },
+            newest: Asked { now: 1, ahead: 1, time: 1 },
             uses: 0,
             painted: 0,
             took: Duration::ZERO,
@@ -273,15 +291,15 @@ impl Worker {
         Some(kept.painted.clone())
     }
 
-    /// The asker asks anew: what it asked for before, for the drawing it waits for now (or,
-    /// with `ahead`, for later), it no longer waits for unless it asks for it again. Scenes
-    /// still waiting to be painted that nobody asks for any more are then not painted.
-    pub(crate) fn anew(&self, ahead: bool) {
+    /// The asker asks anew: what it asked for before for the same (`what`), it no longer waits
+    /// for unless it asks for it again. Scenes still waiting to be painted that nobody asks for
+    /// any more are then not painted.
+    pub(crate) fn anew(&self, what: For) {
         let mut state = self.shared.state();
-        if ahead {
-            state.newest.ahead += 1;
-        } else {
-            state.newest.now += 1;
+        match what {
+            For::Now => state.newest.now += 1,
+            For::Ahead => state.newest.ahead += 1,
+            For::Time => state.newest.time += 1,
         }
     }
 
@@ -298,8 +316,8 @@ impl Worker {
         state.kept.retain(|kept| !kept.key.moves && kept.asked.kept(newest));
     }
 
-    /// Asks for a scene, for the drawing waited for now or (`ahead`) for later: true when its
-    /// picture is finished already (or it is known not to be paintable here), false when it is
+    /// Asks for a scene, for the drawing waited for now or for something else (`what`): true
+    /// when its picture is finished already (or it is known not to be paintable here), false when it is
     /// now being painted or waiting to be, in which case `wake` is called when it is finished.
     /// `scene` is only called for a scene not yet asked for. The picture is kept until the
     /// asker has asked anew twice without asking for it.
@@ -307,7 +325,7 @@ impl Worker {
         &self,
         key: Key,
         (w, h, see_through): (u32, u32, bool),
-        ahead: bool,
+        what: For,
         scene: impl FnOnce() -> (Scene, Vec<Moving>),
     ) -> bool {
         let mut state = self.shared.state();
@@ -315,18 +333,18 @@ impl Worker {
         let (uses, newest) = (state.uses, state.newest);
         if let Some(kept) = state.kept.iter_mut().find(|kept| kept.key == key) {
             kept.used = uses;
-            kept.asked.again(ahead, newest);
+            kept.asked.again(what, newest);
             return true;
         }
         if let Some((_, asked)) = state.painting.as_mut().filter(|(painting, _)| *painting == key) {
-            asked.again(ahead, newest);
+            asked.again(what, newest);
             return false;
         }
         if let Some(at) = state.asked.iter().position(|job| job.key == key) {
             let waited_for = state.asked[at].asked.now == newest.now;
-            state.asked[at].asked.again(ahead, newest);
+            state.asked[at].asked.again(what, newest);
             // One that waited only as painted ahead, or for an earlier drawing, is wanted now.
-            if !ahead
+            if what == For::Now
                 && !waited_for
                 && let Some(job) = state.asked.remove(at)
             {
@@ -338,7 +356,7 @@ impl Worker {
         // Whatever waits that nobody asks for any more gives way.
         state.asked.retain(|job| job.asked.wanted(newest));
         let mut asked = Asked::default();
-        asked.again(ahead, newest);
+        asked.again(what, newest);
         put_in_line(&mut state.asked, Job { key, scene, w, h, see_through, moving, asked }, newest);
         drop(state);
         self.shared.asked.notify_one();
@@ -374,7 +392,8 @@ impl Drop for Worker {
 }
 
 /// Puts a scene in line: one wanted now after the others wanted now and before every one
-/// painted ahead, so that a slide or a Clear waits at most for the picture being painted.
+/// painted ahead or for the time, so that a slide or a Clear waits at most for the picture
+/// being painted.
 fn put_in_line(line: &mut VecDeque<Job>, job: Job, newest: Asked) {
     let ahead_from = line.iter().position(|waiting| waiting.asked.now != newest.now);
     match ahead_from {
@@ -388,7 +407,7 @@ fn keep(state: &mut State, key: Key, painted: Result<Arc<Painted>, NotDrawn>, mu
     let (used, newest) = (state.uses, state.newest);
     // (One kept before under this key may have been asked for since.)
     if let Some(before) = state.kept.iter().find(|kept| kept.key == key) {
-        asked = Asked { now: asked.now.max(before.asked.now), ahead: asked.ahead.max(before.asked.ahead) };
+        asked = asked.later(before.asked);
     }
     // A picture of what moves is for now only: once nobody asks for it, it goes.
     state.kept.retain(|kept| kept.key != key && (!kept.key.moves || kept.asked.kept(newest)));
@@ -493,7 +512,7 @@ mod tests {
         assert!(worker.finished(key).is_none());
         let mut built = 0;
         let mut ask = |worker: &Worker| {
-            worker.ask(key, (64, 48, false), false, || {
+            worker.ask(key, (64, 48, false), For::Now, || {
                 built += 1;
                 (scene.clone(), Vec::new())
             })
@@ -526,8 +545,8 @@ mod tests {
         let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
         for (at, (scene, key)) in scenes.iter().zip(&keys).enumerate() {
             // (Each for a drawing of its own: the one before is no longer waited for.)
-            worker.anew(false);
-            assert!(!worker.ask(*key, (64, 48, false), false, || (scene.clone(), Vec::new())));
+            worker.anew(For::Now);
+            assert!(!worker.ask(*key, (64, 48, false), For::Now, || (scene.clone(), Vec::new())));
             wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
             // The first is asked for again each time: it is never the one used longest ago.
             assert!(worker.finished(keys[0]).is_some(), "after {at}");
@@ -551,13 +570,13 @@ mod tests {
         let scene = square(200, 10.0);
         // Wider than the painter can hold.
         let key = key_of(&scene, 70_000, 48, false, &[]);
-        assert!(!worker.ask(key, (70_000, 48, false), false, || (scene.clone(), Vec::new())));
+        assert!(!worker.ask(key, (70_000, 48, false), For::Now, || (scene.clone(), Vec::new())));
         wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
         assert!(matches!(worker.finished(key), Some(Err(NotDrawn::TooLarge))));
-        assert!(worker.ask(key, (70_000, 48, false), false, || unreachable!("not asked for again")));
+        assert!(worker.ask(key, (70_000, 48, false), For::Now, || unreachable!("not asked for again")));
         assert_eq!(worker.painted().0, 0);
         let fine = key_of(&scene, 64, 48, false, &[]);
-        assert!(!worker.ask(fine, (64, 48, false), false, || (scene.clone(), Vec::new())));
+        assert!(!worker.ask(fine, (64, 48, false), For::Now, || (scene.clone(), Vec::new())));
         wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
         assert!(worker.finished(fine).is_some_and(|painted| painted.is_ok()));
     }
@@ -592,9 +611,11 @@ mod tests {
         let scenes: Vec<Scene> = (0..2 * MOST_KEPT as u8).map(|n| square(100 + n, 10.0)).collect();
         let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
         let ask_all = |worker: &Worker| {
-            worker.anew(false);
+            worker.anew(For::Now);
             let asked = scenes.iter().zip(&keys);
-            asked.map(|(scene, key)| worker.ask(*key, (64, 48, false), false, || (scene.clone(), Vec::new()))).collect()
+            asked
+                .map(|(scene, key)| worker.ask(*key, (64, 48, false), For::Now, || (scene.clone(), Vec::new())))
+                .collect()
         };
         // As the screens' thread does: asks for all, and again each time it is woken.
         let mut ready: Vec<bool> = ask_all(&worker);
@@ -607,23 +628,23 @@ mod tests {
         // One asked for ahead meanwhile is kept with them.
         let next = square(99, 10.0);
         let next_key = key_of(&next, 64, 48, false, &[]);
-        worker.anew(true);
-        assert!(!worker.ask(next_key, (64, 48, false), true, || (next.clone(), Vec::new())));
+        worker.anew(For::Ahead);
+        assert!(!worker.ask(next_key, (64, 48, false), For::Ahead, || (next.clone(), Vec::new())));
         until_finished(&worker, &wakes, next_key);
         assert!(keys.iter().all(|key| worker.finished(*key).is_some()));
         // Another drawing, asked for twice: what the one before it asked for is kept only as
         // far as there is room, and the one asked for ahead still is.
         let other = square(98, 10.0);
         let other_key = key_of(&other, 64, 48, false, &[]);
-        worker.anew(false);
-        assert!(!worker.ask(other_key, (64, 48, false), false, || (other.clone(), Vec::new())));
+        worker.anew(For::Now);
+        assert!(!worker.ask(other_key, (64, 48, false), For::Now, || (other.clone(), Vec::new())));
         until_finished(&worker, &wakes, other_key);
         assert!(keys.iter().all(|key| worker.finished(*key).is_some()), "kept one asking longer");
         let another = square(97, 10.0);
         let another_key = key_of(&another, 64, 48, false, &[]);
-        worker.anew(false);
-        assert!(worker.ask(other_key, (64, 48, false), false, || unreachable!("kept")));
-        assert!(!worker.ask(another_key, (64, 48, false), false, || (another.clone(), Vec::new())));
+        worker.anew(For::Now);
+        assert!(worker.ask(other_key, (64, 48, false), For::Now, || unreachable!("kept")));
+        assert!(!worker.ask(another_key, (64, 48, false), For::Now, || (another.clone(), Vec::new())));
         until_finished(&worker, &wakes, another_key);
         assert_eq!(keys.iter().filter(|key| worker.finished(**key).is_some()).count(), MOST_KEPT - 3);
         assert!(worker.finished(next_key).is_some() && worker.finished(other_key).is_some());
@@ -662,13 +683,13 @@ mod tests {
         let (shown_key, next_key) = (key_of(&shown, 64, 48, false, &[]), key_of(&next, 64, 48, false, &[]));
         let painted = |scene: &Scene| ProcessorPainter::new().paint_kept(scene, 64, 48, false, &[]);
         worker.keep(shown_key, painted(&shown));
-        worker.anew(true);
-        assert!(!worker.ask(next_key, (64, 48, false), true, || (next.clone(), Vec::new())));
+        worker.anew(For::Ahead);
+        assert!(!worker.ask(next_key, (64, 48, false), For::Ahead, || (next.clone(), Vec::new())));
         wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
         for version in 1..=40 {
             let key = key_of_frame(version);
-            worker.anew(false);
-            assert!(!worker.ask(key, (64, 48, false), false, || frame(version)));
+            worker.anew(For::Now);
+            assert!(!worker.ask(key, (64, 48, false), For::Now, || frame(version)));
             wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
             assert!(worker.finished(key).is_some_and(|painted| painted.is_ok()), "picture {version}");
             // The asker paints another of its own for each (the preview's).
@@ -705,20 +726,20 @@ mod tests {
         .expect("a thread");
         let scenes: Vec<Scene> = (0..6u8).map(|n| square(100 + n, 10.0)).collect();
         let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
-        let ask = |at: usize, ahead: bool| {
-            assert!(!worker.ask(keys[at], (64, 48, false), ahead, || (scenes[at].clone(), Vec::new())));
+        let ask = |at: usize, what: For| {
+            assert!(!worker.ask(keys[at], (64, 48, false), what, || (scenes[at].clone(), Vec::new())));
         };
         let wake = || wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
         // The slide on screen is painted, then the next for three screens is asked for ahead.
-        ask(0, false);
+        ask(0, For::Now);
         wake();
-        worker.anew(true);
-        (1..=3).for_each(|at| ask(at, true));
+        worker.anew(For::Ahead);
+        (1..=3).for_each(|at| ask(at, For::Ahead));
         // The screens as they are cleared, two of them, and with them the last one painted ahead.
-        worker.anew(false);
-        [4, 5, 3].into_iter().for_each(|at| ask(at, false));
+        worker.anew(For::Now);
+        [4, 5, 3].into_iter().for_each(|at| ask(at, For::Now));
         // (Asked for again while it waits, it keeps its place.)
-        ask(4, false);
+        ask(4, For::Now);
         let mut order = Vec::new();
         for _ in 0..5 {
             on.send(()).expect("the thread is there");
@@ -731,6 +752,37 @@ mod tests {
         drop(on);
     }
 
+    /// The seconds of a long fade: a newer one lets the older go, so that they never pile up (ten
+    /// of 8 MB for each stage screen, kept until the second drawing after the fade), and none of
+    /// them pushes out the fade's two sides or the slide painted ahead.
+    #[test]
+    fn a_newer_time_lets_the_older_go_and_nothing_else() {
+        let (worker, wakes) = worker();
+        let paint = |red: u8, what: For| {
+            let scene = square(red, 10.0);
+            let key = key_of(&scene, 64, 48, false, &[]);
+            assert!(!worker.ask(key, (64, 48, false), what, || (scene.clone(), Vec::new())));
+            until_finished(&worker, &wakes, key);
+            key
+        };
+        worker.anew(For::Now);
+        let sides = [paint(1, For::Now), paint(2, For::Now)];
+        worker.anew(For::Ahead);
+        let next = paint(3, For::Ahead);
+        let times: Vec<Key> = (0..10)
+            .map(|second| {
+                worker.anew(For::Time);
+                paint(100 + second, For::Time)
+            })
+            .collect();
+        let kept = worker.shared.state().kept.len();
+        assert!(kept <= MOST_KEPT, "{kept} pictures are kept");
+        assert!(sides.iter().all(|side| worker.finished(*side).is_some()), "the fade's two sides stay");
+        assert!(worker.finished(next).is_some(), "and the slide painted ahead");
+        assert!(times.last().is_some_and(|newest| worker.finished(*newest).is_some()), "and the time it is");
+        assert!(worker.finished(times[0]).is_none(), "the first second went");
+    }
+
     /// With the screens still, what nobody asked for in the newest askings goes.
     #[test]
     fn at_rest_only_what_was_asked_for_lately_is_kept() {
@@ -739,8 +791,8 @@ mod tests {
         let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
         // Four drawings, each asking anew for a scene of its own.
         for (scene, key) in scenes.iter().zip(&keys) {
-            worker.anew(false);
-            assert!(!worker.ask(*key, (64, 48, false), false, || (scene.clone(), Vec::new())));
+            worker.anew(For::Now);
+            assert!(!worker.ask(*key, (64, 48, false), For::Now, || (scene.clone(), Vec::new())));
             wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
         }
         assert!(keys.iter().all(|key| worker.finished(*key).is_some()), "all four are kept while there is room");

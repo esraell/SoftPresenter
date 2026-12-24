@@ -1083,7 +1083,13 @@ impl Removed {
             Removed::PlaylistReplaced { was, now } => {
                 [was, now].into_iter().any(|list| !gone.places_of(list).at.is_empty())
             }
-            Removed::Import(added) => matches!(&**added, Added::Playlist(added) if items(added)),
+            Removed::Import(added) => {
+                let put = match &**added {
+                    Added::Whole(whole) => whole.by_hand.as_deref(),
+                    added => Some(added),
+                };
+                matches!(put, Some(Added::Playlist(added)) if items(added))
+            }
             _ => false,
         }
     }
@@ -1134,16 +1140,8 @@ impl Removed {
             }
             // Adds: Redo puts the songs in, Undo takes them out.
             Removed::Import(added) => match added.as_mut() {
-                Added::Playlist(items) => items.forget_gone(gone, places, redo),
-                Added::Library { songs, .. } => {
-                    songs.retain(|key| !gone.names_key(key));
-                    !songs.is_empty()
-                }
-                Added::AllSongs(songs) => {
-                    songs.retain(|at| !gone.has_song(*at));
-                    !songs.is_empty()
-                }
                 Added::Whole(whole) => {
+                    let still_put = whole.by_hand.as_mut().is_some_and(|added| added.forget_gone(gone, places, redo));
                     // Its playlists come after the others, and are there only once it is in.
                     if redo {
                         places.extend(whole.lists.iter().map(|list| gone.places_of(list)));
@@ -1157,8 +1155,9 @@ impl Removed {
                     for list in &mut whole.lists {
                         list.edit(|items| items.retain(|(item, _)| !gone.names(item)));
                     }
-                    whole.forget(|at| gone.has_song(at), |key| gone.names_key(key))
+                    whole.forget(|at| gone.has_song(at), |key| gone.names_key(key)) || still_put
                 }
+                added => added.forget_gone(gone, places, redo),
             },
             _ => true,
         }
@@ -1327,6 +1326,25 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
             true
         }
         ObjectsOf::Template { .. } => false,
+    }
+}
+
+impl crate::file_import::Added {
+    /// As [`Removed::forget_gone`], of what an import by hand put into a playlist, a library or the
+    /// song list.
+    fn forget_gone(&mut self, gone: &impl Gone, places: &mut [TheirPlaces], redo: bool) -> bool {
+        match self {
+            Self::Playlist(items) => items.forget_gone(gone, places, redo),
+            Self::Library { songs, .. } => {
+                songs.retain(|key| !gone.names_key(key));
+                !songs.is_empty()
+            }
+            Self::AllSongs(songs) => {
+                songs.retain(|at| !gone.has_song(*at));
+                !songs.is_empty()
+            }
+            Self::Whole(_) => true,
+        }
     }
 }
 
@@ -1835,6 +1853,7 @@ mod tests {
     #[test]
     fn steps_of_an_import_and_of_a_library_forget_a_song_deleted() {
         use crate::file_import::Added;
+        use crate::import_report::{IntoLibrary, Whole, WholeSong};
         let songs = ["Alpha", "Beta", "Gamma"].map(|title| sp_model::parse_song_text(title, "Words\n"));
         let show = Show::new(songs.map(std::sync::Arc::new).to_vec());
         let state = HomeState { song_keys: ["a", "b", "c"].map(str::to_owned).to_vec(), ..HomeState::default() };
@@ -1869,7 +1888,6 @@ mod tests {
         let id = Uuid::new_v4();
         let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
         let whole = |at: &[usize]| {
-            use crate::import_report::{IntoLibrary, Whole, WholeSong};
             let song = |at: &usize| WholeSong { at: *at, was: show.presentations()[*at].clone(), print: String::new() };
             let (name, songs) = ("Youth".to_owned(), keys(&["b", "c"]));
             let into = IntoLibrary { id, name, made: true, songs, gone: Vec::new() };
@@ -1878,7 +1896,15 @@ mod tests {
                 songs: at.iter().map(song).collect(),
                 libraries: vec![into],
                 lists: Vec::new(),
+                replaced: Vec::new(),
+                by_hand: None,
             })
+        };
+        let by_hand = |songs: &[&str]| match whole(&[1]) {
+            Added::Whole(whole) => {
+                Added::Whole(Whole { by_hand: Some(Box::new(Added::Library { id, songs: keys(songs) })), ..whole })
+            }
+            _ => unreachable!(),
         };
         for (added, others) in [
             (Added::Library { id, songs: keys(&["a", "b"]) }, true),
@@ -1887,6 +1913,9 @@ mod tests {
             (Added::AllSongs(vec![1]), false),
             (whole(&[1, 2]), true),
             (whole(&[1]), false),
+            // One by hand, of a song that is gone: others it put into the library are left.
+            (by_hand(&["a", "b"]), true),
+            (by_hand(&["b"]), false),
         ] {
             let mut step = import(added);
             assert_eq!(step.forget_gone(&gone, &mut list(&[]), true), others, "{step:?}");

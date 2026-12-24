@@ -45,6 +45,9 @@ pub struct Found {
     /// A video that plays again from the start when it ends.
     pub looping: bool,
     pub fit: ImageFit,
+    /// What tells it from another file (`load::Marks`), for a document without words, which is known
+    /// by what it shows; empty otherwise.
+    pub mark: String,
 }
 
 /// What a document's slides show besides their boxes, and the files of their boxes, for its
@@ -57,6 +60,8 @@ pub struct Shown {
     pub boxes: Vec<(Uuid, Found)>,
     /// What it holds that doesn't come across.
     pub left_out: ProLeftOut,
+    /// What tells it from another document with files of the same lengths (`load::Settled`).
+    pub apart: Option<u64>,
 }
 
 impl Shown {
@@ -142,6 +147,13 @@ pub fn presentation(read: ProDocument, document: &Path) -> (Presentation, Shown)
         song.groups[g].slides[s].objects.insert(*at, object);
         *at += 1;
     }
+    // One without words is known by its pictures and videos.
+    if !crate::load::has_words(&song) {
+        let mut marks = crate::load::Marks::default();
+        for (_, found) in shown.behind.iter_mut().chain(&mut shown.boxes) {
+            found.mark = marks.of(&found.path);
+        }
+    }
     (song, shown)
 }
 
@@ -221,6 +233,7 @@ pub fn locate(media: &ProMedia, document: &Path) -> Option<Found> {
         video: media.video,
         looping: media.video && media.looping,
         fit: media.fit,
+        mark: String::new(),
     })
 }
 

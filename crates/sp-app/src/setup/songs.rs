@@ -261,10 +261,8 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 .max_height(height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    if let Some(at) = find_card::rows(ui, card, None, true)
-                        && let Some(tick) = card.ticked.get_mut(at)
-                    {
-                        *tick = !*tick;
+                    if let Some(at) = find_card::rows(ui, card, None, true) {
+                        find_card::flip(card, at);
                     }
                 });
             ui.add_space(8.0);

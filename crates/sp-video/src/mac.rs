@@ -17,12 +17,13 @@ pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};
 pub use measure::{decode_speed, ffmpeg_plays_its_sound, sound_plays};
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
@@ -64,6 +65,8 @@ fn shown_name(path: &Path) -> String {
 }
 
 fn file_url(path: &Path) -> Result<Retained<NSURL>, String> {
+    #[cfg(test)]
+    tests::leave_one_in_the_pool();
     Ok(NSURL::fileURLWithPath(&NSString::from_str(file_text(path)?)))
 }
 
@@ -175,8 +178,8 @@ impl Filed {
 /// The size a file's pictures are stored in, before they are turned (see [`coded`]). It reads the file, and
 /// may wait on the system: never on the main thread.
 pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
-    let url = file_url(path).ok()?;
     objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
         // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
         let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
         coded(&asset).map(|(width, height, _)| (width, height))
@@ -188,8 +191,8 @@ pub fn stored_size(path: &Path) -> Option<(u32, u32)> {
 /// `None` when the system can't say. It reads the file, and may wait on the system: never on the main
 /// thread.
 pub fn pictures_in(path: &Path, runs: &[(f64, f64, u64)]) -> Option<u64> {
-    let url = NSURL::fileURLWithPath(&NSString::from_str(file_text(path).ok()?));
     objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
         // SAFETY: a valid file URL and no options; an asset may be made and read on any thread.
         let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
         runs.iter().map(|&(from, to, _)| pictures_between(&asset, from, to)).sum()
@@ -265,6 +268,12 @@ fn nominal_fps(asset: &AVAsset) -> f64 {
 ///
 /// It has to be asked: of such a file the player says that it is ready and reports no failure, its
 /// clock runs, and no picture ever comes (or, H.264 in 10 bits on an Intel Mac, broken ones do).
+///
+/// What is asked is whether the track is decodable. The system's other answer, playable, is no as
+/// well for one it decodes and expects to be slow with (HEVC in 4K on a Mac whose graphics chip doesn't
+/// decode it), and FFmpeg is slower still with that: on a Mac mini of 2014 its pictures fell twelve
+/// seconds and more behind the sound in a minute, while the system's player showed 95 in 100 of them.
+/// How fast it decodes is measured apart ([`decode_speed`]).
 fn pictures_play(asset: &AVAsset) -> Option<bool> {
     // SAFETY: reads a static the framework defines.
     let video = unsafe { AVMediaTypeVideo }?;
@@ -272,7 +281,7 @@ fn pictures_play(asset: &AVAsset) -> Option<bool> {
     #[allow(deprecated)]
     // SAFETY: plain getters on live objects.
     unsafe {
-        asset.tracksWithMediaType(video).firstObject().map(|track| track.isPlayable())
+        asset.tracksWithMediaType(video).firstObject().map(|track| track.isDecodable())
     }
 }
 
@@ -604,6 +613,11 @@ pub struct Player {
     /// While none has been: how long it has played so. `None` with no pictures in the file, and once
     /// one has come.
     no_picture: Option<crate::gate::NoPicture>,
+    /// Whether it stands still though it should play (see [`Player::notice_standing`]).
+    notice: crate::stand::Notice,
+    /// The clock its sound is heard by, taken once the video has run: it is asked, while the video
+    /// stands, on a thread that may be kept waiting.
+    heard_by: Option<Arc<tap::Clock>>,
     /// It played for the limit with no picture (see [`Player::gave_none`]).
     gave_none: Option<Duration>,
     /// Its pictures a second, and how they reach the screens (see [`crate::pace`]).
@@ -645,6 +659,19 @@ const SEEK_NEAR: f64 = 0.05;
 /// A seek the video output still doesn't show after this long is taken to have gone where it
 /// says (a time past the end, say, which the player cuts to the end).
 const SEEK_LANDS_WITHIN: Duration = Duration::from_secs(2);
+
+/// Why the system can't play an item, once it has tried and failed.
+fn failure(item: &AVPlayerItem) -> Option<String> {
+    // SAFETY: plain getters on a live object.
+    unsafe {
+        (item.status() == AVPlayerItemStatus::Failed).then(|| {
+            item.error().map_or_else(
+                || "The video could not be played.".to_owned(),
+                |error| format!("The video could not be played: {}", error.localizedDescription()),
+            )
+        })
+    }
+}
 
 /// Where a video is, from what its video output reads (`clock`), with a seek asked for that may
 /// not have reached it yet: the seek's time until it reads near it (or as far past it
@@ -740,6 +767,25 @@ impl OutputWait {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_COUNT_PLAYERS=1 says in the log, as each of the system's players is
+/// made, how many have been and how many of those are still in memory, this one with them. The
+/// app lets go of a player as its video goes, but the player stays for as long as anything else
+/// holds it, the system included.
+fn count_players(made: &Retained<AVPlayer>) -> Option<String> {
+    thread_local! {
+        /// How many have been made, and those not yet seen gone. (Players live on the main thread.)
+        static PLAYERS: RefCell<(usize, Vec<Weak<AVPlayer>>)> = const { RefCell::new((0, Vec::new())) };
+    }
+    crate::testing_aid("SOFTPRESENTER_COUNT_PLAYERS")?;
+    let (count, living) = PLAYERS.with_borrow_mut(|(count, living)| {
+        *count += 1;
+        living.push(Weak::from_retained(made));
+        living.retain(|player| player.load().is_some());
+        (*count, living.len())
+    });
+    Some(format!("Testing aid: {count} of the system's players made, {living} in memory"))
+}
+
 /// A picture's time in the video, and when it was due on screen (see [`crate::pace`]).
 type Due = Option<(f64, Instant)>;
 
@@ -801,6 +847,7 @@ impl Player {
         let sound = crate::sound::listened().then(|| tap::Tapped::attach(&item)).flatten();
         // SAFETY: made on the main thread with a live item.
         let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), mtm) };
+        let notes = count_players(&player).into_iter().collect();
         // At the end the player stays where it is, so it can be looped or left on its last picture.
         // SAFETY: a plain setter on a live object.
         unsafe { player.setActionAtItemEnd(AVPlayerActionAtItemEnd::None) };
@@ -816,6 +863,8 @@ impl Player {
             parked: Arc::default(),
             given: Arc::default(),
             no_picture: pictures.map(|_| crate::gate::NoPicture::default()),
+            notice: crate::stand::Notice::default(),
+            heard_by: None,
             gave_none: None,
             fps,
             pace,
@@ -829,7 +878,7 @@ impl Player {
             gate: Gate::new(has_sound),
             waiting: None,
             name,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -957,6 +1006,7 @@ impl Player {
         self.gate.moved();
         let to = to.max(0.0);
         self.seeking = Some(Seeking { to, at: Instant::now() });
+        self.notice.sent_to(to);
         // SAFETY: plain values; zero tolerance asks for the exact time.
         unsafe {
             self.player.seekToTime_toleranceBefore_toleranceAfter(at_seconds(to), kCMTimeZero, kCMTimeZero);
@@ -968,11 +1018,41 @@ impl Player {
     /// 25 s by a sound output that won't start); with a seek that hasn't reached it yet taken into
     /// account. The output follows the item's clock wherever the item puts it.
     pub fn position(&self) -> f64 {
+        place(self.clock(), self.seeking, Instant::now())
+    }
+
+    /// What its video output says the time is (0 until it has one).
+    fn clock(&self) -> f64 {
         let host = i64::try_from(CVGetCurrentHostTime()).unwrap_or(i64::MAX);
         // SAFETY: a video output may be asked from any thread (the screens ask it on theirs);
         // these are plain values.
         let time = seconds(unsafe { self.output.itemTimeForMachAbsoluteTime(host) });
-        place(time.unwrap_or(0.0).max(0.0), self.seeking, Instant::now())
+        time.unwrap_or(0.0).max(0.0)
+    }
+
+    /// Notices that it stands still though it should play, with no failure reported, and has that said
+    /// in the log (see [`crate::stand`]): not while it waits for its sound's output, nor for a video so
+    /// short that it is all but a picture. At each tick; nothing is looked at more often for it.
+    pub fn notice_standing(&mut self, path: &Path) {
+        let (start, end) = self.range.lock().unwrap_or_else(std::sync::PoisonError::into_inner).bounds(self.length);
+        let long = end.is_none_or(|end| end - start >= 1.0);
+        let plays = self.gate.playing() && self.waiting.is_none() && long;
+        let has_sound = self.gate.has_sound();
+        if has_sound && self.heard_by.is_none() && plays && self.notice.ran() {
+            self.heard_by = tap::Clock::of(&self.item).map(Arc::new);
+        }
+        let clock = self.clock();
+        let Player { notice, notes, item, heard_by, coded, length, .. } = self;
+        let about = || {
+            let sound = heard_by.clone().map(|clock| Box::new(move || clock.now().0) as crate::stand::SoundClock);
+            failure(item).is_none().then(|| crate::stand::About {
+                kind: crate::stand::kind(path, *coded, has_sound),
+                path: path.to_owned(),
+                length: *length,
+                sound,
+            })
+        };
+        notes.extend(notice.look(plays, clock, Instant::now(), about));
     }
 
     /// How long it is, once that is known: read with its file.
@@ -1041,15 +1121,7 @@ impl Player {
                 limit.as_secs_f64().round().max(1.0)
             ));
         }
-        // SAFETY: plain getters on a live object.
-        unsafe {
-            (self.item.status() == AVPlayerItemStatus::Failed).then(|| {
-                self.item.error().map_or_else(
-                    || "The video could not be played.".to_owned(),
-                    |error| format!("The video could not be played: {}", error.localizedDescription()),
-                )
-            })
-        }
+        failure(&self.item)
     }
 
     /// Keeps it going: a looping video starts again at its end, and one that doesn't stops
@@ -1333,83 +1405,96 @@ pub(crate) fn draw_at(image: &CGImage, width: usize, height: usize) -> Option<Fr
     Some(Frame { width: width as u32, height: height as u32, rgba })
 }
 
+// Reading a still, a length or a picture has an autorelease pool of its own, and so has each page of a
+// PDF: the threads that ask for them live as long as the app, and macOS empties such a thread's pool
+// only as it ends. What they give back is the app's own memory, never an object of the system's.
+
 /// A still from a video, `at` seconds in, no larger than `max_side` on its longer side.
 pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
-    let url = file_url(path)?;
-    // SAFETY: a valid file URL and no options.
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    // SAFETY: a live asset; the generator may be used on any thread.
-    let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
-    let side = f64::from(max_side);
-    // SAFETY: plain setters on a live object; the aperture's name is a constant string the
-    // framework defines.
-    unsafe {
-        generator.setAppliesPreferredTrackTransform(true);
-        // The whole picture in its own shape, edges too, as `smaller_size` asks of the player:
-        // a still cut to the file's clean part would shrink as the video takes over from it.
-        generator.setApertureMode(Some(AVAssetImageGeneratorApertureModeProductionAperture));
-        generator.setMaximumSize(CGSize::new(side, side));
-    }
-    // The newer call that replaces this one hands the picture back later, on another thread;
-    // this one waits for it, which a still for the media bin can do.
-    #[allow(deprecated)]
-    // SAFETY: plain values; a null pointer says the actual time isn't wanted.
-    let image = unsafe { generator.copyCGImageAtTime_actualTime_error(at_seconds(at), std::ptr::null_mut()) }.map_err(
-        |error| format!("{}: not a video SoftPresenter can open ({}).", shown_name(path), error.localizedDescription()),
-    )?;
-    draw(&image).ok_or_else(|| format!("{}: the video's picture is empty.", shown_name(path)))
+    objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path)?;
+        // SAFETY: a valid file URL and no options.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        // SAFETY: a live asset; the generator may be used on any thread.
+        let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
+        let side = f64::from(max_side);
+        // SAFETY: plain setters on a live object; the aperture's name is a constant string the
+        // framework defines.
+        unsafe {
+            generator.setAppliesPreferredTrackTransform(true);
+            // The whole picture in its own shape, edges too, as `smaller_size` asks of the player:
+            // a still cut to the file's clean part would shrink as the video takes over from it.
+            generator.setApertureMode(Some(AVAssetImageGeneratorApertureModeProductionAperture));
+            generator.setMaximumSize(CGSize::new(side, side));
+        }
+        // The newer call that replaces this one hands the picture back later, on another thread;
+        // this one waits for it, which a still for the media bin can do.
+        #[allow(deprecated)]
+        // SAFETY: plain values; a null pointer says the actual time isn't wanted.
+        let image = unsafe { generator.copyCGImageAtTime_actualTime_error(at_seconds(at), std::ptr::null_mut()) }
+            .map_err(|error| {
+                format!("{}: not a video SoftPresenter can open ({}).", shown_name(path), error.localizedDescription())
+            })?;
+        draw(&image).ok_or_else(|| format!("{}: the video's picture is empty.", shown_name(path)))
+    })
 }
 
 /// How long a video is, in seconds, as the system reads it; `None` for one it can't read.
 pub fn length(path: &Path) -> Option<f64> {
-    let url = file_url(path).ok()?;
-    // SAFETY: a valid file URL and no options.
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    // SAFETY: a live asset. Asked at once, it waits for the file's header to be read, which a
-    // reader of the media bin's pictures may do.
-    seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0)
+    objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
+        // SAFETY: a valid file URL and no options.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        // SAFETY: a live asset. Asked at once, it waits for the file's header to be read, which a
+        // reader of the media bin's pictures may do.
+        seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0)
+    })
 }
 
 /// How big a picture file in any format the system reads says it is, the way up the camera held
 /// it. Nothing of the picture is unpacked.
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
-    let source = picture_source(path)?;
-    // SAFETY: a live source and no options.
-    let about = unsafe { source.properties_at_index(0, None) }
-        .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
-    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
-    // named by strings.
-    let about: &NSDictionary<NSString, AnyObject> =
-        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
-    let number = |key: &NSString| about.objectForKey(key)?.downcast::<NSNumber>().ok().map(|n| n.as_u32());
-    // SAFETY: the keys are static strings the framework defines.
-    let (width, height, turned) = unsafe {
-        (
-            number(ns_key(kCGImagePropertyPixelWidth)),
-            number(ns_key(kCGImagePropertyPixelHeight)),
-            number(ns_key(kCGImagePropertyOrientation)),
-        )
-    };
-    let (Some(width), Some(height)) = (width, height) else {
-        return Err(format!("{}: the picture could not be read.", shown_name(path)));
-    };
-    // The four turns by a quarter, of the eight ways up a camera notes.
-    Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path)?;
+        // SAFETY: a live source and no options.
+        let about = unsafe { source.properties_at_index(0, None) }
+            .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
+        // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+        // named by strings.
+        let about: &NSDictionary<NSString, AnyObject> =
+            unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+        let number = |key: &NSString| about.objectForKey(key)?.downcast::<NSNumber>().ok().map(|n| n.as_u32());
+        // SAFETY: the keys are static strings the framework defines.
+        let (width, height, turned) = unsafe {
+            (
+                number(ns_key(kCGImagePropertyPixelWidth)),
+                number(ns_key(kCGImagePropertyPixelHeight)),
+                number(ns_key(kCGImagePropertyOrientation)),
+            )
+        };
+        let (Some(width), Some(height)) = (width, height) else {
+            return Err(format!("{}: the picture could not be read.", shown_name(path)));
+        };
+        // The four turns by a quarter, of the eight ways up a camera notes.
+        Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+    })
 }
 
 /// How many bits each value of a picture's pixels has (8 for most, 16, 32 for floats), as the system reads
 /// its header. Nothing of the picture is unpacked.
 pub fn picture_depth(path: &Path) -> Option<u32> {
-    let source = picture_source(path).ok()?;
-    // SAFETY: a live source and no options.
-    let about = unsafe { source.properties_at_index(0, None) }?;
-    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
-    // named by strings.
-    let about: &NSDictionary<NSString, AnyObject> =
-        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
-    // SAFETY: the key is a static string the framework defines.
-    let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
-    depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path).ok()?;
+        // SAFETY: a live source and no options.
+        let about = unsafe { source.properties_at_index(0, None) }?;
+        // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+        // named by strings.
+        let about: &NSDictionary<NSString, AnyObject> =
+            unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+        // SAFETY: the key is a static string the framework defines.
+        let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
+        depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
+    })
 }
 
 fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGImageSource>, String> {
@@ -1425,26 +1510,28 @@ fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGIma
 /// side, turned the way the camera held it. The system unpacks it whole for some formats:
 /// [`picture_size`] is asked first.
 pub fn picture(path: &Path, max_side: u32) -> Result<Frame, String> {
-    let source = picture_source(path)?;
-    let yes = NSNumber::new_bool(true);
-    let size = NSNumber::new_u32(max_side);
-    // SAFETY: the keys are static strings the framework defines.
-    let keys = unsafe {
-        [
-            ns_key(kCGImageSourceCreateThumbnailFromImageAlways),
-            ns_key(kCGImageSourceCreateThumbnailWithTransform),
-            ns_key(kCGImageSourceThumbnailMaxPixelSize),
-        ]
-    };
-    let options: Retained<NSDictionary<NSString, AnyObject>> =
-        NSDictionary::from_slices(&keys, &[yes.as_ref() as &AnyObject, yes.as_ref(), size.as_ref()]);
-    // SAFETY: NSDictionary and CFDictionary are toll-free bridged; the keys and values are the
-    // types these options take.
-    let options: &CFDictionary = unsafe { &*Retained::as_ptr(&options).cast::<CFDictionary>() };
-    // SAFETY: a live source and a dictionary of options it understands.
-    let image = unsafe { source.thumbnail_at_index(0, Some(options)) }
-        .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
-    draw(&image).ok_or_else(|| format!("{}: the picture is empty.", shown_name(path)))
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path)?;
+        let yes = NSNumber::new_bool(true);
+        let size = NSNumber::new_u32(max_side);
+        // SAFETY: the keys are static strings the framework defines.
+        let keys = unsafe {
+            [
+                ns_key(kCGImageSourceCreateThumbnailFromImageAlways),
+                ns_key(kCGImageSourceCreateThumbnailWithTransform),
+                ns_key(kCGImageSourceThumbnailMaxPixelSize),
+            ]
+        };
+        let options: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_slices(&keys, &[yes.as_ref() as &AnyObject, yes.as_ref(), size.as_ref()]);
+        // SAFETY: NSDictionary and CFDictionary are toll-free bridged; the keys and values are the
+        // types these options take.
+        let options: &CFDictionary = unsafe { &*Retained::as_ptr(&options).cast::<CFDictionary>() };
+        // SAFETY: a live source and a dictionary of options it understands.
+        let image = unsafe { source.thumbnail_at_index(0, Some(options)) }
+            .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
+        draw(&image).ok_or_else(|| format!("{}: the picture is empty.", shown_name(path)))
+    })
 }
 
 /// Opens a PDF and says how many pages (at most `most_pages`) it has, or why it can't be read.
@@ -1515,8 +1602,11 @@ pub fn pdf_draw(
             if number > pages || stopped.load(Relaxed) {
                 return;
             }
-            let Some(page) = CGPDFDocument::page(Some(&document), number) else { continue };
-            let Some(frame) = draw_page(&page, max_width, max_height, &space) else { continue };
+            let frame = objc2::rc::autoreleasepool(|_| {
+                let page = CGPDFDocument::page(Some(&document), number)?;
+                draw_page(&page, max_width, max_height, &space)
+            });
+            let Some(frame) = frame else { continue };
             drawn.fetch_add(1, Relaxed);
             if !each(number, frame) {
                 stopped.store(true, Relaxed);
@@ -1649,6 +1739,64 @@ pub fn display_names() -> Vec<(u32, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The object [`file_url`] last left in this thread's pool.
+        static LEFT: RefCell<Option<Weak<objc2::runtime::NSObject>>> = const { RefCell::new(None) };
+    }
+
+    /// Leaves an object that nothing else holds in the thread's autorelease pool, as the system does
+    /// with what it makes to read a file.
+    pub(super) fn leave_one_in_the_pool() {
+        let made = objc2::runtime::NSObject::new();
+        LEFT.set(Some(Weak::from_retained(&made)));
+        let _ = Retained::autorelease_ptr(made);
+    }
+
+    /// HEVC in 4K stays with the system's player on a Mac that says it isn't playable there, as its
+    /// graphics chip doesn't decode it, and yet decodes it: FFmpeg is slower with it. The same file marked
+    /// "hev1", which the system's player gives no picture of, goes to FFmpeg. (Only on such a Mac, a Mac
+    /// mini of 2014 for one, is the first more than a formality: on newer ones it is playable too.)
+    #[test]
+    fn a_video_the_system_decodes_slowly_is_its_own_to_play_and_one_it_cannot_decode_is_not() {
+        let hevc = include_bytes!("../samples/hevc-2160p.mp4");
+        let marked = |kind: &[u8; 4]| {
+            let mut bytes = hevc.to_vec();
+            let at = bytes.windows(4).position(|four| four == b"hvc1").expect("the sample names its codec");
+            bytes[at..at + 4].copy_from_slice(kind);
+            let name = String::from_utf8_lossy(kind);
+            let path = std::env::temp_dir().join(format!("softpresenter-decodes-{name}-{}.mp4", std::process::id()));
+            std::fs::write(&path, bytes).expect("the sample written");
+            let plays = plays(&path);
+            let _ = std::fs::remove_file(&path);
+            plays
+        };
+        assert_eq!(marked(b"hvc1"), Some(true), "HEVC in 4K");
+        assert_eq!(marked(b"hev1"), Some(false), "the same marked hev1");
+    }
+
+    /// The threads that read stills and pictures live as long as the app, and macOS empties such a
+    /// thread's own pool only as it ends. (No file is needed: each asks for its address first, where
+    /// the object is left. What the system itself leaves can't be seen from here.)
+    #[test]
+    fn reading_a_still_or_a_picture_leaves_nothing_in_the_threads_pool() {
+        let missing = Path::new("/nowhere/no such file.mov");
+        type Read = fn(&Path);
+        let reads: [(&str, Read); 7] = [
+            ("still", |path| assert!(still(path, 64, 0.0).is_err())),
+            ("length", |path| assert!(length(path).is_none())),
+            ("picture_size", |path| assert!(picture_size(path).is_err())),
+            ("picture_depth", |path| assert!(picture_depth(path).is_none())),
+            ("picture", |path| assert!(picture(path, 64).is_err())),
+            ("stored_size", |path| assert!(stored_size(path).is_none())),
+            ("pictures_in", |path| assert!(pictures_in(path, &[]).is_none())),
+        ];
+        for (name, read) in reads {
+            read(missing);
+            let left = LEFT.take().unwrap_or_else(|| panic!("{name} asked for no address"));
+            assert!(left.load().is_none(), "what {name} was handed is still in memory");
+        }
+    }
 
     fn code(four: &[u8; 4]) -> u32 {
         u32::from_be_bytes(*four)

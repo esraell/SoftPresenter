@@ -613,7 +613,7 @@ mod tests {
 # others may send there what they may elsewhere.
 #
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
-# a room phone's undo or redo of a change no such phone made;
+# a room phone's undo or redo of a change no such phone made, or its redo of one undone elsewhere;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
 # draws with as its own; what an operator has open in an editor; two channels linked where a
@@ -631,7 +631,7 @@ mod tests {
         ("song.transition", "song transition Hymn push from-left 0.6"),
         ("slide.transition", "slide transition Hymn 2 push left 1"),
         ("song.new-into", "song new Hymn --theme Classic"),
-        ("song.new-into", "song new Hymn --template Words"),
+        ("song.new-into", "song new Hymn --blank --template Words"),
         ("song.new-into", "song new Hymn --playlist Sunday"),
     ];
 
@@ -922,7 +922,7 @@ mod tests {
         // Room phones: what they prepare at a Room box alone (the owner, 24 Dec 2026).
         for line in [
             "song new Hymn --theme Classic",
-            "song new Hymn --template Words",
+            "song new Hymn --blank --template Words",
             "song new Hymn --playlist Sunday",
             "song new Hymn --blank",
             "slide add Hymn --blank",

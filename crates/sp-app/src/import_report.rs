@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,11 +19,13 @@ use sp_engine::Show;
 use sp_model::carried::LeftKind;
 use sp_model::{NoWords, Presentation, ProKind, ProLeftOut, ShowAction, Uuid};
 
+use crate::file_import::Added;
 use crate::home::HomeState;
 use crate::i18n::{Language, count, t, tf, tn};
 use crate::libraries::Library;
 use crate::playlists_in::{self, CameList};
 use crate::service::{Item, Service};
+use crate::writer::{Guard, Kind, Save};
 
 /// How many reports are kept: the newest ones.
 pub const KEPT: usize = 5;
@@ -44,11 +46,15 @@ pub struct Report {
     pub from: Vec<(String, usize)>,
     /// Songs left out, the library having them already.
     pub here: usize,
+    /// Those of them taken for the library's by the names of their files, which weren't there.
+    pub by_name: usize,
     /// Songs found in more than one place, which came in once.
     pub twice: usize,
     pub stopped: bool,
     pub failed: bool,
     pub songs: Vec<Came>,
+    /// Songs of the library it put its own version in place of, by id and title (a song pack's).
+    pub replaced: Vec<(Uuid, String)>,
     /// The songs that couldn't come in, by title, with why ([`why_id`]).
     pub out: Vec<(String, String)>,
     /// The files that couldn't be read, or were read with a caution: a sentence for each, as it
@@ -112,27 +118,57 @@ pub struct Back {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Went {
     pub songs: usize,
+    /// The songs that are again as they were before the import went over them.
+    pub again: usize,
     pub stayed: Vec<Stayed>,
     pub lists: Vec<String>,
     pub lists_stayed: Vec<String>,
+    /// Of an import by hand: its songs came off the playlist or out of the library they went into.
+    pub off_its_list: bool,
 }
+
+/// So many songs that stay are named in the notice of an import by hand.
+const NAMED: usize = 3;
 
 impl Went {
     /// What the notice says of it: how many went and how many stay. The report names them: a
     /// notice goes into the log.
     pub fn words(&self) -> String {
+        self.said((!self.stayed.is_empty()).then(|| stayed_words(self.stayed.len())))
+    }
+
+    /// The same of an import by hand, which has no report: the songs that stay are named, each with why,
+    /// or counted where they are many (See Songs has them all). Not for the log.
+    pub fn words_naming(&self) -> String {
+        if self.stayed.len() > NAMED {
+            return self.words();
+        }
+        self.said(self.stayed.iter().map(stays_words))
+    }
+
+    fn said(&self, stay: impl IntoIterator<Item = String>) -> String {
         let mut said = Vec::new();
         if self.songs > 0 {
             said.push(back_words(self.songs));
         }
+        if self.again > 0 {
+            said.push(tn(
+                "settings.import_report.as_before",
+                self.again as u64,
+                "{n} song is as it was before.",
+                "{n} songs are as they were before.",
+                &[],
+            ));
+        }
         if !self.lists.is_empty() {
             said.push(playlists_in::back_words(self.lists.len()));
         }
-        if !self.stayed.is_empty() {
-            said.push(stayed_words(self.stayed.len()));
-        }
+        said.extend(stay);
         if !self.lists_stayed.is_empty() {
             said.push(playlists_in::stay_words(self.lists_stayed.len()));
+        }
+        if said.is_empty() && self.off_its_list {
+            said.push(t("control.undo.undid_import", "Undid the import.").to_owned());
         }
         if said.is_empty() {
             said.push(
@@ -168,6 +204,9 @@ pub enum Stays {
     Library(String),
     /// A macro or another slide plays it.
     Played,
+    /// The import went over the one that was here, which only the history had, and SoftPresenter was
+    /// started again since.
+    WentOver,
 }
 
 /// The one spelling of why a song couldn't come in that a report keeps.
@@ -268,6 +307,19 @@ fn kind_words(kind: &str) -> &'static str {
     }
 }
 
+/// What a library had that wasn't brought in, each kind ([`LeftKind::name`]) with how many, in one
+/// sentence; `None` when there is none.
+pub(crate) fn also_there<'a>(kinds: impl Iterator<Item = (&'a str, usize)>) -> Option<String> {
+    let mut each: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for (kind, all) in kinds {
+        *each.entry(behind_words(kind)).or_default() += all;
+    }
+    let list: Vec<String> = each.into_iter().map(|(kind, all)| format!("{kind} ({})", count(all as u64))).collect();
+    (!list.is_empty()).then(|| {
+        tf("settings.import_report.behind", "Also there, and not brought in: {list}.", &[("list", &list.join(", "))])
+    })
+}
+
 /// What a kind of thing a whole library held is called ([`LeftKind::name`]).
 fn behind_words(kind: &str) -> &'static str {
     use LeftKind as L;
@@ -307,7 +359,7 @@ impl Report {
     /// Whether there may be anything to take back: songs or playlists came in, and no taking back
     /// has yet left none of them.
     pub fn can_go_back(&self) -> bool {
-        let came = !self.songs.is_empty() || !self.lists.is_empty();
+        let came = !self.songs.is_empty() || !self.lists.is_empty() || !self.replaced.is_empty();
         self.back.as_ref().map_or(came, |back| !back.stayed.is_empty() || !back.lists_stayed.is_empty())
     }
 
@@ -344,8 +396,10 @@ impl Report {
                 names: self
                     .songs
                     .iter()
-                    .filter(|song| taken.contains(&song.id))
-                    .map(|song| named(&song.title, ""))
+                    .map(|song| (&song.id, &song.title))
+                    .chain(self.replaced.iter().map(|(id, title)| (id, title)))
+                    .filter(|(id, _)| taken.contains(id))
+                    .map(|(_, title)| named(title, ""))
                     .collect(),
                 care: false,
             });
@@ -407,21 +461,11 @@ impl Report {
         if let Some(part) = self.left_behind() {
             parts.push(part);
         }
-        if !self.behind.is_empty() {
-            let mut kinds: BTreeMap<&'static str, usize> = BTreeMap::new();
-            let mut names = Vec::new();
-            for (kind, all, some) in &self.behind {
-                let kind = behind_words(kind);
-                *kinds.entry(kind).or_default() += all;
-                names.extend(some.iter().map(|name| named(name, kind)));
-            }
-            let list: Vec<String> =
-                kinds.into_iter().map(|(kind, all)| format!("{kind} ({})", count(all as u64))).collect();
-            let said = tf(
-                "settings.import_report.behind",
-                "Also there, and not brought in: {list}.",
-                &[("list", &list.join(", "))],
-            );
+        if let Some(said) = also_there(self.behind.iter().map(|(kind, all, _)| (kind.as_str(), *all))) {
+            let names = self.behind.iter();
+            let names = names
+                .flat_map(|(kind, _, some)| some.iter().map(move |name| named(name, behind_words(kind))))
+                .collect();
             parts.push(Part { said, names, care: false });
         }
         if !self.out.is_empty() {
@@ -453,6 +497,9 @@ impl Report {
         let alone = |said: String, care: bool| Part { said, names: Vec::new(), care };
         if self.here > 0 {
             parts.push(alone(crate::find_songs::here_words(self.here), false));
+        }
+        if self.by_name > 0 {
+            parts.push(alone(crate::find_songs::by_name_words(self.by_name), true));
         }
         if self.twice > 0 {
             parts.push(alone(crate::find_songs::twice_words(self.twice), false));
@@ -560,7 +607,7 @@ impl Report {
 
 impl Came {
     /// What to look at in it, each in a few words.
-    fn to_look_at(&self) -> Vec<String> {
+    pub(crate) fn to_look_at(&self) -> Vec<String> {
         let mut why = Vec::new();
         if !self.missing.is_empty() {
             why.push(tf(
@@ -617,8 +664,22 @@ impl Stays {
                 tf("settings.import_report.stays.library", "in the library {name}", &[("name", name)])
             }
             Stays::Played => t("settings.import_report.stays.played", "a macro or another slide plays it").to_owned(),
+            Stays::WentOver => t(
+                "settings.import_report.stays.went_over",
+                "it took the place of the one here, which is in the backup folder in the library\u{2019}s folder",
+            )
+            .to_owned(),
         }
     }
+}
+
+/// That a song of an import stays, by its title, and why.
+pub fn stays_words(song: &Stayed) -> String {
+    tf(
+        "notices.undo.import_stays_one",
+        "{title} stays in your library: {why}.",
+        &[("title", &crate::load::song_pair::title_words(&song.title)), ("why", &song.why.words())],
+    )
 }
 
 /// How many songs stay when an import is taken back.
@@ -694,37 +755,138 @@ fn read(file: &Path) -> Option<Report> {
     (report.format == FORMAT).then_some(report)
 }
 
-/// The report at this place, 1 the newest; and how many are kept. Reads the disk.
+/// The report at this place, 1 the newest; and how many are kept. One that waits to be written counts as
+/// the others do: without it, the import before it would be taken for the newest. Reads the disk.
 pub fn at(folder: &Path, number: usize) -> (Option<Report>, usize) {
-    let files = files(folder);
-    (number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| read(file)), files.len())
+    at_by(folder, number, files)
 }
 
-/// The report of this id. Reads the disk.
+fn at_by(folder: &Path, number: usize, in_files: impl FnOnce(&Path) -> Vec<PathBuf>) -> (Option<Report>, usize) {
+    // Those that wait first: one written meanwhile is in both, and otherwise it would be in neither.
+    let mut files: Vec<PathBuf> =
+        not_written().iter().map(|(path, _)| path.clone()).filter(|path| path.parent() == Some(folder)).collect();
+    files.extend(in_files(folder));
+    files.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
+    files.dedup();
+    // (Once it is written, the oldest goes.)
+    files.truncate(KEPT);
+    let report =
+        number.checked_sub(1).and_then(|at| files.get(at)).and_then(|file| waiting(file).or_else(|| read(file)));
+    (report, files.len())
+}
+
+/// The report of this id, one that waits to be written too. Reads the disk.
 pub fn by_id(folder: &Path, id: Uuid) -> Option<Report> {
+    let waits = |(path, report): &&(PathBuf, Report)| report.id == id && path.parent() == Some(folder);
+    let waiting = not_written().iter().find(waits).map(|(_, report)| report.clone());
+    waiting.or_else(|| in_its_file(folder, id))
+}
+
+fn in_its_file(folder: &Path, id: Uuid) -> Option<Report> {
     let is_it = |file: &PathBuf| file.file_name().and_then(|name| name.to_str()).and_then(id_in) == Some(id);
     files(folder).iter().find(|file| is_it(file)).and_then(|file| read(file))
 }
 
 /// Writes a new report, and takes away the oldest past [`KEPT`]. Writes to the disk.
+#[cfg(test)]
 pub fn keep(folder: &Path, report: &Report) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     write(folder, report)?;
-    for old in files(folder).iter().skip(KEPT) {
-        let _ = std::fs::remove_file(old);
-    }
+    after_save(&folder.join(file_name(report)));
     Ok(())
 }
 
-fn write(folder: &Path, report: &Report) -> std::io::Result<()> {
-    let report = Report { format: FORMAT, ..report.clone() };
-    let bytes = serde_json::to_vec(&report).map_err(std::io::Error::other)?;
-    crate::whole_file::replace_note(&folder.join(file_name(&report)), &bytes)
+fn bytes(report: &Report) -> serde_json::Result<Vec<u8>> {
+    serde_json::to_vec(&Report { format: FORMAT, ..report.clone() })
 }
 
-/// Changes the report of this id as it is kept. One no longer kept stays gone. Writes to the disk.
+fn write(folder: &Path, report: &Report) -> std::io::Result<()> {
+    let bytes = bytes(report).map_err(std::io::Error::other)?;
+    crate::whole_file::replace_note(&folder.join(file_name(report)), &bytes)
+}
+
+/// The reports not in their files yet, by these: one is written again from here when its save failed,
+/// with what was changed in it meanwhile ([`change`]).
+static NOT_WRITTEN: Mutex<Vec<(PathBuf, Report)>> = Mutex::new(Vec::new());
+
+fn not_written() -> std::sync::MutexGuard<'static, Vec<(PathBuf, Report)>> {
+    NOT_WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The report that waits to be written to this file.
+fn waiting(file: &Path) -> Option<Report> {
+    not_written().iter().find(|(path, _)| path == file).map(|(_, report)| report.clone())
+}
+
+/// A new report's save, for the library's writer; `finish` puts in what is known only once the songs
+/// are written, on its thread. [`after_save`] comes after it.
+pub fn to_save(folder: &Path, report: Report, finish: impl FnOnce(&mut Report) + Send + 'static) -> Save {
+    let file = folder.join(file_name(&report));
+    let path = file.clone();
+    save(file, move || {
+        let mut report = report;
+        finish(&mut report);
+        // A report has no value that JSON cannot hold, so this cannot fail.
+        let bytes = bytes(&report).unwrap_or_default();
+        not_written().push((path, report));
+        bytes
+    })
+}
+
+/// The save of a report whose last one failed, as the report is when it is written. `None`: it is in its
+/// file.
+pub fn save_again(file: &Path) -> Option<Save> {
+    let (path, now) = (file.to_path_buf(), waiting(file)?);
+    Some(save(path.clone(), move || bytes(&waiting(&path).unwrap_or(now)).unwrap_or_default()))
+}
+
+fn save(file: PathBuf, content: impl FnOnce() -> Vec<u8> + Send + 'static) -> Save {
+    let mut save = Save::new(file, Kind::ImportReport, Guard::Any, content);
+    save.make_folder = true;
+    // Not a change of the user's own.
+    save.import = true;
+    save
+}
+
+/// After a report's save, on the same thread: once it is in its `file`, the oldest past [`KEPT`] go.
+pub fn after_save(file: &Path) {
+    if !file.is_file() {
+        return;
+    }
+    not_written().retain(|(path, _)| path != file);
+    for old in file.parent().map(files).unwrap_or_default().iter().skip(KEPT) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Whether this is a report's file, by its name.
+pub fn is_a_report(file: &Path) -> bool {
+    file.file_name().and_then(|name| name.to_str()).and_then(id_in).is_some()
+}
+
+/// What a report's file is called in the notices.
+pub fn its_name() -> &'static str {
+    t("settings.import_report.its_name", "The report of the import")
+}
+
+/// What the window says when a report couldn't be written.
+pub fn not_saved(error: &std::io::Error) -> String {
+    tf(
+        "settings.import_report.not_kept",
+        "The report of the import could not be saved: {error}",
+        &[("error", &crate::notices::write_problem(error))],
+    )
+}
+
+/// Changes the report of this id as it is kept, or as it waits to be. One no longer kept stays gone.
+/// Writes to the disk.
 pub fn change(folder: &Path, id: Uuid, change: impl FnOnce(&mut Report)) -> std::io::Result<()> {
-    let Some(mut report) = by_id(folder, id) else { return Ok(()) };
+    let waits = |(path, report): &&mut (PathBuf, Report)| report.id == id && path.parent() == Some(folder);
+    if let Some((_, report)) = not_written().iter_mut().find(waits) {
+        change(report);
+        return Ok(());
+    }
+    let Some(mut report) = in_its_file(folder, id) else { return Ok(()) };
     change(&mut report);
     write(folder, &report)
 }
@@ -735,10 +897,15 @@ pub fn change(folder: &Path, id: Uuid, change: impl FnOnce(&mut Report)) -> std:
 pub struct Whole {
     pub report: Uuid,
     pub songs: Vec<WholeSong>,
+    /// The songs here that it put its own version in place of.
+    pub replaced: Vec<Replaced>,
     /// The libraries it put songs into, each with the songs' keys; empty of any other song.
     pub libraries: Vec<IntoLibrary>,
     /// The playlists it made that nobody has changed.
     pub lists: Vec<Service>,
+    /// Of an import by hand, which has no report: the playlist's items or the library's songs it added,
+    /// new ones and ones that were here. [`Added::AllSongs`] where it added to neither.
+    pub by_hand: Option<Box<Added>>,
 }
 
 /// A song of an import, as it was brought in.
@@ -750,6 +917,15 @@ pub struct WholeSong {
     /// The print the import wrote its file with ([`Came::print`]), where the file was looked at and
     /// found to have it still; else empty.
     pub print: String,
+}
+
+/// A song that was here and got the import's version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replaced {
+    pub at: usize,
+    pub was: Arc<Presentation>,
+    /// As the import put it in.
+    pub now: Arc<Presentation>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -765,7 +941,8 @@ pub struct IntoLibrary {
 }
 
 impl Whole {
-    /// The songs a report names that are in the library, with their libraries as they are now.
+    /// The songs a report names that are in the library, with their libraries as they are now. (What it
+    /// put its own version in place of only the import itself knows.)
     pub fn of(report: &Report, songs: Vec<WholeSong>, state: &HomeState) -> Whole {
         let ids: HashMap<Uuid, Option<Uuid>> = report.songs.iter().map(|song| (song.id, song.library)).collect();
         let into: HashSet<Uuid> = report.songs.iter().filter_map(|song| song.library).collect();
@@ -796,7 +973,20 @@ impl Whole {
                 libraries[*into].gone.push(key);
             }
         }
-        Whole { report: report.id, songs, libraries, lists: playlists_in::of_import(&state.services, report.id) }
+        let lists = playlists_in::of_import(&state.services, report.id);
+        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists, by_hand: None }
+    }
+
+    /// An import by hand: the new songs it brought, as they came, and the step it left (`added`).
+    pub fn by_hand(songs: Vec<WholeSong>, added: Added) -> Whole {
+        Whole {
+            report: Uuid::new_v4(),
+            songs,
+            replaced: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: Some(Box::new(added)),
+        }
     }
 
     /// The same import with only the songs at these places: those that went, for Redo.
@@ -849,8 +1039,38 @@ impl Whole {
     /// Takes the songs being deleted for good out of it; whether any is left.
     pub fn forget(&mut self, gone: impl Fn(usize) -> bool, named: impl Fn(&str) -> bool) -> bool {
         self.songs.retain(|song| !gone(song.at));
+        self.replaced.retain(|song| !gone(song.at));
         self.libraries.iter_mut().for_each(|library| library.songs.retain(|key| !named(key)));
-        !self.songs.is_empty() || !self.lists.is_empty()
+        !self.songs.is_empty() || !self.lists.is_empty() || !self.replaced.is_empty()
+    }
+
+    /// Which of the songs it went over can be as they were again, and which stay as they are, each with
+    /// why, as [`Whole::judge`] tells it of the songs that came: changed since, on the screens or open.
+    pub fn judge_replaced(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+    ) -> (Vec<Replaced>, Vec<(usize, Stays)>) {
+        let (mut again, mut stay) = (Vec::new(), Vec::new());
+        for song in self.replaced.iter().filter(|song| !state.removed_songs.contains(&song.at)) {
+            let Some(now) = show.presentations().get(song.at) else { continue };
+            if **now == *song.was {
+                continue;
+            }
+            let up = [show.live().map(|live| live.presentation), announced].contains(&Some(song.at));
+            if **now != *song.now || changed(song.at) {
+                stay.push((song.at, Stays::Changed));
+            } else if up {
+                stay.push((song.at, Stays::OnScreen));
+            } else if state.update_waits(song.at) {
+                stay.push((song.at, Stays::Open));
+            } else {
+                again.push(song.clone());
+            }
+        }
+        (again, stay)
     }
 
     /// What of it can go now, and what stays, each with why: a song goes only while it is as it
@@ -865,14 +1085,48 @@ impl Whole {
         announced: Option<usize>,
         changed: impl Fn(usize) -> bool,
     ) -> (Vec<usize>, Vec<(usize, Stays)>) {
+        self.judged(show, state, announced, changed, false)
+    }
+
+    /// The songs of an import by hand that stay whether or not it can come off the playlist or out of the
+    /// library it went into, each with why: they keep their place there.
+    pub fn stay_anyway(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+    ) -> Vec<(usize, Stays)> {
+        self.judged(show, state, announced, changed, true).1
+    }
+
+    /// `off`: as if it was off the playlist or out of the library an import by hand went into.
+    fn judged(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+        off: bool,
+    ) -> (Vec<usize>, Vec<(usize, Stays)>) {
         let songs = show.presentations();
         let finder = crate::studio::SongFinder::new(show, state);
-        let (playlists, titles) = in_playlists(&finder, state, &playlists_in::that_go(&state.services, &self.lists));
+        let went_into = self.by_hand.as_deref().filter(|_| off);
+        let mut but = playlists_in::that_go(&state.services, &self.lists);
+        if let Some(Added::Playlist(items)) = went_into {
+            but.push(items.playlist);
+        }
+        let (playlists, titles) = in_playlists(&finder, state, &but);
         let played = played(show, state, &finder);
         let mut own: HashMap<&str, HashSet<Uuid>> = HashMap::new();
         for library in &self.libraries {
             for key in &library.songs {
                 own.entry(key.as_str()).or_default().insert(library.id);
+            }
+        }
+        if let Some(Added::Library { id, songs }) = went_into {
+            for key in songs {
+                own.entry(key.as_str()).or_default().insert(*id);
             }
         }
         let mut others: HashMap<&str, &str> = HashMap::new();
@@ -1002,6 +1256,29 @@ pub(crate) mod tests {
     use crate::find_songs::tests::Tree;
     use crate::i18n::with_language;
 
+    /// A song the import went over is as it was again, unless somebody changed it since or it is on the
+    /// screens; the report names those that stay, and is kept with them.
+    #[test]
+    fn a_song_an_import_went_over_goes_back_to_what_it_was() {
+        let (mut show, state, mut whole) = library();
+        let was = Arc::new(sp_model::parse_song_text("Before", "Another line\n"));
+        let now = show.presentations()[0].clone();
+        whole.replaced = vec![Replaced { at: 0, was: was.clone(), now }];
+        let judged = |show: &Show, changed: bool| whole.judge_replaced(show, &state, None, |_| changed);
+        let (again, stay) = judged(&show, false);
+        assert!(stay.is_empty() && again.len() == 1 && again[0].was == was);
+        assert_eq!(judged(&show, true), (Vec::new(), vec![(0, Stays::Changed)]));
+        assert_eq!(whole.judge_replaced(&show, &state, Some(0), |_| false).1, [(0, Stays::OnScreen)]);
+        show.put_presentation(0, Arc::new(sp_model::parse_song_text("Before", "A third\n")));
+        assert_eq!(judged(&show, false).1, [(0, Stays::Changed)]);
+        show.put_presentation(0, was.clone());
+        assert_eq!(judged(&show, false), (Vec::new(), Vec::new()), "it is already");
+        let report = Report { replaced: vec![(was.id, "Before".to_owned())], ..Report::default() };
+        assert!(report.can_go_back());
+        let read: Report = serde_json::from_str("{\"format\":1}").expect("a report from before");
+        assert!(read.replaced.is_empty());
+    }
+
     /// Five songs of an import, in the library it made (Youth), and one there before.
     fn library() -> (Show, HomeState, Whole) {
         let songs: Vec<Arc<Presentation>> = ["Before", "Harbour", "Lantern", "Morning", "River", "Valley"]
@@ -1014,6 +1291,7 @@ pub(crate) mod tests {
         let whole = Whole {
             report: Uuid::new_v4(),
             songs: (1..songs.len()).map(|at| WholeSong { at, was: songs[at].clone(), print: String::new() }).collect(),
+            replaced: Vec::new(),
             libraries: vec![IntoLibrary {
                 id: youth.id,
                 name: youth.name.clone(),
@@ -1022,6 +1300,7 @@ pub(crate) mod tests {
                 gone: Vec::new(),
             }],
             lists: Vec::new(),
+            by_hand: None,
         };
         state.libraries = vec![youth];
         (Show::new(songs), state, whole)
@@ -1063,6 +1342,41 @@ pub(crate) mod tests {
         assert_eq!(go, [4, 5]);
         let sunday = || Stays::Playlist("Sunday".to_owned());
         assert_eq!(stay, [(1, sunday()), (2, sunday()), (3, Stays::Library("Hymns".to_owned()))]);
+    }
+
+    /// A song of an import by hand that stays for another reason than the playlist or library the import
+    /// went into is told beforehand, so that it keeps its place there.
+    #[test]
+    fn what_stays_anyway_is_told_apart_from_what_only_the_imports_own_list_holds() {
+        let (mut show, mut state, mut whole) = library();
+        let youth = whole.libraries.remove(0);
+        for at in 1..=5 {
+            let item = Item::song(state.song_keys[at].clone(), whole.songs[at - 1].was.title.clone());
+            state.services.list[0].items.push(item);
+        }
+        state.services.list[0].name = "Sunday".to_owned();
+        let changed = Presentation { title: "Harbour Lights".to_owned(), ..(*whole.songs[0].was).clone() };
+        show.replace_presentation(1, Arc::new(changed));
+        let anyway = |state: &HomeState, whole: &Whole| whole.stay_anyway(&show, state, None, |at| at == 4);
+        let changed = [(1, Stays::Changed), (4, Stays::Changed)];
+        // Into the library: the playlist holds them all.
+        whole.by_hand = Some(Box::new(Added::Library { id: youth.id, songs: youth.songs.clone() }));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        let items = std::mem::take(&mut state.services.list[0].items);
+        assert_eq!(anyway(&state, &whole), changed);
+        // Into the playlist: the library holds them all, until it is gone.
+        state.services.list[0].items = items;
+        whole.by_hand = Some(Box::new(Added::Playlist(crate::removed::RemovedItems {
+            playlist: 0,
+            name: "Sunday".to_owned(),
+            items: Vec::new(),
+            live_item: None,
+            chosen: None,
+        })));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        state.libraries.clear();
+        assert_eq!(anyway(&state, &whole), changed);
+        assert_eq!(judge(&show, &state, &whole).1.len(), 5, "once it can't come off, all stay");
     }
 
     #[test]
@@ -1197,6 +1511,7 @@ pub(crate) mod tests {
             when: 1_766_500_000,
             from: vec![("Main".to_owned(), 3), ("Youth".to_owned(), 1), ("Empty".to_owned(), 0)],
             here: 2,
+            by_name: 1,
             songs: vec![
                 Came { lost: vec![("timers".to_owned(), 2), ("timer-actions".to_owned(), 1)], ..came("Harbour") },
                 Came { lost: vec![("sounds".to_owned(), 1)], missing: vec!["sky.jpg".to_owned()], ..came("Lantern") },
@@ -1229,6 +1544,7 @@ pub(crate) mod tests {
                     "1 song could not come in.",
                     "1 file had a problem.",
                     "2 already in your library were left out.",
+                    "1 presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
                 ]
             );
             let counts = report.text(false);
@@ -1266,6 +1582,55 @@ pub(crate) mod tests {
             report.put_back(&ids);
             assert!(report.back.is_none() && report.can_go_back());
         });
+    }
+
+    /// A report that couldn't be written is written on a later try, with its prints and with what was
+    /// taken back meanwhile.
+    #[test]
+    fn a_report_that_couldnt_be_written_is_written_later_as_it_is_by_then() {
+        let tree = Tree::new("import-report-again");
+        let folder = tree.0.join("Imports");
+        // (A file is in the folder's way.)
+        std::fs::write(&folder, b"").unwrap();
+        let report = Report { id: Uuid::new_v4(), when: 1000, ..report() };
+        let save = to_save(&folder, report.clone(), |report| report.songs[0].print = "print".to_owned());
+        let file = save.path.clone();
+        assert!(is_a_report(&file) && save.kind == Kind::ImportReport);
+        let writer = crate::writer::Writer::start(|| {});
+        let write = |save: Save| {
+            let file = save.path.clone();
+            writer.write(save);
+            writer.then(Vec::new(), move || {
+                after_save(&file);
+                Ok(())
+            });
+            writer.drain();
+            writer.finished()
+        };
+        assert!(matches!(write(save).as_slice(), [crate::writer::Done::Failed { import: true, .. }]));
+        change(&folder, report.id, |report| report.taken_back(5, &[], Vec::new())).unwrap();
+        let again = save_again(&file).expect("it waits");
+        std::fs::remove_file(&folder).unwrap();
+        assert!(matches!(write(again).as_slice(), [crate::writer::Done::Written { .. }]));
+        let kept = by_id(&folder, report.id).expect("it is kept");
+        assert!(kept.songs[0].print == "print" && kept.back.is_some());
+        assert!(save_again(&file).is_none(), "once");
+    }
+
+    /// A report written on the writer's thread just as the folder has been read is found all the same.
+    #[test]
+    fn a_report_written_while_they_are_counted_is_not_missed() {
+        let tree = Tree::new("import-report-meanwhile");
+        let folder = tree.0.join("Imports");
+        let [before, newest] = [1000, 2000].map(|when| Report { id: Uuid::new_v4(), when, ..report() });
+        keep(&folder, &before).unwrap();
+        not_written().push((folder.join(file_name(&newest)), newest.clone()));
+        let (found, kept) = at_by(&folder, 1, |folder| {
+            let listed = files(folder);
+            keep(folder, &newest).unwrap();
+            listed
+        });
+        assert_eq!((found.map(|report| report.id), kept), (Some(newest.id), 2));
     }
 
     #[test]

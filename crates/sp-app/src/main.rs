@@ -83,6 +83,7 @@ mod load;
 mod log_scrub;
 mod logos;
 mod macros;
+mod main_pool;
 mod make_cli;
 mod mcp;
 mod media;
@@ -999,6 +1000,14 @@ pub(crate) enum By {
 }
 
 impl By {
+    /// A page, by its name and what it may do: a phone joined to the room by its code is told apart.
+    pub(crate) fn of_page(role: remote::policy::Role, name: String) -> By {
+        match role {
+            remote::policy::Role::Room => Self::RoomPhone(name),
+            _ => Self::Page(name),
+        }
+    }
+
     pub(crate) fn words(&self) -> String {
         use crate::i18n::{t, tf};
 
@@ -1028,6 +1037,8 @@ struct ShowHistory {
     /// Each step, when it was taken (a count), and who took it.
     undo: Vec<(ShowStep, u64, By)>,
     redo: Vec<(ShowStep, u64, By)>,
+    /// Who took back each step there is to redo, by its count.
+    undone_by: HashMap<u64, By>,
     next: u64,
     by: By,
 }
@@ -1058,6 +1069,18 @@ enum ShowStep {
     Removed(Box<removed::Removed>),
 }
 
+impl ShowStep {
+    /// The import it is, where it is one taken back only as far as nobody touched it.
+    fn import(&self) -> Option<&import_report::Whole> {
+        let ShowStep::Removed(removed) = self else { return None };
+        let removed::Removed::Import(added) = &**removed else { return None };
+        match &**added {
+            file_import::Added::Whole(whole) => Some(whole),
+            _ => None,
+        }
+    }
+}
+
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
     /// The number the step has from now on, taken back and done again too.
@@ -1077,7 +1100,7 @@ impl ShowHistory {
         if self.undo.len() > 100 {
             self.undo.remove(0);
         }
-        self.redo.clear();
+        self.clear_redo();
     }
 
     /// Drops every step for a song, after it was changed in a way that isn't kept here.
@@ -1166,25 +1189,81 @@ impl ShowHistory {
         self.next
     }
 
-    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
-    /// puts back what went.
-    fn took_back(&mut self, went: import_report::Whole) {
-        use file_import::Added;
-        use removed::Removed;
-        let its = |step: &ShowStep| {
-            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
-                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
-        };
-        self.undo.retain(|(step, _, _)| !its(step));
-        self.redo.clear();
-        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
-        self.redo.push((step, self.next, self.by.clone()));
+    /// Which step Undo takes next.
+    fn last_step(&self) -> Option<u64> {
+        self.undo.last().map(|(_, when, _)| *when)
+    }
+
+    /// An import was taken back from its report, not by Undo: Redo puts back what went, and no Undo steps
+    /// to it any more, but for the songs it went over that `stay` as it left them. Those keep a step, and
+    /// can be as they were once nothing holds them.
+    fn took_back(&mut self, went: import_report::Whole, stay: Vec<import_report::Replaced>) {
+        let import =
+            |whole| ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))));
+        let report = went.report;
+        let mut rest = (!stay.is_empty()).then(|| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced: stay,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        });
+        self.undo.retain_mut(|(step, _, _)| {
+            if step.import().is_none_or(|whole| whole.report != report) {
+                return true;
+            }
+            let rest = rest.take().map(import);
+            let stays = rest.is_some();
+            if let Some(rest) = rest {
+                *step = rest;
+            }
+            stays
+        });
+        if let Some(rest) = rest {
+            self.keep(import(rest));
+        }
+        self.clear_redo();
+        self.redo.push((import(went), self.next, self.by.clone()));
+        self.undone_by.insert(self.next, self.by.clone());
         self.next += 1;
+    }
+
+    /// The step just undone is an import by hand of which only this `went`: Redo puts back no more.
+    fn went_in_part(&mut self, went: &import_report::Whole) {
+        if let Some((step, _, _)) = self.redo.last_mut()
+            && step.import().is_some_and(|whole| whole.report == went.report)
+        {
+            *step = ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(
+                went.clone(),
+            )))));
+        }
+    }
+
+    /// The songs the import of this report went over, each as it was, while a step has them.
+    fn went_over(&self, report: Uuid) -> Vec<import_report::Replaced> {
+        let mut over: Vec<import_report::Replaced> = Vec::new();
+        let steps = self.undo.iter().chain(&self.redo).filter_map(|(step, _, _)| step.import());
+        for song in steps.filter(|whole| whole.report == report).flat_map(|whole| &whole.replaced) {
+            if !over.iter().any(|have| have.at == song.at) {
+                over.push(song.clone());
+            }
+        }
+        over
+    }
+
+    /// A song as it was before the first change to it that Undo can still take back.
+    fn first_was(&self, song: usize) -> Option<Arc<sp_model::Presentation>> {
+        self.undo.iter().find_map(|(step, _, _)| match step {
+            ShowStep::Song(at, was) if *at == song => Some(was.clone()),
+            _ => None,
+        })
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
     fn clear_redo(&mut self) {
         self.redo.clear();
+        self.undone_by.clear();
     }
 
     /// What the next redo would delete, as the command that would, by its row in the command list
@@ -1197,16 +1276,40 @@ impl ShowHistory {
     }
 
     /// Why a phone joined to the room may not take back (or, with `redo`, do again) the next step:
-    /// somebody else made it, and says who. The operator's work isn't undone from the hall. A phone's
-    /// own step under it waits until the other is taken back where it was made. `None` when it may,
-    /// and when there is no step.
-    fn not_a_room_phones(&self, redo: bool) -> Option<String> {
-        let (_, by) = self.next(redo)?;
-        (!matches!(by, By::RoomPhone(_))).then(|| {
-            i18n::tf(
-                "remote.refused.undo_not_a_phones",
-                "The last change was made {by}. A phone joined to the room undoes and redoes only changes made from such a phone.",
+    /// somebody else made it, or took it back, and says who and where to go for it. The operator's work
+    /// isn't undone from the hall, nor what the operator took back put there again. A phone's own step
+    /// under another's waits until that is taken back at the computer. `pending` is what was just deleted
+    /// in the window and isn't in the history yet. `None` when it may, and when there is no step.
+    fn not_a_room_phones(&self, redo: bool, pending: &[removed::Removed]) -> Option<String> {
+        let a_phones = |by: &By| matches!(by, By::RoomPhone(_));
+        let computer = By::Computer;
+        let (when, by) = match pending {
+            [] => (if redo { self.redo.last() } else { self.undo.last() }).map(|(_, when, by)| (when, by))?,
+            _ if redo => return None,
+            _ => (&self.next, &computer),
+        };
+        if !redo {
+            return (!a_phones(by)).then(|| {
+                i18n::tf(
+                    "remote.refused.undo_not_a_phones",
+                    "The last change was made {by}. Undo it at the computer first: a phone joined to the room undoes only changes made from such a phone.",
+                    &[("by", &by.words())],
+                )
+            });
+        }
+        if !a_phones(by) {
+            return Some(i18n::tf(
+                "remote.refused.redo_not_a_phones",
+                "The change to redo was made {by}. Redo it at the computer: a phone joined to the room redoes only changes made from such a phone.",
                 &[("by", &by.words())],
+            ));
+        }
+        let undone_by = self.undone_by.get(when).unwrap_or(&computer);
+        (!a_phones(undone_by)).then(|| {
+            i18n::tf(
+                "remote.refused.redo_undone_elsewhere",
+                "The last change was undone {by}. Redo it at the computer: a phone joined to the room redoes only what such a phone undid.",
+                &[("by", &undone_by.words())],
             )
         })
     }
@@ -1281,6 +1384,11 @@ impl ShowHistory {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
             (ShowStep::Song(index, song), when, by) => {
+                if redo {
+                    self.undone_by.remove(&when);
+                } else {
+                    self.undone_by.insert(when, self.by.clone());
+                }
                 to.push((ShowStep::Song(index, current), when, by));
                 Some((index, song))
             }
@@ -1297,6 +1405,11 @@ impl ShowHistory {
         let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
         match from.pop()? {
             (ShowStep::Removed(removed), when, by) => {
+                if redo {
+                    self.undone_by.remove(&when);
+                } else {
+                    self.undone_by.insert(when, self.by.clone());
+                }
                 to.push((ShowStep::Removed(removed.clone()), when, by));
                 Some(*removed)
             }
@@ -1893,6 +2006,14 @@ enum PackJob {
     Wrote {
         job: u64,
         result: Result<String, String>,
+        file: PathBuf,
+    },
+    /// What a pack's list says is in it, while it is being opened: its window comes with this.
+    Contents {
+        job: u64,
+        contents: pack::Contents,
+        library: Option<Uuid>,
+        stop: Arc<std::sync::atomic::AtomicBool>,
     },
     Opened {
         job: u64,
@@ -1901,6 +2022,8 @@ enum PackJob {
         /// Who says what is to come of songs here already.
         asked: pack_look::Asked,
         library: Option<Uuid>,
+        /// Set once its window was closed: it is to go again.
+        stop: Arc<std::sync::atomic::AtomicBool>,
     },
     /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
     /// the comparing went wrong (a panic).
@@ -1911,6 +2034,8 @@ enum PackJob {
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
+    /// Copying them went wrong (a panic).
+    NotKept(Box<pack_keep::Waiting>),
 }
 
 /// Where songs being imported go, besides the Songs folder: by default, the library shown (or,
@@ -2310,19 +2435,20 @@ struct Bringing<'a> {
 /// How an import knows a song the library has (`load::import_key`).
 use load::import_key;
 
-/// Where the library (`songs`) has a song being imported already: the song with its title and
-/// words (`have`, by [`import_key`]), else the one with its id (`ids`).
+/// Where the library (`songs`) has a song being imported already: the song `look` names (`have`,
+/// by [`import_key`]), else the one with its id (`ids`).
 fn already_here(
-    song: &sp_model::Presentation,
+    look: &(String, String),
+    id: Uuid,
     other_keys: &[(String, String)],
     have: &HashMap<(String, String), usize>,
     ids: &std::collections::HashSet<Uuid>,
     songs: &[Arc<sp_model::Presentation>],
 ) -> Option<usize> {
-    have.get(&import_key(song))
+    have.get(look)
         .or_else(|| other_keys.iter().find_map(|key| have.get(key)))
         .copied()
-        .or_else(|| ids.contains(&song.id).then(|| songs.iter().position(|s| s.id == song.id)).flatten())
+        .or_else(|| ids.contains(&id).then(|| songs.iter().position(|s| s.id == id)).flatten())
 }
 
 /// Whether a song's file is one of the library's own, in its Songs folder.
@@ -2375,6 +2501,8 @@ struct Imported {
     landed: Vec<usize>,
     /// Those of them that came in now.
     came: Vec<usize>,
+    /// The notice that says so.
+    notice: Option<u64>,
     /// The playlist they were added to.
     playlist: Option<String>,
     /// The library a drop on it put them into.
@@ -4048,6 +4176,9 @@ struct UiTarget<'a> {
     /// Testing aid: the size in pixels a capture run lays the window out at, drawn off the
     /// window (see `interface_size::capture_size`), instead of the window's own.
     offscreen: Option<[u32; 2]>,
+    /// Whether it is shown in the window: not while the window's size is still to be taken on
+    /// (see `surface_setup::SetUp::showing`).
+    shown: bool,
     /// Testing aid: a capture run, which draws the frame into a picture of its own afterwards
     /// (`capture`), so what the frame is drawn with goes to the GPU even when nothing is drawn
     /// into the window.
@@ -4089,7 +4220,7 @@ fn draw_ui(
     textures: &egui::TexturesDelta,
     times: &mut repaints::PaintTimes,
 ) {
-    let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, captured } = target;
+    let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, shown, captured } = target;
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
         let now = Instant::now();
@@ -4107,7 +4238,7 @@ fn draw_ui(
     // for the window to be drawn again at once, so a surface that keeps refusing costs little.
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
-    let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
+    let ask = offscreen.is_none() && shown && set_up.drawable() && set_up.may_ask(Instant::now());
     // The window's next picture is waited for a short while at most
     // (`surface_setup::Pictures::take`): whatever keeps it, the keys, `sp`, the phone remote and
     // the screens' next slide don't wait behind it. One that hasn't come is looked for at each
@@ -4270,6 +4401,10 @@ struct Running {
     /// Set when taking on a size live held the GPU for longer than `LIVE_RESIZE_WAIT`: the rest
     /// of that drag waits for the size to settle again, as before, until it ends.
     home_resize_held_back: bool,
+    /// Since when a new size has waited to be taken on.
+    home_resize_since: Option<Instant>,
+    /// When the window was last told a size.
+    home_size_changed: Option<Instant>,
     /// The windows audience screens are drawn in, one per screen that has one.
     screen_windows: Vec<ScreenWindow>,
     /// Windows of screens that were moved elsewhere or switched off, hidden, and dropped a
@@ -4742,7 +4877,7 @@ struct App {
     pack_rx: std::sync::mpsc::Receiver<PackJob>,
     /// Packs whose songs are being copied before they are gone over.
     packs_copying: Vec<pack_keep::Copying>,
-    /// How many imports have come in since the start (`App::library_stands`).
+    /// How many imports have come in since the start, and been taken back (`App::library_stands`).
     imports_in: u64,
     /// Every song pack opened whose job hasn't ended, with the file's name.
     packs_under_way: Vec<(u64, String)>,
@@ -4904,6 +5039,8 @@ struct App {
     file_imports: Vec<file_import::Batch>,
     /// The imports whose songs are coming into the library, the first of them now.
     coming_in: std::collections::VecDeque<coming_in::Coming>,
+    /// An import's songs are being taken in right now (`take_slice`): the saves are its own.
+    importing: bool,
     /// The name typed in the New window for the slides made from one file chosen there, by the
     /// file: the presentation takes it in place of the file's name.
     decks_named: HashMap<PathBuf, String>,
@@ -5015,6 +5152,9 @@ struct App {
     /// The library's copies of the pictures and videos song documents brought in this run, by
     /// the file each was copied from, so a file many songs show is copied once.
     document_copies: HashMap<std::path::PathBuf, std::path::PathBuf>,
+    /// How an import knows the songs without words that came in by one in this run
+    /// (`load::import_key`), by their ids.
+    came_without_words: HashMap<Uuid, (String, String)>,
     /// The pages of web page boxes: those on screen, and those loaded ahead (see `WebBox`).
     web_pages: Vec<WebBox>,
     /// Opening errors by page key. A box with a translated refusal can try again when reopened.
@@ -5686,6 +5826,8 @@ impl App {
             home_paced: surface_setup::Paced::default(),
             home_resize: None,
             home_resize_held_back: false,
+            home_resize_since: None,
+            home_size_changed: None,
             screen_windows: Vec::new(),
             retired: Vec::new(),
             ndi_sent: Vec::new(),
@@ -9995,31 +10137,6 @@ impl App {
             send(control::Reply::refused(commands::codes::Code::NotReady, control::closing_words()));
             return;
         }
-        if self.remote_call && !self.song_editing() {
-            let command = args.first().map(|word| word.to_lowercase());
-            if let Some(command @ ("undo" | "redo")) = command.as_deref()
-                && let Some(why) = self
-                    .history
-                    .next_removed_with_pending(command == "redo", self.pending_removed())
-                    .and_then(removed::Removed::at_computer)
-            {
-                send(control::Reply::refused(commands::codes::Code::RefusedHere, why.words()));
-                return;
-            }
-            // Something deleted, put back by Undo: a Redo deletes it again, so it is refused to
-            // whoever may not delete it themselves (a room phone).
-            if command.as_deref() == Some("redo")
-                && self.pending_removed().is_empty()
-                && let Some((role, via)) = self.remote_from
-                && let Some(row) = self.history.redo_deletes(self.show.presentations())
-            {
-                let at_a_room_box = self.remote.shared().is_some_and(|shared| shared.is_room_box());
-                if let Some(refused) = commands::policy::redo_refused(role, via, at_a_room_box, row) {
-                    send(control::Reply::refused(refused.code, refused.words()));
-                    return;
-                }
-            }
-        }
         self.keep_removed();
         // Who asked, for a Room box's rules while a main computer drives it (`room::follow`): `sp`
         // here is the room's admin; a page is as its role says, and none known is no admin.
@@ -12053,6 +12170,13 @@ impl App {
     /// greyed when it has nothing. After the frame's work (`redraw`), a change asks for the window
     /// to be drawn again, so the buttons follow at once.
     fn note_show_history(&mut self, redraw: bool) {
+        let last = self.last_step();
+        if let Some(running) = self.running.as_mut()
+            && running.home_state.notices.undo_is_at(last)
+            && redraw
+        {
+            running.home_window.request_redraw();
+        }
         let now = (self.show_can_step(false), self.show_can_step(true));
         if let Some(running) = self.running.as_mut()
             && running.home_state.show_history != now
@@ -12062,6 +12186,35 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+    }
+
+    /// Which step of the history Undo takes next; `None` while one just made isn't in it yet.
+    fn last_step(&self) -> Option<u64> {
+        let pending = self.running.as_ref().is_some_and(|running| !running.home_state.removed.is_empty());
+        if pending { None } else { self.history.last_step() }
+    }
+
+    /// Undo in the notice of an import by hand, which has no report: takes back what it brought as Undo
+    /// takes back a pack, so its songs go too, but for those somebody has touched since or has on the
+    /// screens. It stands for the step Edit › Undo has, and is there while that is the last.
+    fn take_back_by_hand(&mut self, notice: u64, step: u64) {
+        let songs = self.running.as_ref().and_then(|running| running.home_state.notices.brought(notice));
+        let (Some(songs), true) = (songs, self.last_step() == Some(step)) else { return };
+        // (Where they went is the step's to say: a song deleted since has gone from it.)
+        let Some(removed::Removed::Import(added)) = self.history.peek_removed(false) else { return };
+        let whole = import_report::Whole::by_hand(songs.to_vec(), (**added).clone());
+        let went = self.no_songs_coming().and_then(|()| {
+            let held = self.history.undo.pop();
+            self.take_back_import(&whole, &HashSet::new(), Vec::new(), false)
+                .inspect_err(|_| self.history.undo.extend(held))
+        });
+        self.with_state(|state| match went {
+            Ok(went) => {
+                state.notices.going_back(notice);
+                state.notices.taken_back_by_hand(&went);
+            }
+            Err(why) => state.notices.refuse(why),
+        });
     }
 
     fn undo_show(&mut self, redo: bool) {
@@ -12121,19 +12274,27 @@ impl App {
         {
             return Some(Err(NotStepped::Waits(why)));
         }
+        // Nor an import's songs taken out, while others come in: a pack passes over a song that is here.
+        if !redo
+            && let Some(removed::Removed::Import(added)) = self.history.peek_removed(redo)
+            && matches!(&**added, file_import::Added::Whole(_) | file_import::Added::AllSongs(_))
+            && let Err(why) = self.no_songs_coming()
+        {
+            return Some(Err(NotStepped::Waits(why)));
+        }
         let removed = self.history.step_removed(redo)?;
         // A whole import goes back as far as nobody touched it since, and says so.
         if let removed::Removed::Import(added) = &removed
             && let file_import::Added::Whole(whole) = &**added
         {
             let done = if redo {
-                self.put_import_back(whole);
-                Ok(())
+                self.put_import_back(whole).then_some(()).ok_or_else(|| removed.changed_since())
             } else {
-                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
-                    if let Some(running) = self.running.as_mut() {
-                        running.home_state.notices.info(went.words());
-                    }
+                self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
+                    self.with_state(|state| match &whole.by_hand {
+                        Some(_) => state.notices.taken_back_by_hand(&went),
+                        None => state.notices.info(went.words()),
+                    });
                 })
             };
             return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
@@ -12574,7 +12735,7 @@ impl App {
         self.kept_aside.0.retain(|index| !self.unsaved.contains(index));
         self.kept_aside.1.retain(|index| !self.themes_unsaved.contains(index));
         for index in std::mem::take(&mut self.unsaved) {
-            self.save_song_file(index, None);
+            self.save_song_file(index, None, false);
         }
         for index in std::mem::take(&mut self.themes_unsaved) {
             let Some(theme) = self.themes.get(index) else { continue };
@@ -12657,6 +12818,9 @@ impl App {
     /// What a song or theme is called in a notice, by its file; any other file (settings, the
     /// playlists…) by its name.
     fn saved_name(&self, path: &std::path::Path) -> Option<String> {
+        if import_report::is_a_report(path) {
+            return Some(import_report::its_name().to_owned());
+        }
         let Some(saved) = self.whose_file(path) else {
             return Some(crate::i18n::quoted(&file_name(path)));
         };
@@ -12674,6 +12838,9 @@ impl App {
 
     /// What the next start calls what is saved in this file, as [`App::keep_failed_aside`] names it.
     fn plain_name(&self, path: &std::path::Path) -> String {
+        if import_report::is_a_report(path) {
+            return import_report::its_name().to_owned();
+        }
         let title = match self.whose_file(path) {
             Some(Saved::Song(index)) => self.show.presentations().get(index).map(|song| song.title.clone()),
             Some(Saved::Theme(index)) => self.themes.get(index).map(|theme| theme.name.clone()),
@@ -12691,7 +12858,7 @@ impl App {
     /// media bin's or the note of the theme in use. A song or theme deleted since, or whose file
     /// changed outside meanwhile (held for Reload or Keep mine), is no longer tried.
     fn save_again(&mut self, due: writer::Due) {
-        let writer::Due { path, kind, keep_old_in } = due;
+        let writer::Due { path, kind, keep_old_in, import } = due;
         let path = path.as_path();
         // A pending or in-flight playlist save already covers this retry.
         if kind == writer::Kind::Playlists
@@ -12704,6 +12871,15 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             running.home_state.live_values.retry_save();
+            return;
+        }
+        if kind == writer::Kind::ImportReport {
+            match import_report::save_again(path) {
+                Some(save) => self.write_import_report(save),
+                None => {
+                    self.retries.done(path);
+                }
+            }
             return;
         }
         if !matches!(kind, writer::Kind::Song | writer::Kind::Theme) {
@@ -12732,7 +12908,7 @@ impl App {
         }
         match self.whose_file(path) {
             Some(Saved::Song(index)) => {
-                self.save_song_file(index, keep_old_in);
+                self.save_song_file(index, keep_old_in, import);
                 if self.held_songs.contains(&index) {
                     self.retries.done(path);
                 }
@@ -12751,14 +12927,14 @@ impl App {
     }
 
     /// The save of a settings file, the playlists, the libraries, the media bin, which videos' scaling
-    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song or theme, or with no
-    /// window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
+    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song, a theme or
+    /// an import's report, or with no window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
     fn current_save(&self, kind: writer::Kind) -> Option<Result<writer::Save, String>> {
         use whole_file::What;
         use writer::Kind;
         let state = &self.running.as_ref()?.home_state;
         Some(match kind {
-            Kind::Song | Kind::Theme => return None,
+            Kind::Song | Kind::Theme | Kind::ImportReport => return None,
             // (Each written by the thread that has it, never by the writer: `whole_file::save_now`.)
             Kind::Settings(What::Mixer | What::Atem | What::Sources | What::Outputs) => return None,
             Kind::Playlists | Kind::Settings(What::Playlists) => service::to_save(&state.services),
@@ -12789,7 +12965,7 @@ impl App {
     /// is kept: a song or theme named by its title and the time, any other (a settings file, the
     /// playlists…) by its own name and the time, as the app has it now. The log says where, or why
     /// it couldn't be.
-    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64) {
+    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64, import: bool) {
         let (title, ending, bytes) = match self.whose_file(path) {
             Some(Saved::Song(index)) => {
                 let Some(song) = self.show.presentations().get(index) else { return };
@@ -12821,7 +12997,7 @@ impl App {
                 );
             }
             Err(e) => {
-                self.slow_saves.lost(path, &title);
+                self.slow_saves.lost(path, &title, import);
                 applog::problem("saving", &format!("{title}: changes not saved ({e})"));
             }
         }
@@ -12831,8 +13007,9 @@ impl App {
     /// (the sample) is given one in the app's Songs folder, so a change to it is kept like any
     /// other. Bible passages are never saved as songs. A file changed outside the app since it
     /// was read is never saved over: the song waits on Reload or Keep mine, holding its changes.
-    /// With `keep_old_in`, the file as it was is copied into that folder first.
-    fn save_song_file(&mut self, index: usize, keep_old_in: Option<PathBuf>) {
+    /// With `keep_old_in`, the file as it was is copied into that folder first. `import`: tried again
+    /// after an import's save of it failed.
+    fn save_song_file(&mut self, index: usize, keep_old_in: Option<PathBuf>, import: bool) {
         let songs_folder = bible_store::data_dir().map(|dir| dir.join("Songs"));
         if !self.app_made(index)
             && let (Some(None), Some(song)) = (self.sources.get(index), self.show.presentations().get(index))
@@ -12848,13 +13025,20 @@ impl App {
             return;
         }
         let in_songs_folder = songs_folder.is_some_and(|folder| target.parent() == Some(folder.as_path()));
-        self.write_song(index, target, in_songs_folder, keep_old_in);
+        self.write_song(index, target, in_songs_folder, keep_old_in, import);
     }
 
     /// Hands a song to the library's writer to be written to `file` (its folder made first if
     /// `make_folder`), from now on the file it lives in. Saved only over the file as the app last
     /// saw it (see `outside`).
-    fn write_song(&mut self, index: usize, file: PathBuf, make_folder: bool, keep_old_in: Option<PathBuf>) {
+    fn write_song(
+        &mut self,
+        index: usize,
+        file: PathBuf,
+        make_folder: bool,
+        keep_old_in: Option<PathBuf>,
+        import: bool,
+    ) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         // Never a song deleted: its file went to the Trash, or is one the app leaves alone.
         if self.running.as_ref().is_some_and(|running| running.home_state.removed_songs.contains(&index)) {
@@ -12879,6 +13063,7 @@ impl App {
         });
         save.make_folder = make_folder;
         save.keep_old_in = keep_old_in;
+        save.import = import || self.importing;
         let seq = self.writer.write(save);
         self.stamps.writing(&file, seq);
         if let Some(source) = self.sources.get_mut(index) {
@@ -12960,7 +13145,7 @@ impl App {
                     }
                     continue;
                 }
-                writer::Done::Failed { path, seq, kind, error, keep_old_in } => {
+                writer::Done::Failed { path, seq, kind, error, keep_old_in, import } => {
                     self.stamps.written(&path, seq, None);
                     if self.playlists_handed.as_ref().is_some_and(|(handed, _)| *handed == seq) {
                         self.playlists_handed = None;
@@ -12969,15 +13154,17 @@ impl App {
                         // Quitting: never tried again (the quit would wait for ever), but kept
                         // in the library's "Not saved" folder, so the change isn't lost.
                         self.retries.done(&path);
-                        self.keep_failed_aside(&path, kind, seq);
+                        self.keep_failed_aside(&path, kind, seq, import);
                         kind.problem(&path, &error)
                     } else {
                         // Tried again after a wait (another program may have held the file for
                         // a moment); said the first time, logged each time.
-                        if !self.retries.failed(&path, Instant::now(), kind, keep_old_in) {
+                        if !self.retries.failed(&path, Instant::now(), kind, keep_old_in, import) {
                             continue;
                         }
-                        whole_file::trying_again(&kind.problem(&path, &error))
+                        let problem = kind.problem(&path, &error);
+                        // (An import's report never goes in "Not saved", which this says.)
+                        if kind == writer::Kind::ImportReport { problem } else { whole_file::trying_again(&problem) }
                     }
                 }
                 // A settings file the start could neither read nor keep aside: said the first
@@ -13035,6 +13222,9 @@ impl App {
             | outside::Waiting::Pack(_)
             | outside::Waiting::LookInPack(_)
             | outside::Waiting::Playlist(_)
+            | outside::Waiting::SeeSongs(_)
+            | outside::Waiting::TakeBack(_)
+            | outside::Waiting::SavedFile(_)
             | outside::Waiting::Camera
             | outside::Waiting::Agent(_) => return,
             outside::Waiting::Song(index) => self.show.presentations().get(index).map_or_else(
@@ -13462,6 +13652,35 @@ impl App {
             self.go_to_playlist_in(id);
             return;
         }
+        if let outside::Waiting::SavedFile(id) = what {
+            self.with_state(|state| {
+                if let Some(Err(why)) = state.notices.saved_file(id).map(unfinished_start::show_file) {
+                    state.notices.trouble(why.to_string());
+                }
+            });
+            return;
+        }
+        if let outside::Waiting::SeeSongs(id) | outside::Waiting::TakeBack(id) = what {
+            let Some(notices) = self.running.as_ref().map(|running| &running.home_state.notices) else { return };
+            let Some(report) = notices.import_in(id) else {
+                match (what, notices.step_of(id)) {
+                    (outside::Waiting::SeeSongs(_), _) => self.see_songs_of(id),
+                    (_, Some(step)) => self.take_back_by_hand(id, step),
+                    _ => {}
+                }
+                return;
+            };
+            if matches!(what, outside::Waiting::SeeSongs(_)) {
+                self.see_songs_in(report);
+                return;
+            }
+            let begun = self.start_taking_back(import_report_cli::Which::Id(report), None);
+            self.with_state(|state| match begun {
+                Ok(()) => state.notices.going_back(id),
+                Err(problem) => state.notices.info(problem),
+            });
+            return;
+        }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
         if let outside::Waiting::Agent(number) = what {
             self.agent_answered(number, reload);
@@ -13481,6 +13700,9 @@ impl App {
                 | outside::Waiting::Pack(_)
                 | outside::Waiting::LookInPack(_)
                 | outside::Waiting::Playlist(_)
+                | outside::Waiting::SeeSongs(_)
+                | outside::Waiting::TakeBack(_)
+                | outside::Waiting::SavedFile(_)
                 | outside::Waiting::Camera
                 | outside::Waiting::Agent(_),
                 _,
@@ -13561,18 +13783,21 @@ impl App {
             }
             self.kept_aside.0.push(index);
             let Some(song) = self.show.presentations().get(index) else { continue };
+            let its_file = load::song_file_for(&self.sources.get(index).cloned().flatten().unwrap_or_default());
             match keep_in_not_saved(&song.title, load::SONG_EXTENSION, sp_model::to_json(song).as_bytes()) {
-                Ok(file) => applog::problem(
-                    "outside",
-                    &format!(
-                        "{}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
-                        song.title,
-                        file_name(&file)
-                    ),
-                ),
+                Ok(file) => {
+                    self.slow_saves.settled(&its_file);
+                    applog::problem(
+                        "outside",
+                        &format!(
+                            "{}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
+                            song.title,
+                            file_name(&file)
+                        ),
+                    );
+                }
                 Err(e) => {
-                    let file = self.sources.get(index).cloned().flatten().unwrap_or_default();
-                    self.slow_saves.lost(&load::song_file_for(&file), &song.title);
+                    self.slow_saves.lost(&its_file, &song.title, false);
                     applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
                 }
             }
@@ -13583,17 +13808,21 @@ impl App {
             }
             self.kept_aside.1.push(index);
             let Some(theme) = self.themes.get(index) else { continue };
+            let its_file = theme_store::file_of(theme).unwrap_or_default();
             match keep_in_not_saved(&theme.name, "sptheme", theme.to_json().as_bytes()) {
-                Ok(file) => applog::problem(
-                    "outside",
-                    &format!(
-                        "the theme {}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
-                        theme.name,
-                        file_name(&file)
-                    ),
-                ),
+                Ok(file) => {
+                    self.slow_saves.settled(&its_file);
+                    applog::problem(
+                        "outside",
+                        &format!(
+                            "the theme {}: its file changed outside SoftPresenter; SoftPresenter's version is kept in Not saved/{}",
+                            theme.name,
+                            file_name(&file)
+                        ),
+                    );
+                }
                 Err(e) => {
-                    self.slow_saves.lost(&theme_store::file_of(theme).unwrap_or_default(), &theme.name);
+                    self.slow_saves.lost(&its_file, &theme.name, false);
                     applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
                 }
             }
@@ -13728,6 +13957,13 @@ impl App {
             }
             None => None,
         };
+        self.plan_songs(&indices, playlist_file)
+    }
+
+    /// Plans a song pack of the songs at these places, and of the playlist they are in.
+    fn plan_songs(&self, indices: &[usize], playlist_file: Option<pack::PlaylistFile>) -> Result<pack::Export, String> {
+        let running = self.running.as_ref().ok_or(crate::i18n::t("notices.not_ready", "The app isn't ready."))?;
+        let state = &running.home_state;
         let songs: Vec<sp_model::Presentation> = indices
             .iter()
             .filter(|index| !self.app_made(**index) && !state.removed_songs.contains(index))
@@ -13772,7 +14008,8 @@ impl App {
         let name = to.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         let job = self.start_job();
         std::thread::spawn(move || {
-            let _ = tx.send(PackJob::Wrote { job, result: export.write(&to) });
+            let result = export.write(&to);
+            let _ = tx.send(PackJob::Wrote { job, result, file: to });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13791,10 +14028,9 @@ impl App {
         }
     }
 
-    /// Makes a song pack from the window: says what will be in the file and what won't, asks
-    /// whether the videos go in it (`home/pack_sheet.rs`), and where to save it, in a window that
-    /// leaves the app going meanwhile (`dialogs`). Songs that use no videos, with nothing to be
-    /// told of, are only asked where to.
+    /// Makes a song pack from the window, the same way of a playlist, of several songs and of one: a
+    /// small window says what will be in the file (`home/pack_sheet.rs`), and Save to a File… asks where
+    /// to, in a window that leaves the app going meanwhile (`dialogs`).
     fn export_from_window(&mut self, indices: &[usize], playlist: Option<usize>) {
         let export = match self.plan_pack(indices, playlist) {
             Ok(export) => export,
@@ -13818,16 +14054,10 @@ impl App {
             ),
             pack::ENDING
         );
-        let left_out = self.not_in_pack(&export);
-        let nothing_to_tell = left_out.is_empty() && export.airplay_left_out.is_empty();
-        if playlist.is_none() && export.videos.is_empty() && nothing_to_tell {
-            return self.ask_where_to_save(Box::new(export), file);
-        }
-        let mut told = vec![export.holds()];
-        told.extend(left_out);
-        let size = (!export.videos.is_empty()).then(|| pack::size_words(export.video_bytes()));
+        let lacks = export.what_stays().into_iter().chain(self.not_in_pack(&export)).collect();
+        let told = Self::main_theme_told(&export);
         if let Some(running) = self.running.as_mut() {
-            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, told, size));
+            running.home_state.pack_to_take = Some(home::pack_sheet::Taking::new(export, file, lacks, told));
             running.home_window.request_redraw();
         }
     }
@@ -13835,8 +14065,18 @@ impl App {
     /// Opens a song pack on a thread of its own, where it is compared with what is here
     /// (`pack_look`), and returns that it is under way. `asked` says who chooses what comes of
     /// songs the library has already. Songs go into `library`, if one is named.
-    fn open_pack(&mut self, path: PathBuf, asked: pack_look::Asked, library: Option<Uuid>) -> pack_keep::Step {
+    /// `without`: the titles of the songs to leave out of it.
+    fn open_pack(
+        &mut self,
+        path: PathBuf,
+        asked: pack_look::Asked,
+        without: Vec<String>,
+        library: Option<Uuid>,
+    ) -> pack_keep::Step {
         use pack_keep::Step::Done;
+        if self.quitting.is_some() {
+            return Done(Err(bringing::SONGS_AT_QUIT.to_owned()));
+        }
         let Some(dir) = bible_store::data_dir() else {
             return Done(Err(
                 crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned()
@@ -13853,7 +14093,8 @@ impl App {
                     return Done(Err(crate::i18n::t("notices.not_ready", "The app isn't ready.").to_owned()));
                 }
             };
-            let opened = pack::open(&path, &staging).inspect_err(|_| {
+            let opened = pack::open(&path, &staging);
+            let opened = opened.and_then(|mut opened| opened.leave_out(&without).map(|()| opened)).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&staging);
             });
             let step = match opened {
@@ -13872,20 +14113,36 @@ impl App {
         let job = self.start_job();
         self.packs_under_way.push((job, name.clone()));
         let called = pack::shown(&name);
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         std::thread::spawn(move || {
             bringing::window_reads("a song pack opened");
-            // A fault in either is the pack's failure, and is said, as one in comparing it again is.
+            // A fault in any of it is the pack's failure, and is said, as one in comparing it again is.
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                pack::open(&path, &staging).map(|opened| {
+                // Its list first: whoever is asked about it needn't wait for its videos.
+                if asked == pack_look::Asked::Window
+                    && let Some(contents) = pack::contents(&path)
+                {
+                    let _ = tx.send(PackJob::Contents { job, contents, library, stop: stop.clone() });
+                    if let Some(waker) = &waker {
+                        let _ = waker.send_event(AppEvent::PackDone);
+                    }
+                    bringing::window_reads("a song pack's pictures and videos");
+                }
+                pack::open_until(&path, &staging, &stop).and_then(|mut opened| {
+                    opened.leave_out(&without)?;
                     let look = here.look(&opened);
-                    (opened, look)
+                    Ok((opened, look))
                 })
             }));
             let result = read.unwrap_or_else(|_| Err(file_import::went_wrong(&called)));
-            if result.is_err() {
+            let closed = stop.load(std::sync::atomic::Ordering::Relaxed);
+            if closed || result.is_err() {
                 let _ = std::fs::remove_dir_all(&staging);
             }
-            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library });
+            if closed {
+                return;
+            }
+            let _ = tx.send(PackJob::Opened { job, result: Box::new(result), asked, library, stop });
             if let Some(waker) = waker {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
@@ -13950,8 +14207,35 @@ impl App {
     fn finish_packs(&mut self) {
         while let Ok(done) = self.pack_rx.try_recv() {
             let (job, result) = match done {
-                PackJob::Wrote { job, result } => (job, result),
-                PackJob::Opened { job, result, asked, library } => match *result {
+                PackJob::Wrote { job, result: Ok(said), file } => {
+                    applog::event("pack", &said);
+                    self.finish_job(Some(job), Ok(said.clone()));
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.pack_saved(said, file);
+                        running.home_window.request_redraw();
+                    }
+                    continue;
+                }
+                PackJob::Wrote { job, result, .. } => (job, result),
+                PackJob::Contents { job, contents, library, stop } => {
+                    if self.asks_about_packs() {
+                        self.ask_about_pack(home::pack_sheet::Bringing::early(contents, library, job, stop));
+                    }
+                    continue;
+                }
+                // Its window was closed as it had just been opened.
+                PackJob::Opened { result, stop, .. } if stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                    if let Ok((opened, _)) = *result {
+                        pack_look::throw_away(opened.staging);
+                    }
+                    continue;
+                }
+                PackJob::Opened { job, result, asked, library, .. } => match *result {
+                    Ok((opened, look)) if self.pack_asked_ahead(job) => {
+                        applog::event("pack", &format!("opened: {}", look.told().join(" ")));
+                        self.pack_is_open(job, opened, look);
+                        continue;
+                    }
                     Ok((opened, look)) => {
                         if let Some(running) = self.running.as_mut() {
                             running.home_state.notices.came_that_far(job);
@@ -13964,7 +14248,7 @@ impl App {
                                 continue;
                             }
                             pack_look::Asked::Window if self.asks_about_packs() => {
-                                self.ask_about_pack(opened, look, library, job);
+                                self.ask_about_pack(home::pack_sheet::Bringing::new(opened, look, library, job));
                                 continue;
                             }
                             // Nobody to ask: both are kept of what is different, and it is told.
@@ -13979,7 +14263,13 @@ impl App {
                             pack_keep::Step::Copying(_) => continue,
                         }
                     }
-                    Err(problem) => (job, Err(problem)),
+                    Err(problem) => {
+                        // Its window, if it came ahead, goes: nothing of the pack is in.
+                        self.with_state(|state| {
+                            state.let_pack_go(job);
+                        });
+                        (job, Err(problem))
+                    }
                 },
                 PackJob::LookedAgain { job, opened, look } => {
                     self.pack_looked_again(job, opened, look.map(|look| *look));
@@ -13987,26 +14277,30 @@ impl App {
                 }
                 PackJob::Kept(waiting) => {
                     if let Some((job, result)) = self.pack_songs_copied(*waiting) {
-                        self.pack_finished(job, result, None);
+                        self.pack_finished(job, result, pack_in::Ended::default());
                     }
                     continue;
                 }
+                PackJob::NotKept(waiting) => {
+                    self.pack_songs_not_copied(*waiting);
+                    continue;
+                }
             };
-            self.pack_finished(Some(job), result, None);
+            self.pack_finished(Some(job), result, pack_in::Ended::default());
         }
     }
 
-    /// Says how a song pack's job went: in the log, to `job N`, and in the window, with a key that
-    /// opens the playlist that came, if one did.
-    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, playlist: Option<String>) {
+    /// Says how a song pack's job went: in the log, to `job N`, and in the window, in one line with
+    /// keys that open the playlist that came, show its songs and take it all back.
+    fn pack_finished(&mut self, job: Option<u64>, result: Result<String, String>, ended: pack_in::Ended) {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
             if let Some(job) = job {
                 running.home_state.notices.came_that_far(job);
             }
-            match (result, playlist) {
-                (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
+            match (result, ended.words) {
+                (Ok(_), Some(words)) => running.home_state.notices.came_in(words, ended.playlist, ended.report),
                 (result, _) => running.home_state.notices.outcome(result),
             }
             running.home_window.request_redraw();
@@ -14159,12 +14453,12 @@ impl App {
     fn import_songs_to(&mut self, paths: &[PathBuf], to: &SongsTo, then: impl FnOnce(&mut App, Imported) + 'static) {
         let (to, asked, library) = (to.clone(), self.as_asked(), self.library_for(to));
         let go = move |app: &mut App, found: Result<Vec<deck::Found>, String>| {
-            let (songs, done) = match found {
+            let (songs, mut done) = match found {
                 Ok(found) => app.start_decks(&found, &to, library),
                 Err(problem) => (Vec::new(), Imported { problems: vec![problem], ..Imported::default() }),
             };
             if songs.is_empty() {
-                app.say_imported(&done);
+                app.say_imported(&mut done);
                 then(app, done);
             } else {
                 app.read_songs(songs, to, done, asked, move |app, _, done| then(app, done));
@@ -14200,10 +14494,12 @@ impl App {
         let mut songs = Vec::new();
         for deck::Found { path, slides } in found {
             if pack::is_pack(path) {
-                match self.open_pack(path.clone(), pack_look::Asked::Window, library).said() {
+                match self.open_pack(path.clone(), pack_look::Asked::Window, Vec::new(), library).said() {
                     Ok(said) => done.packs.push(said),
                     Err(problem) => done.problems.push(problem),
                 }
+            } else if self.quitting.is_some() && (*slides || deck::is_presentation_file(path)) {
+                done.problems.push(bringing::SLIDES_AT_QUIT.to_owned());
             } else if deck::is_presentation_file(path) {
                 let deck_to = next_deck_to();
                 let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -14273,6 +14569,12 @@ impl App {
             .collect()
     }
 
+    /// What the media bin's files are called and where they are, to know the library's songs without
+    /// words by what they show.
+    fn import_bin(&self) -> load::Bin {
+        self.show.media().iter().map(|item| (item.id, (item.name.clone(), item.path.clone()))).collect()
+    }
+
     /// Every id the library has given out, a deleted song's included: its id stays taken, so a
     /// song imported in its place gets an id of its own.
     fn import_ids(&self) -> std::collections::HashSet<Uuid> {
@@ -14338,11 +14640,34 @@ impl App {
             done.problems.push(format!("{}{}", song.title, unreadable_here()));
             return;
         }
-        let look = import_key(&song);
-        if let Some(at) = already_here(&song, other_keys, have, ids, self.show.presentations()) {
+        // (By the files it shows as they were read: none is looked at here.)
+        let files = match &from {
+            Some(Bring::Document(shown)) => load::Files::Document(shown),
+            Some(Bring::Bundle(bringing, read)) => load::Files::Bundle(read, &bringing.opened.files),
+            Some(Bring::AsWritten(_)) | None => load::Files::Untold,
+        };
+        let look = import_key(&song, &files);
+        if let Some(at) = already_here(&look, song.id, other_keys, have, ids, self.show.presentations()) {
             done.problems.push(format!("{}{}", song.title, already()));
             done.first.get_or_insert(at);
             done.landed.push(at);
+            // Its pictures that don't open here are named, as those of a song that comes in are.
+            if let Some(Bring::Bundle(bringing, read)) = from
+                && !load::has_words(&song)
+            {
+                let opened = bringing.opened;
+                let files = read.slides.iter().filter_map(|(_, at)| opened.files.get(*at));
+                for file in files.filter(|file| file.mark.is_empty()) {
+                    let said = crate::i18n::tf(
+                        "notices.bundle.unreadable_media",
+                        "{name} (couldn't be read)",
+                        &[("name", &file.name)],
+                    );
+                    if !bringing.failed.contains(&said) {
+                        bringing.failed.push(said);
+                    }
+                }
+            }
             // A song in two of the folders imported goes into both their libraries; one dropped
             // on a library goes into it. Settings › Song files' Find brings only new songs into
             // the library of their songbook (`only_new`).
@@ -14397,6 +14722,10 @@ impl App {
         let (index, key) = self.store_song(song);
         if let Some(written) = as_written {
             done.as_written.push(load::WrittenVersion::new(self.show.presentations()[index].clone(), written));
+        }
+        let song = &self.show.presentations()[index];
+        if !load::has_words(song) {
+            self.came_without_words.insert(song.id, look.clone());
         }
         have.insert(look, index);
         done.first.get_or_insert(index);
@@ -14747,7 +15076,7 @@ impl App {
 
     /// Says in the notices what an import did (trouble when a file couldn't be read, else information:
     /// files read are out of sight), and returns the words.
-    fn say_imported(&mut self, done: &Imported) -> String {
+    fn say_imported(&mut self, done: &mut Imported) -> String {
         for problem in &done.problems {
             let logged = applog::file_kind::noted(problem, done.kinds.get(problem).map(String::as_str));
             applog::event("songs", &format!("not imported: {logged}"));
@@ -14874,7 +15203,10 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
+            let songs = self.show.presentations();
+            let came = done.came.iter().filter_map(|at| songs.get(*at).map(|song| (song.id, song.title.clone())));
+            let came = came.collect();
+            done.notice = running.home_state.notices.imported(kind, text.clone(), &done.as_written, None, came, None);
             running.home_window.request_redraw();
         }
         text
@@ -14883,6 +15215,11 @@ impl App {
     /// As [`App::start_deck`], with the playlist the presentation goes into too, once made, if
     /// `to` names one (it was dropped on it). For a command, gives its job.
     fn start_deck_to(&mut self, source: deck::Source, to: &SongsTo) -> Option<u64> {
+        // (Pictures chosen in the window: an import has looked already, `start_decks`.)
+        if self.quitting.is_some() {
+            self.say_trouble(bringing::SLIDES_AT_QUIT.to_owned());
+            return None;
+        }
         let (key, name) = (source.key(), source.name());
         if !self.decks.is_busy(&key) {
             match &to.playlist {
@@ -15241,7 +15578,7 @@ impl App {
         let index = self.show.add_presentation(Arc::new(song));
         self.sources.push(path.clone());
         if let Some(path) = path {
-            self.write_song(index, path, true, None);
+            self.write_song(index, path, true, None, false);
         }
         let key = song_ids::library_key(id, &title);
         if let Some(running) = self.running.as_mut() {
@@ -17012,6 +17349,8 @@ impl App {
             home_parts,
             home_resize,
             home_resize_held_back,
+            home_resize_since,
+            home_size_changed,
             gpu,
             egui_ctx,
             egui_renderer,
@@ -17046,7 +17385,10 @@ impl App {
         // `LIVE_RESIZE_WAIT` the rest of the drag falls back to taking the size on once it has
         // stopped changing for `SETTLE` (the window is stretched until then): the audience must
         // not see the operator resizing a window.
-        const SETTLE: Duration = Duration::from_millis(120);
+        // With Vulkan on Windows the window is shown nothing while its surface has another size
+        // (see `surface_setup::shown_only_when_it_fits`), every drag is held back from its first
+        // size on, and one that never rests has a size taken on every two seconds.
+        use surface_setup::SETTLE;
         const LIVE_RESIZE_WAIT: Duration = Duration::from_millis(8);
         // The surface always follows the window. A size the window took without a resize being
         // handled (moved onto the work area as it opened, on a slow computer) left egui drawing
@@ -17058,15 +17400,37 @@ impl App {
         // later at the soonest and less often the longer it fails (see `surface_setup`).
         let inner = window.inner_size();
         let window_size = (inner.width, inner.height);
+        let only_when_it_fits = surface_setup::shown_only_when_it_fits(gpu.device.adapter_info().backend);
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
-            *home_resize = Some((inner, Instant::now().checked_sub(SETTLE).unwrap_or_else(Instant::now)));
+            // A new size waits for its turn there, also one nothing told of yet; a set-up that
+            // was lost does not.
+            let since = if only_when_it_fits && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
+            *home_resize = Some((inner, Instant::now().checked_sub(since).unwrap_or_else(Instant::now)));
         }
         let hidden = running.home_occluded || window.is_minimized() == Some(true);
         home_next.hidden(hidden, surface_setup::is_picture);
+        // Minimised: a size it was told just before is no longer its own, and it is told one once
+        // it is back.
+        if only_when_it_fits && (inner.width == 0 || inner.height == 0) {
+            (*home_resize, *home_resize_since) = (None, None);
+        }
+        if only_when_it_fits && home_resize.is_some() {
+            *home_resize_held_back = true;
+        }
+        // In mid-drag: held back, and told a size within the last `SETTLE`.
+        let dragging = only_when_it_fits
+            && *home_resize_held_back
+            && home_size_changed.is_some_and(|told| told.elapsed() < SETTLE);
+        let mut took_size_on = false;
+        let mut take_on_at = None;
         if let Some((size, changed)) = *home_resize {
             let settled = changed.elapsed() >= SETTLE;
             let size = (size.width, size.height);
-            if !*home_resize_held_back || settled {
+            let since = *home_resize_since.get_or_insert_with(Instant::now);
+            let waiting = only_when_it_fits.then_some(since);
+            take_on_at = surface_setup::taken_on_at(*home_resize_held_back, changed, waiting);
+            if take_on_at.is_none_or(|at| at <= Instant::now()) {
+                take_on_at = None;
                 let configuring = Instant::now();
                 // A picture that came late is of the set-up before: let go just before the
                 // set-up that makes that safe, as the screens' thread does, and what it was is
@@ -17075,6 +17439,7 @@ impl App {
                     let picture = surface_setup::is_picture(&came);
                     (matches!(came.0, Some(wgpu::CurrentSurfaceTexture::Timeout)), picture, came.1)
                 };
+                let behind = home_set_up.behind(size);
                 let followed = home_next.follow(home_set_up, size, configuring, gone, |surface, config| {
                     surface_setup::set_up(&gpu.device, surface, config)
                 });
@@ -17083,23 +17448,28 @@ impl App {
                 // comes: the new size is kept, and looked at again at the next drawing. The
                 // picture's coming asks for that drawing.
                 if let surface_setup::Followed::Done(let_go) = followed {
+                    took_size_on = behind && home_set_up.drawable();
                     if let Some((timed_out, picture, took)) = let_go {
                         surface_setup::asked(home_set_up, timed_out, took, configuring);
                         if let Some(late) = home_next.was_late(configuring).filter(|_| picture) {
                             surface_setup::came_late(late, configuring);
                         }
                     }
-                    if settled {
+                    if settled && !dragging {
                         *home_resize_held_back = false;
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
                         *home_resize_held_back = true;
                     }
                     steps.set_up = configuring.elapsed();
-                    *home_resize = None;
+                    (*home_resize, *home_resize_since) = (None, None);
                 }
             } else {
                 home_window.request_redraw();
             }
+        }
+        // A drag whose last size was taken on before it rested is over once it has.
+        if only_when_it_fits && !dragging && home_resize.is_none() && home_set_up.fits(window_size) && !took_size_on {
+            *home_resize_held_back = false;
         }
         // While the surface has another size than the window (a drag held back, a set-up still
         // to come, a window larger than a surface may be), the window is laid out for the
@@ -17293,6 +17663,14 @@ impl App {
             if testing_aids::set("SOFTPRESENTER_STRESS") && !home_next.waiting() { Duration::ZERO } else { delay };
         repaints::wake_after(&mut running.next_repaint, delay, why);
 
+        // Looked at anew: another program may have changed the size since the drawing began.
+        let inner = window.inner_size();
+        let dragging = dragging || (only_when_it_fits && took_size_on && *home_resize_held_back);
+        let showing = if only_when_it_fits {
+            home_set_up.showing((inner.width, inner.height), dragging, took_size_on)
+        } else {
+            surface_setup::Showing::Now
+        };
         let target = UiTarget {
             next: home_next,
             set_up: home_set_up,
@@ -17300,12 +17678,36 @@ impl App {
             ctx: egui_ctx,
             label: "home window",
             offscreen,
+            shown: matches!(showing, surface_setup::Showing::Now | surface_setup::Showing::ThenRest),
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times) = paint_ui(gpu, target, full);
         // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
         if home_next.waiting() {
             running.home_paced.at_once();
+        }
+        // Drawn again until the last size has been taken on and has rested. While the edge is
+        // held, Windows' own loop runs and only a drawing asked for at once comes, not one at a
+        // later time; and nothing shown, nothing waited for the display. So the rest of a frame
+        // is waited for here.
+        match showing {
+            surface_setup::Showing::Now | surface_setup::Showing::Minimised => {}
+            surface_setup::Showing::Later => {
+                home_window.request_redraw();
+                std::thread::sleep(FRAME.saturating_sub(laying_out.elapsed()));
+            }
+            // Until the picture is out: the window can have no other size meanwhile, as it is
+            // this thread that gives it one.
+            surface_setup::Showing::ThenRest => {
+                home_window.request_redraw();
+                let refresh = window.current_monitor().and_then(|on| on.refresh_rate_millihertz());
+                std::thread::sleep(surface_setup::out_after(refresh));
+            }
+        }
+        // A size not taken on yet has the window drawn again when it is due, whatever else does or
+        // doesn't come. Not a minimised window: it is told its size once it is back.
+        if let Some(at) = take_on_at.filter(|_| inner.width > 0 && inner.height > 0) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
         }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.
@@ -19415,8 +19817,7 @@ impl App {
         // A picture still being copied doesn't come: said at the next start, which also clears away
         // what is left of one cut short.
         // Nor do the songs of an import that aren't in the library yet.
-        let lost = self.stop_all_coming();
-        self.with_state(|state| state.pictures_lost.extend(lost));
+        self.let_nothing_come();
         // Whether anything was on the screens as the quit began: a newer version goes in at quit
         // only if not.
         self.updates_at_quit_begin();
@@ -19452,10 +19853,20 @@ impl App {
         }
     }
 
+    /// Nothing more comes in, and what was still coming is said at the next start (`stop_all_coming`).
+    fn let_nothing_come(&mut self) {
+        let lost = self.stop_all_coming();
+        if !lost.is_empty() {
+            self.with_state(|state| state.pictures_lost.extend(lost));
+        }
+    }
+
     /// What was changed since the quit began: the window and `sp` still answer while it waits, and the
     /// saves the loop makes a moment after a change don't come any more (`pass`). Songs and themes, the
     /// small choices, the lists and the settings files are handed over as they are now.
     fn hand_over_since(&mut self) {
+        // An import, a picture or a songbook asked for meanwhile doesn't come, and whoever asked is told.
+        self.let_nothing_come();
         if !self.unsaved.is_empty() || !self.themes_unsaved.is_empty() {
             self.save_unsaved();
         }
@@ -19650,7 +20061,7 @@ impl App {
             || !self.held_songs.is_empty()
             || !self.held_themes.is_empty()
             || !self.writer.is_idle()
-            || self.retries.any()
+            || self.retries.any_change()
             || self.savers().any(gear::here::Saver::unsaved)
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
@@ -19718,11 +20129,13 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
-            // Once some take long, which: nothing is lost while the app waits.
+            // Once some take long, which: nothing is lost while the app waits. The library's files only
+            // while its writer stands still: behind a long import they wait their turn, on any disk.
             static SLOW_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let files = self.savers().filter_map(gear::here::Saver::slow).map(|file| crate::i18n::quoted(&file));
-            let slow: Vec<String> =
-                files.chain(self.slow_saves.files().filter_map(|path| self.saved_name(path))).collect();
+            let still = self.slow_saves.stands_still();
+            let waiting = self.slow_saves.files().filter(|_| still).filter_map(|path| self.saved_name(path));
+            let slow: Vec<String> = files.chain(waiting).collect();
             if !slow.is_empty()
                 && let Some(running) = self.running.as_mut()
                 && !SLOW_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -21066,6 +21479,7 @@ impl App {
                 running.home_window.request_redraw();
             }
             WindowEvent::Resized(size) => {
+                running.home_size_changed = Some(Instant::now());
                 if running.home_window.window().is_some_and(|window| window.is_minimized() == Some(true))
                     && let Some(output) = &running.output
                 {
@@ -22610,6 +23024,7 @@ fn main() -> ExitCode {
         decks_to: HashMap::new(),
         file_imports: Vec::new(),
         coming_in: std::collections::VecDeque::new(),
+        importing: false,
         decks_named: HashMap::new(),
         decks_by_command: std::collections::HashSet::new(),
         decks_jobs: HashMap::new(),
@@ -22647,6 +23062,7 @@ fn main() -> ExitCode {
         video_opening_said: false,
         slide_videos: Vec::new(),
         document_copies: HashMap::new(),
+        came_without_words: HashMap::new(),
         web_pages: Vec::new(),
         web_refused: HashMap::new(),
         web_traced: None,
@@ -22770,7 +23186,7 @@ fn main() -> ExitCode {
     if !app.options.list_displays && !repaired_lyrics.is_empty() {
         let count = repaired_lyrics.len();
         for (at, _) in repaired_lyrics {
-            app.save_song_file(at, None);
+            app.save_song_file(at, None, false);
         }
         let noun = if count == 1 { "song" } else { "songs" };
         applog::event("songs", &format!("Repaired HTML references in {count} library {noun}"));
@@ -22800,8 +23216,9 @@ fn main() -> ExitCode {
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);
     }
+    // Each call the loop makes has an autorelease pool of its own on a Mac (`main_pool`).
     if let Some(event_loop) = event_loop
-        && let Err(e) = event_loop.run_app(&mut app)
+        && let Err(e) = event_loop.run_app(&mut main_pool::Drained(&mut app))
     {
         let said = format!("The window system stopped: {e}");
         if app.opened {
@@ -24326,7 +24743,15 @@ mod tests {
     #[test]
     fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
         let import = |report| {
-            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            let (songs, replaced) = (Vec::new(), Vec::new());
+            let whole = import_report::Whole {
+                report,
+                songs,
+                replaced,
+                libraries: Vec::new(),
+                lists: Vec::new(),
+                by_hand: None,
+            };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
         let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
@@ -24335,17 +24760,61 @@ mod tests {
         for step in [import(other), import(taken), timer.clone()] {
             history.remember_removed(step);
         }
-        history.took_back(import_report::Whole {
+        let went = import_report::Whole {
             report: taken,
             songs: Vec::new(),
+            replaced: Vec::new(),
             libraries: Vec::new(),
             lists: Vec::new(),
-        });
+            by_hand: None,
+        };
+        history.took_back(went, Vec::new());
         assert_eq!(history.undo.len(), 2);
         assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
         assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
         assert_eq!(history.step_removed(false), Some(timer));
         assert_eq!(history.step_removed(false), Some(import(other)));
+    }
+
+    /// A song an import went over that stays as the import is taken back can be as it was later, however
+    /// often that is tried; one put back already is no more of it.
+    #[test]
+    fn a_song_gone_over_that_stayed_can_be_put_back_later() {
+        let song = |words: &str| Arc::new(sp_model::parse_song_text("A", words));
+        let over = |at: usize| import_report::Replaced { at, was: song("Before\n"), now: song("After\n") };
+        let whole = |report, replaced| import_report::Whole {
+            report,
+            songs: Vec::new(),
+            replaced,
+            libraries: Vec::new(),
+            lists: Vec::new(),
+            by_hand: None,
+        };
+        let step = |whole| removed::Removed::Import(Box::new(file_import::Added::Whole(whole)));
+        let places = |history: &ShowHistory, report| -> Vec<usize> {
+            history.went_over(report).iter().map(|song| song.at).collect()
+        };
+        let report = Uuid::new_v4();
+        let mut history = ShowHistory::default();
+        history.remember_removed(step(whole(report, vec![over(1), over(2)])));
+        history.remember_removed(step(whole(Uuid::new_v4(), vec![over(3)])));
+        // The second was on the screens; something else is changed since, which leaves nothing to redo.
+        history.took_back(whole(report, vec![over(1)]), vec![over(2)]);
+        history.remember(5, song("Other\n"));
+        assert_eq!(places(&history, report), [2]);
+        assert_eq!(history.undo.len(), 3, "in the place the import's step had");
+        // Tried again, and still up; then it goes back.
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        assert_eq!(places(&history, report), [2]);
+        history.took_back(whole(report, vec![over(2)]), Vec::new());
+        history.clear_redo();
+        assert_eq!((places(&history, report), history.undo.len()), (Vec::new(), 2));
+        // Its step undone by Edit › Undo, and still up: known from what can be redone.
+        history.remember_removed(step(whole(report, vec![over(2)])));
+        history.step_removed(false);
+        history.took_back(whole(report, Vec::new()), vec![over(2)]);
+        history.clear_redo();
+        assert_eq!(places(&history, report), [2]);
     }
 
     #[test]
@@ -24473,23 +24942,73 @@ mod tests {
         ];
         for (other, said) in others {
             let mut history = ShowHistory::default();
-            assert_eq!(history.not_a_room_phones(false), None, "nothing to undo is said by Undo itself");
+            assert_eq!(history.not_a_room_phones(false, &[]), None, "nothing to undo is said by Undo itself");
             history.by = By::RoomPhone("Anna's phone".to_owned());
             history.remember(0, song.clone());
-            assert_eq!(history.not_a_room_phones(false), None);
+            assert_eq!(history.not_a_room_phones(false, &[]), None);
             history.by = other;
             history.remember(0, song.clone());
             history.by = By::RoomPhone("Ben's phone".to_owned());
-            let why = with_language(Language::English, || history.not_a_room_phones(false)).expect(said);
-            assert!(why.contains(said), "{why}");
+            let why = with_language(Language::English, || history.not_a_room_phones(false, &[])).expect(said);
+            assert!(why.contains(said) && why.contains("Undo it at the computer first"), "{why}");
             // Taken back where it was made, the phone's is next, and only the other's is redone there.
             history.step(false, song.clone());
-            assert_eq!(history.not_a_room_phones(false), None, "another phone's change");
-            assert!(history.not_a_room_phones(true).is_some(), "{said}: redone where it was made");
+            assert_eq!(history.not_a_room_phones(false, &[]), None, "another phone's change");
+            assert!(history.not_a_room_phones(true, &[]).is_some(), "{said}: redone where it was made");
             history.step(false, song.clone());
-            assert_eq!(history.not_a_room_phones(true), None);
-            let spanish = with_language(Language::Spanish, || history.not_a_room_phones(false));
+            assert_eq!(history.not_a_room_phones(true, &[]), None, "a phone's, undone from a phone");
+            let spanish = with_language(Language::Spanish, || history.not_a_room_phones(false, &[]));
             assert_eq!(spanish, None, "nothing left");
+        }
+    }
+
+    /// A phone's change the operator took back stays so: only what such a phone undid is redone from one.
+    #[test]
+    fn a_room_phone_redoes_nothing_taken_back_elsewhere() {
+        use crate::i18n::{Language, with_language};
+        let song = Arc::new(sp_model::parse_song_text("Hymn", "One\n"));
+        let phone = || By::RoomPhone("Anna's phone".to_owned());
+        let timer = || removed::Removed::Timer { at: 0, timer: crate::timers::Timer::new("Countdown".to_owned()) };
+        for a_song in [true, false] {
+            let mut history = ShowHistory { by: phone(), ..ShowHistory::default() };
+            if a_song {
+                history.remember(0, song.clone());
+            } else {
+                history.remember_removed(timer());
+            }
+            let take = |history: &mut ShowHistory, redo| {
+                if a_song {
+                    assert!(history.step(redo, song.clone()).is_some());
+                } else {
+                    assert!(history.step_removed(redo).is_some());
+                }
+            };
+            history.by = By::Computer;
+            take(&mut history, false);
+            history.by = phone();
+            let why = with_language(Language::English, || history.not_a_room_phones(true, &[])).expect("refused");
+            assert!(why.contains("undone at the computer") && why.contains("Redo it at the computer"), "{why}");
+            // Redone at the computer it is a phone's change as before, to undo and to redo.
+            history.by = By::Computer;
+            take(&mut history, true);
+            assert_eq!(history.not_a_room_phones(false, &[]), None);
+            history.by = phone();
+            take(&mut history, false);
+            assert_eq!(history.not_a_room_phones(true, &[]), None);
+            // Something just deleted in the window comes first, and leaves nothing to redo.
+            assert!(history.not_a_room_phones(false, &[timer()]).is_some());
+            assert_eq!(history.not_a_room_phones(true, &[timer()]), None);
+        }
+    }
+
+    /// Who a page's change is kept as made by: a phone joined to the room, or another page.
+    #[test]
+    fn a_page_is_told_from_a_room_phone_by_its_role() {
+        use crate::remote::policy::Role;
+        let name = || "Anna's phone".to_owned();
+        assert_eq!(By::of_page(Role::Room, name()), By::RoomPhone(name()));
+        for role in [Role::Control, Role::Buttons, Role::Main, Role::Read] {
+            assert_eq!(By::of_page(role, name()), By::Page(name()), "{role:?}");
         }
     }
 
@@ -25283,13 +25802,15 @@ mod tests {
         // The library has Evening Lantern already, from another import (so another id).
         let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
-        let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
+        let mut have: HashMap<(String, String), usize> =
+            HashMap::from([(import_key(&songs[0], &load::Files::Untold), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);
         let mut landed = Vec::new();
         for read in &opened.songs {
-            let at = already_here(&read.song, &[], &have, &ids, &songs).unwrap_or_else(|| {
+            let look = import_key(&read.song, &load::Files::Bundle(read, &opened.files));
+            let at = already_here(&look, read.song.id, &[], &have, &ids, &songs).unwrap_or_else(|| {
                 songs.push(Arc::new(read.song.clone()));
-                have.insert(import_key(&read.song), songs.len() - 1);
+                have.insert(look.clone(), songs.len() - 1);
                 ids.insert(read.song.id);
                 songs.len() - 1
             });
@@ -27733,12 +28254,16 @@ mod tests {
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::PageDown));
         assert_eq!(keyboard.live(), Some((0, 1)), "a clicker went to the next slide");
-        for key in [N::Space, N::ArrowRight, N::Enter] {
+        for key in [N::Space, N::ArrowRight] {
             keyboard.press(Key::Named(key));
             keyboard.draw();
             assert_eq!(keyboard.live(), Some((0, 1)), "{key:?} is the window's");
             assert_eq!(keyboard.state.packs_to_bring[0].answer, None, "{key:?} answered nothing");
         }
+        keyboard.press(Key::Named(N::Enter));
+        keyboard.draw();
+        assert_eq!(keyboard.state.packs_to_bring[0].answer.take(), Some(true), "Return is Bring It In");
+        assert_eq!(keyboard.live(), Some((0, 1)), "and nothing went on");
         keyboard.press(Key::Named(N::Escape));
         keyboard.draw();
         assert_eq!(keyboard.state.packs_to_bring[0].answer, Some(false), "Escape closed the window");

@@ -642,25 +642,32 @@ fn a_refused_connection_says_so_and_keeps_trying() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = closed.local_addr().expect("address").port();
     drop(closed);
-    let mut mixer = mixer();
+    // Windows asks a closed port again for about two seconds before it says that it was refused, so a
+    // try has as long as for a real desk: one cut short is told as no answer.
+    let mut mixer = Connection::with(None, Timing { connect: Timing::DESK.connect, ..quick() });
     mixer.connect(Some(&format!("127.0.0.1:{port}"))).expect("connect");
     let mut seen = Vec::new();
     let tries = |seen: &[Heard]| {
         seen.iter().filter(|heard| matches!(heard, Heard::Status { status: Status::Refused, .. })).count()
     };
-    let end = Instant::now() + Duration::from_secs(5);
+    // (Long enough for three such tries on a busy computer.)
+    let end = Instant::now() + Duration::from_secs(60);
     while tries(&seen) < 3 && Instant::now() < end {
         seen.extend(mixer.tick());
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(tries(&seen) >= 3, "it keeps trying, waiting longer each time");
+    assert!(tries(&seen) >= 3, "it keeps trying: {:?}", mixer.status);
     assert!(matches!(mixer.status, Status::Refused | Status::Connecting), "{:?}", mixer.status);
     assert!(!mixer.holds());
     assert!(
         !seen.iter().any(|heard| matches!(heard, Heard::Status { status: Status::Connected | Status::Reading, .. }))
     );
     assert_eq!(mixer.values()["mixer"]["connected"], serde_json::json!(false));
-    assert!(until(&mut mixer, &mut seen, |mixer| mixer.status == Status::Refused));
+    while mixer.status != Status::Refused {
+        assert!(Instant::now() < end, "{:?}", mixer.status);
+        seen.extend(mixer.tick());
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(mixer.values()["mixer"]["status"], serde_json::json!("refused"));
     let reply = command(&mut mixer, &["mixer".to_owned()]).expect("status");
     assert!(reply.text.contains("refused the connection") && reply.text.contains("Companion"), "{}", reply.text);

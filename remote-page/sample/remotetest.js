@@ -1084,6 +1084,16 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     try { const r0 = refusals; runKeyAction('hideWords'); await until(() => refusals > r0);
       ok('a refusal is said in the app’s own words, and the picture stays', refusals === r0 + 1 && q('#hint').textContent.includes(no) && state.on === was && JSON.stringify(state.on || null) === shows); }
     finally { delete sock.send; }
+    // Done: once the app says the words are hidden, the page stops showing them, until they are back
+    const live = REMOTE.parts.live, drawn = () => { const box = document.createElement('div'); put(box, screenHTML(null)); return box.querySelector('.lv-slide'); };
+    const tell = async more => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, ...more } } }); await wait(60); };
+    try { await tell({ words_hidden: false }); const line = slideWords(state.on.slide).trim().split('\n')[0], before = drawn();
+      ok('with the words on screen the page shows the app’s picture of the slide', !!line && !state.on.hidden && !!before.querySelector('.sl-img') && before.textContent.includes(line));
+      await tell({ words_hidden: true }); const after = drawn();
+      ok('once they are hidden, neither that picture nor the words are drawn', state.on.hidden === true && !!after && !after.querySelector('.sl-img') && !after.textContent.includes(line));
+      await tell({ words_hidden: false }); ok('and shown again, both are back', !state.on.hidden && !!drawn().querySelector('.sl-img') && drawn().textContent.includes(line)); }
+    finally { await tell({}); }
+    ok('hiding the words is never held back by a press not answered yet, as a Clear isn’t; showing them is', takesOff(['words', 'hide']) && !takesOff(['words', 'show']));
     i = REMOTE.sent.length; runKeyAction('clearAll'); ok('the other keys go on as before', sentSince(i).join() === 'clear all');
   });
   await run('The slide face', async () => {

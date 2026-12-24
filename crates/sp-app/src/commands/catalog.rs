@@ -2865,11 +2865,12 @@ pub const CATALOG: &[Spec] = &[
     row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
         .params(&[
             Param::Words { key: "--import", most: usize::MAX },
+            Param::Optional(&Param::Words { key: "--library", most: usize::MAX }),
             Param::Optional(&Param::Flag { word: "--playlists" }),
         ])
         .finishes(Job)
         .says("Bring in the new songs of those found, each into a library of its name.")
-        .ex(&["songs find --import 1 2", "songs find --import 1 --playlists"]),
+        .ex(&["songs find --import 1 2", "songs find --import 1 --library Main --playlists"]),
     // The window's card has the last import's; the others kept are for `sp` alone.
     row("songs.find-report", Import, &["songs", "find"], Read, Computer)
         .params(&[
@@ -3469,17 +3470,19 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
             Param::File { key: "--to", exists: false },
             Param::Optional(&Param::Flag { word: "--no-videos" }),
+            Param::Optional(&Param::Words { key: "--without", most: usize::MAX }),
         ])
-        .says("A song pack of songs, and a playlist, to open on another computer.")
+        .says("A song pack of songs, and a playlist, to open on another computer; --without leaves songs out.")
         .ex(&["song export \"Amazing Grace\" --to grace.sppack"]),
     row("song.import-pack", Import, &["song", "import"], Prepare, Computer)
         .params(&[
             Param::File { key: "file", exists: true },
             Param::Optional(&Param::Choice { key: "same", values: &["--check", "--skip", "--replace", "--keep-both", "--keep-different"] }),
+            Param::Optional(&Param::Words { key: "--without", most: usize::MAX }),
         ])
         .finishes(Job)
-        .says("A song pack's songs; ones already here are skipped unless told.")
-        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check"]),
+        .says("A song pack's songs; ones already here are skipped unless told, and --without leaves songs out.")
+        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check", "song import sunday.sppack --without \"Amazing Grace\""]),
     row("job", Import, &["job"], Read, Everyone)
         .room()
         .params(&[Param::Number { key: "job", min: 1.0, max: f64::MAX, unit: Unit::Place }])
