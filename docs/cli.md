@@ -930,8 +930,11 @@ is the whole guide.
 | `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
 | `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
 | `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
-| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
+| `source pause NAME`, `source resume NAME` | Pauses it at this computer, or runs it here. A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
 | `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
+
+A source runs only at a computer where it was added or resumed. With a library synced or copied to
+a second computer, it is paused there until `source resume`, and a notice says so the first time.
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck
 or an AI assistant, as a source reads any address or file it is given; their list has each
@@ -960,7 +963,7 @@ Home Assistant or a church's own system.
 | `output add webhook URL [--events NAME,…\|all] [--paused]` | Sends each event as a signed POST. Its secret is shown once, in the reply |
 | `output set ID key=value…` | Changes its settings, all of them or none (below) |
 | `output remove ID` | Removes it (a webhook's secret is forgotten with it) |
-| `output pause ID`, `output resume ID` | A paused output sends nothing |
+| `output pause ID`, `output resume ID` | Pauses it at this computer, or runs it here. A paused output sends nothing |
 | `output test ID` | Sends one sample now and says what happened (below) |
 
 An output's id is its kind and a number (`osc-1`, `files-1`, `webhook-2`), given when it is
@@ -986,6 +989,10 @@ use (100.64–127.x), this computer, or a name with no dot or ending `.local`, `
 or `.home.arpa`. A webhook's address is `https` anywhere, or `http` to the local network only, so
 song words and notices never cross the internet unencrypted. A user name and password can't be
 put in a webhook's address.
+
+**Where they run.** An output runs only at a computer where it was added or resumed. With a
+library synced or copied to a second computer, it is paused there and sends nothing until `output
+resume`, and a notice says so the first time. Its settings are the library's, the same at each.
 
 **Who sets them up.** A files output names a folder on this computer, so it is added, changed,
 paused and removed at the computer only. OSC and webhooks are set up at the computer or from a

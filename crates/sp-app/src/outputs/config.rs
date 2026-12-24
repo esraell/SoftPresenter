@@ -141,7 +141,9 @@ pub struct OutputConfig {
     /// (`timer.*`). `None` is every event; an empty list none (OSC only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<Vec<String>>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// It doesn't run at this computer. Kept for each computer by itself (`gear::here`), so never
+    /// written to the settings, and what they say of it isn't read.
+    #[serde(skip)]
     pub paused: bool,
     /// Where it sends was chosen from a remote page (signed in with the password), not at the
     /// computer: it never sends to this computer itself, whatever its name resolves to

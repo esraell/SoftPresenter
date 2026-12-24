@@ -194,6 +194,8 @@ pub struct SourceConfig {
     /// hold a token, so it is never shown).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscribe: Option<String>,
+    /// It doesn't run at this computer. Kept for each computer by itself (`gear::here`):
+    /// [`to_bytes`] leaves it out, and what the settings file says of it isn't taken.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paused: bool,
     /// For a file: its path was a link when it was given (added, or its path changed), so the
@@ -442,7 +444,8 @@ pub fn load(folder: &Path) -> Loaded {
 
 /// The settings file's bytes for `sources`.
 pub fn to_bytes(sources: &[SourceConfig]) -> Vec<u8> {
-    let saved = Saved { version: 1, sources: sources.to_vec() };
+    let shared = sources.iter().map(|source| SourceConfig { paused: false, ..source.clone() }).collect();
+    let saved = Saved { version: 1, sources: shared };
     let mut bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
     bytes.push(b'\n');
     bytes

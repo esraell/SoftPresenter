@@ -125,6 +125,11 @@ a file.
 
 A paused source keeps its values and fetches nothing until resumed.
 
+A source runs only at a computer where it was added or resumed. With a library synced or copied to
+a second computer, it is paused there until `source resume NAME`, and a notice says so the first
+time. Which ones run is kept for each computer in a file of its own beside `sources.json`
+(`sources-on-….json`).
+
 ## Limits and safety
 
 - A fetched document or a file is at most **1 MB** (after decompressing); an SSE event, a line

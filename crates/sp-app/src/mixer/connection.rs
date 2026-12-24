@@ -140,7 +140,7 @@ impl Connection {
     pub fn take_elsewhere(&mut self) -> bool {
         let elsewhere = std::mem::take(&mut self.settings.elsewhere);
         if elsewhere && let Some(file) = &self.file {
-            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), Here::default());
+            let kept = here::keep(file, What::Mixer, self.computer.as_deref(), &Here::default());
             if let Err(problem) = kept {
                 crate::applog::problem("mixer", &problem);
             }

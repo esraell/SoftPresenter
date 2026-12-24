@@ -18825,6 +18825,19 @@ impl App {
                 for said in self.gear.take_elsewhere() {
                     running.home_state.notices.info(said);
                 }
+                // So are its sources and outputs.
+                if self.live_feed.as_ref().is_some_and(live_feed::LiveFeed::take_elsewhere) {
+                    running.home_state.notices.info(i18n::t(
+                        "notices.sources.not_here",
+                        "This library has sources for live values set up, but nobody has switched them on at this computer, so they are paused here. To run one here too: sp source resume NAME",
+                    ));
+                }
+                if self.outputs.as_mut().is_some_and(|outputs| std::mem::take(&mut outputs.elsewhere)) {
+                    running.home_state.notices.info(i18n::t(
+                        "notices.outputs.not_here",
+                        "This library has outputs to other programs set up, but nobody has switched them on at this computer, so they are paused here and send nothing. To run one here too: sp output resume ID",
+                    ));
+                }
                 // Song files that couldn't be read: listed, marked, and said once.
                 running.home_state.unreadable_songs = std::mem::take(&mut self.unreadable_songs);
                 if let Some(told) = load::unreadable_told(&running.home_state.unreadable_songs) {

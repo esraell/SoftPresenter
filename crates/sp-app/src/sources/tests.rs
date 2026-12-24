@@ -798,6 +798,58 @@ fn a_link_given_as_a_file_sources_path_is_noted_as_chosen() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// The library synced to another computer: its sources are there, paused, until one is resumed
+/// there; and what is switched there changes nothing at the first.
+#[test]
+fn a_source_runs_only_at_a_computer_it_was_switched_on_at() {
+    let folder = temp_folder("per-computer");
+    let data = folder.join("live.json");
+    std::fs::write(&data, br#"{"raised": 5}"#).expect("written");
+    let at = |computer: Option<&str>| {
+        let (sink, seen) = recorder();
+        (super::Sources::start_at(folder.clone(), sink, computer.map(str::to_owned)), seen)
+    };
+    let phase = |sources: &super::Sources| sources.list()[0].1.phase;
+    let run = |sources: &super::Sources, line: &[&str]| {
+        let reply = super::command(sources, &line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>());
+        assert!(reply.ok, "{line:?}: {}", reply.text);
+        sources.wait_saved();
+    };
+    {
+        let (church, seen) = at(Some("church"));
+        run(&church, &["add", "Fund", "file", data.to_str().expect("a path"), "--into", "fundraiser"]);
+        next_values(&seen);
+    }
+    for told in [true, false] {
+        let (office, _seen) = at(Some("office"));
+        assert_eq!(phase(&office), Phase::Paused, "never switched on there");
+        assert_eq!((office.take_elsewhere(), office.take_elsewhere()), (told, false), "said once");
+        office.wait_saved();
+    }
+    let (office, seen) = at(Some("office"));
+    run(&office, &["edit", "fund", "--into", "raised"]);
+    assert_eq!(phase(&office), Phase::Paused, "a change made there doesn't switch it on");
+    run(&office, &["resume", "fund"]);
+    assert_eq!(next_values(&seen)[0].0, "raised");
+    run(&office, &["pause", "fund"]);
+    drop(office);
+    let shared = std::fs::read_to_string(super::config::path_in(&folder)).expect("saved");
+    assert!(!shared.contains("paused"), "not for every computer: {shared}");
+    let (church, seen) = at(Some("church"));
+    assert!(!church.take_elsewhere());
+    assert_eq!(next_values(&seen)[0].0, "raised", "still on at the first, with the change");
+    drop(church);
+    // A computer that can't be told from others: on until it quits.
+    {
+        let (unknown, seen) = at(None);
+        assert_eq!(phase(&unknown), Phase::Paused);
+        run(&unknown, &["resume", "fund"]);
+        next_values(&seen);
+    }
+    assert_eq!(phase(&at(None).0), Phase::Paused);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 #[test]
 fn the_engine_adds_pauses_lists_and_removes_sources_and_keeps_them() {
     let folder = temp_folder("engine");

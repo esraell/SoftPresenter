@@ -151,7 +151,7 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Un
         serde_json::from_str::<Settings>(text).map_err(|error| error.to_string())
     });
     let mut settings = settings.fit();
-    let here = here::load(path, computer);
+    let here = here::load::<Here>(path, computer);
     settings.elsewhere = here.is_none() && !settings.address.is_empty();
     let here = here.unwrap_or_default();
     (settings.connect, settings.automations) = (here.connect, here.automations);
@@ -164,7 +164,7 @@ pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) ->
     let json = serde_json::to_string_pretty(settings).unwrap_or_default();
     let saved = whole_file::save_now(path, What::Mixer, json.as_bytes());
     let here = Here { connect: settings.connect, automations: settings.automations };
-    saved.and(here::keep(path, What::Mixer, computer, here))
+    saved.and(here::keep(path, What::Mixer, computer, &here))
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.
