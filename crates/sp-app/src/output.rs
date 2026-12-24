@@ -2245,8 +2245,8 @@ impl OutputHandle {
                 sp_render::draw_kept_only(move || {
                     let _ = wake.send(OutputMsg::PictureRead);
                 });
-                // A camera's or a capture card's new picture wakes the thread, so it is drawn at
-                // once instead of at the thread's next look. One message at a time: a thread
+                // A camera's, a capture card's or an AirPlay device's new picture wakes the thread,
+                // so it is drawn at once instead of at the thread's next look. One message at a time: a thread
                 // busy drawing finds the newest picture when it comes to it.
                 INPUT_PICTURE_SAID.store(false, std::sync::atomic::Ordering::Release);
                 sp_render::on_taken_picture(move || {
@@ -3310,6 +3310,8 @@ fn render_turn(turn: sp_video::Turn) -> sp_render::Turn {
 #[derive(Default)]
 struct CaptureDrawn {
     arrived: Option<Instant>,
+    /// Which AirPlay device's it is (`capture_frames::shows`).
+    device: u64,
     moving: Option<MovingPicture>,
     picture: Option<Picture>,
     road: Option<CaptureRoad>,
@@ -7625,7 +7627,18 @@ impl Output {
         let capture = self
             .capture_pictures
             .iter()
-            .filter_map(|(source, drawn)| Some((source.clone(), drawn.picture.clone()?)))
+            .filter_map(|(source, drawn)| {
+                let picture = drawn.picture.clone()?;
+                if !crate::ndi_in::is_airplay(source) {
+                    return Some((source.clone(), picture, 1.0));
+                }
+                // Asked at every drawing: not every one looks for new pictures first, and the
+                // screen of a device that has gone is not to show as another is let in. How far
+                // it has faded is read before: should that happen from here on, while the scene
+                // is being built, it is no more visible in it than it was.
+                let visible = sp_render::ndi_visibility([source]).first().copied().unwrap_or(0.0);
+                capture_frames::shows(source, drawn.device).then(|| (source.clone(), picture, visible))
+            })
             .collect();
         sp_render::with_capture_pictures(capture, || {
             sp_render::with_screen_pictures(pictures, || build(fonts, &layers, theme))
@@ -10184,13 +10197,29 @@ impl Output {
 
     fn take_capture_pictures(&mut self) {
         let frame = &self.frame;
-        self.capture_pictures
-            .retain(|source, _| frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source));
-        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(|source| crate::ndi_in::is_device(source)) {
-            let Some(frame) = capture_frames::newest(source) else { continue };
+        self.capture_pictures.retain(|source, drawn| {
+            (frame.ndi_media.as_ref() == Some(source) || frame.ndi.contains(source))
+                && capture_frames::shows(source, drawn.device)
+        });
+        let lent = |source: &&String| crate::ndi_in::is_device(source) || crate::ndi_in::is_airplay(source);
+        for source in frame.ndi.iter().chain(frame.ndi_media.iter()).filter(lent) {
+            let Some(frame) = capture_frames::newest(source) else {
+                // The last picture of an AirPlay device that has gone fades out, and its texture
+                // is let go then. This is for the graphics' memory only: faded, it is drawn no
+                // more, and as another device is let in, or the box leaves the screens, it goes
+                // above. A slide with the box can stand for a whole service with nobody showing.
+                if crate::ndi_in::is_airplay(source) && sp_render::ndi_visibility([source]) == [0.0] {
+                    self.capture_pictures.remove(source);
+                }
+                continue;
+            };
             let drawn = self.capture_pictures.entry(source.clone()).or_default();
             if drawn.arrived == Some(frame.arrived) {
                 continue;
+            }
+            if drawn.device != frame.device {
+                // Another device was let in just now: nothing of the last one's is kept.
+                *drawn = CaptureDrawn { device: frame.device, ..CaptureDrawn::default() };
             }
             drawn.arrived = Some(frame.arrived);
             let (picture, road) = match &frame.pixels {
@@ -12544,21 +12573,176 @@ mod tests {
         });
     }
 
+    /// A slide filled by one AirPlay box, as the screens are told it.
+    fn frame_with_airplay_box() -> Frame {
+        let mut frame = frame_with_box("", &sp_video::LiveFrames::new(), sp_model::Transition::default());
+        frame.slide_video.clear();
+        frame.ndi = vec![sp_model::AIRPLAY_SOURCE.to_owned()];
+        let mut slide = Slide::clone(frame.slide.as_ref().expect("a slide"));
+        slide.objects[0].kind = sp_model::ObjectKind::Mirror { scaling: sp_model::ImageFit::Stretch, sound: false };
+        frame.slide = Some(Arc::new(slide));
+        frame
+    }
+
+    /// The AirPlay device's next picture, all of one grey.
+    fn airplay_picture_comes(grey: u8) {
+        let source = sp_model::AIRPLAY_SOURCE;
+        let (luma, chroma) = (vec![grey; 16 * 8], [128; 16 * 4]);
+        let colours = sp_video::Colours { matrix: sp_video::Matrix::Bt709, full_range: false };
+        let chroma = sp_video::Chroma::Interleaved(&chroma);
+        let planes = sp_video::Planes { width: 16, height: 8, luma: &luma, chroma, colours, room: None };
+        capture_frames::publish(source.into(), Arc::new(capture_frames::Frame::of_planes(&planes).unwrap()));
+        sp_render::note_input_picture(source, None);
+    }
+
+    /// An AirPlay box on the screens is drawn from one texture, its pictures' planes turned into
+    /// colours in it, as a camera's are. The last picture of a device that has gone stays for as
+    /// long as it is seen, and never shows in the next one's box.
+    #[test]
+    fn an_airplay_box_is_drawn_from_one_texture_and_the_next_devices_box_starts_empty() {
+        let test = "an_airplay_box_is_drawn_from_one_texture_and_the_next_devices_box_starts_empty";
+        let _turn = capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let source = sp_model::AIRPLAY_SOURCE;
+        let frame = frame_with_airplay_box();
+        output.frame = frame.clone();
+        let mut mirror = crate::mirror::Mirror::for_test();
+        mirror.let_in(1, "A phone".to_owned());
+        sp_render::set_mirror_receiving(true, false);
+        let mut textures = Vec::new();
+        for grey in [40, 90, 140] {
+            airplay_picture_comes(grey);
+            assert!(output.take_video_picture(), "a new picture");
+            let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+            assert!(shows_grey(&mut output, &device, &scene, grey));
+            textures.push(output.painter.moving_pictures());
+        }
+        assert_eq!(textures, [textures[0]; 3], "one texture for all of them");
+        // Its device goes: the last picture is there until it has faded.
+        assert!(mirror.left(1));
+        output.take_video_picture();
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(shows_grey(&mut output, &device, &scene, 140), "it fades from what it showed");
+        // The slide is left and come back to: its box is empty.
+        sp_render::set_mirror_receiving(false, true);
+        sp_render::set_mirror_receiving(true, true);
+        output.take_video_picture();
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(!shows_grey(&mut output, &device, &scene, 140), "the screen of a device that has gone");
+        // The next one goes too, and is still seen.
+        mirror.let_in(2, "The next".to_owned());
+        sp_render::set_mirror_receiving(true, false);
+        airplay_picture_comes(140);
+        output.take_video_picture();
+        assert!(mirror.left(2));
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(shows_grey(&mut output, &device, &scene, 140), "the next one's");
+        // Another is let in meanwhile. It has sent nothing yet, and then only its first picture's
+        // arrival is known; drawn before and after the screens look for pictures.
+        mirror.let_in(3, "Another".to_owned());
+        for looked in [false, true] {
+            for (receiving, first) in [(false, false), (true, false), (true, true)] {
+                if receiving {
+                    sp_render::set_mirror_receiving(true, false);
+                }
+                if first {
+                    sp_render::note_input_picture(source, None);
+                }
+                if looked {
+                    output.take_video_picture();
+                }
+                let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+                let before = shows_grey(&mut output, &device, &scene, 140);
+                assert!(!before, "the screen of the device before: {looked} {receiving} {first}");
+            }
+        }
+        airplay_picture_comes(90);
+        output.take_video_picture();
+        let scene = output.show_for(Uuid::nil(), &frame, 64, 36);
+        assert!(shows_grey(&mut output, &device, &scene, 90), "its own");
+        assert!(mirror.left(3));
+        sp_render::forget_mirror();
+    }
+
+    /// The last picture of an AirPlay device that has gone keeps its texture for as long as a
+    /// screen may show it, though another screen shows it no more; and once it has faded out
+    /// nothing of it is kept, though the slide with the box stays up and no other device comes.
+    #[test]
+    fn an_airplay_devices_last_picture_is_kept_while_it_fades_and_let_go_then() {
+        let test = "an_airplay_devices_last_picture_is_kept_while_it_fades_and_let_go_then";
+        let _turn = capture_frames::AIRPLAY_TEST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        let source = sp_model::AIRPLAY_SOURCE.to_owned();
+        let frame = frame_with_airplay_box();
+        output.frame = frame.clone();
+        let (hall, foyer) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut mirror = crate::mirror::Mirror::for_test();
+        mirror.let_in(1, "A phone".to_owned());
+        sp_render::set_mirror_receiving(true, false);
+        output.take_video_picture();
+        let scene = output.show_for(hall, &frame, 64, 36);
+        let empty = middle_of(&mut output, &device, &scene);
+        let textures = output.painter.moving_pictures();
+        airplay_picture_comes(235);
+        output.take_video_picture();
+        for screen in [hall, foyer] {
+            let scene = output.show_for(screen, &frame, 64, 36);
+            assert!(shows_grey(&mut output, &device, &scene, 235), "on both screens");
+        }
+        assert_eq!(output.painter.moving_pictures(), textures + 1);
+        // One screen is switched off, and the device goes.
+        output.dark = vec![foyer];
+        assert!(mirror.left(1));
+        let (began, mut looks) = (Instant::now(), 0);
+        loop {
+            output.take_video_picture();
+            let scene = output.show_for(foyer, &frame, 64, 36);
+            assert!(!shows_grey(&mut output, &device, &scene, 235), "the one switched off");
+            let scene = output.show_for(hall, &frame, 64, 36);
+            let seen = middle_of(&mut output, &device, &scene);
+            // (Asked last: it was at least as visible at each step above.)
+            let visible = sp_render::ndi_visibility([&source])[0];
+            if visible == 0.0 {
+                break;
+            }
+            looks += 1;
+            assert!(output.capture_pictures.contains_key(&source), "let go while {visible} visible");
+            assert!(visible < 0.1 || seen[0] > empty[0] + 10, "{seen:?} while {visible} visible");
+            assert!(began.elapsed() < Duration::from_secs(20), "it fades out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(looks > 0, "it was looked at before it had faded out");
+        // Faded out: the screens' next look for pictures lets it go, and the painter its texture.
+        output.take_video_picture();
+        assert!(!output.capture_pictures.contains_key(&source), "kept after it faded out");
+        for _ in 0..3 {
+            let scene = output.show_for(hall, &frame, 64, 36);
+            assert_eq!(middle_of(&mut output, &device, &scene), empty);
+        }
+        assert_eq!(output.painter.moving_pictures(), textures, "its texture is let go");
+        sp_render::forget_mirror();
+    }
+
     /// Whether this scene, painted now, shows that grey of the video in its middle.
     fn shows_grey(output: &mut Output, device: &wgpu::Device, scene: &vello::Scene, grey: u8) -> bool {
-        let into = target_texture(device, 64, 36);
-        let view = into.create_view(&wgpu::TextureViewDescriptor::default());
-        let queue = output.queue.clone();
-        output.painter.paint(device, &queue, scene, &view, 64, 36).expect("painted");
-        let pixels = sp_render::read_pixels(device, &queue, &into).expect("read back");
+        let seen = middle_of(output, device, scene);
         let colours = sp_render::YuvColours { matrix: sp_render::YuvMatrix::Bt709, full_range: false };
-        let middle = (18 * 64 + 32) * 4;
-        let seen = &pixels[middle..middle + 3];
         let same = seen.iter().zip(colours.rgb(grey, 128, 128)).all(|(seen, want)| seen.abs_diff(want) <= 3);
         if !same {
             println!("{seen:?} is not grey {grey}");
         }
         same
+    }
+
+    /// The colour in the middle of this scene, painted now.
+    fn middle_of(output: &mut Output, device: &wgpu::Device, scene: &vello::Scene) -> [u8; 3] {
+        let into = target_texture(device, 64, 36);
+        let view = into.create_view(&wgpu::TextureViewDescriptor::default());
+        let queue = output.queue.clone();
+        output.painter.paint(device, &queue, scene, &view, 64, 36).expect("painted");
+        let pixels = sp_render::read_pixels(device, &queue, &into).expect("read back");
+        let middle = (18 * 64 + 32) * 4;
+        [pixels[middle], pixels[middle + 1], pixels[middle + 2]]
     }
 
     /// The two sides of the fade the first screen is in.

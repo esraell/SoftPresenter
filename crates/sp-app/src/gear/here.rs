@@ -235,9 +235,9 @@ pub(crate) const LEAVE_WITHIN: Duration = Duration::from_secs(10);
 
 /// Testing aid: SOFTPRESENTER_STANDS_STILL=<name>,<name>… has the saves of the settings files of those
 /// names (`outputs`, `mixer`…) stand still, the library's writer at a song (`songs`), the try of a quit
-/// to write in the library (`room`), and the clearing away of old backdrops (`backdrops`), as in a network
-/// folder that doesn't answer, until there is a file named `answers` in the data folder. Only for a copy
-/// with its own data folder.
+/// to write in the library (`room`), the songs a pack goes over as they are copied again (`copies`), and the
+/// clearing away of old backdrops (`backdrops`), as in a network folder that doesn't answer, until there is
+/// a file named `answers` in the data folder. Only for a copy with its own data folder.
 pub(crate) fn stand_still(name: &str) {
     let names = crate::testing_aids::var("SOFTPRESENTER_STANDS_STILL").unwrap_or_default();
     if !names.split(',').any(|still| still.trim() == name) {

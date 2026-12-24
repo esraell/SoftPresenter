@@ -248,11 +248,16 @@ impl crate::App {
         if came.is_empty() && lists.is_empty() && replaced.is_empty() && nothing_wrong {
             return None;
         }
+        // Later than the one before it, by which they are kept in order: two may end in one second.
+        let now = crate::when::unix_now();
+        let last = self.running.as_ref().and_then(|running| running.home_state.find_songs.last.report.as_ref());
+        let when =
+            last.map(|last| last.when).filter(|last| (now..now + 60).contains(last)).map_or(now, |last| last + 1);
         let used: HashSet<Uuid> = came.iter().filter_map(|song| song.library).collect();
         let libraries = self.running.iter().flat_map(|running| &running.home_state.libraries);
         let report = Report {
             id,
-            when: crate::when::unix_now(),
+            when,
             from: brought.from.clone(),
             here: brought.left_out,
             by_name: brought.by_name,
@@ -481,6 +486,8 @@ impl crate::App {
         let looked = looked.and_then(|looked| for_whom(job, || self.no_songs_coming()).map(|()| looked));
         let here = self.songs_by_id();
         let (mut stayed_of, mut over) = (None, Vec::new());
+        // What the log says of it: without the names of its files, which are called as their songs are.
+        let mut logged = None;
         let said = looked.and_then(|Looked { report, songs, changed }| {
             let state = &self.running.as_ref().ok_or_else(went_wrong)?.home_state;
             let mut whole = Whole::of(&report, songs, state);
@@ -496,9 +503,13 @@ impl crate::App {
                     .map(|(id, title)| Stayed { id: *id, title: title.clone(), why: Stays::WentOver })
                     .collect();
             }
-            for_whom(job, || self.take_back_import(&whole, &changed, over, false)).map(|went| {
+            // The newest may not be the one somebody has in mind.
+            let which = for_whom(job, || report.which());
+            let went = for_whom(job, || self.take_back_import(&whole, &changed, over, false));
+            logged = Some(went.as_ref().map_or_else(Clone::clone, |went| for_whom(job, || went.words())));
+            went.map_err(|why| format!("{which}: {why}")).map(|went| {
                 for_whom(job, || {
-                    let mut said = went.words();
+                    let mut said = format!("{which}: {}", went.words());
                     for song in went.stayed.iter().filter(|_| job.is_some()) {
                         said.push_str(&format!("\n  {}  \u{2014}  {}", song.title, song.why.words()));
                     }
@@ -513,10 +524,10 @@ impl crate::App {
             && let Some(running) = self.running.as_mut()
         {
             let notices = &mut running.home_state.notices;
-            match (&said, stayed_of) {
-                // Which songs stay, and why, is in the report: See Songs opens it.
-                (Ok(said), Some(report)) => notices.taken_back_in_part(said.clone(), report),
-                _ => notices.outcome(said.clone()),
+            // Which songs stay, and why, is in the report: See Songs opens it.
+            match logged {
+                Some(logged) => notices.taken_back(said.clone(), stayed_of, &logged),
+                None => notices.outcome(said.clone()),
             }
             running.home_window.request_redraw();
         }

@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 use sp_model::{Presentation, Uuid};
 
+use crate::find_songs::Brought;
+use crate::import_report_cli::Gathered;
 use crate::outside::{self, Stamp};
 use crate::pack_in::Progress;
 use crate::pack_look::{How, Look};
@@ -200,6 +202,8 @@ pub struct Copying {
     pub(crate) job: Option<u64>,
     /// When some of the pack's songs are in already: its name, how many, and how many it has.
     pub(crate) part: Option<(String, usize, usize)>,
+    /// What the report of those is made of, for a quit: the pack is with the thread.
+    pub(crate) gathered: Option<(Gathered, Brought)>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -289,9 +293,8 @@ impl App {
     }
 
     /// A thread has made a pack's copies: what to do next.
-    pub(crate) fn pack_songs_copied(&mut self, waiting: Waiting) -> Option<(Option<u64>, Result<String, String>)> {
-        // (Its thread has ended, or is about to.)
-        self.packs_copying.retain(|copying| copying.job != waiting.job);
+    pub(crate) fn pack_songs_copied(&mut self, mut waiting: Waiting) -> Option<(Option<u64>, Result<String, String>)> {
+        self.pack_is_back(&mut waiting);
         if self.quitting.is_some() {
             waiting.give_up();
             return None;
@@ -303,10 +306,18 @@ impl App {
         }
     }
 
+    /// The pack comes back from its thread, which has ended or is about to, with what was kept here of it.
+    fn pack_is_back(&mut self, waiting: &mut Waiting) {
+        if let Some(at) = self.packs_copying.iter().position(|copying| copying.job == waiting.job) {
+            let mut copying = self.packs_copying.remove(at);
+            waiting.going.gather_on(copying.gathered.take().map(|(gathered, _)| gathered));
+        }
+    }
+
     /// The thread making a pack's copies went wrong: the pack doesn't come in, or no more of it does,
     /// and that is said.
     pub(crate) fn pack_songs_not_copied(&mut self, mut waiting: Waiting) {
-        self.packs_copying.retain(|copying| copying.job != waiting.job);
+        self.pack_is_back(&mut waiting);
         if self.quitting.is_some() {
             waiting.give_up();
             return;
@@ -326,6 +337,7 @@ impl App {
                 said = format!("{said} {kept}");
             }
         }
+        self.pack_cut_short_is_in(waiting.going.take_gathered(), &waiting.going.cut_short(&name));
         let job = waiting.job;
         waiting.give_up();
         self.pack_finished(job, Err(said), crate::pack_in::Ended::default());
@@ -391,6 +403,9 @@ impl App {
         self.on_a_thread(waiting, |waiting, stop| {
             let again = if waiting.kept.rounds > 1 { " again" } else { "" };
             crate::file_import::pretend_import_panic(&format!("{}{again}", waiting.opened.name));
+            if waiting.kept.rounds > 1 {
+                crate::gear::here::stand_still("copies");
+            }
             waiting.kept.copy(wanted, stop);
         });
         Step::Copying(said)
@@ -431,6 +446,8 @@ impl App {
     fn on_a_thread(&mut self, mut waiting: Waiting, work: impl FnOnce(&mut Waiting, &AtomicBool) + Send + 'static) {
         let came = waiting.going.came();
         let part = (came > 0).then(|| (waiting.opened.name.clone(), waiting.going.here(), waiting.opened.songs.len()));
+        let brought = waiting.going.cut_short(&waiting.opened.name);
+        let gathered = waiting.going.take_gathered().map(|gathered| (gathered, brought));
         let job = waiting.job;
         let stop = Arc::new(AtomicBool::new(false));
         let (stopped, tx, waker) = (stop.clone(), self.pack_tx.clone(), self.waker.clone());
@@ -448,7 +465,7 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        self.packs_copying.push(Copying { job, part, stop, thread: Some(thread) });
+        self.packs_copying.push(Copying { job, part, gathered, stop, thread: Some(thread) });
     }
 
     /// The songs this pack is still to go over that have no copy, or one that is no longer what the

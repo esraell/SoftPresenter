@@ -6548,7 +6548,8 @@ impl crate::App {
 
     /// A chapter or verse the book doesn't have, said rather than read as the last one (as
     /// typing in Scripture Lookup reads it): counted in the first translation, which numbers the
-    /// passage, and named in the language typed.
+    /// passage, and named as the Bible in use it is read in names it: the one in the language typed, if
+    /// there is one.
     pub(crate) fn bible_reference_problem(&mut self, reference: &str) -> Option<String> {
         let running = self.running.as_mut()?;
         let page = &mut running.home_state.bible;
