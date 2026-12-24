@@ -9983,6 +9983,10 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
         // For a screen that is no ordinary display: the part of it used, how it shows the slide,
         // and the picture to check it with. (Below what every screen needs.)
         ui.add_space(14.0);
+        // Testing aid: SOFTPRESENTER_CAPTURE_SETTINGS=shape scrolls a small window to this card.
+        if crate::testing_aids::capture_var("SOFTPRESENTER_CAPTURE_SETTINGS").as_deref() == Some("shape") {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
         crate::studio::caption(ui, &t("screens.shape", "LED wall or other shape").to_uppercase());
         ui.add_space(4.0);
         Frame::new().fill(CARD).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
