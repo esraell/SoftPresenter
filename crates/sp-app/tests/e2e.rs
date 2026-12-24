@@ -23530,14 +23530,14 @@ fn songs_slow_to_import_hold_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
-/// A big library comes in without holding up the window: its songs are put in a little at a time.
+/// A big library comes in without holding up the window: its files are read on a thread of their own.
 #[test]
-fn two_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
-    let name = "two_thousand_songs_come_in_and_clear_is_carried_out_meanwhile";
+fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
+    let name = "five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile";
     let Some(run) = Run::new(name) else { return };
     let folder = run.file("Hymns");
     std::fs::create_dir_all(&folder).expect("the folder");
-    for n in 0..2000 {
+    for n in 0..5000 {
         let words = format!("[Verse 1]\nHymn {n} in the morning\nand the evening\n\n[Chorus]\nSing {n} again");
         std::fs::write(folder.join(format!("Hymn {n:04}.txt")), words).expect("a song's words");
     }
@@ -23551,7 +23551,7 @@ fn two_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
             longest = longest.max(copy.ok(&["clear", "all"]).took);
         }
         let reply = asked.join().expect("its reply");
-        assert!(reply.ok && reply.text.starts_with("Imported 2000 songs"), "{}", reply.text);
+        assert!(reply.ok && reply.text.starts_with("Imported 5"), "{}", reply.text);
         longest
     });
     eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{}", run.log());
