@@ -4606,6 +4606,35 @@ fn a_shown_media_playlist_keeps_a_video_that_cant_play_and_not_a_broken_picture(
     assert_eq!(kept(), ["Good.png", "Broken.mp4"], "in the playlist's file after a restart{}", run.context());
 }
 
+/// While a video plays on the screens, videos just added aren't checked, so that they don't take the
+/// decoder it needs; one that someone tries to show is, at once, and the others are once it is over.
+#[test]
+fn videos_added_while_one_plays_are_checked_after_it_but_for_the_one_asked_for() {
+    let name = "videos_added_while_one_plays_are_checked_after_it_but_for_the_one_asked_for";
+    let Some(run) = Run::new(name) else { return };
+    let Some(good) = small_video(&run, name, "Good.mp4") else { return };
+    let [one, two] = ["One.mp4", "Two.mp4"].map(|name| run.file(name));
+    for bad in [&one, &two] {
+        std::fs::write(bad, vec![7u8; 300_000]).expect("a file that is no video");
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &good.to_string_lossy()]);
+    wait_for_log(&run, 0, "Good.mp4 plays", Duration::from_secs(15));
+    copy.ok(&["media", "show", "good"]);
+    copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
+    copy.ok(&["media", "add", &one.to_string_lossy(), &two.to_string_lossy()]);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!run.log().contains("can't be played here"), "checked as a video plays{}", run.context());
+    let told = |file: &str| notices_said(&copy).iter().any(|text| text.starts_with(&format!("{file}: it can't")));
+    copy.refused(&["media", "show", "two"], "is still being checked");
+    wait_until(&run, "the one asked for to be told of", Duration::from_secs(15), || told("Two.mp4"));
+    assert!(!told("One.mp4") && !run.log().contains("One.mp4 can't be played here"), "{}", run.context());
+    assert_eq!(copy.status()["media"], "Good.mp4", "it plays on{}", run.context());
+    copy.ok(&["clear", "media"]);
+    wait_until(&run, "the other to be told of", Duration::from_secs(20), || told("One.mp4"));
+    copy.quit().assert_clean(&run);
+}
+
 /// A video added while it is still being copied (its first half there) isn't told of as one that
 /// can't play, and shows its picture and plays once all of it has come.
 #[test]

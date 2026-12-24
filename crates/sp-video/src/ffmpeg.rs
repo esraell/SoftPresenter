@@ -546,6 +546,9 @@ fn learn_from(memory: &Mutex<Learned>, file: PathBuf) {
     memory.file = Some(file);
 }
 
+/// A video decoded lighter within so long of a check of others may have fallen behind for that.
+const LIGHT_IS_ITS_OWN: Duration = Duration::from_secs(5);
+
 /// How light videos of `kind` were found to need decoding.
 fn remembered_light(memory: &Mutex<Learned>, kind: LightKind) -> Light {
     let memory = memory.lock().unwrap_or_else(PoisonError::into_inner);
@@ -2996,7 +2999,12 @@ impl Direct {
                     }
                     if start.light != behind.light() {
                         lighter.store(start.light.step(), Ordering::Relaxed);
-                        remember_light(&LIGHT, kind, start.light);
+                        // Behind while other videos were being checked, it is lighter for now only.
+                        let lately = Instant::now().checked_sub(LIGHT_IS_ITS_OWN);
+                        let checking = lately.is_some_and(crate::check::under_way_since);
+                        if start.light == Light::Whole || !checking {
+                            remember_light(&LIGHT, kind, start.light);
+                        }
                     }
                     behind.started_again(start.light, now);
                     room = Some(std::mem::replace(&mut bytes, first));

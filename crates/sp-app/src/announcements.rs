@@ -331,7 +331,15 @@ impl crate::App {
                 Ok(())
             }
             Err(said) => {
+                let asked = match (what, from) {
+                    (Announce::Media(id), _) | (Announce::MediaPlaylist(_), Some(id)) => Some(id),
+                    _ => None,
+                };
+                let item = self.show.media().iter().find(|item| Some(item.id) == asked);
                 if let Some(running) = self.running.as_mut() {
+                    if let Some(item) = item.filter(|item| running.home_state.video_to_look_at(item)) {
+                        running.home_state.video_wanted = Some(item.path.clone());
+                    }
                     running.home_state.notices.refuse(said.clone());
                     running.home_window.request_redraw();
                 }

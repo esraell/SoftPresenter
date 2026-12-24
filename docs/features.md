@@ -876,7 +876,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   until it is shown again and keeps up. Both can still be shown. A file that is away or still being
   copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
   nothing against: a check that failed or took too long is made once more later, and at the next
-  start. A video that plays for a while loses the mark of one that can't. The library's own videos
+  start. A video that plays for a while loses the mark of one that can't. While a video plays on the
+  screens or an NDI source is up, videos just added wait to be checked, all but one that someone
+  tries to show, and a playing video isn't said to fall behind for the time others are checked. The library's own videos
   are checked a few seconds after the start, one at a time, with rests, and only while nothing is
   on the screens; several bad ones make one notice with how many. What was found is kept on this
   computer only (`video-checks.json`, beside the log on a Mac), never with the library, and is

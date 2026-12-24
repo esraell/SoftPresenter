@@ -6,6 +6,8 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use crate::ffmpeg::measuring;
 
@@ -70,9 +72,37 @@ pub struct Check {
     pub sound: Sound,
 }
 
+/// How many checks are under way, and when the last one ended.
+static UNDER_WAY: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
+
+/// A check (or a measurement) under way, until it is dropped.
+struct UnderWay;
+
+impl UnderWay {
+    fn begins() -> UnderWay {
+        UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner).0 += 1;
+        UnderWay
+    }
+}
+
+impl Drop for UnderWay {
+    fn drop(&mut self) {
+        let mut known = UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+        *known = (known.0 - 1, Some(Instant::now()));
+    }
+}
+
+/// Whether a check was under way at any time since `then`. It works the same chip and processor as a
+/// video that plays, which may fall behind for that and not for what it is.
+pub(crate) fn under_way_since(then: Instant) -> bool {
+    let (now, ended) = *UNDER_WAY.lock().unwrap_or_else(PoisonError::into_inner);
+    now > 0 || ended.is_some_and(|ended| ended >= then)
+}
+
 /// Decodes the file's first picture and the start of its sound, as playing it would, and says
 /// what came. `stop` ends it early, with [`Why::Unfinished`].
 pub fn check(path: &Path, stop: &AtomicBool) -> Check {
+    let _under_way = UnderWay::begins();
     let nothing = |why| Check { picture: Err(why), sound: Sound::None };
     if std::fs::File::open(path).is_err() {
         return nothing(Why::Away);
@@ -110,6 +140,7 @@ pub fn decode_speed(path: &Path, seconds: f64, stop: &AtomicBool) -> Option<f64>
     if let Some(speed) = said_speed(crate::testing_aid("SOFTPRESENTER_DECODE_SPEED").as_deref(), path) {
         return Some(speed);
     }
+    let _under_way = UnderWay::begins();
     let first = speed_once(path, seconds, stop, true)?;
     if first >= DOUBTFUL {
         return Some(first);

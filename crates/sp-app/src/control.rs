@@ -4302,6 +4302,9 @@ impl crate::App {
                 let item = &self.show.media()[at];
                 let capture = item.ndi_source().filter(|source| crate::ndi_in::is_capture(source));
                 if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
+                    if self.running.as_ref().is_some_and(|r| r.home_state.video_to_look_at(item)) {
+                        self.media_check.now(&item.path);
+                    }
                     return Err(why);
                 }
                 // An NDI source asked for while the app makes NDI ready by itself is kept, and

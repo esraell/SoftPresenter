@@ -429,8 +429,11 @@ enum Ask {
     New(Vec<PathBuf>),
     /// The videos the library had at the start: looked at when nothing is on the screens.
     Library(Vec<PathBuf>),
-    /// The screens are free again.
+    /// The screens are free again, or no video plays any more.
     Free,
+    /// Someone tried to show it before it was looked at: that comes before anything else, whatever
+    /// plays.
+    Now(PathBuf),
     /// A video was on the screens for a while: whether they fell behind on it.
     Played(PathBuf, bool),
 }
@@ -451,6 +454,9 @@ enum Found {
 struct Flags {
     /// Something is on the screens, or a video plays.
     busy: AtomicBool,
+    /// A video plays on the screens, or an NDI source does: another isn't even looked at then, as
+    /// that takes the same chip.
+    plays: AtomicBool,
     /// Ends the measurement under way (or the look at one of the library's own videos).
     stop: AtomicBool,
     /// The app is quitting.
@@ -462,6 +468,8 @@ struct Flags {
 struct Job {
     path: PathBuf,
     library: bool,
+    /// Someone waits for the answer ([`Ask::Now`]), at this look or the next.
+    asked: bool,
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
     tries: u32,
@@ -529,7 +537,7 @@ impl Worker {
     }
 
     fn take(&mut self, ask: Ask) {
-        let job = |library| move |path| Job { path, library, unsure: false, tries: 0, was: None };
+        let job = |library| move |path| Job { path, library, asked: false, unsure: false, tries: 0, was: None };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
@@ -543,6 +551,12 @@ impl Worker {
             }
             Ask::Library(paths) => self.library.extend(paths.into_iter().map(job(true))),
             Ask::Free => {}
+            Ask::Now(path) => {
+                self.later.retain(|(_, job)| job.path != path);
+                self.library.retain(|job| job.path != path);
+                self.new.retain(|job| job.path != path);
+                self.new.push_front(Job { asked: true, ..job(false)(path) });
+            }
             Ask::Played(path, behind) => {
                 let kept = self.kept.get(&path).filter(|kept| kept.behind != Some(behind) || kept.cant.is_some());
                 if let Some(mut kept) = kept.filter(|kept| Stamp::of(&path) == Some(kept.stamp)).cloned() {
@@ -573,9 +587,16 @@ impl Worker {
         }
     }
 
+    /// The first of the new files that may be looked at now: while a video plays, only one that
+    /// someone waits for.
+    fn next_new(&self) -> Option<usize> {
+        let plays = self.flags.plays.load(Ordering::SeqCst);
+        self.new.iter().position(|job| job.asked || !plays)
+    }
+
     /// Does the most pressing thing there is to do; false when there is nothing now.
     fn step(&mut self) -> bool {
-        if let Some(job) = self.new.pop_front() {
+        if let Some(job) = self.next_new().and_then(|at| self.new.remove(at)) {
             self.look(job);
             return true;
         }
@@ -604,12 +625,12 @@ impl Worker {
     }
 
     /// Has the window tell what is still to be told, several together, once no file waits to be
-    /// looked at. It counts as told only then, so one the app was quit before is told at the next
-    /// start.
+    /// looked at (but for those a playing video holds up). It counts as told only then, so one the
+    /// app was quit before is told at the next start.
     fn tell(&mut self, library: bool) {
-        let waiting = if library { &self.library } else { &self.new };
+        let waiting = if library { !self.library.is_empty() } else { self.next_new().is_some() };
         let of = &mut self.untold[usize::from(library)];
-        if !waiting.is_empty() || of.is_empty() {
+        if waiting || of.is_empty() {
             return;
         }
         let now = std::mem::take(of);
@@ -642,7 +663,11 @@ impl Worker {
             self.watch(&kept, job);
             return;
         }
-        let stop = if job.library { &self.flags.stop } else { &self.flags.quit };
+        let stop = match (job.library, job.asked) {
+            (true, _) => &self.flags.stop,
+            (false, true) => &self.flags.quit,
+            (false, false) => &self.flags.plays,
+        };
         let began = Instant::now();
         let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tools.check)(&job.path, stop)))
             .unwrap_or(Check { picture: Err(Why::Unfinished), sound: Sound::None });
@@ -732,14 +757,17 @@ impl Worker {
             return;
         }
         let wait = if was.is_some() { SETTLE } else { AGAIN * 2u32.saturating_pow(job.tries) };
-        self.later.push((Instant::now() + wait.min(AGAIN_AT_MOST), Job { tries: job.tries + 1, was, ..job }));
+        self.later.push((
+            Instant::now() + wait.min(AGAIN_AT_MOST),
+            Job { tries: job.tries + 1, asked: job.asked && job.tries == 0, was, ..job },
+        ));
     }
 
     /// Goes on looking whether a file that seemed damaged has changed: a copy over a network can
     /// stand still for longer than it was waited for.
     fn watch(&mut self, kept: &Kept, job: Job) {
         if matches!(kept.cant, Some(Cant::Unreadable | Cant::OnlySound)) {
-            self.look_again(job, None);
+            self.look_again(Job { asked: false, ..job }, None);
         }
     }
 
@@ -884,6 +912,7 @@ impl Checks {
     pub fn quit(&mut self) {
         self.flags.quit.store(true, Ordering::SeqCst);
         self.flags.stop.store(true, Ordering::SeqCst);
+        self.flags.plays.store(true, Ordering::SeqCst);
         self.asks = None;
     }
 
@@ -903,6 +932,14 @@ impl Checks {
         }
     }
 
+    /// Someone tried to show a video whose answer isn't there yet, or can be another by now
+    /// ([`crate::home::HomeState::video_to_look_at`]): it is looked at now, whatever plays.
+    pub fn now(&mut self, path: &Path) {
+        // Its tile's picture is read once more too, if it plays.
+        self.read_again.remove(path);
+        self.ask(Ask::Now(path.to_owned()));
+    }
+
     /// A video was on the screens for a while: whether they fell behind on it. Its tile says so,
     /// until it is shown again and they keep up.
     pub fn played(&self, path: &Path, behind: bool) {
@@ -911,14 +948,20 @@ impl Checks {
         }
     }
 
-    /// Whether something is on the screens, or a video plays: nothing is measured then.
-    fn set_busy(&self, busy: bool) {
-        if self.flags.busy.swap(busy, Ordering::SeqCst) == busy {
+    /// Whether something is on the screens, or a video plays: nothing is measured then, and no video
+    /// just added is looked at while another `plays`.
+    fn set_busy(&self, busy: bool, plays: bool) {
+        if self.flags.quit.load(Ordering::SeqCst) {
             return;
         }
-        if busy {
+        let was_plays = self.flags.plays.swap(plays, Ordering::SeqCst);
+        let was_busy = self.flags.busy.swap(busy, Ordering::SeqCst);
+        if busy && !was_busy {
             self.flags.stop.store(true, Ordering::SeqCst);
-        } else if let Some(asks) = &self.asks {
+        }
+        if ((was_busy && !busy) || (was_plays && !plays))
+            && let Some(asks) = &self.asks
+        {
             let _ = asks.send(Ask::Free);
         }
     }
@@ -1038,9 +1081,17 @@ impl crate::App {
     /// and tells it. Says when to come back, if there is something to come back for.
     pub(crate) fn tick_media_check(&mut self) -> Option<Instant> {
         self.running.as_ref()?;
-        let plays = self.video.is_some() || self.video_leaving.is_some() || !self.slide_videos.is_empty();
-        self.media_check.set_busy(plays || self.screens_in_use());
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at));
+        let plays = self.video.is_some()
+            || self.video_leaving.is_some()
+            || !self.slide_videos.is_empty()
+            || self.announcing.as_ref().is_some_and(|on| on.video.is_some())
+            || live.is_some_and(|item| item.ndi.is_some());
+        self.media_check.set_busy(plays || self.screens_in_use(), plays);
         self.take_checked();
+        if let Some(path) = self.running.as_mut().and_then(|running| running.home_state.video_wanted.take()) {
+            self.media_check.now(&path);
+        }
         let now = Instant::now();
         // Not at every pass of the loop: a look asked for too soon is made when its time comes.
         if let Some(due) = self.media_check.looked.map(|at| at + LOOK_EVERY).filter(|due| *due > now) {
@@ -1218,6 +1269,7 @@ mod tests {
         fn end(self) {
             self.flags.quit.store(true, Ordering::SeqCst);
             self.flags.stop.store(true, Ordering::SeqCst);
+            self.flags.plays.store(true, Ordering::SeqCst);
             drop(self.asks);
             self.thread.join().expect("it ends");
         }
@@ -1551,6 +1603,44 @@ mod tests {
         run.new_file(&video);
         let found = run.all(QUIET);
         assert!(last_marks(&found) == Marks::default() && told(&found).is_empty(), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While a video plays, no other is looked at but the one someone asks to show; a look under way
+    /// is given up, and all are made once it is over.
+    #[test]
+    fn added_videos_wait_while_one_plays_but_for_the_one_asked_for() {
+        let dir = folder("waits");
+        let videos: Vec<PathBuf> = ["a.mp4", "b.mp4", "c.mp4"].map(|name| old_file(&dir, name)).to_vec();
+        let looked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (seen, first) = (Arc::clone(&looked), Arc::new(AtomicBool::new(true)));
+        // The first look goes on until it is given up.
+        let check = move |path: &Path, stop: &AtomicBool| {
+            seen.lock().expect("the list").push(name_of(path));
+            while first.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            if first.swap(false, Ordering::SeqCst) { cant(Why::Unfinished) } else { cant(no_decoder()) }
+        };
+        let run = Run::new(tools(check, 9.0), None);
+        let looks = || looked.lock().expect("the list").clone();
+        run.new_file(&videos[0]);
+        while looks().is_empty() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.new_file(&videos[1]);
+        run.new_file(&videos[2]);
+        assert!(run.all(QUIET).is_empty());
+        assert_eq!(looks(), ["a.mp4"], "given up, and nothing else begun");
+        run.asks.send(Ask::Now(videos[2].clone())).expect("asked");
+        assert_eq!(told(&run.all(QUIET)).len(), 1, "told at once, though others wait");
+        assert_eq!(looks(), ["a.mp4", "c.mp4"]);
+        run.flags.plays.store(false, Ordering::SeqCst);
+        run.asks.send(Ask::Free).expect("asked");
+        assert_eq!(told(&run.all(QUIET)).len(), 2);
+        assert_eq!(looks(), ["a.mp4", "c.mp4", "a.mp4", "b.mp4"]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }

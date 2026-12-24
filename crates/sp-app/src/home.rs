@@ -461,6 +461,8 @@ pub struct HomeState {
     /// The videos that check has answered for, good ones too: until then nobody can say that one whose
     /// picture couldn't be read can't be.
     pub videos_checked: std::collections::HashSet<std::path::PathBuf>,
+    /// One that someone just tried to show and that is to be looked at for it (`video_to_look_at`).
+    pub video_wanted: Option<std::path::PathBuf>,
     /// NDI items whose tiles can be seen in the strip.
     pub ndi_media_tiles: Vec<sp_model::Uuid>,
     /// The window that chooses a video input, while it is open.
@@ -2701,6 +2703,7 @@ impl Default for HomeState {
             media_unavailable: std::collections::HashMap::new(),
             video_checks: std::collections::HashMap::new(),
             videos_checked: std::collections::HashSet::new(),
+            video_wanted: None,
             ndi_media_tiles: Vec::new(),
             choosing_input: None,
             move_offer: None,
@@ -2922,6 +2925,15 @@ impl HomeState {
         self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
             && crate::media::is_video(&item.path)
             && !self.videos_checked.contains(&item.path)
+    }
+
+    /// Whether trying to show this video is to have it looked at again: its picture couldn't be read
+    /// and its check hasn't said why.
+    pub fn video_to_look_at(&self, item: &sp_model::MediaItem) -> bool {
+        let cant = self.video_checks.get(&item.path).and_then(|marks| marks.cant.as_ref());
+        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
+            && crate::media::is_video(&item.path)
+            && cant.is_none()
     }
 
     /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't

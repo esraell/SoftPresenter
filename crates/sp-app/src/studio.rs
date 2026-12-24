@@ -8120,6 +8120,9 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     // One missing, or that can't be read, goes nowhere (the media layer or the announcements):
     // a cue says why, and the screens stay as they are.
     if let Some(why) = state.media_refusal(item) {
+        if state.video_to_look_at(item) {
+            state.video_wanted = Some(item.path.clone());
+        }
         state.notices.refuse(why);
         return;
     }

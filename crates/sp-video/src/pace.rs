@@ -117,6 +117,8 @@ struct KeepsUp {
     /// The stretches of the video the screens took pictures of since the last look: from one
     /// picture's time to a later one's, and how many they took after the first.
     runs: Vec<(f64, f64, u64)>,
+    /// A video was being checked since the last look: this one says nothing of the video playing.
+    checking: bool,
 }
 
 /// How many pictures the file has after one time in the video, up to and with another, counting no
@@ -155,6 +157,11 @@ impl KeepsUp {
     fn played(&mut self, more: Duration, fps: f64) -> Option<TooFew> {
         self.played += more;
         if self.played < LOOK_EVERY {
+            return None;
+        }
+        if std::mem::take(&mut self.checking) {
+            (self.played, self.shown) = (Duration::ZERO, 0);
+            self.runs.clear();
             return None;
         }
         // Testing aid: SOFTPRESENTER_VIDEO_BEHIND=<n> takes the screens to show only n of a
@@ -324,7 +331,17 @@ impl Pace {
     /// playing is added. Called as it is kept going, a few times a second. `pictures` says what the
     /// file has, asked only when too few pictures seem to have been shown.
     pub(crate) fn tick(&self, playing: bool, pictures: PicturesBetween) {
+        let since = self.counts().playing_since;
+        if since.is_some_and(crate::check::under_way_since) {
+            self.checking();
+        }
         self.tick_now(playing, Instant::now(), pictures);
+    }
+
+    /// Other videos are being checked as this one plays: whether it keeps up isn't judged by the time
+    /// they take.
+    fn checking(&self) {
+        self.counts().keeps_up.checking = true;
     }
 
     fn tick_now(&self, playing: bool, now: Instant, pictures: PicturesBetween) {
@@ -518,6 +535,29 @@ mod tests {
             }
             assert_eq!(pace.take_behind(), None, "{second}");
         }
+    }
+
+    /// The time other videos are being checked in says nothing of the one that plays.
+    #[test]
+    fn a_video_is_not_said_to_fall_behind_while_others_are_checked() {
+        let (pace, start) = (pace(30.0), Instant::now());
+        let play = |seconds: std::ops::Range<u64>, checking: bool| {
+            let mut said = Vec::new();
+            for second in seconds {
+                if checking {
+                    pace.checking();
+                }
+                pace.tick_now(true, start + Duration::from_secs(second), &|_, _, _| None);
+                for n in 0..12 {
+                    let at = second as f64 + f64::from(n) / 12.0;
+                    pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
+                }
+                said.extend(pace.take_behind());
+            }
+            said
+        };
+        assert_eq!(play(0..60, true), []);
+        assert_eq!(play(60..95, false).len(), 1, "and it is once they are done");
     }
 
     #[test]

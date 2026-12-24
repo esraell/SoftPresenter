@@ -5175,6 +5175,7 @@ impl App {
         let Some(running) = self.running.as_mut() else { return commands };
         let state = &running.home_state;
         let mut refused = None;
+        let mut look_at = None;
         let mut ndi_kept = self.ndi_show_kept.take();
         let mut keeping = None;
         let kept = commands
@@ -5193,12 +5194,16 @@ impl App {
                 match media_refusal(state, item) {
                     Some(why) => {
                         refused = Some(why);
+                        look_at = state.video_to_look_at(item).then(|| item.path.clone());
                         false
                     }
                     None => true,
                 }
             })
             .collect();
+        if look_at.is_some() {
+            running.home_state.video_wanted = look_at;
+        }
         if let Some(why) = refused {
             running.home_state.notices.refuse(why);
             running.home_window.request_redraw();
