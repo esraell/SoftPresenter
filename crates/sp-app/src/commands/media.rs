@@ -1670,10 +1670,16 @@ impl crate::App {
                 state.media_playlists_changed = true;
                 Ok(Reply::done(format!("Deleted the media playlist {name}.")))
             }
-            Change::StopMediaPlaylist => Ok(Reply::done(match self.stop_media_playlist_or_announced() {
-                true => "Stopped the media playlist on the Announcements layer; the layer is clear.",
-                false => "Stopped the media playlist.",
-            })),
+            Change::StopMediaPlaylist => {
+                let behind = self.playlist_goes_behind();
+                if self.stop_media_playlist_or_announced() {
+                    return Ok(Reply::done(
+                        "Stopped the media playlist on the Announcements layer; the layer is clear.",
+                    ));
+                }
+                let state = self.running.as_ref().map(|running| &running.home_state);
+                Ok(Reply::done(stopped_words(behind, state.and_then(crate::announcements::playlist_up))))
+            }
             Change::StepBin { to, said } => {
                 // As `media show`: an NDI source asked for while NDI is being made ready is kept,
                 // and shown once it is; one that can't be shown any more is refused.
@@ -1867,12 +1873,43 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
     app.media_carry_out(planned.change).map_err(|text| Refusal::of(text, word))
 }
 
+/// The reply of `media-playlist stop` when it ended nothing on the Announcements layer: whether one
+/// went round `behind` the words, and the media playlist still `up` on the layer, by name, with
+/// whether another stop ends it there.
+fn stopped_words(behind: bool, up: Option<(&str, bool)>) -> String {
+    let Some((name, stops)) = up else {
+        return if behind { "Stopped the media playlist." } else { "No media playlist was playing." }.to_owned();
+    };
+    let done = match behind {
+        true => "Stopped the media playlist behind the words.",
+        false => "No media playlist was playing behind the words.",
+    };
+    let ends = if stops { "media-playlist stop" } else { "announce stop" };
+    format!("{done} {name} still plays on the Announcements layer: {ends} ends it.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn words(typed: &[&str]) -> Vec<String> {
         typed.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// `media-playlist stop` never says it stopped what wasn't playing, nor that all is quiet while
+    /// one goes on over the slides.
+    #[test]
+    fn stop_says_what_it_stopped_and_what_plays_on() {
+        assert_eq!(stopped_words(true, None), "Stopped the media playlist.");
+        assert_eq!(stopped_words(false, None), "No media playlist was playing.");
+        assert_eq!(
+            stopped_words(true, Some(("Loop", true))),
+            "Stopped the media playlist behind the words. Loop still plays on the Announcements layer: media-playlist stop ends it."
+        );
+        assert_eq!(
+            stopped_words(false, Some(("Loop", false))),
+            "No media playlist was playing behind the words. Loop still plays on the Announcements layer: announce stop ends it."
+        );
     }
 
     /// Next goes on from a picture still being read, not from the one that still shows.

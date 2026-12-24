@@ -8168,20 +8168,37 @@ fn a_media_playlist_set_to_the_announcements_plays_there() {
     copy.ok(&["media-playlist", "add", "Other.png", "Two.png", "to", "Behind"]);
     copy.ok(&["media-playlist", "play", "Behind"]);
     copy.ok(&["media-playlist", "play", "Loop"]);
-    assert_eq!(copy.ok(&["media-playlist", "stop"]).text, "Stopped the media playlist.");
+    let still = "Stopped the media playlist behind the words. Loop still plays on the Announcements layer: media-playlist stop ends it.";
+    assert_eq!(copy.ok(&["media-playlist", "stop"]).text, still);
     let (announced, behind) = up();
     assert!(!announced.is_null() && !behind.is_null(), "the one behind is stopped: {announced} {behind}");
     copy.ok(&["media-playlist", "stop"]);
     let (announced, behind) = up();
     assert!(announced.is_null() && !behind.is_null(), "then the one announced: {announced} {behind}");
     copy.ok(&["clear"]);
-    // Switched off while it plays there, it is let go of once it has left the layer.
+    assert_eq!(copy.ok(&["media-playlist", "stop"]).text, "No media playlist was playing.");
+    // Switched off while it plays there, its Play leaves it there, and it is let go of once it has
+    // left the layer.
     copy.ok(&["media-playlist", "play", "Loop"]);
     copy.ok(&["media-playlist", "announce", "Loop", "off"]);
+    let played = copy.ok(&["media-playlist", "play", "Loop"]);
+    assert!(played.text.contains("on the Announcements layer"), "{}", played.text);
+    let (announced, behind) = up();
+    assert!(!announced.is_null() && behind.is_null(), "on the one layer: {announced} {behind}");
     copy.ok(&["clear"]);
     copy.ok(&["playlist", "go", "1", "1"]);
     let (announced, behind) = up();
     assert!(announced.is_null() && !behind.is_null(), "behind the words: {announced} {behind}");
+    // Switched on while it goes round there, its Play takes the round to the layer: stop ends that
+    // one, with nothing left going round behind the words. The picture there stays.
+    copy.ok(&["media-playlist", "announce", "Loop", "on"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let (announced, behind) = up();
+    assert!(!announced.is_null() && !behind.is_null(), "its picture stays behind: {announced} {behind}");
+    let stopped = copy.ok(&["media-playlist", "stop"]);
+    assert!(stopped.text.contains("on the Announcements layer; the layer is clear"), "{}", stopped.text);
+    assert!(up().0.is_null(), "it left the layer");
+    assert_eq!(copy.ok(&["media-playlist", "stop"]).text, "No media playlist was playing.");
     copy.quit().assert_clean(&run);
 }
 
@@ -10545,8 +10562,8 @@ fn the_media_and_audio_commands_answer_as_they_always_have() {
         "media-playlist follow Loop ROOT/files/Notices => ok: Loop follows Notices: its pictures and videos come and go with the folder's. | behind the words: null",
         "media-playlist follow Loop /no/such/folder => failed: There is no folder /no/such/folder. | behind the words: null",
         "media-playlist follow Loop off => ok: Loop no longer follows a folder. | behind the words: null",
-        "media-playlist stop => ok: Stopped the media playlist. | behind the words: null",
-        "media-playlist stop now => ok: Stopped the media playlist. | behind the words: null",
+        "media-playlist stop => ok: No media playlist was playing. | behind the words: null",
+        "media-playlist stop now => ok: No media playlist was playing. | behind the words: null",
         "media-playlist delete Loop => failed: This deletes the media playlist Loop (its pictures and videos stay in the bin). Add --yes to do it. | behind the words: null",
         "media-playlist delete Nope --yes => not_found: No media playlist called “Nope”. [data {\"param\":\"media_playlist\"}] | behind the words: null",
         "media set => usage: media set ITEM scaling=fit|fill|stretch loop=on|off | behind the words: null",

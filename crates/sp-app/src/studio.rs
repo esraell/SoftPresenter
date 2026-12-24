@@ -12623,6 +12623,28 @@ pub mod tests {
         });
     }
 
+    /// Asked for on a tile that isn't drawn then, as another view was opened, the field doesn't come,
+    /// and take the keyboard, when that view is back.
+    #[test]
+    fn a_time_asked_for_as_the_view_changed_is_not_typed_later() {
+        let (show, mut state) = strip_with_a_playlist(&["a.png", "b.png"]);
+        let (id, item) = (state.media_playlists[0].id, show.media()[0].id);
+        let mut strip = Strip::new(show, 1280.0);
+        for away in [0, 5] {
+            crate::media_row::type_time(&strip.ctx, id, item, vec!["a.png".into()]);
+            state.media_playlist_shown = None;
+            for _ in 0..away {
+                strip.frame(&mut state, vec![]);
+            }
+            state.media_playlist_shown = Some(id);
+            strip.frame(&mut state, vec![]);
+            strip.frame(&mut state, vec![]);
+            assert_eq!(strip.ctx.text_edit_focused(), away == 0, "away for {away} frames");
+            strip.frame(&mut state, vec![key(egui::Key::Escape)]);
+            strip.frame(&mut state, vec![]);
+        }
+    }
+
     /// A picture's own time is typed on its tile, any whole number of seconds: Return keeps it and
     /// the tile says it, Escape doesn't, and nothing or 0 gives it the playlist's time again. The
     /// playlist's own time is typed in the first key the same way.

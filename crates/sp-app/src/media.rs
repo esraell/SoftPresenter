@@ -1862,6 +1862,23 @@ mod tests {
         assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["a"]);
     }
 
+    /// A time typed while the picture is up counts from when it went up: a shorter one that is over
+    /// already has it give way at once, a longer one has it stay.
+    #[test]
+    fn a_time_changed_while_the_picture_is_up_counts_from_when_it_went_up() {
+        let mut playlist = three();
+        playlist.set_own_seconds(Path::new("/m/a.png"), Some(60));
+        let mut round = Loop::start(&playlist);
+        assert!(round.pass(&playlist, Duration::from_secs(10)).is_empty());
+        playlist.set_own_seconds(Path::new("/m/a.png"), Some(5));
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["b"], "from 60 to 5 after 10: at once");
+        playlist.set_own_seconds(Path::new("/m/b.png"), Some(5));
+        assert!(round.pass(&playlist, Duration::from_secs(4)).is_empty());
+        playlist.set_own_seconds(Path::new("/m/b.png"), Some(60));
+        assert!(round.pass(&playlist, Duration::from_millis(55_900)).is_empty(), "from 5 to 60: it stays");
+        assert_eq!(round.pass(&playlist, Duration::from_millis(100)), ["c"], "60 seconds in all");
+    }
+
     #[test]
     fn an_item_switched_off_while_the_playlist_goes_round_is_passed_over_from_the_next_step() {
         let mut playlist = three();

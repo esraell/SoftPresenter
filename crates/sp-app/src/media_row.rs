@@ -591,13 +591,14 @@ fn typed_seconds(typed: &str) -> Result<Option<u32>, String> {
 }
 
 /// The tile a time is being typed on (Show For > Another Time…): in which media playlist, for
-/// which of its files (every item picked out of the clicked one's kind), and whether the field
-/// has been given the keyboard yet.
+/// which of its files (every item picked out of the clicked one's kind), in which pass it was
+/// asked for, and whether the field has been given the keyboard yet.
 #[derive(Clone)]
 struct TypingTime {
     playlist: sp_model::Uuid,
     item: sp_model::Uuid,
     files: Vec<std::path::PathBuf>,
+    asked: u64,
     begun: bool,
 }
 
@@ -612,18 +613,25 @@ pub(crate) fn type_time(
     item: sp_model::Uuid,
     files: Vec<std::path::PathBuf>,
 ) {
-    ctx.data_mut(|data| data.insert_temp(typing_time_id(), TypingTime { playlist, item, files, begun: false }));
+    let typing = TypingTime { playlist, item, files, asked: ctx.cumulative_pass_nr(), begun: false };
+    ctx.data_mut(|data| data.insert_temp(typing_time_id(), typing));
 }
 
 /// The field a tile's own time is typed in, in the corner of its picture that says it, in the
 /// view of the media playlist it was asked for in: Return keeps it, Escape leaves it. Emptied, or
-/// 0, a picture has the playlist's time again, and a video plays to its end.
+/// 0, a picture has the playlist's time again, and a video plays to its end. A tile that wasn't
+/// drawn just after it was asked for (another view was opened) never has it: come upon later, the
+/// field would take the keyboard unasked.
 pub(crate) fn time_field(ui: &mut egui::Ui, state: &mut HomeState, item: &sp_model::MediaItem, picture: Rect) {
     let typing = ui.data(|data| data.get_temp::<TypingTime>(typing_time_id()));
     let Some(typing) = typing.filter(|now| now.item == item.id && state.media_playlist_shown == Some(now.playlist))
     else {
         return;
     };
+    if !typing.begun && ui.ctx().cumulative_pass_nr() > typing.asked + 3 {
+        ui.data_mut(|data| data.remove::<TypingTime>(typing_time_id()));
+        return;
+    }
     let Some(at) = state.media_playlists.iter().position(|playlist| playlist.id == typing.playlist) else { return };
     let playlist = &state.media_playlists[at];
     // What it says at first: the time they all have, or nothing when they differ.

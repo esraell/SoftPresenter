@@ -594,14 +594,15 @@ impl crate::App {
                 Some(tf("mcp.confirm.media", "Show {item} behind the words.", &[("item", &quoted(&item.name))]))
             }
             "media-playlist.play" | "announce.media-playlist" => {
-                let lists = &self.running.as_ref()?.home_state.media_playlists;
+                let state = &self.running.as_ref()?.home_state;
+                let lists = &state.media_playlists;
                 let names: Vec<String> = lists.iter().map(|list| list.name.clone()).collect();
                 let ids: Vec<sp_model::Uuid> = lists.iter().map(|list| list.id).collect();
                 let (typed, from) = split_at(parsed.rest(), "--from");
                 let typed = typed.join(" ");
                 let list = lists.get(crate::commands::ids::find("media playlist", &names, &ids, &typed).ok()?)?;
                 let layer = parsed.spec.id == "announce.media-playlist"
-                    || crate::announcements::always_announced(lists, list.id);
+                    || crate::announcements::starts_announced(state, list.id);
                 let items = match layer {
                     true => self.announcement_playlist_media(list.id, false),
                     false => self.playlist_media(list.id),

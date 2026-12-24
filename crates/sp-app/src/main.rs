@@ -6260,11 +6260,12 @@ impl App {
     }
 
     /// Plays a media playlist item after item, starting with its first: over the slides on the
-    /// Announcements layer when it is set to always play there, else behind the words. Which of
-    /// the two it was comes back.
+    /// Announcements layer when it is set to always play there (or plays there still, let go of
+    /// since: `announcements::starts_announced`), else behind the words. Which of the two it was
+    /// comes back.
     fn play_media_playlist(&mut self, id: Uuid) -> Result<followed::OnLayer, String> {
         let state = self.running.as_ref().map(|running| &running.home_state);
-        if state.is_some_and(|state| announcements::always_announced(&state.media_playlists, id)) {
+        if state.is_some_and(|state| announcements::starts_announced(state, id)) {
             self.announce_clicked(announcements::Announce::MediaPlaylist(id), None)?;
             return Ok(followed::OnLayer::Announcements);
         }
@@ -6379,17 +6380,19 @@ impl App {
             || state.files.failed_to_play(&item.path) && !shown
     }
 
+    /// Whether a media playlist goes round behind the words: it shows what is there, or its next
+    /// picture is still being read.
+    fn playlist_goes_behind(&self) -> bool {
+        self.playlist_shows_live_media() || self.asked_picture().is_some_and(|asked| asked.playlist.is_some())
+    }
+
     /// `media-playlist stop`: Stop (`stop_media_playlist_as_asked`), wherever `media-playlist play` put it.
     /// With none going round behind the words, the one on the Announcements layer that is set to
     /// always play there is what was asked about: its round is over, and the layer is cleared, since
     /// nothing stays there that doesn't go round. True when it was that one.
     fn stop_media_playlist_or_announced(&mut self) -> bool {
-        let announced = !self.playlist_shows_live_media()
-            && self.running.as_ref().is_some_and(|running| {
-                let state = &running.home_state;
-                state.asked_picture.as_ref().is_none_or(|asked| asked.playlist.is_none())
-                    && announcements::stops_as_a_playlist(state)
-            });
+        let announced = !self.playlist_goes_behind()
+            && self.running.as_ref().is_some_and(|running| announcements::stops_as_a_playlist(&running.home_state));
         match announced {
             true => self.stop_announcements(),
             false => self.stop_media_playlist_as_asked(),

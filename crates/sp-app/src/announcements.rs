@@ -432,6 +432,21 @@ pub fn stops_as_a_playlist(state: &crate::home::HomeState) -> bool {
     }
 }
 
+/// Whether a media playlist started now (Play This Playlist, `media-playlist play`) plays on the
+/// Announcements layer: one set to always play there, or one let go of that plays there still
+/// ([`clicks_let_go`]), which would else go round behind the words too.
+pub fn starts_announced(state: &crate::home::HomeState, id: Uuid) -> bool {
+    always_announced(&state.media_playlists, id) || plays_playlist(state, id) && stops_as_a_playlist(state)
+}
+
+/// The media playlist on the layer now, by name, and whether `media-playlist stop` ends it there
+/// ([`stops_as_a_playlist`]).
+pub fn playlist_up(state: &crate::home::HomeState) -> Option<(&str, bool)> {
+    let Some((Announce::MediaPlaylist(id), _)) = &state.announcement_live else { return None };
+    let list = state.media_playlists.iter().find(|list| list.id == *id)?;
+    Some((list.name.as_str(), stops_as_a_playlist(state)))
+}
+
 /// What a click on a media playlist plays on the Announcements layer, when it belongs to the
 /// announcements (see [`chosen`]).
 fn of_playlist(
@@ -627,6 +642,7 @@ impl crate::App {
                 .shown_on(OnLayer::Announcements)
                 .is_some_and(|item| from == Some(item.id) && self.failed_to_play(&item.path));
         if !failed && shows_already(on, what, from) {
+            self.only_on_the_layer(what);
             return Ok(());
         }
         self.start_announcement(what, from)
@@ -652,6 +668,7 @@ impl crate::App {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
                     Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, at, first),
                 }
+                self.only_on_the_layer(what);
                 Ok(())
             }
             Err(said) => {
@@ -669,6 +686,18 @@ impl crate::App {
                 }
                 Err(said)
             }
+        }
+    }
+
+    /// A media playlist set to always play on the layer, which has just taken it, no longer goes round
+    /// behind the words, as it did when it was set to so meanwhile: one round, on one layer. What it
+    /// shows there stays up, as at Stop.
+    fn only_on_the_layer(&mut self, what: Announce) {
+        let Announce::MediaPlaylist(id) = what else { return };
+        let set =
+            self.running.as_ref().is_some_and(|running| always_announced(&running.home_state.media_playlists, id));
+        if set && self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id) {
+            self.stop_media_playlist_as_asked();
         }
     }
 
@@ -1979,6 +2008,30 @@ mod tests {
         assert!(!stops_as_a_playlist(&state), "announced by hand or by a macro");
         clicks_let_go(&mut state, id);
         assert!(stops_as_a_playlist(&state), "it went there by the tick");
+        assert_eq!(playlist_up(&state), Some(("Loop", true)));
+    }
+
+    /// Started again, a media playlist goes to the layer while its tick is on, and once it is off
+    /// for as long as it plays there still: never behind the words too.
+    #[test]
+    fn a_playlist_let_go_of_starts_on_the_layer_until_it_has_left_it() {
+        let list = crate::media::Playlist::new("Loop".to_owned());
+        let id = list.id;
+        let what = Announce::MediaPlaylist(id);
+        let mut state = crate::home::HomeState { media_playlists: vec![list], ..crate::home::HomeState::default() };
+        assert!(!starts_announced(&state, id));
+        (state.announced_last, state.announcement_live) = (Some(what), Some((what, "Loop".to_owned())));
+        assert!(!starts_announced(&state, id), "announced by hand: its own Play is for behind the words");
+        assert_eq!(playlist_up(&state), Some(("Loop", false)));
+        state.media_playlists[0].announce = true;
+        assert!(starts_announced(&state, id));
+        state.media_playlists[0].announce = false;
+        clicks_let_go(&mut state, id);
+        assert!(starts_announced(&state, id), "it plays there still");
+        assert!(!starts_announced(&state, Uuid::new_v4()), "another");
+        state.announcement_live = None;
+        assert!(!starts_announced(&state, id));
+        assert_eq!(playlist_up(&state), None);
     }
 
     #[test]
