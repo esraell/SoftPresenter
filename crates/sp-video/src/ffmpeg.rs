@@ -4381,6 +4381,32 @@ mod tests {
         assert!(!ended.load(Ordering::Relaxed), "a video 10 seconds long hasn't ended");
     }
 
+    /// Nor does one stopped after its last picture, while it waits for the end point set for it,
+    /// which lies in the sound that goes on after the pictures.
+    #[test]
+    fn a_run_stopped_before_its_end_point_is_not_the_videos_end() {
+        let Some((dir, path)) = numbered_video("stopped-before-its-point", 2, Some(10), false) else { return };
+        let info = probe(&path).expect("ffprobe reads it");
+        assert!(info.pictures.is_some_and(|length| (length - 2.0).abs() < 0.01), "{info:?}");
+        assert!(info.duration.is_some_and(|length| (length - 10.0).abs() < 0.1), "{info:?}");
+        let begin = Begin { range: crate::PlaybackRange { starts_at: None, ends_at: Some(8.0) }, ..Begin::default() };
+        let mut direct = Direct::new(&path, info, false, None, begin, (Arc::default(), Arc::default(), Arc::default()));
+        // By the pictures' clock, whatever sound outputs the computer has.
+        direct.stream = None;
+        direct.set_paused(false);
+        direct.start_at(0.0).expect("FFmpeg starts");
+        let began = Instant::now();
+        while direct.position() < 3.0 && began.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (at, ended) = (direct.position(), direct.run.as_ref().expect("a run").ended.clone());
+        let before = ended.load(Ordering::Relaxed);
+        direct.run = None;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((3.0..8.0).contains(&at) && !before, "stopped at {at} s, before its end point");
+        assert!(!ended.load(Ordering::Relaxed), "it hasn't ended");
+    }
+
     /// Each failed hardware start is retried on the processor. After two such failures,
     /// the next video of that kind starts on the processor and the log says why.
     #[test]
