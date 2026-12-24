@@ -655,6 +655,13 @@ pub struct Told {
     waiting: Vec<PathBuf>,
 }
 
+/// The media playlist a video that waited for FFmpeg goes in, as the bin takes it: the one open in the
+/// window (`shown`), as any file added there. None for one sent from a page: the playlist may be playing,
+/// and what a phone sends comes up only once somebody shows it.
+fn playlist_to_join(sent: bool, shown: Option<sp_model::Uuid>) -> Option<sp_model::Uuid> {
+    shown.filter(|_| !sent)
+}
+
 impl crate::App {
     /// Wakes the app with what a fetch has to tell (taken in by [`Self::tick_ffmpeg_fetch`]).
     fn ffmpeg_wake(&self) -> Wake {
@@ -755,8 +762,10 @@ impl crate::App {
                 // Videos of the bin that couldn't be read for want of FFmpeg are read again.
                 self.read_unreadable_media_again();
                 let mut added = Vec::new();
+                let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
                 for path in waiting {
-                    if self.add_media_file(&path) == Ok(true) {
+                    let playlist = playlist_to_join(crate::media::sent_here(&path), shown);
+                    if self.add_media_file_to(&path, playlist) == Ok(true) {
                         added.push(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                     }
                 }
@@ -820,6 +829,16 @@ mod tests {
     /// Stand-ins for the two programs, written for these tests.
     const FFMPEG: &[u8] = b"a program standing in for ffmpeg";
     const FFPROBE: &[u8] = b"a program standing in for ffprobe";
+
+    /// A phone's video that waited for FFmpeg doesn't come up by itself in the playlist open in the window,
+    /// which may be playing; one added at the computer joins it.
+    #[test]
+    fn a_video_sent_from_a_page_joins_no_playlist_once_ffmpeg_is_here() {
+        let shown = Some(sp_model::Uuid::new_v4());
+        assert_eq!(playlist_to_join(true, shown), None);
+        assert_eq!(playlist_to_join(false, shown), shown);
+        assert_eq!(playlist_to_join(false, None), None);
+    }
 
     /// A zip with these entries, deflated as the real one is, after the folder's own entry, as
     /// in the real one.

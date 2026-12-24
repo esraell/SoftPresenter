@@ -1048,6 +1048,36 @@ impl ShowHistory {
         }
     }
 
+    /// Takes a file whose item is deleted from the media bin for good out of the steps that put files back
+    /// in a media playlist. `places` is where it was in each until now (`media::leave_playlists`).
+    fn forget_media(&mut self, file: &std::path::Path, places: &HashMap<Uuid, usize>) {
+        for (steps, redo) in [(&mut self.undo, false), (&mut self.redo, true)] {
+            // The newest is taken back (or done again) first.
+            let mut places = places.clone();
+            let mut kept: Vec<_> = std::mem::take(steps)
+                .into_iter()
+                .rev()
+                .filter_map(|(mut step, when, by)| {
+                    let keep = match &mut step {
+                        ShowStep::Song(..) => true,
+                        ShowStep::Removed(removed) => removed.forget_media(file, &mut places, redo),
+                    };
+                    keep.then_some((step, when, by))
+                })
+                .collect();
+            kept.reverse();
+            *steps = kept;
+        }
+    }
+
+    /// Whether Undo or Redo can bring back an object that shows this file: a hundred steps of each at most.
+    fn shows_file(&self, path: &std::path::Path) -> bool {
+        self.undo.iter().chain(&self.redo).any(|(step, ..)| match step {
+            ShowStep::Song(_, song) => song.slides().any(|(_, slide)| images::on_slide(slide, path)),
+            ShowStep::Removed(removed) => removed.shows_file(path),
+        })
+    }
+
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
@@ -10521,6 +10551,12 @@ impl App {
             }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
+            // A file sent from a page that is new to the bin is in no playlist yet: one that names it means
+            // a deleted file of the same name, left there by an earlier build. (One a followed folder lists
+            // was only waiting to come back.)
+            if media::sent_here(path) && !self.listed_by_a_folder(path) {
+                self.leave_media_playlists(&[path.to_owned()]);
+            }
             applog::event("media", &format!("added {} (its picture is read on a reader)", path.display()));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.drop_hover = false;
@@ -10590,17 +10626,13 @@ impl App {
         waiting.then_some(id)
     }
 
-    /// Files added by hand that couldn't be read leave the playlists they were put in while they
-    /// were being read: they were never let into the bin.
-    fn turn_away_from_playlists(&mut self, turned_away: &[(Uuid, std::path::PathBuf)]) {
+    /// Files added by hand that couldn't be read leave the playlists of the service they were put in while
+    /// they were being read: they were never let into the bin. (They leave the media playlists as they
+    /// leave the bin: see `delete_from_bin`.)
+    fn turn_away_from_playlists(&mut self, turned_away: &[Uuid]) {
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        for (id, path) in turned_away {
-            for playlist in &mut state.media_playlists {
-                if playlist.folder.is_none() && playlist.has(path) {
-                    playlist.toggle(path);
-                }
-            }
+        for id in turned_away {
             for at in 0..state.services.list.len() {
                 let places: Vec<usize> = (state.services.list[at].items.iter().enumerate())
                     .filter(|(_, item)| matches!(item, service::Item::Media { id: media, .. } if media == id))
@@ -10615,7 +10647,6 @@ impl App {
                 }
             }
         }
-        self.save_media_list();
     }
 
     /// Whether an item's video is on the Media or Announcements layer and has given pictures: whatever is
@@ -10626,9 +10657,9 @@ impl App {
             || self.layer_shows_video(followed::OnLayer::Announcements, id)
     }
 
-    /// Which of these are files added by hand that couldn't be read, with where each is. Their
+    /// Which of these are files added by hand that couldn't be read. Their
     /// reasons are kept for the replies waiting for them (`answer_adding`).
-    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<(Uuid, std::path::PathBuf)> {
+    fn turned_away(&mut self, arrived: &[bin_pictures::Arrived]) -> Vec<Uuid> {
         let mut turned_away = Vec::new();
         for arrived in arrived {
             let bin_pictures::Arrived::Refused(id, problem, gone) = arrived else { continue };
@@ -10648,7 +10679,7 @@ impl App {
                 // (Not one a page sent, which is refused: see `take_media_read`.)
                 && (*gone || !media::is_video(&item.path) || self.upload_waits(*id))
             {
-                turned_away.push((*id, item.path.clone()));
+                turned_away.push(*id);
             }
         }
         turned_away
@@ -10665,7 +10696,6 @@ impl App {
         }
         let live = self.show.live_media().and_then(|index| self.show.media().get(index)).map(|item| item.id);
         let (mut refresh, mut preview, mut added) = (false, false, false);
-        // (Out of the playlists first: a file a page sent goes only once nothing uses it.)
         let turned_away = self.turned_away(&arrived);
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
@@ -10895,9 +10925,10 @@ impl App {
     }
 
     /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage layout
-    /// shows this file as an object of its own.
+    /// shows this file as an object of its own, or Undo, Redo or Paste can bring back one that does. (These
+    /// go with the app: a file kept for them alone is named by the next start's log, `say_left_uploads`.)
     pub(crate) fn placed_somewhere(&self, path: &std::path::Path) -> bool {
-        let on = |slide: &Slide| slide.objects.iter().any(|object| images::shows_file(object, path));
+        let on = |slide: &Slide| images::on_slide(slide, path);
         // Themes, layouts and props are few: looked for in all they keep, a theme's versions too.
         // Compared as they are written, with the path as it is in JSON.
         let written = serde_json::to_string(&path.to_string_lossy()).unwrap_or_default();
@@ -10906,36 +10937,60 @@ impl App {
             || kept(serde_json::to_string(&self.themes))
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
-                state.editing.as_ref().is_some_and(|draft| on(&draft.slide))
+                state.editing.as_ref().is_some_and(|draft| on(&draft.slide) || draft.steps_show_file(path))
                     || state.props.iter().any(|prop| on(&prop.slide))
                     || kept(serde_json::to_string(&state.stage_layouts))
+                    || state.copied_shows_file(path)
             })
+            || self.history.shows_file(path)
+            || self.pending_removed().iter().any(|step| step.shows_file(path))
     }
 
     /// Deletes items of the media bin by their places, and keeps the bin's list. A picture or
     /// video sent from a page is the bin's own (`media::UPLOADS`): its file goes with it, so a box
     /// run from a phone doesn't fill up. Both ways a tile goes come here: deleted by a person,
-    /// and added by hand but unreadable. True when that took media off the screens.
+    /// and added by hand but unreadable. Nothing puts an item back, so its file leaves the media playlists
+    /// arranged by hand too: another of the same name, sent later, isn't in them until somebody puts it
+    /// there. Not one a followed folder still lists, which comes back at the next look.
+    /// True when that took media off the screens.
     fn delete_from_bin(&mut self, mut items: Vec<usize>) -> bool {
         // From the last to the first, so each place still names the same item.
         items.sort_unstable();
         items.dedup();
         let mut media_changed = false;
-        let mut files = Vec::new();
+        let (mut files, mut gone) = (Vec::new(), Vec::new());
         for index in items.into_iter().rev() {
             if let Some(item) = self.show.media().get(index) {
                 applog::event("media", &format!("deleted {} from the bin", item.path.display()));
-                if !self.followed_items.contains(&item.id) {
+                let brought = self.followed_items.contains(&item.id);
+                if !brought {
                     files.push(item.path.clone());
+                }
+                // (A sent file added by hand goes with its item, so no folder brings it back.)
+                let comes_back = self.listed_by_a_folder(&item.path) && (brought || !media::sent_here(&item.path));
+                if !comes_back {
+                    gone.push(item.path.clone());
                 }
             }
             media_changed |= self.remove_bin_item(index);
         }
+        self.leave_media_playlists(&gone);
         self.save_media_list();
         for path in files {
             self.delete_sent_file(&path);
         }
         media_changed
+    }
+
+    /// Files whose items are deleted from the bin for good leave the media playlists arranged by hand, and
+    /// the steps of Undo and Redo that would put them back there.
+    fn leave_media_playlists(&mut self, gone: &[PathBuf]) {
+        self.keep_removed();
+        let Some(running) = self.running.as_mut() else { return };
+        for file in gone {
+            let places = media::leave_playlists(&mut running.home_state.media_playlists, file);
+            self.history.forget_media(file, &places);
+        }
     }
 
     /// Deletes a file sent from a page that nothing shows any more. Not while a bin item still
@@ -10944,10 +10999,10 @@ impl App {
     /// One that can't be deleted yet is tried again for a while, and once as the app quits. If the
     /// app ends before, the file stays, and the next start's log names it (`say_left_uploads`).
     pub(crate) fn delete_sent_file(&mut self, path: &std::path::Path) {
+        self.sent_to_delete.retain(|file| file.path != path);
         let Some(then) = file_then(path) else { return };
         if let Err(e) = self.try_delete_sent_file(path, then) {
             applog::event("media", &format!("could not delete {} yet: {e}", path.display()));
-            self.sent_to_delete.retain(|file| file.path != path);
             let wait = Duration::from_secs(1);
             self.sent_to_delete.push(SentFile { path: path.to_owned(), then, next: Instant::now() + wait, wait });
         }
@@ -10992,7 +11047,7 @@ impl App {
     /// Fine too when it is to stay, has gone already, or is another file by now, of the same name. (The
     /// look through the library comes last: it is the long one.)
     fn try_delete_sent_file(&self, path: &std::path::Path, then: FileThen) -> std::io::Result<()> {
-        if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
+        if !media::sent_here(path)
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
             || file_then(path) != Some(then)
@@ -23797,6 +23852,31 @@ mod tests {
         assert_eq!(history.undo.len(), 1, "the step taken in the editor stays");
         history.forget(0);
         assert!(history.undo.is_empty());
+    }
+
+    #[test]
+    fn the_history_knows_a_video_its_steps_can_bring_back() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let bare = Arc::new(sp_model::parse_song_text("A", "One\n"));
+        let mut with = (*bare).clone();
+        with.groups[0].slides[0].objects.push(object);
+        let with = Arc::new(with);
+        let mut history = ShowHistory::default();
+        history.remember(0, bare.clone());
+        assert!(!history.shows_file(&video));
+        // The video taken off the slide: Undo has it, and once undone, only the slide itself.
+        history.remember(0, with.clone());
+        assert!(history.shows_file(&video) && !history.shows_file(&video.with_file_name("Other.mp4")));
+        history.step(false, bare.clone());
+        assert!(!history.shows_file(&video));
+        // Its placing undone: Redo has it.
+        history.step(false, with);
+        assert!(history.shows_file(&video));
+        history.clear_redo();
+        let prop = props::Prop { slide: bare.slide(0).unwrap().1.clone(), ..props::Prop::new("Logo".to_owned()) };
+        history.remember_removed(removed::Removed::Prop { at: 0, prop });
+        assert!(!history.shows_file(&video));
     }
 
     #[test]

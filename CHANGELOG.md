@@ -32,6 +32,7 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **Very large pictures.** A picture too large for this computer is refused, and a notice says why and what size works.
 - **A picture shown right after it was added.** The screens keep what they show until the picture has been read. If it can't be read, or isn't there after 10 seconds, a notice says so. Next and Previous go past it meanwhile.
 - **Broken pictures in a song pack.** A notice names the pictures that came with the songs and can't be read. They stay in the media bin, marked, with Locate… to choose another file.
+- **Deleted pictures and videos in media playlists.** A picture or video deleted from the media bin now leaves its media playlists too.
 - **Changes made outside SoftPresenter.** A song or theme changed by another program right after SoftPresenter saved it, and just as long as before, is now noticed. Before, SoftPresenter could save over it.
 - **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
 - **Removing a songbook with a command.** A songbook removed with a command leaves the list in Settings at once.

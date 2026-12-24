@@ -5594,6 +5594,101 @@ fn a_video_that_cant_play_in_a_followed_folder_is_told_of() {
     copy.quit().assert_clean(&run);
 }
 
+/// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
+/// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
+/// that was added to the bin by hand too.
+#[test]
+fn a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist() {
+    let name = "a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playlist";
+    let Some(run) = Run::new(name) else { return };
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    let (blue, away) = (folder.join("Blue.png"), run.file("Away.png"));
+    write_png(&blue, [30, 90, 200]);
+    for file in ["Red.png", "Green.png"] {
+        write_png(&run.file(file), [200, 40, 30]);
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &run.file("Red.png").to_string_lossy(), &run.file("Green.png").to_string_lossy()]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    let in_bin = || copy.ok(&["media"]).data.to_string().contains("Blue.png");
+    wait_until(&run, "the folder's file", Duration::from_secs(40), in_bin);
+    copy.ok(&["media-playlist", "new", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Red.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Blue.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "add", "Green.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "item-seconds", "Blue.png", "in", "Walk-in", "5"]);
+    let has_its_place = || {
+        let listed = copy.ok(&["media-playlist", "items", "Walk-in"]);
+        assert_eq!(names_in(&listed), ["Red.png", "Blue.png", "Green.png"], "{}", run.context());
+        assert_eq!(listed.data["items"][1]["seconds"], 5, "{}", listed.data);
+    };
+    has_its_place();
+    let listed = || names_in(&copy.ok(&["media-playlist", "items", "Loop"]));
+    std::fs::rename(&blue, &away).expect("the file taken away");
+    wait_until(&run, "it to leave its folder's playlist", Duration::from_secs(40), || listed().is_empty());
+    std::fs::rename(&away, &blue).expect("the file put back");
+    wait_until(&run, "it to be there again", Duration::from_secs(40), || listed() == ["Blue.png"]);
+    has_its_place();
+    copy.ok(&["media", "delete", "Blue.png", "--yes"]);
+    wait_until(&run, "the folder to bring it back", Duration::from_secs(40), in_bin);
+    has_its_place();
+    // In the bin already, it counts as added by hand from here on.
+    let again = copy.sp(&["media", "add", &blue.to_string_lossy()]);
+    assert!(again.text.contains("already in the media bin"), "{}", again.text);
+    copy.ok(&["media", "delete", "Blue.png", "--yes"]);
+    wait_until(&run, "the folder to bring it back again", Duration::from_secs(40), in_bin);
+    has_its_place();
+    copy.quit().assert_clean(&run);
+}
+
+/// A media playlist keeps the places of files that aren't in the bin as the app opens: one of a followed
+/// folder on a share that is empty just then, and one deleted with an earlier build, are in their places when
+/// they come back. Only a file sent from a page isn't: it is another one, of the name a deleted one had.
+#[test]
+fn a_media_playlist_opened_while_a_share_is_empty_keeps_its_places() {
+    let Some(run) = Run::new("a_media_playlist_opened_while_a_share_is_empty_keeps_its_places") else { return };
+    let (folder, uploads) = (run.file("Loops"), run.data.join("Media").join("Uploads"));
+    for folder in [&folder, &uploads] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    let (red, green, back) = (run.file("Red.png"), run.file("Green.png"), run.file("Back.png"));
+    let (blue, away, sent) = (folder.join("Blue.png"), run.file("Away.png"), uploads.join("Sent.png"));
+    for path in [&red, &green, &back, &away, &sent] {
+        write_png(path, [90, 160, 60]);
+    }
+    let list = serde_json::json!({
+        "entries": [{ "path": red }, { "path": green }],
+        "playlists": [
+            { "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2b", "name": "Loop", "files": [], "folder": folder },
+            {
+                "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2c",
+                "name": "Walk-in",
+                "files": [red, blue, sent, back, green],
+                "own": [{ "file": blue, "seconds": 5 }],
+            },
+        ],
+    });
+    std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
+    let copy = run.start(&[]);
+    let items = || copy.ok(&["media-playlist", "items", "Walk-in"]);
+    assert_eq!(names_in(&items()), ["Red.png", "Green.png"], "{}", run.context());
+    // The share is back.
+    std::fs::rename(&away, &blue).expect("the folder's file");
+    let in_bin = || copy.ok(&["media"]).data.to_string().contains("Blue.png");
+    wait_until(&run, "the folder's file", Duration::from_secs(40), in_bin);
+    let listed = items();
+    assert_eq!(names_in(&listed), ["Red.png", "Blue.png", "Green.png"], "{}", run.context());
+    assert_eq!(listed.data["items"][1]["seconds"], 5, "{}", listed.data);
+    copy.ok(&["media", "add", &back.to_string_lossy()]);
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
+    copy.ok(&["media", "add", &sent.to_string_lossy()]);
+    assert!(copy.ok(&["media"]).data.to_string().contains("Sent.png"), "{}", run.context());
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A library of 100 videos, four of which can't be played, opens as fast as ever and says so once,
 /// with how many.
 #[test]
@@ -18145,6 +18240,25 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
         assert!(kept.is_file(), "a slide still shows it");
     }
+    // Nor does the file go while Undo can bring back a slide that shows it.
+    let undone = mp4_of_length(&run, name, "Undone.mp4", 3);
+    if let Some(clip) = &undone {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", "Undone.mp4");
+        let bytes = std::fs::read(clip).expect("the video");
+        let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(added.status, 200, "{}", added.body);
+        copy.ok(&["song", "new", "Clips", "--words", "One\n\nTwo"]);
+        copy.ok(&["object", "add", "slide", "Clips", "1", "media", "Undone.mp4"]);
+        copy.ok(&["slide", "delete", "Clips", "1"]);
+        let deleted = copy.ok(&["media", "delete", "Undone.mp4", "--yes"]);
+        assert_eq!(deleted.text, "Deleted Undone.mp4 from the media bin (the file stays where it is).");
+        let kept = run.data.join("Media").join("Uploads").join("Undone.mp4");
+        assert!(kept.is_file(), "Undo can bring its slide back");
+        copy.ok(&["undo"]);
+        assert_eq!(std::fs::read(&kept).expect("the slide's video"), bytes);
+        copy.ok(&["redo"]);
+    }
     // A right beginning with a broken body: the page is told that it couldn't be added, by its name
     // and with why, and neither a tile nor its file stays.
     let uploads = run.data.join("Media").join("Uploads");
@@ -18170,6 +18284,24 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     copy.ok(&["media-playlist", "add", "Sent.png", "to", "Walk-in"]);
     copy.refused(&["media", "delete", "Sent.png"], "Still used: 1 media playlist. Add --yes to do it.");
     copy.ok(&["media", "delete", "Sent.png", "--yes"]);
+    // Another of that name, sent since, gets the same file name. It isn't in the playlist by itself: played,
+    // the playlist has nothing to show, and going round it doesn't come to it.
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    assert!(kept.is_file(), "under the name the deleted one had");
+    let listed = copy.ok(&["media-playlist", "items", "Walk-in"]).data;
+    assert_eq!(listed["items"], serde_json::json!([]), "{listed}");
+    assert!(!copy.sp(&["media-playlist", "play", "Walk-in"]).ok, "nothing in it to play");
+    let status = copy.status();
+    assert!(status["media"].is_null() && status["media_coming"].is_null(), "{status}");
+    copy.ok(&["media-playlist", "add", "Mine.png", "to", "Walk-in"]);
+    copy.ok(&["media-playlist", "seconds", "Walk-in", "1"]);
+    copy.ok(&["media-playlist", "play", "Walk-in"]);
+    copy.wait_for("the playlist's own picture", Duration::from_secs(20), |status| status["media"] == "Mine.png");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(copy.status()["media"], "Mine.png", "{}", run.context());
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     // A file of the computer's own stays where it is.
     let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");
@@ -18178,19 +18310,21 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     // With a media playlist open in the window, a file added at the computer joins it; one sent from
     // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
     copy.quit().assert_clean(&run);
+    let from = run.log().len();
     let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    if undone.is_some() {
+        // Its slide was deleted again, and Undo went with the app: the log names the file.
+        wait_for_log(&run, from, "Undone.mp4 was sent from a page and nothing uses it", Duration::from_secs(20));
+    }
     wait_until(&run, "the page's server on again", Duration::from_secs(20), || {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     });
     let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
-    // (Under a name of its own: the list still names Sent.png, deleted from the bin above.)
-    let mut headers = headers;
-    headers[3] = ("X-SP-Name", "Later.png");
     let added = page.post_bytes("/api/media/upload", &headers, &bytes);
     assert_eq!(added.status, 200, "{}", added.body);
     copy.ok(&["media", "add", &mine.to_string_lossy()]);
     assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
-    assert!(!listed().contains("Later.png"), "a file sent from a page joined it: {}", listed());
+    assert!(!listed().contains("Sent.png"), "a file sent from a page joined it: {}", listed());
 }
 
 /// A video sent from a page and shown while its still is being read, behind the words or as an announcement,

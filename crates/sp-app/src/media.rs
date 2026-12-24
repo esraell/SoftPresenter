@@ -919,6 +919,11 @@ pub fn is_sent(path: &Path, uploads: &Path) -> bool {
     path.parent() == Some(uploads)
 }
 
+/// [`is_sent`], in this copy's own library.
+pub fn sent_here(path: &Path) -> bool {
+    uploads_folder().is_some_and(|folder| is_sent(path, &folder))
+}
+
 /// True for a file whose name says it is a picture or a video, so it belongs in the media bin
 /// and is not a song.
 pub fn is_media(path: &Path) -> bool {
@@ -1039,6 +1044,20 @@ pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path
         }
     }
     changed
+}
+
+/// Takes a file whose item is deleted from the media bin out of every media playlist arranged by hand,
+/// with what each keeps of it, so that another file of the same name isn't in them by itself. One that
+/// follows a folder holds what its folder does. Which it left (by their ids), and the place it had in each.
+pub fn leave_playlists(playlists: &mut [Playlist], file: &Path) -> HashMap<Uuid, usize> {
+    let mut left = HashMap::new();
+    for playlist in playlists.iter_mut().filter(|playlist| playlist.arranged_by_hand()) {
+        if let Some(at) = playlist.files.iter().position(|have| have == file) {
+            playlist.toggle(file);
+            left.insert(playlist.id, at);
+        }
+    }
+    left
 }
 
 /// True for a video this computer can't play because FFmpeg isn't here: any video, except on a
@@ -1476,6 +1495,44 @@ mod tests {
         assert!(relocated_in_playlists(&mut playlists, old, new));
         assert!(playlists[0].is_off(new) && playlists[0].own_seconds(new) == Some(5));
         assert_eq!(playlists[0].own.len(), 1);
+    }
+
+    /// An item deleted from the bin leaves every playlist arranged by hand, with its settings there, and a
+    /// round playing goes on: the same item is shown and the right one is next, wherever the one deleted
+    /// was. A playlist that follows a folder keeps its files.
+    #[test]
+    fn an_item_deleted_from_the_bin_leaves_the_media_playlists_and_the_round_goes_on() {
+        let playlist = |files: &[&str], folder: Option<&str>| Playlist {
+            files: files.iter().map(PathBuf::from).collect(),
+            folder: folder.map(PathBuf::from),
+            ..Playlist::new("Loop".to_owned())
+        };
+        let gone = Path::new("/u/b.png");
+        let mut playlists = vec![
+            playlist(&["/a.png", "/u/b.png", "/c.png"], None),
+            playlist(&["/u/b.png"], None),
+            playlist(&["/a.png"], None),
+            playlist(&["/u/b.png"], Some("/u")),
+        ];
+        assert!(playlists[0].set_off(gone, true));
+        let left = leave_playlists(&mut playlists, gone);
+        assert_eq!(left, HashMap::from([(playlists[0].id, 1), (playlists[1].id, 0)]));
+        assert_eq!(playlists[0].files, [PathBuf::from("/a.png"), "/c.png".into()]);
+        assert!(playlists[0].own.is_empty() && playlists[1].files.is_empty());
+        assert_eq!(playlists[2].files, [PathBuf::from("/a.png")]);
+        assert_eq!(playlists[3].files, [gone.to_owned()], "the folder says what is in it");
+        // Another file of that name, sent later, is in none of them.
+        let bin = ["/a.png", "/c.png", "/u/b.png"].map(|path| sp_model::MediaItem::new(path.to_owned(), path.into()));
+        let items = playlist_places(&playlists[0].files, &bin);
+        assert_eq!(items, [0, 1]);
+        assert!(playlist_places(&playlists[1].files, &bin).is_empty());
+        // The last is shown, which was the third: round to the first, and counted. One alone stays up.
+        let round = Round { items: &items, all: &items, at: 2, shown: 1 };
+        assert!(round.others() && round.counts_toward_round());
+        assert_eq!(round.next(), 0);
+        assert!(leave_playlists(&mut playlists, Path::new("/c.png")).contains_key(&playlists[0].id));
+        let items = playlist_places(&playlists[0].files, &bin);
+        assert!(!Round { items: &items, all: &items, at: 0, shown: 0 }.others());
     }
 
     /// Canva Sync's new video takes the old one's place in each media playlist as an item

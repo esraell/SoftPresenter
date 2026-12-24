@@ -36,6 +36,11 @@ pub fn shows_file(object: &sp_model::Object, path: &Path) -> bool {
     matches!(&object.kind, sp_model::ObjectKind::Image { file, .. } if resolve(file).as_deref() == Some(path))
 }
 
+/// Whether an object of the slide shows this file ([`shows_file`]).
+pub fn on_slide(slide: &sp_model::Slide, path: &Path) -> bool {
+    slide.objects.iter().any(|object| shows_file(object, path))
+}
+
 /// Reads the picture a picture object names, for the renderer, as large as the screens need.
 pub fn load(file: &str) -> Option<sp_render::Picture> {
     resolve(file)
