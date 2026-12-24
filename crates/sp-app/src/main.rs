@@ -1849,11 +1849,12 @@ enum PackJob {
         asked: pack_look::Asked,
         library: Option<Uuid>,
     },
-    /// A pack compared again, as songs came in since it was opened (`App::answer_packs`).
+    /// A pack compared again, as songs came in since it was opened (`App::answer_packs`). No look:
+    /// the comparing went wrong (a panic).
     LookedAgain {
         job: u64,
         opened: Box<pack::Opened>,
-        look: Box<pack_look::Look>,
+        look: Option<Box<pack_look::Look>>,
     },
     /// The songs a pack is to go over are copied (`pack_keep`): it can come in.
     Kept(Box<pack_keep::Waiting>),
@@ -4846,7 +4847,7 @@ struct App {
     /// Where the show is (the slide on screen, its builds, its place in the play order) and
     /// since when, for a slide that goes on to the next by itself; and true once it has.
     live_since: Option<(AdvanceAt, Instant)>,
-    /// When something was last on the screens (`on_screen_lately`).
+    /// When something was last on the screens (`HomeState::pack_to_go_on_with`).
     last_up: on_screen::LastUp,
     advanced: bool,
     /// Where the box's own show was as the main computer's picture took its screens (`room::
@@ -13706,7 +13707,7 @@ impl App {
                     Err(problem) => (job, Err(problem)),
                 },
                 PackJob::LookedAgain { job, opened, look } => {
-                    self.pack_looked_again(job, opened, *look);
+                    self.pack_looked_again(job, opened, look.map(|look| *look));
                     continue;
                 }
                 PackJob::Kept(waiting) => {
@@ -27028,8 +27029,11 @@ mod tests {
         let mut state = home::HomeState::default();
         state.packs_to_bring.push_back(bringing);
         // Something is on a screen: the pack stays in the notices.
-        state.pack_offered = state.may_open_a_pack(&egui::Context::default(), true);
-        assert_eq!(state.next_pack(), None);
+        state.pack_offered = true;
+        let now = Instant::now();
+        let mut last_up = on_screen::LastUp::default();
+        last_up.note(true, now);
+        assert_eq!(state.pack_to_go_on_with(&egui::Context::default(), &last_up, now), None);
         assert!(!state.pack_sheet_open() && !state.alert_open());
         let mut keyboard = Keyboard::new(state);
         keyboard.press(Key::Named(N::Space));

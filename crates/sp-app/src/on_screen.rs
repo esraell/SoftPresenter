@@ -305,12 +305,6 @@ impl crate::App {
         self.last_up.note(!self.on_screen().is_empty(), Instant::now());
     }
 
-    /// Whether something is on the screens, or was in the last ten minutes.
-    pub(crate) fn on_screen_lately(&mut self) -> bool {
-        self.note_on_screen();
-        self.last_up.lately(Instant::now())
-    }
-
     /// What is on the screens now, by kind: this module's one answer. Cheap enough for every
     /// pass of the window's loop: a few looks, and the stage layout's pages only while a page
     /// is on the screens.

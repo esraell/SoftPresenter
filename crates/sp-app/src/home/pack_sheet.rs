@@ -15,6 +15,7 @@
 //! they say was worked out as they were opened: nothing here reads a file.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use egui::{Align, Align2, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use sp_model::Uuid;
@@ -22,6 +23,7 @@ use sp_model::Uuid;
 use super::HomeState;
 use crate::i18n::{count, t, tf};
 use crate::kit;
+use crate::on_screen::LastUp;
 use crate::pack::{Export, Opened, Same};
 use crate::pack_look::{Found, Look, SlideBeside};
 use crate::quick_help::Hint;
@@ -188,6 +190,24 @@ impl HomeState {
             && !self.other_window_open()
             && !self.show_view_overlay_open()
             && self.version_sheet.is_none()
+    }
+
+    /// The place of the pack to go on with at `now`, if one is: [`HomeState::next_pack`], a window
+    /// opening by itself only if it still may, by what was last on the screens (`last_up`).
+    pub(crate) fn pack_to_go_on_with(&mut self, ctx: &egui::Context, last_up: &LastUp, now: Instant) -> Option<usize> {
+        self.pack_offered = self.pack_offered && self.may_open_a_pack(ctx, last_up.lately(now));
+        self.next_pack()
+    }
+
+    /// The pack with this job goes, and its question with it. False if it had gone already.
+    pub(crate) fn let_pack_go(&mut self, job: u64) -> bool {
+        let packs = self.packs_to_bring.len();
+        self.packs_to_bring.retain(|pack| pack.job != job);
+        self.notices.settle(crate::outside::Waiting::Pack(job));
+        let went = self.packs_to_bring.len() < packs;
+        // The window of the next may open by itself.
+        self.pack_offered |= went;
+        went
     }
 
     /// The place of the pack to go on with: one that is to come in, else the one whose window was asked
@@ -677,6 +697,49 @@ mod tests {
             state.open_pack_window(0);
             assert_eq!(state.pack_looked_in().map(|pack| pack.job), Some(1));
         });
+    }
+
+    #[test]
+    fn a_packs_window_comes_by_itself_ten_minutes_after_the_last_song_and_not_between_two() {
+        let ctx = ctx();
+        let began = Instant::now();
+        let at = |minutes: u64| began + std::time::Duration::from_secs(minutes * 60);
+        let mut last_up = LastUp::default();
+        last_up.note(true, at(0));
+        last_up.note(false, at(30));
+        // The pack is opened between two songs: it waits in the notices, and nothing opens later.
+        let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+        let mut state = HomeState::default();
+        state.packs_to_bring.push_back(waiting(1));
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(31)), None);
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(50)), None, "it was left to the notices");
+        // One opened ten minutes after the last song opens its window.
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(39)), None);
+        state.pack_offered = true;
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(40)), Some(0));
+        // Look Inside opens it whatever is up.
+        last_up.note(true, at(41));
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(41)), None);
+        assert!(state.want_pack(1).is_some());
+        assert_eq!(state.pack_to_go_on_with(&ctx, &last_up, at(41)), Some(0));
+    }
+
+    #[test]
+    fn a_pack_that_cant_be_compared_goes_and_the_next_one_goes_on() {
+        let waiting = |job: u64| Bringing { open: false, job, ..Bringing::sample(1) };
+        let mut state = HomeState::default();
+        state.packs_to_bring.extend([waiting(1), waiting(2)]);
+        // The first was answered, and is being compared: it is before all others, and can't be cancelled.
+        state.packs_to_bring[0].answer = Some(true);
+        state.packs_to_bring[0].opened = None;
+        state.notices.ask_about_pack(1, "One".to_owned());
+        assert!(state.want_pack(2).is_some());
+        assert_eq!(state.next_pack(), Some(0));
+        assert!(state.let_pack_go(1) && !state.let_pack_go(1));
+        assert!(!state.notices.asks_about(crate::outside::Waiting::Pack(1)));
+        assert_eq!(state.next_pack().map(|at| state.packs_to_bring[at].job), Some(2));
     }
 
     #[test]

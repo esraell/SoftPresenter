@@ -26500,6 +26500,39 @@ fn a_song_in_two_packs_brought_in_together_comes_in_once() {
     copy.quit().assert_clean(&run);
 }
 
+/// A pack whose comparing again goes wrong is said and doesn't come in; the one before it is in, and
+/// the next isn't held up by it.
+#[test]
+fn a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in() {
+    let Some(run) = Run::new("a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack")]);
+    copy.ok(&["song", "import", &folder]);
+    // Called the same, as either may be opened first: only the second is compared again.
+    let packs = ["One", "Two"].map(|folder| {
+        std::fs::create_dir_all(run.file(folder)).expect("a folder");
+        run.file(folder).join("Lamps.sppack").to_string_lossy().into_owned()
+    });
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    let said = copy.ok(&["song", "import", &packs[0], &packs[1], "--keep-different"]).text;
+    let wrong = "Something went wrong while reading Lamps.sppack";
+    assert_eq!(said.matches(wrong).count(), 1, "{said}");
+    assert_eq!(copy.ok(&["notices"]).text.matches(wrong).count(), 1, "{}", run.context());
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "the first is in{}", run.context());
+    let next = copy.ok(&["song", "import", &packs[1], "--keep-different"]).text;
+    assert!(!next.contains(wrong), "{next}");
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "its songs are here{}", run.context());
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+    let aid = "Testing aid: reading Lamps.sppack to import panics here";
+    assert_eq!(quitted.log.matches(aid).count(), 1, "{}", quitted.log);
+}
+
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.
 #[test]
 fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {

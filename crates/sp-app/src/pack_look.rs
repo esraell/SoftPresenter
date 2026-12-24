@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use sp_model::{Announced, MediaItem, Object, ObjectKind, Presentation, ShowAction, Slide, Theme, Uuid};
 
@@ -1162,13 +1163,12 @@ impl App {
         if !self.running.as_ref().is_some_and(waits) {
             return;
         }
-        let lately = self.on_screen_lately();
+        self.note_on_screen();
         let stands = self.library_stands();
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        state.pack_offered = state.pack_offered && state.may_open_a_pack(&running.egui_ctx, lately);
-        let Some(stands) = stands else { return };
-        let Some(at) = state.next_pack() else { return };
+        let next = state.pack_to_go_on_with(&running.egui_ctx, &self.last_up, Instant::now());
+        let (Some(stands), Some(at)) = (stands, next) else { return };
         let asked = &mut state.packs_to_bring[at];
         if asked.look.stood == stands {
             if asked.answer.is_none() {
@@ -1191,7 +1191,13 @@ impl App {
         };
         let (tx, waker) = (self.pack_tx.clone(), self.waker.clone());
         std::thread::spawn(move || {
-            let look = Box::new(here.look(&opened));
+            // A fault in it is the pack's failure, and is said: the pack may have been answered, and the
+            // packs after it wait for it.
+            let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::file_import::pretend_import_panic(&opened.name);
+                Box::new(here.look(&opened))
+            }));
+            let look = compared.ok();
             let _ = tx.send(crate::PackJob::LookedAgain { job, opened, look });
             if let Some(waker) = waker {
                 let _ = waker.send_event(crate::AppEvent::PackDone);
@@ -1199,14 +1205,28 @@ impl App {
         });
     }
 
-    /// A pack is compared again with the library as it is now: it goes on from there.
-    pub(crate) fn pack_looked_again(&mut self, job: u64, opened: Box<Opened>, look: Look) {
-        crate::applog::event("pack", &format!("compared again: {}", look.told().join(" ")));
-        let packs = self.running.as_mut().map(|running| &mut running.home_state.packs_to_bring);
-        match packs.and_then(|packs| packs.iter_mut().find(|asked| asked.job == job)) {
-            Some(asked) => asked.looked_again(opened, look),
-            // Cancelled meanwhile.
-            None => throw_away(opened.staging),
+    /// A pack is compared again with the library as it is now, and goes on from there. With no look the
+    /// comparing went wrong: the pack doesn't come in, that is said, and the next one goes on.
+    pub(crate) fn pack_looked_again(&mut self, job: u64, opened: Box<Opened>, look: Option<Look>) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        match look {
+            Some(look) => {
+                crate::applog::event("pack", &format!("compared again: {}", look.told().join(" ")));
+                match state.packs_to_bring.iter_mut().find(|asked| asked.job == job) {
+                    Some(asked) => asked.looked_again(opened, look),
+                    // Cancelled meanwhile.
+                    None => throw_away(opened.staging),
+                }
+            }
+            None => {
+                let was_waiting = state.let_pack_go(job);
+                let said = crate::file_import::went_wrong(&shown(&opened.name));
+                throw_away(opened.staging);
+                if was_waiting {
+                    self.pack_finished(Some(job), Err(said), None);
+                }
+            }
         }
         self.answer_packs();
     }
@@ -1437,17 +1457,26 @@ mod tests {
             let dir = TestDir::new("look-second");
             let (river, other) = (song("River Song"), song("Dawn Song"));
             let second = packed(&dir.0, vec![river.clone(), other], &[], Vec::new());
-            // New in both packs: once the first is in, it is the same.
+            let bring = |look: &Look| How::Each(look.choices(&HashMap::new()));
+            // New in both packs: once the first is in, it is the same, and isn't brought in again.
             let here = Here { stood: 1, ..church(vec![river.clone()], Vec::new()) };
             let look = here.look(&second);
             assert_eq!(look.songs[0].found, Found::Same(river.id));
             assert_eq!((&look.songs[1].found, look.stood), (&Found::New, 1));
-            // Different in both: the copy the first brought is the second's too, and another gets its
-            // own name.
+            assert_eq!((bring(&look).of(river.id), bring(&look).with(river.id)), (Same::Skip, river.id));
+            // Different in both: as the second was judged before the first came in, it would bring its
+            // copy too, under the name the first's has.
             let at_church = reworded(&river);
+            let before = church(vec![at_church.clone()], Vec::new()).look(&second);
+            assert_eq!(bring(&before).of(river.id), Same::KeepBoth);
+            assert_eq!(bring(&before).kept_as(river.id), Some("River Song (from home)"));
+            // Judged again, the copy the first brought is the second's too.
+            let id = river.id;
             let copy = Presentation { id: Uuid::new_v4(), title: "River Song (from home)".to_owned(), ..river };
             let look = church(vec![at_church.clone(), copy.clone()], Vec::new()).look(&second);
             assert_eq!(look.songs[0].found, Found::Same(copy.id));
+            assert_eq!((bring(&look).of(id), bring(&look).with(id)), (Same::Skip, copy.id));
+            // Another version of it gets a name of its own.
             let look = church(vec![at_church, reworded(&copy)], Vec::new()).look(&second);
             let Found::Differs(differs) = &look.songs[0].found else { panic!("{:?}", look.songs) };
             assert_eq!(differs.kept_as, "River Song (from home 2)");
