@@ -447,7 +447,20 @@ pub fn template_from_draft(
         .map(|object| object.id)
         .collect();
     draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
-    template.with_slide(&draft.slide)
+    let now = template.with_slide(&draft.slide);
+    // Each text box keeps its whole look on the draft, as the template opens. A change leaves only
+    // what differs from the template as it was; the template has just taken that change, so an
+    // Undo step holding only the difference would give back nothing else.
+    for object in &mut draft.slide.objects {
+        let look = match object.role.as_ref().filter(|_| !object.is_linked_text()) {
+            Some(role) => now.style_for(role).map(TextStyle::all),
+            None => now.objects.iter().find(|kept| kept.id == object.id).and_then(Object::text_style).cloned(),
+        };
+        if let (Some(look), Some(style)) = (look, object.text_style_mut()) {
+            *style = look;
+        }
+    }
+    now
 }
 
 /// Settles what the text boxes of a template's slide hold after a change in the Theme Editor,
@@ -2638,6 +2651,43 @@ mod tests {
         assert_ne!(fill(&d), red);
         d.share_change(&theme, &before, &super::Chosen { controls: vec!["fill".to_owned()], ..Default::default() });
         assert_eq!(fill(&d), red);
+    }
+
+    /// In the Theme Editor the template takes each change at once: a step back still gives the
+    /// box the look it had, and no more than the last change is undone.
+    #[test]
+    fn undo_on_a_template_gives_back_the_boxs_whole_look() {
+        use sp_model::{Align, Role, VAlign};
+        let mut template = Theme::builtin().templates[0].clone();
+        let mut d = EditDraft::of_template(&template, 0);
+        let main = d.slide.objects.iter().find(|object| object.role == Some(Role::primary())).map(|o| o.id);
+        d.select_only(main);
+        let lined_up = |template: &sp_model::ThemeTemplate| {
+            let look = template.style_for(&Role::primary()).expect("the Main box");
+            (look.align, look.valign)
+        };
+        assert_eq!(lined_up(&template), (Align::Center, VAlign::Middle));
+        let changes: [fn(&mut sp_model::BoxStyle); 2] =
+            [|look| look.align = Align::Left, |look| look.valign = VAlign::Top];
+        for change in changes {
+            let theme = Theme { templates: vec![template.clone()], ..Theme::builtin() };
+            let before = d.slide.clone();
+            d.record();
+            assert!(d.restyle(&theme, change));
+            template = super::template_from_draft(&template, &before, &mut d);
+        }
+        assert_eq!(lined_up(&template), (Align::Left, VAlign::Top));
+        let mut step = |redo: bool| {
+            let before = d.slide.clone();
+            assert!(if redo { d.redo() } else { d.undo() });
+            template = super::template_from_draft(&template, &before, &mut d);
+            d.stepped = false;
+            lined_up(&template)
+        };
+        assert_eq!(step(false), (Align::Left, VAlign::Middle));
+        assert_eq!(step(false), (Align::Center, VAlign::Middle));
+        assert_eq!(step(true), (Align::Left, VAlign::Middle));
+        assert_eq!(step(true), (Align::Left, VAlign::Top));
     }
 
     #[test]
