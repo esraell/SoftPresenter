@@ -954,7 +954,8 @@ pub mod tests {
         pub fn new(name: &str) -> TestDir {
             static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("softpresenter-whole-{}-{n}-{name}", std::process::id()));
+            let dir =
+                crate::test_folder::folder().join(format!("softpresenter-whole-{}-{n}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             TestDir(dir)

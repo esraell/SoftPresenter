@@ -30,7 +30,7 @@ fn fixtures() -> Value {
 }
 
 pub fn folder(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
+    let path = crate::test_folder::folder().join(format!(
         "sp-reports-{name}-{}-{}",
         std::process::id(),
         jiff::Timestamp::now().as_nanosecond()

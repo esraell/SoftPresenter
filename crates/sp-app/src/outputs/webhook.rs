@@ -367,7 +367,8 @@ mod tests {
         url: String,
         is_local: fn(IpAddr) -> bool,
     ) -> (Arc<Inbox>, Arc<Status>, std::thread::JoinHandle<()>, std::path::PathBuf) {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-webhook-{}-{}", std::process::id(), run_id()));
+        let folder =
+            crate::test_folder::folder().join(format!("sp-outputs-webhook-{}-{}", std::process::id(), run_id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let secrets = crate::secrets::Store::TestCopy(folder.clone());
         secrets.set(SECRET_SERVICE, "webhook-1", "spwh_test").expect("kept");

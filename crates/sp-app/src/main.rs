@@ -174,6 +174,8 @@ mod surface_setup;
 mod sweep;
 mod system_language;
 #[cfg(test)]
+mod test_folder;
+#[cfg(test)]
 mod test_gpu;
 mod testing_aids;
 mod theme_cli;
@@ -23595,7 +23597,7 @@ mod tests {
             eprintln!("{name}: skipped because FFmpeg isn't installed");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-{name}-planes-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-{name}-planes-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (format, alpha) in [("yuv420p", false), ("yuva420p", true)] {
             // MKV takes the normal FFmpeg route on all platforms, including macOS.

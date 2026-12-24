@@ -7062,7 +7062,7 @@ mod tests {
     fn an_ndi_source_box_without_ndi_has_the_key_that_opens_the_install_window() {
         crate::i18n::with_language(crate::i18n::Language::English, || {
             let ctx = egui::Context::default();
-            let data = std::env::temp_dir().join(format!("softpresenter-inspector-ndi-{}", std::process::id()));
+            let data = crate::test_folder::folder().join(format!("softpresenter-inspector-ndi-{}", std::process::id()));
             let mut download = crate::ndi_download::NdiDownload::in_folder(data);
             let mut view = crate::ndi_in::NdiView::default();
             let (mut source, mut fit, mut quality, mut sound) =

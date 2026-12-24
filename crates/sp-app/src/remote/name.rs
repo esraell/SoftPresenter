@@ -454,7 +454,7 @@ mod tests {
     const NAME: &str = "k7q2m9.r.example.com";
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let folder = std::env::temp_dir().join(format!("sp-remote-name-{name}-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-remote-name-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         folder
     }

@@ -8739,7 +8739,7 @@ mod tests {
 
     /// A folder for one test's socket. Its path is short, as a socket's must be.
     fn socket_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("sp-ctl-{name}-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(name);
         let _ = std::fs::remove_dir_all(&folder);
         folder
     }

@@ -1600,7 +1600,7 @@ mod tests {
     }
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("softpresenter-media-test-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-media-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }

@@ -508,6 +508,10 @@ process, and nextest gives each test a process of its own). One test alone:
   empty and filled, their cards folded out) and names any control that would show nothing with
   Quick Help on: a whole name alone, or a reason while the control isn't greyed, isn't enough.
   A new view, page, sheet or state adds its case there.
+- **A test makes its files in `crate::test_folder::folder()`** (`crates/sp-app/src/test_folder.rs`, which
+  another crate takes in with `#[path]`), never in `std::env::temp_dir()` itself: that folder is the test's
+  own and goes when the test ends, also when it fails. A run that was killed leaves
+  `sp-tests/<process>` in the temporary folder; after any other, `sp-tests` there is empty.
 
 ## Commits
 
