@@ -1946,6 +1946,8 @@ mod tests {
     #[test]
     fn a_step_through_the_bin_passes_over_what_cannot_be_shown() {
         let mut bench = Bench::new();
+        // (A picture in place of the bench's NDI source, which no file is read for.)
+        bench.bin[2] = MediaItem::new("Ivy.png".to_owned(), PathBuf::from("/pictures/Ivy.png"));
         let item = |bench: &Bench, step: &str| {
             bench.plan(&["media", step]).map(|planned| planned.data()["item"]["number"].as_u64())
         };
@@ -1958,7 +1960,7 @@ mod tests {
         bench.live = Some(0);
         bench.state.files.no_picture(&bench.bin[2].path, crate::media::Unavailable::Unreadable);
         assert_eq!(item(&bench, "next"), Err(crate::media::Unavailable::Missing.refusal("Sky.png")));
-        assert_eq!(item(&bench, "previous"), Err(crate::media::Unavailable::Unreadable.refusal("Lectern")));
+        assert_eq!(item(&bench, "previous"), Err(crate::media::Unavailable::Unreadable.refusal("Ivy.png")));
         // Nothing up: the first that can be shown.
         bench.live = None;
         assert_eq!(item(&bench, "next"), Ok(Some(1)));
