@@ -277,8 +277,8 @@ impl Kind {
 pub enum Read {
     /// A songbook file: its songs of this songbook (`None`: those naming no songbook).
     Songbook { file: PathBuf, book: Option<String> },
-    /// The songs of another program's library, the file or folder at this place (`load::library`).
-    Library { at: PathBuf },
+    /// The songs of another program's library, the file or folder at this place, by its reader.
+    Library { at: PathBuf, kind: load::library::Kind },
     /// These song files, all in one folder.
     Files(Vec<PathBuf>),
     /// Nothing: a place that couldn't be looked in.
@@ -1086,11 +1086,11 @@ impl<'a> Walk<'a> {
         });
     }
 
-    /// Whether a place's folder, or one in it, is one library as a whole. A usual place is not, but
+    /// The libraries that a place's folder, or one in it, is as a whole. A usual place is none, but
     /// for a program's own: what else is in Documents would never be listed.
-    fn is_library(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> bool {
+    fn libraries_of(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> Vec<load::library::Kind> {
         let may_be = matches!(at.place, PlaceName::Folder(_) | PlaceName::Usual(Usual::OpenLp));
-        !shallow && (depth > 0 || may_be) && load::library::is_folder(dir)
+        if !shallow && (depth > 0 || may_be) { load::library::kinds(dir) } else { Vec::new() }
     }
 
     /// Looks in a folder: whether it is one library as a whole, and nothing in it is listed by
@@ -1125,21 +1125,26 @@ impl<'a> Walk<'a> {
         if entries.iter().any(|entry| marked(&entry.file_name().to_string_lossy())) {
             return Ok(());
         }
-        if self.is_library(dir, at, depth, shallow) {
-            let own = load::library::own_folders(dir);
-            if own.is_empty() {
-                self.libraries.push(dir.to_path_buf());
-            } else {
-                let its =
-                    |entry: &&std::fs::DirEntry| own.iter().any(|own| entry.file_name().eq_ignore_ascii_case(own));
-                self.libraries.extend(entries.iter().filter(its).map(std::fs::DirEntry::path));
+        let kinds = self.libraries_of(dir, at, depth, shallow);
+        if !kinds.is_empty() {
+            let own = load::library::own(dir, &kinds);
+            match &own {
+                None => self.libraries.push(dir.to_path_buf()),
+                Some(own) => {
+                    let paths = entries.iter().map(std::fs::DirEntry::path);
+                    self.libraries.extend(paths.filter(|path| load::library::is_own(own, path)));
+                }
             }
-            if let Ok(mut source) = library_source(dir, at, Kind::Folder, self.known, &self.lists, &|| self.cut()) {
-                self.say_older(&mut source, dir);
-                self.say(Found::Source(Box::new(source)));
+            for kind in kinds {
+                if let Ok(mut source) =
+                    library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.cut())
+                {
+                    self.say_older(&mut source, dir);
+                    self.say(Found::Source(Box::new(source)));
+                }
             }
             // What else is beside its own folders is looked through as in any folder.
-            if own.is_empty() {
+            if own.is_none() {
                 return Ok(());
             }
         }
@@ -1216,7 +1221,11 @@ impl<'a> Walk<'a> {
             let name = book.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             self.say(Found::Source(Box::new(Source {
                 name,
-                kind: if has_ending(&book, load::SONG_PACK_ENDING) { Kind::Folder } else { Kind::Songbook },
+                kind: if has_ending(&book, load::SONG_PACK_ENDING) || load::verse_library::is_named(&book) {
+                    Kind::Folder
+                } else {
+                    Kind::Songbook
+                },
                 place: at.clone(),
                 path: book,
                 read: Read::Nothing,
@@ -1419,16 +1428,16 @@ fn is_songbook_file(path: &Path) -> bool {
         "db" => load::song_pair::is_library(path),
         // Only a zip's list of names is read, and only for a zip small enough to be one.
         "zip" => load::is_songbook(path),
-        load::SONG_PACK_ENDING => load::library::is_file(path),
+        load::SONG_PACK_ENDING => !load::library::kinds(path).is_empty(),
         _ => false,
     }
 }
 
 /// Whether a songbook file that can't be read is listed: always, but for a `.sqlite` other than
-/// SoftProjector's own database, which may be any program's.
+/// SoftProjector's own database and one named as OpenLP's is, which may be any program's.
 fn listed_unread(path: &Path) -> bool {
     let name = path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    !name.ends_with(".sqlite") || name == "spdata.sqlite"
+    !name.ends_with(".sqlite") || name == "spdata.sqlite" || load::verse_library::is_named(path)
 }
 
 /// The sources in a songbook file, read through the import's own reader: one for each songbook
@@ -1442,10 +1451,11 @@ fn songbook_sources(
     until: &dyn Fn() -> bool,
 ) -> Result<Vec<Source>, Cut> {
     if load::song_pair::is_one(path) {
-        return library_source(path, place, Kind::Database, known, lists, until).map(|source| vec![source]);
+        let kind = (Kind::Database, load::library::Kind::PAIR);
+        return library_source(path, place, kind, known, lists, until).map(|source| vec![source]);
     }
-    if load::library::is_file(path) {
-        return library_source(path, place, Kind::Folder, known, lists, until).map(|source| vec![source]);
+    if let Some(kind) = load::library::kinds(path).first() {
+        return library_source(path, place, (Kind::Folder, *kind), known, lists, until).map(|source| vec![source]);
     }
     let file_name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     // Songs naming no songbook are named after the file: SoftProjector's own database's are its
@@ -1514,13 +1524,13 @@ fn songbook_sources(
     }
 }
 
-/// Another program's library, the file or folder at `path`, read as [`songbook_sources`] reads a
-/// songbook, with the songs that can't come and why. Its playlists are kept when `lists` has room
-/// for them all; when it hasn't, none is, and that is said.
+/// Another program's library, the file or folder at `path`, by the reader of its kind (`by`), read
+/// as [`songbook_sources`] reads a songbook, with the songs that can't come and why. Its playlists are
+/// kept when `lists` has room for them all; when it hasn't, none is, and that is said.
 fn library_source(
     path: &Path,
     place: &Where,
-    kind: Kind,
+    (kind, by): (Kind, load::library::Kind),
     known: &Known,
     lists: &RefCell<Room>,
     until: &dyn Fn() -> bool,
@@ -1535,7 +1545,7 @@ fn library_source(
     let mut named = Vec::new();
     let (mut playlists, mut left): (Vec<playlists_in::Found>, Vec<LeftBehind>) = Default::default();
     let (before, mut full) = (lists.borrow().held(), false);
-    let read = load::library::read_each(path, until, &mut |carried| match carried {
+    let read = by.read_each(path, until, &mut |carried| match carried {
         Carried::Song(stored) => {
             stored.left.into_iter().for_each(|kind| load::add_left(&mut left, kind));
             match stored.song {
@@ -1571,7 +1581,7 @@ fn library_source(
                 (playlists, named) = (Vec::new(), Vec::new());
             }
         }
-        Carried::Left(behind) => left.push(behind),
+        Carried::Left(behind) => load::add_left(&mut left, behind),
         // Not taken in yet: the report says how many there are.
         Carried::Media(file) => leave(&mut left, LeftKind::Media, file.name),
         Carried::Look(look) => leave(&mut left, LeftKind::Looks, look.name),
@@ -1582,7 +1592,7 @@ fn library_source(
     if full {
         lists.borrow_mut().back_to(before);
         let why = NotRead::Reader(sp_model::Reason::PlaylistsTooLarge);
-        said.push(Said::PlaylistsUnread { file: load::library::lists_file(path), why });
+        said.push(Said::PlaylistsUnread { file: by.lists_file(path), why });
     }
     let why = match read {
         Err(refused) => Some(refused.why),
@@ -1606,7 +1616,7 @@ fn library_source(
         kind,
         place: place.clone(),
         path: path.to_owned(),
-        read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned() } },
+        read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned(), kind: by } },
         songs: counted.all,
         here: counted.here,
         twice: counted.twice,
@@ -2009,8 +2019,9 @@ pub(crate) fn read_within(
             missing.insert(song);
         }
     };
+    let mut not_shown = 0;
     let read = match &source.read {
-        Read::Library { at } if let Some(files) = load::library::song_files(at, until) => files.map(|files| {
+        Read::Library { at, kind } if let Some(files) = kind.song_files(at, until) => files.map(|files| {
             let mut problems = Vec::new();
             for file in files {
                 if until() {
@@ -2035,30 +2046,35 @@ pub(crate) fn read_within(
             }
             problems
         }),
-        Read::Library { at } => load::library::read_each(at, until, &mut |carried| match carried {
-            Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
-            Carried::Song(stored) => match stored.song {
-                Ok(song) => {
-                    // (No reader in the list hands over a picture or video. One that does needs them
-                    // here too, looked for as a song document's are: the song's key has them.)
-                    debug_assert!(stored.behind.is_empty() && stored.boxes.is_empty());
-                    let read = load::ImportedFile {
-                        wordless: stored.wordless,
-                        library: stored.library,
-                        key: Some(stored.key),
-                        ..load::ImportedFile::words(song)
-                    };
-                    take(read, at);
-                }
-                Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
-            },
-            // On its row already (`Source::said`), and never here: what is told here goes into
-            // the log, and it names a song.
-            Carried::Said(_) => {}
-            // The look before has them (`Source::playlists`, `Source::left`).
-            Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
-        })
-        .map(|()| Vec::new()),
+        Read::Library { at, kind } => kind
+            .read_each(at, until, &mut |carried| match carried {
+                Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
+                Carried::Song(stored) => match stored.song {
+                    Ok(song) => {
+                        // (No reader in the list hands over a picture or video. One that does needs them
+                        // here too, looked for as a song document's are: the song's key has them.)
+                        not_shown += stored.behind.len() + stored.boxes.len();
+                        let read = load::ImportedFile {
+                            wordless: stored.wordless,
+                            library: stored.library,
+                            key: Some(stored.key),
+                            ..load::ImportedFile::words(song)
+                        };
+                        take(read, at);
+                    }
+                    Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
+                },
+                // On its row already (`Source::said`), and never here: what is told here goes into
+                // the log, and it names a song.
+                Carried::Said(_) => {}
+                // The look before has them (`Source::playlists`, `Source::left`).
+                Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+            })
+            .map(|()| {
+                let not_shown = (not_shown > 0).then_some((LeftKind::Media.name(), not_shown));
+                let said = crate::import_report::also_there(not_shown.into_iter());
+                said.map(|said| format!("{}: {said}", source.name)).into_iter().collect()
+            }),
         Read::Songbook { file, book } => load::read_songbook_file_each(file, until, &mut |song, name| {
             if name == *book {
                 take(load::ImportedFile::words(song), file);
@@ -2769,6 +2785,11 @@ pub(crate) mod tests {
         found
     }
 
+    /// What a search finds in the folder of this name in the tree.
+    pub(crate) fn search_folder(tree: &Tree, name: &str) -> Vec<Source> {
+        search(at(tree, &[name]), Library::default(), Vec::new())
+    }
+
     /// What a search says until it ends, and how it ended.
     fn listen(search: &Search) -> (Vec<Source>, Ended) {
         let mut found = Vec::new();
@@ -3069,6 +3090,27 @@ pub(crate) mod tests {
             let titles: Vec<&str> = read.iter().map(|(read, _)| read.song.title.as_str()).collect();
             assert_eq!((titles, problems), (vec!["Harbour", "Lantern", "Meadow"], Vec::new()), "{}", source.name);
         }
+    }
+
+    /// OpenLP's song database only in the cloud, by itself in a folder, is said and not opened.
+    #[test]
+    fn a_song_database_only_in_the_cloud_is_said() {
+        let tree = Tree::new("cloud-database");
+        tree.write("Copies/openlp/songs.sqlite", b"");
+        tree.write("Copies/openlp/other.sqlite", b"");
+        let begin = Begin {
+            id: 9,
+            places: at(&tree, &["Copies"]),
+            programs: which_library::Asked::default(),
+            library: Library::default(),
+            skip: Vec::new(),
+            limits: Limits::NORMAL,
+            after: None,
+            marks: |entry| Marks { hidden: false, cloud: entry.file_name().to_string_lossy().ends_with(".sqlite") },
+        };
+        let (found, _) = listen(&start_with(Arc::new(AtomicBool::new(false)), begin, || {}).unwrap());
+        let [source] = found.as_slice() else { panic!("one: {found:#?}") };
+        assert_eq!((source.name.as_str(), source.kind, source.cloud), ("songs.sqlite", Kind::Folder, true));
     }
 
     #[test]

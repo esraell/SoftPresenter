@@ -17,13 +17,11 @@ use super::library_folder::{
     add, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
 };
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
-use super::{Refused, Why, file_name, unreadable};
+use super::{Refused, Why, file_name, library, unreadable, verse_library};
 use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
 const SETS: &str = "Sets";
-/// The folders that are the library, of the folder they are in.
-pub const OWN: &[&str] = &[SONGS, SETS];
 /// How many files, and folders in `Songs`, are looked into to tell what a folder is.
 const FIRST: usize = 20;
 
@@ -45,6 +43,12 @@ pub fn is_one(path: &Path) -> bool {
     files.any(|entry| !marks(&entry).cloud && marked_song::is_one(&entry.path()))
 }
 
+/// The folders that are the library, of the folder they are in; all of a folder of songs.
+pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
+    let songs = songs_of(folder).filter(|songs| songs != folder)?;
+    Some(std::iter::once(songs).chain(folder_in(folder, SETS).map(|sets| sets.path())).collect())
+}
+
 /// Every song of the library, handed to `each` as it is read, then its sets as playlists, then
 /// what stays behind, until `until` says to stop.
 pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
@@ -61,6 +65,7 @@ fn read_marked(
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
     let mut left: Vec<LeftBehind> = Vec::new();
+    let other_library: Vec<PathBuf> = verse_library::whole(path).into_iter().collect();
     // Each song by the name of its file, which is how a set names it; `None` for a name that
     // songs in two folders have.
     let mut by_name: HashMap<String, Option<(String, String)>> = HashMap::new();
@@ -73,6 +78,9 @@ fn read_marked(
         } else if std::fs::metadata(&file.path).is_err() {
             still_there(&songs).map_err(refused)?;
             no_words(&file, NoWords::Missing)
+        } else if library::is_own(&other_library, &file.path) {
+            // Another program's library in the same folder: its own reader reads it.
+            continue;
         } else if !marked_song::is_one(&file.path) {
             add(&mut left, unknown(&file.path));
             continue;
@@ -146,9 +154,11 @@ fn named(path: &Path, name: &str) -> Option<PathBuf> {
     folder_in(path, name).filter(|found| !marks(found).cloud).map(|found| found.path())
 }
 
+/// (On a disk that tells capitals apart there may be several: then the one written just so.)
 fn folder_in(path: &Path, name: &str) -> Option<std::fs::DirEntry> {
-    let mut entries = std::fs::read_dir(path).ok()?.flatten();
-    entries.find(|entry| entry.file_name().eq_ignore_ascii_case(name) && is_kind(entry, true))
+    let entries = std::fs::read_dir(path).ok()?.flatten();
+    let named = entries.filter(|entry| entry.file_name().eq_ignore_ascii_case(name) && is_kind(entry, true));
+    named.max_by_key(|entry| entry.file_name() == name)
 }
 
 #[cfg(test)]

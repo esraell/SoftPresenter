@@ -5,7 +5,7 @@
 //! hears what to do: save the songs as a pack there, and choose that.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sp_model::bounded_zip::ZipRefusal;
 use sp_model::carried::Carried;
@@ -19,6 +19,11 @@ use crate::find_songs::{Marks, marks, only_in_cloud};
 /// The name of the database's files, and what they end in.
 const DATABASE: &str = "database_new";
 const ITS_FILES: [&str; 5] = ["script", "log", "lobs", "data", "properties"];
+
+/// The database's files in its folder: a pack saved beside them is found by itself.
+pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
+    Some(ITS_FILES.iter().map(|ending| folder.join(format!("{DATABASE}.{ending}"))).collect())
+}
 
 /// True for a song pack, and for the program's own database, which [`read_each`] refuses with what to
 /// do. It opens the file that may be a pack, unless it is only in the cloud. The database is told by

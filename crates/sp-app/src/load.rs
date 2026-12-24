@@ -456,8 +456,9 @@ pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: Each
     if has_extension(path, SONGBOOK_ZIP_ENDING) {
         return import_zipped_songbooks(path, &name, until, each);
     }
-    if let Some(read_each) = library::by_hand(path) {
-        return song_pair::import(path, read_each, until, each);
+    let readers = library::by_hand(path);
+    if !readers.is_empty() {
+        return song_pair::import_all(path, &readers, until, each);
     }
     let file = std::fs::File::open(path).map_err(|e| Refused {
         said: tf(
@@ -563,8 +564,9 @@ fn unsaved_changes(path: &Path, name: &str) -> Option<Caution> {
 /// The files to import for the paths given, each with the library it goes into. A file goes
 /// into no particular library; a folder's songs go into a library named after it, and the songs
 /// in each folder inside it into a library named after that one (so a folder of libraries
-/// comes across as those libraries). A folder that is one library as a whole, or one in it, is one
-/// of the files: its reader reads it ([`library::is_whole`]). Hidden files and folders are passed
+/// comes across as those libraries). A folder that is a library as a whole, or one in it, is one
+/// of the files, and so is what lies beside the library in it: its reader reads it
+/// ([`library::whole_kinds`]). Hidden files and folders are passed
 /// over; files are taken in name order.
 pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
     crate::bringing::window_reads("a folder looked through for songs");
@@ -578,26 +580,37 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
         entries
     };
     let wanted = |path: &Path| path.is_file() && (is_importable(path) || is_song_file(path));
+    // ("Data" and "Songs" say nothing of whose they are: the folder they are in does.)
+    let whose = |folder: &Path| {
+        let above = || folder.parent().and_then(name_of);
+        let name = name_of(folder);
+        name.filter(|name| !crate::find_songs::says_nothing(name)).or_else(above).or_else(|| name_of(folder))
+    };
+    // What is in a folder, but for the libraries it is: they are one of the files.
+    let beside = |folder: &Path, files: &mut Vec<(PathBuf, Option<String>)>| {
+        let real = library::real(folder);
+        let kinds = library::whole_kinds(&real);
+        if kinds.is_empty() {
+            return listed(folder);
+        }
+        let own = library::own(&real, &kinds);
+        let rest = own.map_or_else(Vec::new, |own| {
+            listed(&real).into_iter().filter(|entry| !library::is_own(&own, entry)).collect()
+        });
+        files.push((real, whose(folder)));
+        rest
+    };
     let mut files = Vec::new();
     for path in paths {
         if !path.is_dir() {
             files.push((path.clone(), None));
             continue;
         }
-        if library::is_whole(path) {
-            files.push((path.clone(), name_of(path)));
-            continue;
-        }
-        let entries = listed(path);
+        let entries = beside(path, &mut files);
         files.extend(entries.iter().filter(|p| wanted(p)).map(|p| (p.clone(), name_of(path))));
         for folder in entries.iter().filter(|p| p.is_dir()) {
-            if library::is_whole(folder) {
-                // ("Data" and "Songs" say nothing of whose they are.)
-                let whose = if crate::find_songs::says_nothing(&file_name(folder)) { path } else { folder };
-                files.push((folder.clone(), name_of(whose)));
-                continue;
-            }
-            files.extend(listed(folder).into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
+            let inside = beside(folder, &mut files);
+            files.extend(inside.into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
         }
     }
     song_pair::once_each(&mut files);

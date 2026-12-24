@@ -25,7 +25,13 @@ const SONGS: &str = "Libraries";
 const LISTS: &str = "Playlists";
 /// The folders in it that are the library: the rest (its pictures, what somebody put beside them)
 /// is looked through as any folder is.
-pub const OWN: &[&str] = &[SONGS, LISTS];
+const OWN: &[&str] = &[SONGS, LISTS];
+
+/// Where those are.
+pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
+    Some(OWN.iter().map(|own| folder.join(own)).collect())
+}
+
 /// The file of its playlists, as it is said.
 pub const LISTS_FILE: &str = "Playlists/Library";
 /// The files in `Playlists`: of the playlists, and of its lists of pictures and videos and of
@@ -349,7 +355,7 @@ pub(crate) mod tests {
 
     fn read(tree: &Tree) -> Vec<Carried> {
         let mut all = Vec::new();
-        crate::load::library::read_each(&tree.0.join("Church"), &|| false, &mut |carried| all.push(carried))
+        super::read_each(&tree.0.join("Church"), &|| false, &mut |carried| all.push(carried))
             .unwrap_or_else(|refused| panic!("{}", refused.said));
         all
     }

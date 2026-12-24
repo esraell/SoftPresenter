@@ -267,15 +267,38 @@ pub fn wordless_words(songs: &[(String, Vec<String>)]) -> Option<String> {
     })
 }
 
-/// The songs of the library `read_each` reads for an import of files, and what is said of those left
-/// out, the first few by name (Find songs on this computer lists every one), and of what else is
-/// there and doesn't come.
-pub(super) fn import(
+/// [`import`], with each of these readers in turn: two programs may keep their libraries in one
+/// folder. One that is refused is said beside what the others give; when none gives a song, that is
+/// the answer.
+pub(super) fn import_all(
     path: &Path,
-    read_each: ReadEach,
+    readers: &[ReadEach],
     until: &dyn Fn() -> bool,
     each: EachSong,
 ) -> Result<Vec<Caution>, Refused> {
+    let (mut cautions, mut refused, mut read) = (Vec::new(), Vec::<Refused>::new(), false);
+    for read_each in readers {
+        match import(path, *read_each, until, &mut *each) {
+            Ok(said) => {
+                read = true;
+                cautions.extend(said);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if !read && !refused.is_empty() {
+        let said: Vec<&str> = refused.iter().map(|refused| refused.said.as_str()).collect();
+        return Err(Refused { said: said.join(" "), why: refused[0].why.clone() });
+    }
+    let said = refused.into_iter().filter(|refused| refused.why != Why::NoSongs).map(|refused| refused.said);
+    cautions.extend(said.map(|said| Caution { short: said.clone(), said, whole_file: false }));
+    Ok(cautions)
+}
+
+/// The songs of the library `read_each` reads for an import of files, and what is said of those left
+/// out, the first few by name (Find songs on this computer lists every one), and of what else is
+/// there and doesn't come.
+fn import(path: &Path, read_each: ReadEach, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     const NAMED: usize = 5;
     let (mut lists, mut behind) = (0_usize, Vec::new());
     let (mut came, mut left, mut wordless) = (0_usize, Vec::new(), Vec::new());

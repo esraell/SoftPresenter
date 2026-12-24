@@ -20,126 +20,193 @@ struct Reader {
     /// Hands over what is in it, until it is told to stop. A folder's looks as deep and at as many
     /// files as a search does at most, follows no link, and opens no file kept in the cloud.
     read_each: ReadEach,
-    /// The folders in it that are the library, when the rest of it isn't; none when all of it is.
-    own: &'static [&'static str],
+    /// What in the folder is the library, when the rest of it isn't; `None` when all of it is.
+    own: fn(&Path) -> Option<Vec<PathBuf>>,
     /// The file its playlists are in, as it is said; empty when that is the library itself.
     lists: &'static str,
 }
 
+fn all_of_it(_: &Path) -> Option<Vec<PathBuf>> {
+    None
+}
+
+/// (The pair is the first: [`Kind::PAIR`].)
 const READERS: &[Reader] = &[
-    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each, own: &[], lists: "" },
+    Reader { folder: false, is_one: song_pair::is_library, read_each: song_pair::read_each, own: all_of_it, lists: "" },
     Reader {
         folder: true,
         is_one: pro_library::is_one,
         read_each: pro_library::read_each,
-        own: pro_library::OWN,
+        own: pro_library::own,
         lists: pro_library::LISTS_FILE,
     },
     Reader {
         folder: true,
         is_one: verse_library::is_one,
         read_each: verse_library::read_each,
-        own: verse_library::OWN,
+        own: verse_library::own,
         lists: "",
     },
-    Reader { folder: false, is_one: verse_library::is_one, read_each: verse_library::read_each, own: &[], lists: "" },
+    Reader {
+        folder: false,
+        is_one: verse_library::is_one,
+        read_each: verse_library::read_each,
+        own: all_of_it,
+        lists: "",
+    },
     Reader {
         folder: true,
         is_one: section_library::is_one,
         read_each: section_library::read_each,
-        own: &[],
+        own: section_library::own,
         lists: "",
     },
     Reader {
         folder: false,
         is_one: section_library::is_one,
         read_each: section_library::read_each,
-        own: &[],
+        own: all_of_it,
         lists: "",
     },
     Reader {
         folder: true,
         is_one: marked_library::is_one,
         read_each: marked_library::read_each,
-        own: marked_library::OWN,
+        own: marked_library::own,
         lists: "",
     },
     #[cfg(test)]
-    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each, own: &[], lists: "" },
+    Reader { folder: true, is_one: made_up::is_one, read_each: made_up::read_each, own: all_of_it, lists: "" },
 ];
 
-/// True for a folder that is one library as a whole, so the files in it aren't songs by
-/// themselves. Never a whole drive, nor a home folder or what holds it, whatever is in it.
-pub fn is_folder(folder: &Path) -> bool {
-    let is_one = |reader: &Reader| reader.folder && (reader.is_one)(folder);
-    !is_link(folder) && READERS.iter().any(is_one) && !holds_too_much(folder, home().as_deref())
+/// One kind of library that a file or folder is ([`kinds`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind(usize);
+
+impl Kind {
+    /// The library kept in a pair of databases, whose first file is given.
+    pub const PAIR: Kind = Kind(0);
+
+    fn reader(self) -> &'static Reader {
+        &READERS[self.0]
+    }
+
+    /// The file its playlists are in, for what is said of them.
+    pub fn lists_file(self, path: &Path) -> String {
+        match self.reader().lists {
+            "" => file_name(path),
+            file => file.to_owned(),
+        }
+    }
+
+    /// The song documents of a library that keeps each song in one, so the import reads them with
+    /// what their slides show; `None` for any other.
+    pub fn song_files(
+        self,
+        path: &Path,
+        until: &dyn Fn() -> bool,
+    ) -> Option<Result<Vec<pro_library::SongFile>, Refused>> {
+        let has_them = !is_link(path) && self.reader().lists == pro_library::LISTS_FILE && pro_library::is_one(path);
+        has_them.then(|| pro_library::song_files(path, until))
+    }
+
+    /// Everything in the library this file or folder is, handed to `each` as it is read. A link is
+    /// refused: a search lists none, so it was put there since.
+    pub fn read_each(
+        self,
+        path: &Path,
+        until: &dyn Fn() -> bool,
+        each: &mut dyn FnMut(Carried),
+    ) -> Result<(), Refused> {
+        let reader = self.reader();
+        // (One of the pair may be gone, or can't be reached: its reader says which.)
+        let still = || (reader.is_one)(path) || (self == Kind::PAIR && song_pair::is_one(path));
+        if !is_link(path) && reader.folder == path.is_dir() && still() {
+            return (reader.read_each)(path, until, each);
+        }
+        Err(Refused {
+            said: tf("notices.import.no_songs", "{name} has no songs in it.", &[("name", &file_name(path))]),
+            why: Why::NoSongs,
+        })
+    }
 }
 
-/// True for a file that is one library by itself. It is asked of one that is no link.
-pub fn is_file(path: &Path) -> bool {
-    READERS.iter().any(|reader| !reader.folder && (reader.is_one)(path))
+/// Every kind of library that this file or folder is: two programs may keep theirs in one folder,
+/// and each is read by its own reader. None for a link, a whole drive, a home folder or what holds
+/// it, whatever is in it.
+pub fn kinds(path: &Path) -> Vec<Kind> {
+    if is_link(path) {
+        return Vec::new();
+    }
+    let folder = path.is_dir();
+    let its = READERS.iter().enumerate().filter(|(_, reader)| reader.folder == folder && (reader.is_one)(path));
+    let its: Vec<Kind> = its.map(|(at, _)| Kind(at)).collect();
+    if folder && !its.is_empty() && holds_too_much(path, home().as_deref()) { Vec::new() } else { its }
 }
 
-/// True for a folder that is one library and is read as a whole when somebody chooses it. (Song
-/// documents come one by one, each with the pictures it shows.)
+/// The kinds of a folder read as a whole when somebody chooses it. (Song documents come one by one,
+/// each with the pictures it shows.)
+pub fn whole_kinds(path: &Path) -> Vec<Kind> {
+    if !path.is_dir() {
+        return Vec::new();
+    }
+    kinds(path).into_iter().filter(|kind| kind.reader().lists != pro_library::LISTS_FILE).collect()
+}
+
+/// True for a folder that is a library read as a whole ([`whole_kinds`]).
 pub fn is_whole(path: &Path) -> bool {
-    path.is_dir() && is_folder(path) && !pro_library::is_one(path)
+    !whole_kinds(path).is_empty()
 }
 
-/// What reads this file or folder that somebody chose, when it is a library: a link to a file too,
-/// and one whose name says what it is, however it looks inside, so that its reader says what is
-/// wrong with it. `None` for one of SoftProjector's songbooks, or no library.
-pub(super) fn by_hand(path: &Path) -> Option<ReadEach> {
+/// What in a folder is its libraries, of these kinds; `None` when all of it is. (What else is there
+/// is looked through as in any folder.)
+pub fn own(folder: &Path, kinds: &[Kind]) -> Option<Vec<PathBuf>> {
+    let each: Option<Vec<Vec<PathBuf>>> = kinds.iter().map(|kind| (kind.reader().own)(folder)).collect();
+    each.map(|each| each.concat())
+}
+
+/// Whether a file or folder is one of these, which may be named in other letters: on some disks those
+/// are one then, on others two.
+pub fn is_own(own: &[PathBuf], path: &Path) -> bool {
+    let named_so = |own: &PathBuf| match (own.file_name(), path.file_name()) {
+        (Some(own), Some(name)) => own.eq_ignore_ascii_case(name),
+        _ => false,
+    };
+    own.iter().any(|own| {
+        own == path
+            || (named_so(own) && own.canonicalize().is_ok_and(|own| path.canonicalize().is_ok_and(|it| it == own)))
+    })
+}
+
+/// The folder a person chose, or for a link to a library's folder that folder itself: its reader
+/// follows no link.
+pub fn real(folder: &Path) -> PathBuf {
+    let led_to = || folder.canonicalize().ok().filter(|real| is_whole(real));
+    is_link(folder).then(led_to).flatten().unwrap_or_else(|| folder.to_owned())
+}
+
+/// What reads this file or folder that somebody chose, when it is a library, or several: a link to a
+/// file too, and one whose name says what it is, however it looks inside, so that its reader says
+/// what is wrong with it. None for one of SoftProjector's songbooks, or no library.
+pub(super) fn by_hand(path: &Path) -> Vec<ReadEach> {
     if song_pair::is_one(path) {
-        Some(song_pair::read_each)
-    } else if is_whole(path) {
-        Some(read_each)
+        return vec![song_pair::read_each];
+    }
+    let whole = whole_kinds(path);
+    if !whole.is_empty() {
+        whole.into_iter().map(|kind| kind.reader().read_each).collect()
     } else if section_library::is_named(path) {
-        Some(section_library::read_each)
+        vec![section_library::read_each]
     } else if !path.is_dir() && verse_library::is_one(path) {
-        Some(verse_library::read_each)
+        vec![verse_library::read_each]
     } else {
-        None
+        Vec::new()
     }
-}
-
-/// The folders in this one ([`is_folder`]) that are the library, by name; none when all of it is.
-pub fn own_folders(folder: &Path) -> &'static [&'static str] {
-    READERS.iter().find(|reader| reader.folder && (reader.is_one)(folder)).map_or(&[], |reader| reader.own)
-}
-
-/// The file a library's playlists are in, for what is said of them.
-pub fn lists_file(path: &Path) -> String {
-    match READERS.iter().find(|reader| (reader.is_one)(path)).map(|reader| reader.lists) {
-        Some(file) if !file.is_empty() => file.to_owned(),
-        _ => file_name(path),
-    }
-}
-
-/// The song documents of a library that keeps each song in one, so the import reads them with what
-/// their slides show; `None` for any other.
-pub fn song_files(path: &Path, until: &dyn Fn() -> bool) -> Option<Result<Vec<pro_library::SongFile>, Refused>> {
-    (!is_link(path) && pro_library::is_one(path)).then(|| pro_library::song_files(path, until))
 }
 
 /// Whether it is a link to another file or folder, which may be anywhere.
 fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
-}
-
-/// Everything in the library this file or folder is, handed to `each` as it is read. A link is
-/// refused: a search lists none, so it was put there since.
-pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
-    let (folder, link) = (path.is_dir(), is_link(path));
-    match READERS.iter().find(|reader| !link && reader.folder == folder && (reader.is_one)(path)) {
-        Some(reader) => (reader.read_each)(path, until, each),
-        // One of the pair is gone, or can't be reached: its reader says which.
-        None if !link && song_pair::is_one(path) => song_pair::read_each(path, until, each),
-        None => Err(Refused {
-            said: tf("notices.import.no_songs", "{name} has no songs in it.", &[("name", &file_name(path))]),
-            why: Why::NoSongs,
-        }),
-    }
 }
 
 fn home() -> Option<PathBuf> {
@@ -260,11 +327,11 @@ mod tests {
         assert_eq!(chosen(std::slice::from_ref(&pack)), (three(None), Vec::new()));
         assert_eq!(chosen(&[tree.0.join("Packs")]), (three(Some("Packs")), Vec::new()));
         // The program's folder, and the one of its data in it, are one library, and it says what stays.
-        for (folder, name) in [("openlp", "openlp"), ("openlp/data", "data")] {
+        for folder in ["openlp", "openlp/data"] {
             let folder = tree.0.join(folder);
             assert_eq!(kind_of(&folder), Kind::Song);
             let said = "data: Also there, and not brought in: Bibles (1).".to_owned();
-            assert_eq!(chosen(&[folder]), (three(Some(name)), vec![said]));
+            assert_eq!(chosen(&[folder]), (three(Some("openlp")), vec![said]));
         }
         // By their names, as they are held over the window.
         assert_eq!((kind_by_name(&pack), kind_by_name(&songs)), (Kind::Song, Kind::Song));
@@ -309,7 +376,111 @@ mod tests {
         tree.write("Worship/Sets/Sunday", set);
         let said = "Worship has 1 playlist too: Settings \u{203a} Song files \u{203a} Find brings it in.";
         let came = vec![("Harbour".to_owned(), Some("Worship".to_owned()))];
-        assert_eq!(chosen(&[tree.0.join("Worship")]), (came, vec![said.to_owned()]));
+        assert_eq!(chosen(&[tree.0.join("Worship")]), (came.clone(), vec![said.to_owned()]));
+        // Its songs' own folder is called by the one it is in.
+        assert_eq!(chosen(&[tree.0.join("Worship/Songs")]), (came, Vec::new()));
+        // What lies beside the two folders comes too, by itself.
+        let tide = tree.write("Worship/Tide.cho", b"{title: Tide}\n{start_of_verse}\nOut it goes\n");
+        let hill = tree.write("Worship/Old/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n");
+        let name = |name: &str| Some(name.to_owned());
+        let files = [(tree.0.join("Worship"), name("Worship")), (tide, name("Worship")), (hill, name("Old"))];
+        assert_eq!(crate::load::files_to_import(&[tree.0.join("Worship")]), files);
+        // The same through a link that a person made to the folder.
+        #[cfg(unix)]
+        {
+            let link = tree.0.join("Sunday");
+            std::os::unix::fs::symlink(tree.0.join("Worship"), &link).unwrap();
+            let files = crate::load::files_to_import(&[link]);
+            assert_eq!(files.len(), 3);
+            assert_eq!(files[0], (tree.0.join("Worship"), name("Sunday")));
+        }
+    }
+
+    /// The libraries of two programs in one folder, the one's songs' file among the other's songs.
+    fn two_in_one(name: &str) -> crate::find_songs::tests::Tree {
+        let tree = crate::find_songs::tests::Tree::new(name);
+        tree.write("Worship/songs/songs.sqlite", &sp_model::verse_database_example::small());
+        let tide = b"<song><title>Tide</title><lyrics>[V1]\n Out it goes\n</lyrics></song>";
+        tree.write("Worship/songs/Tide", tide);
+        std::fs::create_dir_all(tree.0.join("Worship/Sets")).unwrap();
+        tree
+    }
+
+    #[test]
+    fn two_libraries_in_one_folder_that_is_chosen_are_both_read() {
+        let tree = two_in_one("chosen-two");
+        let worship = tree.0.join("Worship");
+        let titles = |songs: Vec<(String, Option<String>)>| -> Vec<String> {
+            assert!(songs.iter().all(|(_, library)| library.as_deref() == Some("Worship")), "{songs:?}");
+            songs.into_iter().map(|(title, _)| title).collect()
+        };
+        let (songs, said) = chosen(std::slice::from_ref(&worship));
+        assert_eq!(
+            (titles(songs), said),
+            (["Harbour", "Lantern", "Meadow", "Tide"].map(str::to_owned).to_vec(), vec![])
+        );
+        // Stopped after two songs, no more of either comes.
+        let came = std::cell::Cell::new(0);
+        let until = || came.get() >= 2;
+        let read = crate::load::read_songbook_file_each(&worship, &until, &mut |_, _| came.set(came.get() + 1));
+        assert!(read.is_ok());
+        assert_eq!(came.get(), 2);
+        // The one is open in its program: the other comes, and that is said.
+        tree.write("Worship/songs/songs.sqlite-wal", b"changes");
+        let (songs, said) = chosen(&[worship]);
+        assert_eq!(titles(songs), ["Tide"]);
+        assert!(said.iter().any(|said| said.contains("it is open in the program")), "{said:?}");
+    }
+
+    #[test]
+    fn two_libraries_in_one_folder_are_both_found() {
+        let tree = two_in_one("found-two");
+        let rows = || {
+            let found = crate::find_songs::tests::search_folder(&tree, "Worship");
+            let row = |source: &crate::find_songs::Source| (source.name.clone(), source.fresh(), source.why.clone());
+            found.iter().map(row).collect::<Vec<_>>()
+        };
+        let row = |songs: usize, why: Option<Why>| ("Worship".to_owned(), songs, why);
+        assert_eq!(rows(), [row(3, None), row(1, None)]);
+        tree.write("Worship/songs/songs.sqlite-wal", b"changes");
+        assert_eq!(rows(), [row(0, Some(Why::OpenElsewhere)), row(1, None)]);
+    }
+
+    /// OpenLP's song database is told by its name when it is damaged; SoftProjector's own of that name
+    /// is still read as its.
+    #[test]
+    fn a_damaged_song_database_says_so_and_is_not_taken_for_a_songbook() {
+        let tree = crate::find_songs::tests::Tree::new("chosen-damaged");
+        let whole = sp_model::verse_database_example::small();
+        let damaged = tree.write("Copy/songs.sqlite", b"no database at all");
+        let cut = tree.write("Cut/songs.sqlite", &whole[..whole.len() / 2]);
+        for file in [damaged, cut] {
+            let (songs, said) = chosen(std::slice::from_ref(&file));
+            assert!(songs.is_empty());
+            let [said] = said.as_slice() else { panic!("once: {said:?}") };
+            assert!(said.starts_with("songs.sqlite could not be read (") && !said.contains("SoftProjector"), "{said}");
+        }
+        for folder in ["Copy", "Cut"] {
+            let found = crate::find_songs::tests::search_folder(&tree, folder);
+            let [source] = found.as_slice() else { panic!("a row that says why: {found:#?}") };
+            assert!(source.why.is_some() && !source.can_import());
+        }
+        let other = tree.write("Other/songs.sqlite", sp_model::songbook_examples::DATABASE);
+        assert_eq!(chosen(&[other]).0.len(), 224);
+    }
+
+    /// Beside a program's own database, which can't be read, a pack saved there comes all the same.
+    #[test]
+    fn a_pack_beside_a_database_that_cant_be_read_is_taken() {
+        let tree = crate::find_songs::tests::Tree::new("pack-beside");
+        tree.write("database_new/database_new.script", b"CREATE SCHEMA PUBLIC\n");
+        tree.write("database_new/database_new.log", b"");
+        tree.write("database_new/Sunday.qsp", &sp_model::song_pack_example::small());
+        let (songs, said) = chosen(&[tree.0.join("database_new")]);
+        assert_eq!((songs.len(), said.len()), (3, 1), "{said:?}");
+        let found = crate::find_songs::tests::search_folder(&tree, "database_new");
+        let rows: Vec<(&str, usize)> = found.iter().map(|source| (source.name.as_str(), source.fresh())).collect();
+        assert_eq!(rows, [("database_new", 0), ("Sunday", 3)]);
     }
 
     #[test]
@@ -331,9 +502,10 @@ mod tests {
             let (songs, link) = (home.join("Songs"), home.join("Link"));
             std::fs::write(songs.join(made_up::LIST), "River").unwrap();
             std::os::unix::fs::symlink(&songs, &link).unwrap();
-            assert_eq!((is_folder(&songs), is_folder(&link)), (true, false));
+            let its = kinds(&songs);
+            assert_eq!((its.len(), kinds(&link).len()), (1, 0));
             let mut read = 0;
-            assert!(read_each(&link, &|| false, &mut |_| read += 1).is_err());
+            assert!(its[0].read_each(&link, &|| false, &mut |_| read += 1).is_err());
             assert_eq!(read, 0);
         }
         std::fs::remove_dir_all(&folder).unwrap();

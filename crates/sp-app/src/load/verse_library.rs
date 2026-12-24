@@ -19,27 +19,56 @@ use crate::find_songs::{Marks, marks, only_in_cloud};
 /// The songs' file, and the folder it is in within the program's data folder.
 const SONGS: &str = "songs.sqlite";
 const SONGS_IN: &str = "songs";
-/// The folders that are the library, of the program's data folder. (What else is there is counted;
-/// what a person put beside it is found by itself.)
-pub const OWN: &[&str] = &[SONGS_IN];
 /// The largest database of something else whose rows are counted.
 const LARGEST: u64 = 256 * 1024 * 1024;
 
 /// True for a database that is such a library, and for the program's data folder, which has one in
 /// its folder of songs. (Of any other folder with one the file is the library, whatever else is
-/// there.) It opens the database, unless that is only in the cloud: then its name says whether it is
-/// one, and nothing is opened.
+/// there.) One of its name is one too, unless it is a songbook of SoftProjector's: its reader says
+/// what is wrong with it. It opens the database, unless that is only in the cloud: then its name
+/// alone says whether it is one, and nothing is opened.
 pub fn is_one(path: &Path) -> bool {
-    let folder = is_folder(path);
-    let songs = if folder { songs_in(path) } else { Some(path.to_owned()) };
-    let Some(songs) = songs.filter(|songs| !folder || songs.parent() != Some(path)) else { return false };
-    if !has_extension(&songs, "sqlite") {
+    if is_folder(path) { whole(path).is_some() } else { is_songs(path) }
+}
+
+/// The songs' file of a folder that is the program's data folder.
+pub(super) fn whole(folder: &Path) -> Option<PathBuf> {
+    songs_in(folder).filter(|songs| songs.parent() != Some(folder) && is_songs(songs))
+}
+
+/// The folders that are the program's, of its data folder: the songs', and those whose contents are
+/// counted ([`beside`]). What a person put beside them is found by itself.
+pub fn own(folder: &Path) -> Option<Vec<PathBuf>> {
+    let mut own = vec![folder.join(SONGS_IN), folder.join("bibles"), folder.join("themes")];
+    let lists = ["custom", "images", "media", "presentations"].map(|name| folder.join(name));
+    own.extend(
+        lists
+            .into_iter()
+            .filter(|list| list.file_name().is_some_and(|name| is_file(&list.join(name).with_extension("sqlite")))),
+    );
+    Some(own)
+}
+
+/// Whether a file has the name of the songs' own. The disk isn't looked at.
+pub(crate) fn is_named(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SONGS))
+}
+
+fn is_songs(path: &Path) -> bool {
+    if !has_extension(path, "sqlite") {
         return false;
     }
-    if only_in_cloud(&songs) {
-        return songs.file_name().is_some_and(|name| name.eq_ignore_ascii_case(SONGS));
+    if only_in_cloud(path) {
+        return is_named(path);
     }
-    is_library(&songs)
+    is_library(path) || (is_named(path) && must_be_file(path).is_ok() && !is_other_songbook(path))
+}
+
+/// Whether SoftProjector's reader takes it.
+fn is_other_songbook(path: &Path) -> bool {
+    use sp_model::SongbookProblem;
+    let read = std::fs::File::open(path).map(sp_model::read_songbook_whole);
+    matches!(read, Ok(Ok(_) | Err(SongbookProblem::NoSongs)))
 }
 
 fn is_library(path: &Path) -> bool {

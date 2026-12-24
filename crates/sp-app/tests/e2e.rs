@@ -18682,6 +18682,8 @@ fn a_song_pack_is_found_and_imported_and_its_programs_database_is_refused() {
     let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
     assert!(brought.starts_with("3 songs came in"), "{brought}");
     assert_eq!(titles_like(&copy, "Lantern"), 1);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert_eq!(titles_like(&copy, "Lantern"), 0, "taken back{}", run.context());
     copy.refused(&["song", "import", &script.to_string_lossy()], "as a song pack (.qsp)");
     copy.quit().assert_clean(&run);
 }
