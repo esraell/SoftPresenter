@@ -29,7 +29,7 @@ pub(crate) fn put_all_without_opening(
     if front {
         state.item_picks.check(&state.services);
     }
-    if let Some(mut places) = state.services.place_all_in(playlist, slot, items)
+    if let Some(places) = state.services.place_all_in(playlist, slot, items)
         && front
     {
         places.for_each(|at| state.item_put_in(at));
