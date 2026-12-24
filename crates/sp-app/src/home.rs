@@ -14617,7 +14617,8 @@ mod tests {
 
     #[test]
     fn leaving_a_slide_drops_the_songs_steps_only_when_the_slide_changed_after_them() {
-        use EditStep::{Slide as S, Song as G};
+        use EditStep::Slide as S;
+        const G: EditStep = EditStep::Song(1);
         // Moved, then the slide edited: undoing the move would lose the edit, so all go.
         let mut steps = vec![S, G, S];
         assert!(drop_slide_steps(&mut steps));

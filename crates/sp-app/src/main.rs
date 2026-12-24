@@ -17042,7 +17042,7 @@ impl App {
         });
         steps.layout = laying_out.elapsed();
         repaints::laid_out(egui_ctx, steps.layout);
-        running.notices_shown = notices_before.drawn(running.home_state.notices.shown());
+        running.notices_shown = notices_before.drawn(home_state.notices.shown());
         egui_state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
 
         let delay = full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
