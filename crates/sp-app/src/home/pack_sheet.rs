@@ -74,7 +74,7 @@ struct Different {
 }
 
 /// The songs of a pack that are different here.
-fn different(look: &Look) -> Vec<Different> {
+fn different_here(look: &Look) -> Vec<Different> {
     let different = look.songs.iter().filter_map(|song| match &song.found {
         Found::Differs(differs) => {
             Some(Different { id: song.id, title: song.title.clone(), kept_as: crate::pack::shown(&differs.kept_as) })
@@ -87,7 +87,7 @@ fn different(look: &Look) -> Vec<Different> {
 impl Bringing {
     pub(crate) fn new(opened: Opened, look: Look, library: Option<Uuid>, job: u64) -> Bringing {
         Bringing {
-            different: different(&look),
+            different: different_here(&look),
             told: look.told(),
             opened: Some(Box::new(opened)),
             look,
@@ -106,7 +106,7 @@ impl Bringing {
     /// The pack compared again, as songs came in since it was. What was chosen for a song stays; both
     /// are kept of one that is different only now, and that is told if the window was answered.
     pub(crate) fn looked_again(&mut self, opened: Box<Opened>, look: Look) {
-        (self.different, self.told) = (different(&look), look.told());
+        (self.different, self.told) = (different_here(&look), look.told());
         (self.opened, self.look) = (Some(opened), look);
         (self.at, self.seen) = (0, None);
         self.tells |= self.answer == Some(true);
