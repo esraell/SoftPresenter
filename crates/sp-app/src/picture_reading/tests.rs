@@ -422,7 +422,7 @@ fn a_png_shrunk_by_rows_is_the_same_picture() {
         let header = header(&mut Cursor::new(&png)).unwrap();
         assert!(header.in_rows);
         for step in [2, 3, 10, 500] {
-            let by_rows = reduced_png(Cursor::new(&png), &header, step).unwrap();
+            let by_rows = reduced_png(Cursor::new(&png), &header, step, &Wanted::default()).unwrap();
             let whole = reduced(unpacked(Cursor::new(&png), &header).unwrap(), step);
             assert_eq!(by_rows, whole, "{color:?} by {step}");
         }
