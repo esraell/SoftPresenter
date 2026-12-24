@@ -6740,6 +6740,86 @@ fn a_followed_folders_drive_that_goes_leaves_its_picture_up_until_it_is_back() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture larger than the media bin's small copies (960 pixels).
+fn write_large_png(path: &Path, rgb: [u8; 3]) {
+    let picture = image::RgbImage::from_pixel(1600, 900, image::Rgb(rgb));
+    picture.save_with_format(path, image::ImageFormat::Png).expect("the picture");
+}
+
+/// A run with a media playlist, Loop, of three large pictures a second each: Blue, Slow and Green.
+fn run_with_a_slow_picture_in_a_loop(name: &str) -> Option<Run> {
+    let run = Run::new(name)?;
+    let files = [("Blue.png", [30, 90, 200]), ("Slow.png", [200, 40, 30]), ("Green.png", [30, 160, 60])];
+    let copy = run.start(&[]);
+    for (file, colour) in files {
+        write_large_png(&run.file(file), colour);
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Blue.png", "Slow.png", "Green.png", "to", "Loop"]);
+    copy.ok(&["media-playlist", "seconds", "Loop", "1"]);
+    copy.quit().assert_clean(&run);
+    Some(run)
+}
+
+/// A media playlist doesn't stand still for a picture whose file has stopped answering: after the most a
+/// video's first picture is waited for, its small copy goes up, and then the items after it, on each layer.
+#[test]
+fn a_round_goes_on_past_a_picture_whose_file_stops_answering() {
+    let Some(run) = run_with_a_slow_picture_in_a_loop("a_round_goes_on_past_a_picture_whose_file_stops_answering")
+    else {
+        return;
+    };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FULL_PICTURES", "600000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    for layer in ["media", "announcements"] {
+        for file in ["Slow.png", "Green.png", "Blue.png", "Slow.png", "Green.png"] {
+            wait_until(&run, &format!("{file} on the layer {layer}"), Duration::from_secs(40), || {
+                copy.status()[layer].to_string().contains(file)
+            });
+        }
+    }
+    let log = run.log();
+    assert_eq!(log.matches("Slow.png hasn't been read after 1s: its small copy goes up").count(), 2, "{log}");
+    let notices = notices_said(&copy);
+    assert!(!notices.iter().any(|text| text.contains("Slow.png")), "{notices:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// The same for one with no small copy either: it is passed over, on each layer, and named once.
+#[test]
+fn a_round_passes_over_a_picture_of_which_there_is_nothing_to_show() {
+    let Some(run) =
+        run_with_a_slow_picture_in_a_loop("a_round_passes_over_a_picture_of_which_there_is_nothing_to_show")
+    else {
+        return;
+    };
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "600000:Slow"),
+        ("SOFTPRESENTER_SLOW_FULL_PICTURES", "600000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "1000"),
+    ]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let up = |layer: &str| {
+        let up = copy.status()[layer].to_string();
+        assert!(!up.contains("Slow.png"), "{layer}: {up}{}", run.context());
+        up
+    };
+    for layer in ["media", "announcements"] {
+        for file in ["Green.png", "Blue.png", "Green.png"] {
+            wait_until(&run, &format!("{file} on the layer {layer}"), Duration::from_secs(40), || {
+                up(layer).contains(file)
+            });
+        }
+    }
+    let told = notices_said(&copy);
+    let slow = told.iter().filter(|text| text.starts_with("Slow.png: ") && text.contains("goes on to its next item"));
+    assert_eq!(slow.count(), 1, "{told:?}");
+    copy.quit().assert_clean(&run);
+}
+
 /// A file of a followed folder that is away for a moment, or whose tile is deleted while the folder still
 /// has it, is back in the media playlist it was also put in by hand, with its own time there. So is one
 /// that was added to the bin by hand too.

@@ -1749,7 +1749,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Windows, are named in one notice with how many they are, which goes once they are put right), and a folder that can't be read (a drive not
   plugged in) leaves the playlist as it was. When its drive goes while its pictures go round, on
   either layer, the picture up stays, for as long as it takes (never a grey box with a cross; a picture
-  goes on only once it has been read, as any media playlist's does): the folder's files are marked
+  goes on once it has been read, as any media playlist's does, or after ten seconds as the smaller copy the media
+  bin keeps, with the whole picture as soon as it comes; one with no such copy is passed over, and named in a
+  notice): the folder's files are marked
   Missing, one notice says how many, and once the drive is back they are read again, the notice goes and the
   round goes on. The folder is looked at every few seconds on a
   thread of its own. **Play**, in the playlist's own view, shows its items in turn on the

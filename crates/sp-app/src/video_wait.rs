@@ -375,9 +375,87 @@ impl LinedUp {
     }
 }
 
+/// The wait of a media playlist on one layer for the picture it goes on to, while the item before stays
+/// up: for at most [`limit`], as its file may never answer (a share that hangs, a cloud file). After it
+/// the round goes on with what there is of the picture, and doesn't stand still for it again on its next
+/// turns until it has been read.
+#[derive(Debug, Default)]
+pub struct NextPicture {
+    /// The item waited for, since when the item before has been up (another turn is another wait), and
+    /// when the wait began.
+    waits: Option<(Uuid, Instant, Instant)>,
+    late: Vec<Uuid>,
+}
+
+/// What a look at that wait says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// It goes on.
+    NotYet,
+    /// The limit is up, now.
+    LongEnough,
+    /// It was up on an earlier look or turn, and the picture hasn't been read since.
+    Before,
+}
+
+impl NextPicture {
+    /// Looks at `now` at the wait for this item, not read yet, to follow the one up since `up_since`.
+    pub fn look(&mut self, item: Uuid, up_since: Instant, now: Instant, limit: Duration) -> Waited {
+        if self.late.contains(&item) {
+            return Waited::Before;
+        }
+        let began = match self.waits {
+            Some((waits, up, began)) if (waits, up) == (item, up_since) => began,
+            _ => now,
+        };
+        if now.saturating_duration_since(began) < limit {
+            self.waits = Some((item, up_since, began));
+            return Waited::NotYet;
+        }
+        self.waits = None;
+        self.late.push(item);
+        Waited::LongEnough
+    }
+
+    /// The item has been read, or its file has just answered: it is waited for again the next time.
+    pub fn read(&mut self, item: Uuid) {
+        self.late.retain(|late| *late != item);
+    }
+}
+
+/// Whether the item a media playlist on the Announcements layer comes to goes up now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    GoesUp,
+    /// It is still being read: the one before stays up.
+    Coming,
+    /// Its file hasn't answered in time and there is nothing to show of it: the one after it.
+    PassedOver,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture that never comes is waited for once, for the limit, and no more on later turns until it
+    /// has been read; each turn's wait counts from its own start.
+    #[test]
+    fn the_next_picture_is_waited_for_only_so_long() {
+        let mut next = NextPicture::default();
+        let (slow, other, up) = (Uuid::new_v4(), Uuid::new_v4(), Instant::now());
+        let at = |ms: u64| up + Duration::from_millis(ms);
+        assert_eq!(next.look(slow, up, at(8_000), LIMIT), Waited::NotYet);
+        assert_eq!(next.look(slow, up, at(17_900), LIMIT), Waited::NotYet);
+        assert_eq!(next.look(slow, up, at(18_000), LIMIT), Waited::LongEnough);
+        assert_eq!(next.look(slow, up, at(18_250), LIMIT), Waited::Before);
+        // The one after it has a wait of its own, and one broken off doesn't count for a later turn.
+        assert_eq!(next.look(other, up, at(18_250), LIMIT), Waited::NotYet);
+        let later = at(60_000);
+        assert_eq!(next.look(other, later, later, LIMIT), Waited::NotYet);
+        assert_eq!(next.look(slow, later, later, LIMIT), Waited::Before, "not again on its next turn");
+        next.read(slow);
+        assert_eq!(next.look(slow, later, later, LIMIT), Waited::NotYet, "it was read meanwhile");
+    }
 
     /// A video that hadn't started said so, and nothing more, while on a Mac its folder was
     /// waiting for an answer macOS was asking for.

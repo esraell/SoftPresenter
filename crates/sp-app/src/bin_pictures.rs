@@ -211,10 +211,11 @@ impl Readers {
     }
 }
 
-/// Testing aid: SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name> makes each file with that in its
-/// name answer the media bin's readers that much later.
-fn slow_for_a_test(path: &Path) {
-    let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SLOW_PICTURES") else { return };
+/// Testing aids: SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name> makes each file with that in its
+/// name answer the media bin's readers that much later, and SOFTPRESENTER_SLOW_FULL_PICTURES each reading
+/// of it for the screens. `switch` is the one of them.
+pub(crate) fn slow_for_a_test(switch: &str, path: &Path) {
+    let Some(said) = crate::testing_aids::var(switch) else { return };
     if let Some((ms, part)) = said.split_once(':')
         && let Ok(ms) = ms.trim().parse()
         && path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
@@ -276,7 +277,7 @@ fn read_all(queue: &Mutex<Line>, reader: u64, first: bool, done: &Sender<Read>, 
         };
         let file = (job.want == Want::Small).then(|| at_file::ask(|| Stamp::of(&job.path))).flatten();
         if job.want == Want::Small {
-            slow_for_a_test(&job.path);
+            slow_for_a_test("SOFTPRESENTER_SLOW_PICTURES", &job.path);
         }
         // A decoder that panics on a strange file is a file that can't be read, not a reader lost.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.want {

@@ -1297,6 +1297,7 @@ pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
 /// is `wanted`.
 #[track_caller]
 pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread> {
+    crate::bin_pictures::slow_for_a_test("SOFTPRESENTER_SLOW_FULL_PICTURES", path);
     read_picture(path, screen_side(), true, wanted)
 }
 

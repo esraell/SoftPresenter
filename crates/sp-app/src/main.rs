@@ -5319,6 +5319,8 @@ struct App {
     /// For each of those layers, the videos in a row the media playlist on it has gone on from as they
     /// wouldn't play: a whole round of them, and it stops going round.
     rounds_failed: [media::FailedRound; 2],
+    /// For each of those layers, how long the media playlist on it waits for the picture it goes on to.
+    next_pictures: [video_wait::NextPicture; 2],
     /// The media playlists read at the start, handed to the window's state once it is made.
     media_playlists: Vec<media::Playlist>,
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
@@ -6364,12 +6366,37 @@ impl App {
 
     /// Whether the picture a playing media playlist goes on to has been read, as far as it can be. The one
     /// before stays up until then: its file may be on a drive that has gone, or is slow to answer.
+    /// (`next_goes_up` and `next_on_layer` say for how long.)
     fn next_is_read(&mut self, index: usize) -> bool {
         let picture = |item: &&MediaItem| item.ndi.is_none() && !media::is_video(&item.path);
         let Some(item) = self.show.media().get(index).filter(picture) else { return true };
         let (id, path) = (item.id, item.path.clone());
         self.bin_pictures.read_ahead(id, &path);
         self.bin_pictures.settled(id, &path)
+    }
+
+    /// Whether a media playlist playing on the Media layer goes on to this item now, from one up since
+    /// `since`: once it has been read, and for no longer than a video's first picture is waited for. Then
+    /// its small copy goes up, and the whole picture as soon as it comes. One with no small copy is asked
+    /// for at once: that has the same wait of its own, and is passed over with a notice
+    /// (`asked_picture_is_late`).
+    fn next_goes_up(&mut self, index: usize, since: Instant) -> bool {
+        let read = self.next_is_read(index);
+        let Some(item) = self.show.media().get(index) else { return true };
+        let wait = &mut self.next_pictures[followed::OnLayer::Media as usize];
+        if read {
+            wait.read(item.id);
+            return true;
+        }
+        if self.bin_pictures.small(item.id).is_none() {
+            return true;
+        }
+        let limit = video_wait::limit();
+        let waited = wait.look(item.id, since, Instant::now(), limit);
+        if waited == video_wait::Waited::LongEnough {
+            applog::event("media", &format!("{} hasn't been read after {limit:?}: its small copy goes up", item.name));
+        }
+        waited != video_wait::Waited::NotYet
     }
 
     fn stop_media_playlist(&mut self) {
@@ -7307,7 +7334,7 @@ impl App {
             (done, false, due)
         };
         if done && others {
-            if !self.next_is_read(items[round.next()]) {
+            if !self.next_goes_up(items[round.next()], since) {
                 return Some(Instant::now() + Duration::from_millis(250));
             }
             // A whole round of items that wouldn't play: it stops going round, on the last of
@@ -11637,6 +11664,7 @@ impl App {
             }
             match arrived {
                 Arrived::Full(id) => {
+                    self.next_pictures[followed::OnLayer::Media as usize].read(id);
                     refresh |= live == Some(id);
                     if let Some(took) = self.bin_pictures.stood_in(id) {
                         applog::event("media", &format!("full-size picture on screen {took:?} after it was asked for"));
@@ -11657,6 +11685,7 @@ impl App {
                     }
                 }
                 Arrived::Small(id) => {
+                    self.next_pictures.iter_mut().for_each(|wait| wait.read(id));
                     self.added_by_hand.remove(&id);
                     self.upload_read(id, None);
                     // One that was missing, or couldn't be read, is here again: its tile shows it.
@@ -23332,6 +23361,7 @@ fn main() -> ExitCode {
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
         rounds_failed: Default::default(),
+        next_pictures: Default::default(),
         unsaved_since: None,
         was_editing: false,
         theme: Arc::new(themes[songs_theme].clone()),
