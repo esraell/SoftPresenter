@@ -2540,6 +2540,9 @@ What is going on
                                [--timeout SECONDS]  answered once it is so, or refused as timeout
                                (exit 7) when SECONDS (30 unless said, up to 60) are up
   songs | slides SONG | playlists | playlist [NAME] | media | themes | screens
+  ready [PLAYLIST]             Ready for the service?: checks the screens, the sound, the disk and
+                               the playlist's items, files and words, and says what to fix, or All
+                               good, and what couldn't be checked. Nothing changes on the screens
   timers | messages | props | macros | audio | menu
   slides item N [in PLAYLIST]  the slides of a playlist's item N: a song, or a saved Bible passage
   slides SONG --full           every slide with its objects and looks (as slide SONG N), in one go
@@ -3558,6 +3561,7 @@ impl crate::App {
         self.source_test_due = None;
         self.output_test_due = None;
         self.adding_reply_due = None;
+        self.ready_reply_due = None;
         forget_noted();
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
@@ -3622,6 +3626,7 @@ impl crate::App {
                 self.ctl_named_list("themes", |s| s.theme_names.clone())
             }),
             "screens" => Ok(self.ctl_screens()),
+            "ready" => self.ctl_ready(args.get(1..).unwrap_or_default()),
             "timers" => Ok(self.ctl_timers()),
             "messages" => Ok(self.ctl_messages()),
             "values" => Ok(self.ctl_values()),
@@ -7354,6 +7359,7 @@ mod tests {
             ("timelychurch", true),
             ("themes", false),
             ("screens", false),
+            ("ready", false),
             ("timers", false),
             ("values", false),
             ("sources", false),

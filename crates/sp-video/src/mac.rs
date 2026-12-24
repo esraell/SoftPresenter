@@ -6,6 +6,12 @@ mod gpu;
 mod measure;
 mod output;
 mod tap;
+
+/// How the output macOS sends sound to stands ([`crate::OutputLevel`]).
+pub fn output_level() -> Option<crate::OutputLevel> {
+    output::level()
+}
+
 pub use cover::{DisplayWatch, cover_display, terminate_app};
 pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};

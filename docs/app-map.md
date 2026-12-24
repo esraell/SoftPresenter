@@ -142,6 +142,13 @@ Restart's restart, never the key's press itself), and `NdiDownload::after_clear`
 (a download waiting); the keys that open the window or download never ask. Keys that ask and
 then answer in the same place take a press only on its own (`studio::press_taken`).
 
+**Ready for the service?** (under Add to Playlist, and in a playlist's menu) opens a sheet
+(`home/ready_sheet.rs`) whose check is `ready.rs`: the app's own state is taken in at once
+(`ready/gather.rs`), and the files, disk, sound output and words are looked at on a thread of its
+own, which `App::tick_ready` starts, times out and hands over. `sp ready` waits for the same check.
+It never plays, shows or opens anything on the screens. A new check is a `Fault` in
+`ready/words.rs`, found in one of those two places.
+
 **File › Song Report…** opens the date range sheet and then the system's save window for a CSV.
 On Windows and Linux the same sheet opens from Choose Dates… in **Settings › Slides › Song Report**.
 `sp menu SongReport` opens it and `sp songs report` reads the totals. The app keeps the live time,

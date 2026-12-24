@@ -3597,7 +3597,9 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
         state.list_kind = crate::kept::ListKind::All;
     }
     let row_high = |there: bool| if there { 26.8 + 8.0 } else { 0.0 };
-    let height = 8.0 + row_high(kinds) + row_high(library) + 30.0 + 10.0 + 32.0;
+    // A playlist's row for "Ready for the service?" is as tall as a library's Order row, so the
+    // foot keeps its height from one to the other.
+    let height = 8.0 + row_high(kinds) + row_high(true) + 30.0 + 10.0 + 32.0;
     let foot = egui::Panel::bottom("left foot")
         .resizable(false)
         .show_separator_line(false)
@@ -3688,6 +3690,13 @@ fn left_foot(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands: &m
                 "Add a presentation, a Bible passage, a header, a placeholder or media to this playlist.",
             ));
             egui::Popup::menu(&button).show(|ui| add_to_playlist_menu(ui, show, state, commands));
+            let ready = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 8.0), vec2(area.width(), 26.8));
+            let id = ui.scope_id().with("ready for the service");
+            let button = labelled_button(ui, ready, id, crate::home::ready_name(), Some(Icon::Check), false);
+            if button.hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, state.services.front_at());
+            }
+            top += 26.8 + 8.0;
         }
         // The filter: a round field, a step lighter than the panel.
         let field = Rect::from_min_size(pos2(area.min.x, top + 30.0 + 10.0), vec2(area.width(), 32.0));
@@ -4054,6 +4063,10 @@ fn chooser(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 .clicked()
             {
                 state.export_request = Some(crate::home::ExportRequest::Playlist(index));
+                ui.close();
+            }
+            if ui.button(crate::home::ready_name()).hint(crate::home::ready_hint()).clicked() {
+                state.ready_sheet = crate::home::ReadySheet::open(state, index);
                 ui.close();
             }
             ui.separator();

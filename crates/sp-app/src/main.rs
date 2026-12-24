@@ -114,6 +114,7 @@ mod private_folder;
 mod pro_media;
 mod props;
 mod quick_help;
+mod ready;
 mod recent_fonts;
 mod remote;
 mod removed;
@@ -1165,6 +1166,8 @@ enum AppEvent {
     /// ended on its thread: the window's next drawing takes it in, and `finish_bible_jobs`, after
     /// it, ends its job.
     BibleDownloaded,
+    /// The check behind "Ready for the service?" is done (see `ready`).
+    ReadyChecked,
     /// A search for songs on the computer found something, or its import read some songs (see
     /// `find_songs_cli`).
     FindSongs,
@@ -1229,6 +1232,7 @@ impl AppEvent {
             AppEvent::CatalogDone => "CatalogDone",
             AppEvent::SongbookDone => "SongbookDone",
             AppEvent::BibleDownloaded => "BibleDownloaded",
+            AppEvent::ReadyChecked => "ReadyChecked",
             AppEvent::FindSongs => "FindSongs",
             AppEvent::OutsideFound => "OutsideFound",
             AppEvent::Saved => "Saved",
@@ -4262,6 +4266,10 @@ struct App {
     /// Set while `output test` runs (the output's id, and who asked), for `run_control` to hold
     /// its reply until the test's thread is done.
     output_test_due: Option<(String, outputs::Asked)>,
+    /// The playlist `ready` asked about, by its place, and whether a page asked: its reply comes
+    /// when the check is done.
+    ready_reply_due: Option<(usize, bool)>,
+    ready_checks: ready::Checks,
     /// Where what is on screen is sent as it changes (OSC, a folder of files, webhooks), once the
     /// app is running (see `outputs`).
     outputs: Option<outputs::Outputs>,
@@ -9091,6 +9099,7 @@ impl App {
         let attaching = self.room_attach_due.take();
         let test = self.source_test_due.take();
         let output_test = self.output_test_due.take();
+        let ready = self.ready_reply_due.take();
         // (A reply held for its pictures tells the state as it is once they have been read.)
         let stated = changed && wants_state;
         let mut picture = self.picture_reply_due.take().filter(|_| reply.ok);
@@ -9114,6 +9123,12 @@ impl App {
         } else if let Some(attaching) = attaching {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_room_attach(attaching, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
+        } else if let Some(ready) = ready {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            self.hold_ready_reply(ready, move |reply: control::Reply| {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
@@ -18998,6 +19013,7 @@ impl App {
         // left unanswered as the app goes (the loop doesn't come round to `answer_audio` again).
         self.answer_audio(true);
         self.answer_capture(true);
+        self.tick_ready(true);
         self.answer_mixer(true);
         self.answer_untils(true);
         self.tick_rooms(true);
@@ -19775,6 +19791,8 @@ impl App {
                 self.tick_free_songbooks();
                 return;
             }
+            // Handed over by the loop (`tick_ready`), which comes round now.
+            AppEvent::ReadyChecked => return,
             AppEvent::BibleDownloaded => {
                 if let Some(running) = &self.running {
                     running.home_window.request_redraw();
@@ -20561,6 +20579,8 @@ impl App {
         let audio_replies_at = self.answer_audio(false);
         let capture_replies_at = self.answer_capture(false);
         let mixer_replies_at = self.answer_mixer(false);
+        // "Ready for the service?": begun, stopped or handed over.
+        let ready_at = self.tick_ready(false);
         // SoftPresenter Room boxes this computer drives: linked once the screens are there, and
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
@@ -20630,6 +20650,7 @@ impl App {
             (audio_replies_at, "audio replies"),
             (capture_replies_at, "camera replies"),
             (mixer_replies_at, "mixer replies"),
+            (ready_at, "the check before a service"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
             (remote_at, "Remote Control"),
@@ -21592,6 +21613,8 @@ fn main() -> ExitCode {
         live_feed: None,
         source_test_due: None,
         output_test_due: None,
+        ready_reply_due: None,
+        ready_checks: ready::Checks::default(),
         outputs: None,
         outputs_feeding: None,
         screen_health: Vec::new(),

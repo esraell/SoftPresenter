@@ -106,7 +106,7 @@ pub mod sound;
 #[cfg(target_os = "macos")]
 pub use mac::{
     DisplayWatch, DragOffer, GpuImport, GpuNext, cover_display, display_names, drag_offer, home_folder, memory_in_all,
-    on_main_queue, pdf_draw, pdf_sizes, picture, picture_size, reduce_motion, terminate_app,
+    on_main_queue, output_level, pdf_draw, pdf_sizes, picture, picture_size, reduce_motion, terminate_app,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -129,6 +129,16 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// How the output the system sends sound to stands, read without opening it. What the output
+/// doesn't tell (a display over HDMI has no level of its own on a Mac) is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OutputLevel {
+    pub name: Option<String>,
+    pub muted: Option<bool>,
+    /// 0 to 1.
+    pub volume: Option<f32>,
+}
 
 /// Whether a video's pictures are coming, for the pace: playing, ready, and not waiting for the
 /// sound's output.

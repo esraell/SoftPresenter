@@ -893,6 +893,62 @@ fn starts_answers_and_quits_cleanly() {
     run.sp(&["status"]).ok.then(|| panic!("a copy still answers after quitting{}", run.context()));
 }
 
+/// `ready`: all is well with a playlist until something is broken; then each fault is named. It
+/// changes nothing on the screens, nor which playlist the window shows, and the window's data
+/// folder has nothing left of it.
+#[test]
+fn ready_names_what_is_wrong_with_a_playlist_and_changes_nothing() {
+    let Some(run) = Run::new("ready_names_what_is_wrong_with_a_playlist_and_changes_nothing") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "add", "Sample song", "to", "Sunday"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "open", "Service"]);
+    // The faults of the playlist alone: this computer's screens, sound and disk are its own.
+    let faults = |args: &[&str]| -> Vec<String> {
+        let reply = copy.ok(args);
+        let own = ["playlist_empty", "song_gone", "media_gone", "placeholder_empty", "file_missing", "file_unreadable"];
+        let own = own.iter().chain(&["words_dont_fit", "action_gone", "still_on_screen", "nothing_to_show"]);
+        let all: Vec<String> = reply.data["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("findings: {}", reply.data))
+            .iter()
+            .map(|finding| finding["code"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        say(&format!("{args:?} in {} ms: {}", reply.data["took_ms"], reply.text.replace('\n', " | ")));
+        assert_eq!(reply.data["all_good"], all.is_empty(), "{}", reply.data);
+        let good_alone = reply.text.lines().next().is_some_and(|line| line.ends_with("All good"));
+        let nothing_left = all.is_empty() && reply.data["all_checked"] == true;
+        assert_eq!(good_alone, nothing_left, "All good only when all of it was checked: {}", reply.text);
+        own.filter(|code| all.iter().any(|one| one == *code)).map(|code| (*code).to_owned()).collect()
+    };
+    assert_eq!(faults(&["ready"]), ["playlist_empty"], "the one in front, Service, is empty");
+    assert_eq!(faults(&["ready", "Sunday"]), [""; 0]);
+    assert_eq!(copy.status()["playlist"]["name"], "Service", "the window keeps its playlist");
+    copy.refused(&["ready", "Christmas"], "No playlist called");
+
+    let picture = run.file("Notice.png");
+    write_png(&picture, [200, 90, 30]);
+    copy.ok(&["media", "add", &picture.to_string_lossy()]);
+    copy.ok(&["playlist", "media", "Notice", "in", "Sunday"]);
+    assert_eq!(faults(&["ready", "Sunday"]), [""; 0], "a picture that is there");
+    std::fs::remove_file(&picture).expect("the picture taken away");
+    copy.ok(&["playlist", "placeholder", "Sermon", "in", "Sunday"]);
+    assert_eq!(faults(&["ready", "Sunday"]), ["placeholder_empty", "file_missing"]);
+
+    // With a slide on screen: said, and left there.
+    copy.ok(&["go", "Sample song", "1"]);
+    let before = copy.status();
+    assert!(faults(&["ready", "Evening"]).contains(&"still_on_screen".to_owned()));
+    let after = copy.status();
+    for part in ["live", "media", "message", "props", "audio", "playlist", "selected_song"] {
+        assert_eq!(before[part], after[part], "{part} is as it was");
+    }
+    // The status' token moves with anything that happens on the screens.
+    assert_eq!(before["token"], after["token"], "nothing happened while it was checked");
+    copy.quit().assert_clean(&run);
+}
+
 /// The operator's window's surface is set up again at the window's size whenever the two differ,
 /// which waits for the GPU to come idle and is lost when the screens' thread hands in work at
 /// that moment. A lost set-up left the window drawing for its own size onto a surface of the

@@ -117,6 +117,15 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line(
+                "ready [PLAYLIST]",
+                &["ready"],
+                &[
+                    "Ready for the service?: checks the screens, the sound, the disk and",
+                    "the playlist's items, files and words, and says what to fix, or All",
+                    "good, and what couldn't be checked. Nothing changes on the screens",
+                ],
+            ),
+            line(
                 "timers | messages | props | macros | audio | menu",
                 &["timers", "messages", "props", "macros", "audio", "menu"],
                 &[],

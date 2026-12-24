@@ -86,6 +86,47 @@ impl BibleReader {
     }
 }
 
+/// A saved passage's slides still to be made, away from the window's thread
+/// ([`crate::home::BiblePage::passage_to_make`]).
+pub struct PassageToMake {
+    pub saved: crate::service::SavedPassage,
+    pub rows: Vec<(BibleReader, BibleTarget, BibleTarget)>,
+    pub options: BibleOptions,
+    pub template: Option<Uuid>,
+    /// The translations it was saved with that aren't on this computer, in capitals.
+    pub missing: Vec<String>,
+}
+
+impl PassageToMake {
+    /// Its slides. A Bible read for them is kept in `read` for the next passage. Slow the first
+    /// time a Bible is read: not for the window's thread.
+    pub fn make(
+        self,
+        read: &mut std::collections::HashMap<String, Result<Arc<Bible>, String>>,
+    ) -> Result<Presentation, String> {
+        let mut choices = Vec::new();
+        for (reader, verse, reference) in self.rows {
+            let bible = match read.get(&reader.id) {
+                Some(bible) => bible.clone(),
+                None => {
+                    let id = reader.id.clone();
+                    let bible = reader.read();
+                    read.insert(id, bible.clone());
+                    bible
+                }
+            }?;
+            choices.push(RowChoice { bible, verse, reference });
+        }
+        let in_use: Vec<&Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
+        let Some(first) = in_use.first() else {
+            return Err(t("bible.message.no_row", "Choose a Bible for at least one row.").to_owned());
+        };
+        let numbering = self.saved.numbering.as_deref().and_then(Numbering::from_name).unwrap_or(first.info.numbering);
+        let lookup = renumbered(&self.saved.lookup, numbering, &in_use);
+        build_passage(&lookup, &choices, &self.options, self.template)
+    }
+}
+
 /// The Bibles installed: the ones that come with the app, then the ones added since.
 pub struct Shelf {
     pub bibles: Vec<Shelved>,

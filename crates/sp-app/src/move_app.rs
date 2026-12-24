@@ -678,8 +678,14 @@ fn footer(ui: &mut egui::Ui, state: &State) -> Option<Answer> {
     answer
 }
 
+/// How wide a [`footer_key`] is that may say any of `wordings`.
+pub(crate) fn footer_key_width(ui: &egui::Ui, wordings: &[&str]) -> f32 {
+    let width = |words: &&str| spaced(ui, &words.to_uppercase(), fixed_semibold(11.0), TEXT, 0.88).size().x + 32.0;
+    wordings.iter().map(width).fold(0.0, f32::max)
+}
+
 /// A key in the window's foot, as the New Presentation window's: the primary one in colour.
-fn footer_key(ui: &egui::Ui, rect: Rect, label: &str, primary: bool) -> egui::Response {
+pub(crate) fn footer_key(ui: &egui::Ui, rect: Rect, label: &str, primary: bool) -> egui::Response {
     let id = ui.scope_id().with(("move footer", label));
     let mut look = Key::small();
     let mut ink = TEXT;

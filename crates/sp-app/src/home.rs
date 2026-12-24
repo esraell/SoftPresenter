@@ -27,7 +27,9 @@ pub(crate) mod settings;
 mod slides;
 pub(crate) use new_sheet::playlist_listed;
 pub use new_sheet::{NewFiles, NewStart, SlidesChoice};
+mod ready_sheet;
 mod song_report_sheet;
+pub use ready_sheet::{ReadyAsk, ReadySheet, ready_hint, ready_name};
 pub use settings::Pane;
 #[cfg(test)]
 pub use settings::settings_ui;
@@ -534,6 +536,8 @@ pub struct HomeState {
     /// The source named by the next live command, if it explicitly starts from an item or the library.
     pub song_report_from: Option<Option<usize>>,
     pub song_report_sheet: Option<SongReportSheet>,
+    /// "Ready for the service?", while its window is open.
+    pub ready_sheet: Option<ReadySheet>,
     pub song_report_save: Option<crate::song_report::Range>,
     /// What Next will put on screen, in words, for the line under the preview (`studio::next_line`);
     /// worked out by the app when what it depends on changes (`App::next_up`). `None` says nothing.
@@ -1663,6 +1667,19 @@ impl BiblePage {
             return None;
         }
         self.passage_of(saved).ok()
+    }
+
+    /// What it takes to make a saved passage's slides on another thread, as [`Self::passage_of`]
+    /// makes them here: its Bibles are read there, if they haven't been.
+    pub fn passage_to_make(&self, saved: &crate::service::SavedPassage) -> crate::bible::PassageToMake {
+        let (rows, options, missing) = self.saved_choices(saved);
+        // None of its translations installed: the page's own, as opening it would leave them.
+        let rows = if rows.is_empty() { &self.rows } else { &rows };
+        let rows = rows
+            .iter()
+            .filter_map(|row| Some((self.shelf.reader(row.bible?)?, row.verse.clone(), row.reference.clone())))
+            .collect();
+        crate::bible::PassageToMake { saved: saved.clone(), rows, options, template: self.template, missing }
     }
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
@@ -2847,6 +2864,7 @@ impl Default for HomeState {
             drawn_live: None,
             song_report_from: None,
             song_report_sheet: None,
+            ready_sheet: None,
             song_report_save: None,
             next_line: None,
             end_only_takes_off: false,
@@ -4086,6 +4104,7 @@ impl HomeState {
             || !self.confirm_delete_media.is_empty()
             || self.confirm_delete_theme.is_some()
             || self.song_report_sheet.is_some()
+            || self.ready_sheet.is_some()
     }
 
     /// Whether the Theme Editor is to be closed now: it was asked to leave (its own way out, or
@@ -4984,6 +5003,7 @@ fn home_view(
     confirm_delete_song(ui, show, state);
     confirm_delete_media(ui, show, state);
     song_report_sheet::show(ui, state);
+    ready_sheet::show(ui, show, state, &mut commands);
     // The offer to move into the Applications folder, over everything else (the setup too).
     crate::move_app::sheet(ui, &mut state.move_offer);
     if state.preferences_open {

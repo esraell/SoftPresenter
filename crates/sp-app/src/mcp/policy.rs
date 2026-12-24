@@ -1138,6 +1138,8 @@ mod tests {
         let cases: &[(&[&str], Kind)] = &[
             (&["status"], Kind::Reads),
             (&["screens"], Kind::Reads),
+            (&["ready"], Kind::Reads),
+            (&["ready", "Sunday Evening"], Kind::Reads),
             (&["songs"], Kind::Reads),
             (&["search", "grace"], Kind::Reads),
             (&["song", "text", "Amazing Grace"], Kind::Reads),
@@ -1483,6 +1485,7 @@ mod tests {
         let listed = [
             "status",
             "screens",
+            "ready",
             "songs",
             "playlists",
             "media",
