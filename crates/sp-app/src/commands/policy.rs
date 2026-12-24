@@ -547,6 +547,7 @@ mod tests {
 #   here  refused: done at the computer
 #   role  refused: this kind of device can't
 #   no    refused: not an AI assistant's, or not at this level
+#   (any other word is the refusal's code)
 #
 # computer  the computer's own user      room      a phone joined to the room by its code
 # page      signed in with the password  read      a program paired to read
@@ -568,7 +569,7 @@ mod tests {
             Code::RefusedHere => "here",
             Code::RefusedRole => "role",
             Code::RefusedAssistant => "no",
-            other => panic!("a refusal of another kind: {other:?}"),
+            other => other.word(),
         };
         let page = |role: Role, via: Via, args: &[String]| {
             refusal_by_coded(role, via, args).map_or("yes", |(code, _)| refused(code))
@@ -589,7 +590,7 @@ mod tests {
             "full",
         ];
         let line = |cells: [&str; 12], what: &str| {
-            let cells: String = cells.iter().map(|cell| format!("{cell:<9}")).collect();
+            let cells: String = cells.iter().map(|cell| format!("{cell:<10}")).collect();
             format!("{cells}{what}\n")
         };
         let mut made = format!("{RIGHTS_HEAD}{}", line(names, "row: example"));
