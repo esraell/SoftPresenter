@@ -737,14 +737,7 @@ pub(crate) fn window_pictures(surface: wgpu::Surface<'static>, came: Option<Box<
 /// layer's up for, say) is otherwise let go only when the thread ends, which this one never
 /// does, where the window's thread has the system's own pool around each turn of its loop.
 fn in_a_pool<T>(ask: impl FnOnce() -> T) -> T {
-    #[cfg(target_os = "macos")]
-    {
-        objc2::rc::autoreleasepool(|_| ask())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ask()
-    }
+    crate::main_pool::pass(ask)
 }
 
 /// How long the graphics library may wait for a window's next picture, and whether DirectX 12
@@ -1372,6 +1365,16 @@ mod tests {
             assert_eq!(asks_as_told(Some(" Thread "), mac), Asks::OnItsThread);
         }
         assert_eq!(in_a_pool(|| 7), 7);
+    }
+
+    /// A window's thread lives as long as its window: what the system hands it with one picture, to be
+    /// let go of later, goes before the next is asked for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_asking_for_a_picture_autoreleases_goes_before_the_next() {
+        let gone = crate::main_pool::the_last_was_let_go;
+        assert!(in_a_pool(gone), "the first has none before it");
+        assert!(in_a_pool(gone), "still in memory at the next picture");
     }
 
     /// Pictures asked for on a thread of the window's own, as a Mac's are: numbered, each coming

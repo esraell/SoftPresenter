@@ -91,7 +91,9 @@ impl Scenes {
                 if !still.lock().unwrap_or_else(PoisonError::into_inner).contains(&number) {
                     continue;
                 }
-                if finished.send((key, number, make(&asked))).is_err() {
+                // (The system's fonts are asked for on the way: `main_pool`.)
+                let made = crate::main_pool::pass(|| make(&asked));
+                if finished.send((key, number, made)).is_err() {
                     break;
                 }
             }

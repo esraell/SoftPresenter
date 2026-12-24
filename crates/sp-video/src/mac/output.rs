@@ -349,7 +349,7 @@ impl Drop for Started {
 
 /// The thread: finds out whether the output runs, and keeps looking while videos wait.
 fn check() {
-    if let Err(why) = objc2::rc::autoreleasepool(|_| watch()) {
+    if let Err(why) = watch() {
         let mut shared = shared();
         shared.unknown = Some((Instant::now(), why));
         shared.checking = false;
@@ -371,15 +371,17 @@ fn start_again(changed: bool, stuck_since: Option<Instant>, now: Instant) -> boo
     changed || stuck_since.is_some_and(|since| now.saturating_duration_since(since) >= TRY_STUCK_AGAIN_AFTER)
 }
 
+/// It goes on for as long as videos wait, so each asking of the system has a pool of its own, never
+/// held while this sleeps.
 fn watch() -> Result<(), String> {
     let mut first = None;
     loop {
-        let device = default_output()?;
-        let name = name_of(device);
+        let device = crate::pass(default_output)?;
+        let name = crate::pass(|| name_of(device));
         shared().name.clone_from(&name);
         // Started even when it runs already, for another program: its first cycle then comes at
         // once, and the time it is seen running goes on being said while the thread lasts.
-        let started = match Started::start(device) {
+        let started = match crate::pass(|| Started::start(device)) {
             Ok(started) => Some(started),
             Err(Failed::Refused(why)) => return Err(why),
             Err(Failed::Stuck) => None,
@@ -404,7 +406,7 @@ fn watch() -> Result<(), String> {
             // start that got stuck is tried again a while after.
             if ask_output_again(last_cycle, asked, now) {
                 asked = now;
-                let changed = default_output().is_ok_and(|now_output| now_output != device);
+                let changed = crate::pass(default_output).is_ok_and(|now_output| now_output != device);
                 if start_again(changed, stuck_since, now) {
                     break;
                 }

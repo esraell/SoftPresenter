@@ -2692,7 +2692,7 @@ async fn thumb(State(shared): State<Arc<Shared>>, request: Request) -> Response<
             }
         };
     let read = drawn.read;
-    let jpeg = tokio::task::spawn_blocking(move || read().and_then(|rgba| jpeg(&rgba, 82))).await.ok().flatten();
+    let jpeg = tokio::task::spawn_blocking(move || read_as_jpeg(read, 82)).await.ok().flatten();
     drop(permit);
     let Some(jpeg) = jpeg.map(Bytes::from) else {
         return with_retry_after(
@@ -2751,6 +2751,12 @@ pub fn jpeg(rgba: &Rgba, quality: u8) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Reads a picture back and makes a JPEG of it, on one of the server's working threads: while a page
+/// watches, such a thread lives on from one picture to the next (`main_pool`).
+fn read_as_jpeg(read: impl FnOnce() -> Option<Rgba>, quality: u8) -> Option<Vec<u8>> {
+    crate::main_pool::pass(|| jpeg(&read()?, quality))
+}
+
 /// Reads the live preview back and turns it into a JPEG, at most every [`PREVIEW_EVERY`] and
 /// only while a page watches it; pages are sent only the newest.
 ///
@@ -2783,7 +2789,7 @@ async fn preview_feed(shared: Arc<Shared>) {
             again = None;
             continue;
         };
-        let frame = tokio::task::spawn_blocking(move || read().and_then(|rgba| jpeg(&rgba, 72))).await.ok().flatten();
+        let frame = tokio::task::spawn_blocking(move || read_as_jpeg(|| read(), 72)).await.ok().flatten();
         again = match frame {
             Some(frame) => {
                 let mut tagged = Vec::with_capacity(frame.len() + 1);
