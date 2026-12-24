@@ -103,6 +103,8 @@
   "tools.timer.time": "Час",
   "tools.timer.days": "Дні",
   "tools.timer.days.none": "Без днів",
+  "tools.timer.midnight": "Рахує лише з півночі",
+  "tools.timer.midnight.refused": "Відлік за днями тижня йде з півночі, тому до 00:00 йому нема чого рахувати. Виберіть пізніший час.",
   "tools.day.sun": "Неділя",
   "tools.day.mon": "Понеділок",
   "tools.day.tue": "Вівторок",

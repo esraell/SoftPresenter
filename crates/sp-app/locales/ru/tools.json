@@ -103,6 +103,8 @@
   "tools.timer.time": "Время",
   "tools.timer.days": "Дни",
   "tools.timer.days.none": "Без дней",
+  "tools.timer.midnight": "Считает только с полуночи",
+  "tools.timer.midnight.refused": "Отсчёт по дням недели идёт с полуночи, поэтому до 00:00 ему нечего считать. Выберите более позднее время.",
   "tools.day.sun": "Воскресенье",
   "tools.day.mon": "Понедельник",
   "tools.day.tue": "Вторник",

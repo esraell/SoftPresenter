@@ -1484,7 +1484,7 @@ fn timers_in(show: &Show, state: &HomeState, messages: bool, props: bool, slides
         // (Not one whose box has left the slide after its zero.)
         let gone = state.slide_up.as_ref().filter(|up| up.slide == slide.id).map(|up| &up.gone);
         let on = slide.objects.iter().filter_map(|object| linked_timer(object, &state.timers));
-        ids.extend(on.filter(|id| gone.is_none_or(|gone| !gone.contains(id))));
+        ids.extend(on.filter(|id| gone.is_none_or(|gone| !gone.contains_key(id))));
     }
     ids
 }
@@ -14431,7 +14431,8 @@ pub mod tests {
         let mut show = Show::new(vec![std::sync::Arc::new(song)]);
         show.apply(sp_engine::Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 0 }));
         assert_eq!(timers_up(&show, &state, None), HashSet::from([id]));
-        let (since, gone) = (Instant::now(), HashSet::from([id]));
+        let since = Instant::now();
+        let gone = HashMap::from([(id, crate::timers::Gone { at: since, kind: state.timers[0].kind })]);
         state.slide_up = Some(crate::timers::SlideUp { slide: slide.id, since, gone });
         assert!(timers_up(&show, &state, None).is_empty());
     }

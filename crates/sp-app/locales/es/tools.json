@@ -103,6 +103,8 @@
   "tools.timer.time": "Hora",
   "tools.timer.days": "Días",
   "tools.timer.days.none": "Ningún día",
+  "tools.timer.midnight": "Solo cuenta desde medianoche",
+  "tools.timer.midnight.refused": "Una cuenta atrás con días fijos cuenta desde medianoche, así que hasta las 00:00 no le queda nada que contar. Elige una hora posterior.",
   "tools.day.sun": "Domingo",
   "tools.day.mon": "Lunes",
   "tools.day.tue": "Martes",

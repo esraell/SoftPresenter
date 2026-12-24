@@ -622,14 +622,16 @@ fn preview_from_screens(
 /// Takes off what shows a countdown set to clear after zero, once it has stood at zero for a
 /// second: the message or the prop as if somebody took it off, and on the slide on screen the
 /// countdown's own box, the rest of the slide staying (`left_out`). Only what was up while it
-/// counted: anything put up since stays. Says when the next leaves, and whether the slide changed.
+/// counted: anything put up since stays. The box comes back when somebody has the countdown count
+/// again (`timers::Gone`). Says when the next leaves, and whether the slide changed.
 fn leave_at_zero(
     state: &mut HomeState,
     slide: Option<&Slide>,
     now: Instant,
     seconds_into_day: u32,
 ) -> (Option<Instant>, bool) {
-    if !state.timers.iter().any(timers::Timer::clears) {
+    let gone = state.slide_up.as_ref().is_some_and(|up| !up.gone.is_empty());
+    if !gone && !state.timers.iter().any(timers::Timer::clears) {
         return (None, false);
     }
     let HomeState { at_zero, timers, message_live, props_live, slide_up, .. } = state;
@@ -665,9 +667,18 @@ fn leave_at_zero(
     }
     let mut changed = false;
     if let Some(up) = slide_up {
+        let before = up.gone.len();
+        up.gone.retain(|id, gone| {
+            !timers.iter().any(|timer| timer.id == *id && gone.is_over(timer, now, seconds_into_day))
+        });
+        changed = up.gone.len() != before;
         for timer in slide.objects.iter().filter_map(|object| studio::linked_timer(object, timers)) {
-            if !up.gone.contains(&timer) && goes(timer, up.since) {
-                changed |= up.gone.insert(timer);
+            if !up.gone.contains_key(&timer)
+                && goes(timer, up.since)
+                && let Some(kind) = timers.iter().find(|have| have.id == timer).map(|have| have.kind)
+            {
+                up.gone.insert(timer, timers::Gone { at: now, kind });
+                changed = true;
             }
         }
     }
@@ -679,7 +690,7 @@ fn leave_at_zero(
 fn left_out(state: &HomeState, slide: &Slide) -> Option<Slide> {
     let up = state.slide_up.as_ref().filter(|up| up.slide == slide.id && !up.gone.is_empty())?;
     let gone = |object: &sp_model::Object| {
-        studio::linked_timer(object, &state.timers).is_some_and(|timer| up.gone.contains(&timer))
+        studio::linked_timer(object, &state.timers).is_some_and(|timer| up.gone.contains_key(&timer))
     };
     slide.objects.iter().any(gone).then(|| {
         let mut slide = slide.clone();
@@ -24890,6 +24901,38 @@ mod tests {
         assert_eq!(leave_at_zero(&mut state, Some(&slide), at(8), 0), (None, false));
         assert_eq!(leave_at_zero(&mut state, Some(&slide), at(60), 0), (None, false));
         assert!(left_out(&state, &slide).is_none(), "put up again after zero, it stays");
+    }
+
+    /// Five more minutes, with the slide still up: Reset and Start bring the box back, and it
+    /// leaves at the next zero.
+    #[test]
+    fn a_countdown_started_again_has_its_box_back_on_the_slide() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let timer = clearing_timer(start);
+        let id = timer.id;
+        let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+        slide.objects.push(timer_box(&timer));
+        let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+        for seconds in [1, 5, 6] {
+            leave_at_zero(&mut state, Some(&slide), at(seconds), 0);
+        }
+        assert!(left_out(&state, &slide).is_some(), "gone");
+        let mut does = |act, now| {
+            do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act }, now);
+            let (next, changed) = leave_at_zero(&mut state, Some(&slide), now, 0);
+            (next, changed, left_out(&state, &slide).is_some())
+        };
+        assert_eq!(does(sp_model::TimerDo::Reset, at(10)), (None, false, true), "not counting yet");
+        assert_eq!(does(sp_model::TimerDo::Start, at(11)), (None, true, false), "back");
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(16), 0), (Some(at(17)), false));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(17), 0), (None, true), "and off again");
+        // Also when it isn't to clear any more.
+        state.timers[0].clear_after_zero = false;
+        do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act: sp_model::TimerDo::Reset }, at(20));
+        do_state_action(&mut state, &sp_model::ShowAction::Timer { id, act: sp_model::TimerDo::Start }, at(20));
+        assert_eq!(leave_at_zero(&mut state, Some(&slide), at(20), 0), (None, true));
+        assert!(left_out(&state, &slide).is_none());
     }
 
     #[test]

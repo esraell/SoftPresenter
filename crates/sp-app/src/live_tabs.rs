@@ -526,6 +526,16 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         }
         if let Some(TimerSettings { kind, days, overrun, clears, renamed }) = shown.fold {
             let timer = &mut state.timers[index];
+            // 00:00 on set days would never count: the time or the days asked for aren't taken.
+            let (kind, days) = if timers::never_counts(kind, days) && (kind, days) != (timer.kind, timer.days) {
+                state.notices.refuse(t(
+                    "tools.timer.midnight.refused",
+                    "A countdown on set days counts from midnight, so 00:00 leaves it nothing to count. Set a later time.",
+                ));
+                (timer.kind, timer.days)
+            } else {
+                (kind, days)
+            };
             let switches = (overrun, clears) != (timer.allow_overrun, timer.clear_after_zero);
             if kind != timer.kind || days != timer.days || switches {
                 timer.set_kind(kind, day);
@@ -753,7 +763,14 @@ fn timer_settings(ui: &mut egui::Ui, timer: &Timer, form: &crate::clock::TimeFor
         }
     };
     let days = if matches!(kind, Kind::CountdownTo { .. }) {
-        kit::fold_row(ui, t("tools.timer.days", "Days"), |ui, rect| timer_days(ui, rect, id.with("days"), timer.days))
+        let days = kit::fold_row(ui, t("tools.timer.days", "Days"), |ui, rect| {
+            timer_days(ui, rect, id.with("days"), timer.days)
+        });
+        // Before one in the morning there is less than an hour of it.
+        if !days.is_empty() && matches!(kind, Kind::CountdownTo { hour: 0, .. }) {
+            kit::note(ui, t("tools.timer.midnight", "Counts from midnight only"));
+        }
+        days
     } else {
         timer.days
     };
@@ -780,7 +797,7 @@ fn timer_settings(ui: &mut egui::Ui, timer: &Timer, form: &crate::clock::TimeFor
         for key in keys {
             key.hint(t(
                 "quickhelp.tools.timer.clears",
-                "At zero, take off the message or prop that shows this countdown, or its box on a slide.",
+                "At zero, take off the message or prop that shows this countdown, or its box on the slide on screen.",
             ));
         }
         clears
@@ -3953,6 +3970,32 @@ mod tests {
         assert!(texts.iter().any(|(words, _)| words == "Sun, Wed"), "the field says them: {texts:?}");
         point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
         assert_eq!(state.timers[0].days.in_english(), "Wednesday");
+    }
+
+    #[test]
+    fn a_countdown_just_after_midnight_says_so_and_one_to_midnight_takes_no_days() {
+        let (ctx, show, mut state) = (egui::Context::default(), show(), HomeState::default());
+        let kind = timers::Kind::CountdownTo { hour: 0, minute: 0, second: 0 };
+        let timer = Timer { kind, ..Timer::new("Service".to_owned()) };
+        let field = egui::Id::unique(("timer settings", timer.id)).with("days");
+        state.timer_open = Some(timer.id);
+        state.timers.push(timer);
+        let says = |texts: &[(String, Rect)]| texts.iter().any(|(words, _)| words == "Counts from midnight only");
+        for _ in 0..20 {
+            frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        }
+        click(&ctx, &show, &mut state, field, egui::Vec2::ZERO);
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
+        assert!(state.timers[0].days.is_empty() && !state.timers_changed, "refused");
+        assert!(state.notices.refused().is_some_and(|why| why.contains("00:00")), "and says why");
+        // The keys are open still, for ten past midnight.
+        state.timers[0].kind = timers::Kind::CountdownTo { hour: 0, minute: 10, second: 0 };
+        let texts = frame(&ctx, &show, &mut state, vec![], next(&ctx));
+        assert!(!says(&texts));
+        point(&ctx, &show, &mut state, place_of(&texts, "Sunday"), true);
+        assert!(says(&frame(&ctx, &show, &mut state, vec![], next(&ctx))));
+        assert!(!state.timers[0].days.is_empty());
     }
 
     /// The switch Clear after zero is on a countdown's card, off at first, and not on a count up's.

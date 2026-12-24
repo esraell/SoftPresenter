@@ -875,7 +875,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `audio.track.ended` | `id`, `name` |
 | `message.shown`, `message.hidden`, `prop.shown`, `prop.hidden` | `id`, `name` |
 | `stage.message` | `shown`, `text` |
-| `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name` |
+| `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name`. One with days of the week says `timer.started` by itself on each of them, at midnight or as the app opens, `timer.zero` at its time and `timer.stopped` as the day ends, on a screen or not |
 | `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
 | `audience.switched` | `on` |
 | `screen.health` | `id`, `name`, `state`, `reason`: a screen's health changed, as [the `outputs` part](#the-state-part-by-part) has it (said as the app learns it; not for a screen just added) |

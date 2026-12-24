@@ -1952,8 +1952,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     other days, and when the app is opened after its time, it is stopped at zero. Start on
     another day counts to its time that day, as for any countdown to a time of day. Stop or Reset
     on its day holds until somebody starts it, or until its next day. A new time or new days let
-    it count by itself again. It counts within the day: one set to 00:10 counts from midnight,
-    and one to 00:00 has nothing to count. (`sp timer new Service to 10:00 on sunday`,
+    it count by itself again. A Stop or Reset isn't kept when the app closes: opened again that
+    day before its time, the countdown counts by itself again. It counts within the day: one set
+    to 00:10 counts from midnight only, as its card says, and 00:00 with days is refused, as
+    nothing is left to count. (`sp timer new Service to 10:00 on sunday`,
     `sp timer set Service days sun,wed`.)
   - It goes on a screen only when somebody shows it, in a message, a prop, a slide or a stage
     layout that names it. A box set to the first timer running doesn't take it, and the bar
@@ -1964,6 +1966,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     prop with its time in it, or, on the slide on screen, the box that shows it, while the rest
     of the slide stays. Nothing else is taken off, and only what was up while it counted: a
     message, prop or slide shown after zero stays. The countdown itself isn't stopped or reset.
+    A box that has left the slide comes back when somebody starts the countdown again or gives
+    it more time, and leaves at its next zero; a message or a prop is shown again by hand.
     Its boxes in stage layouts, in a theme's own layout and on the Announcements layer stay.
     (`sp timer set NAME clear on|off`.)
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show

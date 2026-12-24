@@ -21,7 +21,7 @@ use crate::control::Reply;
 use crate::home::HomeState;
 use crate::i18n::tf;
 use crate::make_cli::{counts_words, parse_counts, split_at_word, wants_yes};
-use crate::timers::{Days, Kind, Timer, day_name, seconds_into_day};
+use crate::timers::{Days, Kind, Timer, day_name, never_counts, seconds_into_day};
 
 /// The timer rows' two halves.
 pub const RUN: Run = Run { plan, apply };
@@ -278,12 +278,19 @@ fn new(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, S
         let last = words.iter().rposition(|w| keywords.contains(&w.to_lowercase().as_str())).filter(|at| *at > 0);
         return Err(last.and_then(|at| parse_counts(&words[at..], form).err()).unwrap_or_else(|| usage.to_owned()));
     };
+    if never_counts(kind, days.unwrap_or_default()) {
+        return Err(NOTHING_TO_COUNT.to_owned());
+    }
     let name = words[..at].join(" ");
     if taken(state, &name) {
         return Err(format!("There is a timer called {name} already."));
     }
     Ok(Change::New { name, kind, days: days.unwrap_or_default() })
 }
+
+/// Said of 00:00 on days of the week.
+const NOTHING_TO_COUNT: &str =
+    "A countdown on set days counts from midnight, so 00:00 leaves it nothing to count: say a later time.";
 
 fn taken(state: &HomeState, name: &str) -> bool {
     state.timers.iter().any(|timer| timer.name.eq_ignore_ascii_case(name))
@@ -330,6 +337,15 @@ fn set(state: &HomeState, words: &[String], form: &TimeForm) -> Result<Change, S
         return Err(format!(
             "Only a countdown to a time of day has days: say timer set {name} to 10:00 on sunday, with your time."
         ));
+    }
+    let timer = &state.timers[index];
+    let (kind, days) = match setting {
+        Setting::Kind(kind, days) => (kind, days.unwrap_or(timer.days)),
+        Setting::Days(days) => (timer.kind, days),
+        _ => (timer.kind, Days::default()),
+    };
+    if never_counts(kind, days) {
+        return Err(NOTHING_TO_COUNT.to_owned());
     }
     if matches!(setting, Setting::Clear(_)) && !state.timers[index].is_countdown() {
         return Err(format!("Only a countdown clears after zero: the timer {} counts up.", state.timers[index].name));
@@ -592,6 +608,24 @@ mod tests {
             assert!(why.starts_with("someday isn't a day of the week"), "{words:?}: {why}");
         }
         assert_eq!(state.timers.len(), 3, "nothing made");
+    }
+
+    #[test]
+    fn a_countdown_to_midnight_is_refused_its_days() {
+        let mut state = a_state();
+        for words in [
+            &["timer", "new", "Watch", "to", "0:00", "on", "sun"][..],
+            &["timer", "set", "Morning", "to", "0:00", "on", "sun"],
+        ] {
+            assert_eq!(said(&mut state, words).expect_err("refused"), NOTHING_TO_COUNT, "{words:?}");
+        }
+        said(&mut state, &["timer", "set", "Morning", "days", "sun"]).unwrap();
+        let why = said(&mut state, &["timer", "set", "Morning", "to", "0:00"]).expect_err("it keeps its days");
+        assert_eq!(why, NOTHING_TO_COUNT);
+        said(&mut state, &["timer", "set", "Morning", "days", "off"]).unwrap();
+        said(&mut state, &["timer", "set", "Morning", "to", "0:00"]).unwrap();
+        let why = said(&mut state, &["timer", "set", "Morning", "days", "sun"]).expect_err("refused");
+        assert_eq!(why, NOTHING_TO_COUNT);
     }
 
     #[test]
