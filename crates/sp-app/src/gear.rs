@@ -359,6 +359,7 @@ mod tests {
             deadline: Duration::from_secs(1),
             check: Duration::from_millis(400),
             confirm: QUICK_CONFIRM,
+            scene: &[Duration::from_millis(100)],
             heartbeat: None,
             silent: None,
         }

@@ -359,7 +359,8 @@ impl Connection {
         for action in checked {
             let bytes = self.encoder.encode(action).ok_or(Refused::NotOnDesk)?;
             let check = self.encoder.expected(action);
-            jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check });
+            let scene = matches!(action, Action::Scene(_));
+            jobs.push(Job { epoch: self.epoch, by: now + self.timing.deadline, bytes, check, scene });
         }
         Ok(jobs)
     }

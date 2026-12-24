@@ -29,6 +29,7 @@ fn quick() -> Timing {
         deadline: Duration::from_secs(1),
         check: Duration::from_millis(400),
         confirm: QUICK_CONFIRM,
+        scene: &[Duration::from_millis(100)],
         heartbeat: None,
         silent: None,
     }
@@ -801,6 +802,30 @@ fn steps_up_never_pass_the_ceiling() {
     fake.change(0x40, 0x00, (raw >> 7) as u8, (raw & 0x7F) as u8);
     assert!(until(&mut mixer, &mut seen, |mixer| mixer.state.level(fader) == Some(-20.0)));
     assert_eq!(mixer.act(up, Origin::Person), at(-19.0));
+}
+
+/// A scene brings its own mutes, and the desk says none of them: they are read again, so that
+/// what is shown, and what a toggle turns round, is what the desk has.
+#[test]
+fn after_a_scene_the_mutes_are_read_again() {
+    let fake = Fake::start(Mode::Answer);
+    fake.set(0x00, 0x00, 0x00, 0x01); // ch1 muted
+    fake.desk().scenes.insert(2, vec![((0x00, 0x00), (0x00, 0x00)), ((0x00, 0x01), (0x00, 0x01))]);
+    let (mut mixer, mut seen) = connected(&fake);
+    mixer.settings.allow.scenes = true;
+    assert_eq!((mixer.muted(ch(1)), mixer.muted(ch(2))), (Some(true), Some(false)));
+    mixer.act(Action::Scene(3), Origin::Person).expect("the scene");
+    assert!(
+        until(&mut mixer, &mut seen, |mixer| (mixer.muted(ch(1)), mixer.muted(ch(2))) == (Some(false), Some(true))),
+        "as the scene has them: {:?}",
+        (mixer.muted(ch(1)), mixer.muted(ch(2)))
+    );
+    assert_eq!(fake.changes(), vec![fake::Heard::Scene { program: 2 }], "only asked, nothing sent back");
+    assert_eq!(
+        mixer.act(Action::ToggleMute(ch(1)), Origin::Person),
+        Ok(Action::Mute { strip: ch(1), on: true }),
+        "a toggle turns round what the desk has"
+    );
 }
 
 #[test]
