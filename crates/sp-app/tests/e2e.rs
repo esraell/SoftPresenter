@@ -28074,6 +28074,42 @@ fn a_stick_taken_out_part_way_is_copied_from_once_it_is_back() {
     copy.quit().assert_clean(&run);
 }
 
+/// A file saved again while the app was closed isn't copied by itself, as it could be another stick's. The
+/// notice says what helps, and that does it.
+#[test]
+fn a_file_saved_again_while_the_app_was_closed_is_copied_when_asked_for() {
+    let name = "a_file_saved_again_while_the_app_was_closed_is_copied_when_asked_for";
+    let Some(run) = Run::new(name) else { return };
+    let (stick, away) = (run.file("Stick"), run.file("Away"));
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let red = stick.join("Red.png");
+    write_png(&red, [220, 20, 20]);
+    let drive = stick.to_string_lossy().into_owned();
+    // Testing aid: SOFTPRESENTER_SLOW_FILES holds the copy up as it begins, long enough to take the stick out.
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
+    copy.ok(&["media", "add", &red.to_string_lossy()]);
+    wait_for_log(&run, 0, "Red.png into the library", Duration::from_secs(60));
+    std::fs::rename(&stick, &away).expect("the stick taken out");
+    wait_for(&run, "that its drive is gone is said", &|| {
+        notices_said(&copy).iter().any(|text| text.starts_with("Red.png isn't in the library yet"))
+    });
+    copy.quit().assert_clean(&run);
+
+    std::fs::rename(&away, &stick).expect("the stick back in");
+    let again = image::RgbImage::from_pixel(80, 45, image::Rgb([20, 200, 20]));
+    again.save(&red).expect("the picture saved again");
+    let copy = run.start(&[("SOFTPRESENTER_OTHER_DRIVE", &drive)]);
+    wait_for(&run, "what helps is said", &|| {
+        notices_said(&copy).iter().any(|text| text.contains("choose Copy into the Library"))
+    });
+    assert_eq!(bin_item(&copy, 0)["in_library"], false);
+    copy.ok(&["media", "copy", "Red.png"]);
+    let now = std::fs::read(run.data.join("Media").join("Red.png")).expect("the copy");
+    assert_eq!(now, std::fs::read(&red).expect("the original"));
+    assert!(!notices_said(&copy).iter().any(|text| text.contains("choose Copy into the Library")), "it is over");
+    copy.quit().assert_clean(&run);
+}
+
 /// A video put on just as its copy is whole plays on without a break, from the file it has; the copy takes
 /// over at the end of the pass.
 #[test]

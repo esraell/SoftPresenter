@@ -1151,7 +1151,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   GB at once is asked about first, in the notices: Copy or Leave Them There. If the drive is taken out part way,
   or stops answering, the notices say it, nothing half copied is left, and the copying goes on once the drive is
   back, also after a restart. Another drive of the same name with another file of that name isn't taken for it
-  (by the file's size and time); choose Copy into the Library to have that one. Files of a folder that a media playlist follows stay in that folder.
+  (by the file's size and time), nor is a file saved again while SoftPresenter was closed; the notices say so,
+  and Copy into the Library takes the one there now. Files of a folder that a media playlist follows stay in
+  that folder.
   (`library_copies.rs`; which drives count: `drives.rs`.)
 - **Media whose file isn't there.** An item the media bin had when SoftPresenter last closed
   whose file can't be read at the start is never taken out of the bin (nor out of its file, at

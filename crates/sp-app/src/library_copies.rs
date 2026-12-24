@@ -143,8 +143,19 @@ struct Waits {
     changes: u8,
     /// How long it waited since its file was last found changed.
     settles: Duration,
-    /// The notice that says it waits for its drive.
-    notice: Option<String>,
+    /// The notice that says it waits, and why.
+    notice: Option<(Lacks, String)>,
+}
+
+/// Why what is on a drive waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lacks {
+    /// The drive is gone.
+    Drive,
+    /// It doesn't answer.
+    Answer,
+    /// It has another file of that name: another stick is in, or the file was saved again.
+    File,
 }
 
 impl Waits {
@@ -430,6 +441,11 @@ fn keeps_free(wish: Wish, disk: Option<u64>) -> u64 {
     }
 }
 
+/// Whether what a drive lacks needn't be said, after what was said `before` of what is on it.
+fn already_told(mut before: impl Iterator<Item = Lacks>, lacks: Lacks) -> bool {
+    before.any(|said| said == Lacks::File || lacks != Lacks::File)
+}
+
 /// Whether a file is in the library already. (A path that climbs is taken as being elsewhere.)
 pub(crate) fn in_library(path: &Path) -> bool {
     crate::bible_store::data_dir().is_some_and(|library| is_in(path, &library))
@@ -442,7 +458,15 @@ pub(crate) fn is_in(path: &Path, library: &Path) -> bool {
 fn went(name: &str) -> String {
     tf(
         "notices.copies.gone",
-        "{name} isn't in the library yet: its drive was taken out, doesn't answer, or has another file of that name now. The copying goes on once it is back.",
+        "{name} isn't in the library yet: its drive was taken out or doesn't answer. The copying goes on once it is back.",
+        &[("name", name)],
+    )
+}
+
+fn has_changed(name: &str) -> String {
+    tf(
+        "notices.copies.another",
+        "{name} isn't in the library yet: the file there isn't the one that was added. To have the one there now, choose Copy into the Library in its menu.",
         &[("name", name)],
     )
 }
@@ -555,7 +579,7 @@ impl App {
         if let Some(copy) = self.library_copies.leave_silent(now)
             && let Some(at) = self.library_copies.place_of(&copy)
         {
-            self.went_away(at, &copy, true);
+            self.went_away(at, &copy, Lacks::Answer);
         }
         if self.library_copies.note_file() {
             self.save_media_list();
@@ -689,7 +713,7 @@ impl App {
     /// what came of it.
     fn end_copy(&mut self, waits: Waits, result: Result<String, String>) {
         self.library_copies.changed = true;
-        if let (Some(notice), Some(running)) = (&waits.notice, self.running.as_mut()) {
+        if let (Some((_, notice)), Some(running)) = (&waits.notice, self.running.as_mut()) {
             running.home_state.notices.withdraw_warning(notice);
         }
         for job in waits.jobs {
@@ -751,7 +775,7 @@ impl App {
             NotCopied::Another(_) if self.library_copies.waiting[at].was_away => {
                 // (Told after a restart too: the bin shows it as there.)
                 self.library_copies.waiting[at].told_of = true;
-                self.went_away(at, &copy, false);
+                self.went_away(at, &copy, Lacks::File);
             }
             NotCopied::Another(found) => {
                 self.library_copies.changed(at, Some(found), Instant::now());
@@ -760,7 +784,7 @@ impl App {
             NotCopied::Changed if self.library_copies.changed(at, None, Instant::now()) => {}
             // (Its item was gone, and is back.)
             NotCopied::Stopped => {}
-            NotCopied::Gone => self.went_away(at, &copy, false),
+            NotCopied::Gone => self.went_away(at, &copy, Lacks::Drive),
             why => {
                 let waits = self.library_copies.waiting.remove(at);
                 let said = why_not(&self.show.media()[index].name, &why);
@@ -772,26 +796,31 @@ impl App {
         }
     }
 
-    /// The drive of the one at this place in the queue is gone, or doesn't answer (`silent`): what is on it is
-    /// copied once it is back. Said once for them all, and whoever waits for one of them needn't.
-    fn went_away(&mut self, at: usize, copy: &UnderWay, silent: bool) {
+    /// The drive of the one at this place in the queue is gone, doesn't answer, or has another file there: what
+    /// is on it is copied once it is back. Said once for them all (another file also after that its drive was
+    /// gone, as something else helps then), and whoever waits for one of them needn't.
+    fn went_away(&mut self, at: usize, copy: &UnderWay, lacks: Lacks) {
         let name = self.show.media().iter().find(|item| item.id == copy.id).map(|item| item.name.clone());
-        let said = went(&name.unwrap_or_else(|| crate::file_name(&copy.from)));
+        let name = name.unwrap_or_else(|| crate::file_name(&copy.from));
+        let said = if lacks == Lacks::File { has_changed(&name) } else { went(&name) };
         self.library_copies.changed = true;
-        self.library_copies.put_off(at, silent, Instant::now());
+        self.library_copies.put_off(at, lacks == Lacks::Answer, Instant::now());
         let drive = drive_of(&copy.from);
         let mut from_it: Vec<&mut Waits> =
             self.library_copies.waiting.iter_mut().filter(|waits| waits.from.starts_with(&drive)).collect();
         let jobs: Vec<u64> = from_it.iter_mut().flat_map(|waits| std::mem::take(&mut waits.jobs)).collect();
-        let told = from_it.iter().any(|waits| waits.notice.is_some());
+        let told = already_told(from_it.iter().filter_map(|waits| waits.notice.as_ref()).map(|(of, _)| *of), lacks);
         let tell = !told && (copy.watch.seen().is_some() || from_it.iter().any(|waits| waits.told_of));
-        if let Some(waits) = from_it.last_mut().filter(|_| tell) {
-            waits.notice = Some(said.clone());
-        }
+        // (The one it is said of is the last: `put_off`.)
+        let last = from_it.last_mut().filter(|_| tell);
+        let before = last.and_then(|waits| waits.notice.replace((lacks, said.clone())));
         for job in jobs {
             self.finish_job(Some(job), Err(said.clone()));
         }
         if let Some(running) = self.running.as_mut().filter(|_| tell) {
+            if let Some((_, before)) = before {
+                running.home_state.notices.withdraw_warning(&before);
+            }
             running.home_state.notices.warning(said);
         }
         // (What could be copied may be all there now.)
@@ -1152,6 +1181,16 @@ mod tests {
         assert!(!is_in(Path::new("/media/stick/Sky.mp4"), library));
         assert!(!is_in(&library.join("..").join("Sky.mp4"), library));
         assert!(!is_in(Path::new("/home/anna/SoftPresenter 2/Sky.mp4"), library));
+    }
+
+    /// That a drive is gone is said once; that it has another file now is said also after that.
+    #[test]
+    fn another_file_on_a_drive_is_told_of_after_the_drive_was_gone() {
+        let told = |before: &[Lacks], lacks| already_told(before.iter().copied(), lacks);
+        assert!(!told(&[], Lacks::Drive) && !told(&[], Lacks::File));
+        assert!(told(&[Lacks::Drive], Lacks::Answer) && !told(&[Lacks::Drive], Lacks::File));
+        assert!(told(&[Lacks::Drive, Lacks::File], Lacks::File) && told(&[Lacks::File], Lacks::Drive));
+        assert!(has_changed("Sky.mp4").contains("choose Copy into the Library"), "what helps");
     }
 
     #[test]
