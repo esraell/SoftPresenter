@@ -1049,7 +1049,7 @@ pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread>
 #[track_caller]
 pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) -> Result<Picture, Unread> {
     crate::bringing::window_reads("a picture or a video's still read");
-    let bounds = Bounds { first, wanted: wanted.clone(), ..Bounds::default() };
+    let bounds = Bounds { first, wanted: wanted.clone(), ..bounds_of(path, uploads_folder().as_deref()) };
     let name = shown_name(path);
     let ext = extension(path);
     let from_system = |frame: Result<sp_video::Frame, String>| {
@@ -1116,6 +1116,14 @@ fn shown_name(path: &Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+/// What a picture may be: one sent from a page (into `uploads`) no more than a phone makes, since
+/// whoever sends it isn't at the computer that would work on it.
+fn bounds_of(path: &Path, uploads: Option<&Path>) -> Bounds {
+    let sent = uploads.is_some_and(|folder| is_sent(path, folder));
+    let pixels = if sent { picture_reading::MOST_SENT } else { picture_reading::MOST_PIXELS };
+    Bounds { pixels, ..Bounds::default() }
+}
+
 /// Reads a picture with the decoders here (`picture_reading`), scaled to no more than `max_side`
 /// and turned as its metadata says.
 fn decode_here(path: &Path, max_side: u32, bounds: &Bounds) -> Result<Picture, Unread> {
@@ -1145,7 +1153,7 @@ fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
     crate::bringing::window_reads("a picture measured");
     let name = shown_name(path);
-    let bounds = Bounds::default();
+    let bounds = bounds_of(path, uploads_folder().as_deref());
     let refused = match picture_reading::size_of_file(path, &bounds) {
         Ok(size) => return Ok(size),
         Err(refused) => refused,
@@ -2154,6 +2162,17 @@ mod tests {
             assert!(at(5)[0] > 150 && at(5)[2] < 100, "top is red: {:?}", at(5));
             assert!(at(35)[2] > 150 && at(35)[0] < 100, "bottom is blue: {:?}", at(35));
         }
+    }
+
+    /// The largest photo a phone makes (16320 by 12240) may be sent from a page, and no larger one;
+    /// one added at the computer may be ten times that.
+    #[test]
+    fn a_picture_sent_from_a_page_is_no_larger_than_a_phones() {
+        let uploads = Path::new("/library/Media/Uploads");
+        let most = |path: &str| bounds_of(Path::new(path), Some(uploads)).pixels;
+        assert!((16_320 * 12_240..210_000_000).contains(&most("/library/Media/Uploads/a.jpg")));
+        assert_eq!(most("/library/Media/a.jpg"), picture_reading::MOST_PIXELS);
+        assert_eq!(bounds_of(Path::new("/a.jpg"), None).pixels, picture_reading::MOST_PIXELS);
     }
 
     #[test]

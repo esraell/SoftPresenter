@@ -41,6 +41,9 @@ use crate::i18n::{t, tf};
 /// 1,670 million; phones make 200 million.
 pub const MOST_PIXELS: u64 = 2_000_000_000;
 
+/// The most pixels a picture sent from a page may have: what the largest phone photos have.
+pub const MOST_SENT: u64 = 200_000_000;
+
 /// The most memory unpacking one picture may take, where the computer's own isn't known.
 const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 
