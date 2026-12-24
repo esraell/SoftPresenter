@@ -1241,12 +1241,16 @@ impl crate::App {
             Publish::At(at) => return Some(at),
         };
         self.refresh_playlist_song_titles();
-        let parts = self.remote_parts(&slow_parts(slow, pass, |part| engine.reads(part)));
+        let seldom = slow_parts(slow, pass, |part| engine.reads(part));
+        let parts = self.remote_parts(&seldom);
         if let Some(version) = engine.publish(parts) {
             let up = self.item_up().map(|(_, uid)| uid);
             self.remote.items_up.note(version, up);
             let media = crate::media_up(&self.show, self.media_cycle.as_ref());
             self.remote.media_up.note(version, media);
+        }
+        if self.running.is_some() {
+            engine.went_through(&seldom);
         }
         self.remote.published = Some(now);
         self.remote.published_language = Some(language);

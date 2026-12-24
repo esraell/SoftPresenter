@@ -150,23 +150,19 @@ fn from_this_page(parts: &Parts, host: &str) -> bool {
 }
 
 /// Asks the app to publish the state as it is now, for one `part` of it or all of them, unless
-/// that is read already (it publishes as the state changes then; the seldom-changing parts only
-/// for something that reads them) or it was asked a moment ago.
+/// that is published as it changes already (while something reads the state; the seldom-changing
+/// parts once they have been published for something that reads them) or it did a moment ago. One
+/// request asks at a time: another that comes meanwhile waits, and has what the first asked for.
 pub(super) async fn fresh(shared: &Shared, part: Option<&str>) {
     let engine = &shared.engine;
     let mut seldom = SLOW_PARTS.into_iter().filter(|seldom| part.is_none_or(|part| part == *seldom));
-    if engine.subscribers() > 0 && seldom.all(|part| engine.reads(part)) {
+    if engine.subscribers() > 0 && seldom.all(|part| engine.kept_up(part)) {
         return;
     }
-    let due = shared.refreshed.lock().is_ok_and(|mut at| {
-        let due = at.is_none_or(|at| at.elapsed() >= REFRESH_EVERY);
-        if due {
-            *at = Some(Instant::now());
-        }
-        due
-    });
-    if due {
+    let mut published = shared.refreshed.lock().await;
+    if published.is_none_or(|at| at.elapsed() >= REFRESH_EVERY) {
         let _ = tokio::time::timeout(Duration::from_secs(2), shared.backend.refresh()).await;
+        *published = Some(Instant::now());
     }
 }
 

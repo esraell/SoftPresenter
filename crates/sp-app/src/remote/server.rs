@@ -497,8 +497,9 @@ pub struct Shared {
     connects: Mutex<HashMap<String, Bucket>>,
     /// Requests to `/api/v1/` by each device.
     reads: Mutex<HashMap<String, Bucket>>,
-    /// When the app was last asked to publish for a request to `/api/v1/` (`api::fresh`).
-    refreshed: Mutex<Option<Instant>>,
+    /// When the app last published for a request to `/api/v1/` (`api::fresh`); held while it is
+    /// asked to, so that another request waits for that publish too.
+    refreshed: tokio::sync::Mutex<Option<Instant>>,
     /// The theme versions there are: a picture asked for in any other is drawn in the usual
     /// look, so made-up version ids can't make the app draw again and again.
     versions: Mutex<std::collections::HashSet<Uuid>>,
@@ -566,7 +567,7 @@ impl Shared {
             commands: Mutex::new(Bucket::new(ALL_COMMANDS_A_SECOND, ALL_COMMANDS_A_SECOND * 2.0)),
             connects: Mutex::new(HashMap::new()),
             reads: Mutex::new(HashMap::new()),
-            refreshed: Mutex::new(None),
+            refreshed: tokio::sync::Mutex::new(None),
             versions: Mutex::new(std::collections::HashSet::new()),
             local_name: Mutex::new(None),
             language: AtomicU8::new(0),
@@ -2877,14 +2878,13 @@ struct Registered {
 }
 
 impl Registered {
-    /// Says which parts of the state it is sent (`None`: all of them). True when that is one of
-    /// the seldom-changing ones that nothing read until now: what is published of it may be from
-    /// long ago, and the app is asked for it anew before it is sent.
+    /// Says which parts of the state it is sent (`None`: all of them). True when one of them is a
+    /// seldom-changing one that isn't kept up: what is published of it may be from long ago, and
+    /// the app is asked for it anew before it is sent.
     fn read_only(&self, parts: Option<&[String]>) -> bool {
-        let engine = &self.shared.engine;
-        let had = SLOW_PARTS.map(|part| engine.reads(part));
         self.reading.read_only(parts);
-        SLOW_PARTS.iter().zip(had).any(|(part, had)| !had && engine.reads(part))
+        let wanted = |part: &str| parts.is_none_or(|parts| parts.iter().any(|name| name == part));
+        SLOW_PARTS.into_iter().any(|part| wanted(part) && !self.shared.engine.kept_up(part))
     }
 
     fn watch(&mut self, on: bool) {
