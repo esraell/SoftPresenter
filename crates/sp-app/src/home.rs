@@ -2915,15 +2915,15 @@ impl Default for HomeState {
     }
 }
 
-/// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
-/// the matter with it, if anything.
-pub fn video_unchecked(&self, item: &sp_model::MediaItem) -> bool {
-    self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
-        && crate::media::is_video(&item.path)
-        && !self.videos_checked.contains(&item.path)
-}
-
 impl HomeState {
+    /// Whether this is a video whose picture couldn't be read, and whose check hasn't said yet what is
+    /// the matter with it, if anything.
+    pub fn video_unchecked(&self, item: &sp_model::MediaItem) -> bool {
+        self.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable)
+            && crate::media::is_video(&item.path)
+            && !self.videos_checked.contains(&item.path)
+    }
+
     /// Why a picture or video of the media bin can't be shown now, in words: missing, or it can't
     /// be read (for a video, with why, once it has been checked). `None` when it can.
     pub fn media_refusal(&self, item: &sp_model::MediaItem) -> Option<String> {
