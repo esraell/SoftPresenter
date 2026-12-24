@@ -13,6 +13,8 @@
 //!   decoded, and what the queue to SoftPresenter allows. Beyond that, sound is left out.
 //! - Time never slips. Each piece of sound is timed by its own number in the sender's count, not
 //!   by how much was decoded before it; a lost packet is a moment of silence of its own length.
+//!   Which piece it is, FFmpeg says itself (each packet's place goes through it as a time), so
+//!   neither one it leaves out nor a computer that stands still can give a piece another's time.
 //! - A lost packet is asked for again, a few times and at a bounded pace, and waited for only
 //!   so long as it can still be heard in its place.
 //!
@@ -29,7 +31,7 @@ use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{self, Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -305,15 +307,15 @@ fn stream_head(format: Format) -> Vec<u8> {
 /// Wraps the packets, one after another.
 struct Wrap {
     format: Format,
-    count: u64,
     /// The time the present cluster began, in milliseconds.
     cluster: Option<u64>,
 }
 
 impl Wrap {
-    fn packet(&mut self, body: &[u8], out: &mut Vec<u8>) {
-        let at = self.count * self.format.samples() as u64 * 1000 / u64::from(RATE);
-        self.count += 1;
+    /// The packet's `place` among those FFmpeg is given is its time, as if none were missing:
+    /// see [`place`].
+    fn packet(&mut self, place: u64, body: &[u8], out: &mut Vec<u8>) {
+        let at = place * self.format.samples() as u64 * 1000 / u64::from(RATE);
         let began = match self.cluster {
             Some(began) if at - began < 1000 => began,
             _ => {
@@ -333,32 +335,83 @@ impl Wrap {
 
 /// FFmpeg's command line: every word fixed. It is given one thread for decoding (`-threads`
 /// before the input), or Apple Lossless comes out a tenth of a second late.
-const FFMPEG_ARGS: &str = "-hide_banner -nostats -loglevel error -probesize 32 -analyzeduration 0 -threads 1 \
-                           -f matroska -i pipe:0 -vn -sn -dn -flush_packets 1 -c:a pcm_f32le -f f32le pipe:1";
+///
+/// The filters: the one shape of sound that is read here; then, for each block before it is
+/// written, two lines on standard error with its time ([`place`]) and its length, as
+/// [`decode::NUMBERED`] does for pictures. A packet can hold fewer samples than it should, so the
+/// length has to be said, or all after it would be read from the wrong place. Nothing after those
+/// lines changes a block.
+fn ffmpeg_args() -> Vec<String> {
+    let filters = format!(
+        "aformat=sample_fmts=flt:sample_rates={RATE}:channel_layouts=stereo,\
+         astats=metadata=1:reset=1:measure_perchannel=none:measure_overall=Number_of_samples,\
+         ametadata=mode=print:key={LENGTH}:direct=1:file=pipe\\\\:2"
+    );
+    let words = "-hide_banner -nostats -loglevel error -probesize 32 -analyzeduration 0 -threads 1 -f matroska \
+                 -copyts -i pipe:0 -vn -sn -dn -flush_packets 1 -c:a pcm_f32le -af";
+    let mut args: Vec<String> = words.split_whitespace().map(str::to_owned).collect();
+    args.push(filters);
+    args.extend(["-f", "f32le", "pipe:1"].map(str::to_owned));
+    args
+}
 
-/// The packets FFmpeg was given and has not given back. It gives each back as one block, in
-/// order, but leaves out one it could not decode, and says nothing of it: every block after
-/// would then have the time of the one before. It decodes in far less time than a packet lasts,
-/// so all it was given is back many times a second; packets that stay were left out.
+/// FFmpeg's name for a block's length.
+const LENGTH: &str = "lavfi.astats.Overall.Number_of_samples";
+/// The longest block read, in samples: more than any decoder's.
+const LONGEST: usize = 65_536;
+
+/// The length in such a line. FFmpeg may be in the middle of another line when it writes one.
+fn length(line: &[u8]) -> Option<usize> {
+    let line = String::from_utf8_lossy(line);
+    let after = &line[line.rfind(LENGTH)? + LENGTH.len()..];
+    after.strip_prefix('=')?.split('.').next()?.trim_end().parse().ok()
+}
+
+/// Which packet a block was, from the time FFmpeg gives it (in samples). The time went in as
+/// whole milliseconds, so it is up to some 50 samples off, and packets are at least 352 apart.
+/// (Below zero: FFmpeg gave none, see [`decode::number`].)
+fn place(format: Format, time: i64) -> Option<u64> {
+    let samples = format.samples() as i64;
+    if time < 0 {
+        return None;
+    }
+    u64::try_from(time.checked_add(samples / 2)?.div_euclid(samples)).ok()
+}
+
+/// The packets FFmpeg was given and has not given back, by their places: each one's number in the
+/// sender's count.
+#[derive(Default)]
 struct Given {
-    waiting: VecDeque<u32>,
-    least: usize,
-    since: Instant,
+    next: u64,
+    waiting: VecDeque<(u64, u32)>,
 }
 
 impl Given {
-    fn new(now: Instant) -> Given {
-        Given { waiting: VecDeque::new(), least: usize::MAX, since: now }
+    /// Far more than FFmpeg and its pipe hold. A sender whose packets all are rubbish gets none
+    /// back; the oldest are forgotten then, and a block of one forgotten is left out, never given
+    /// another's time.
+    const MOST: usize = 4096;
+
+    /// The place of a packet about to be handed over.
+    fn give(&mut self, rtp: u32) -> u64 {
+        if self.waiting.len() >= Self::MOST {
+            self.waiting.pop_front();
+        }
+        let place = self.next;
+        self.next += 1;
+        self.waiting.push_back((place, rtp));
+        place
     }
 
-    fn back(&mut self, now: Instant) -> Option<u32> {
-        let rtp = self.waiting.pop_front();
-        self.least = self.least.min(self.waiting.len());
-        if now.duration_since(self.since) >= Duration::from_secs(1) {
-            self.waiting.drain(..self.least.min(self.waiting.len()));
-            (self.least, self.since) = (usize::MAX, now);
+    /// The number of the packet that came back. They come in order, so those before it were left
+    /// out: FFmpeg could not decode them.
+    fn back(&mut self, place: u64) -> Option<u32> {
+        while let Some((of, rtp)) = self.waiting.pop_front_if(|(of, _)| *of <= place) {
+            if of == place {
+                return Some(rtp);
+            }
         }
-        rtp
+        None
     }
 }
 
@@ -430,11 +483,7 @@ struct Decoder {
 impl Decoder {
     fn start(ffmpeg: &Path, format: Format, out: Out) -> std::io::Result<Decoder> {
         let mut command = Command::new(ffmpeg);
-        command
-            .args(FFMPEG_ARGS.split_whitespace())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.args(ffmpeg_args()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(windows)]
         {
             // No console window for the child.
@@ -444,8 +493,9 @@ impl Decoder {
         let mut child = command.spawn()?;
         let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let alive = Arc::new(AtomicBool::new(true));
-        let given = Arc::new(Mutex::new(Given::new(Instant::now())));
+        let given = Arc::new(Mutex::new(Given::default()));
         let (feed, packets) = sync_channel::<Packet>(TO_DECODE);
+        let (said, blocks) = mpsc::channel();
         let mut threads = Vec::new();
         if let Some(stdin) = stdin {
             let (given, alive) = (given.clone(), alive.clone());
@@ -457,12 +507,21 @@ impl Decoder {
         if let Some(stdout) = stdout {
             let alive = alive.clone();
             threads.push(std::thread::spawn(move || {
-                read_sound(stdout, format, &given, &out);
+                read_sound(stdout, format, &blocks, &given, &out);
                 alive.store(false, Ordering::Relaxed);
             }));
         }
         if let Some(stderr) = stderr {
-            threads.push(std::thread::spawn(move || decode::say_ffmpeg_lines(stderr)));
+            threads.push(std::thread::spawn(move || {
+                let mut time = -1;
+                decode::read_ffmpeg_lines(stderr, |line| {
+                    if let Some(said) = decode::number(line) {
+                        time = said;
+                        return true;
+                    }
+                    length(line).is_some_and(|length| said.send((time, length)).is_ok())
+                });
+            }));
         }
         Ok(Decoder { child, feed: Some(feed), threads, alive })
     }
@@ -492,13 +551,11 @@ impl Drop for Decoder {
 }
 
 fn write_packets(mut to: impl Write, format: Format, packets: &Receiver<Packet>, given: &Mutex<Given>) {
-    let mut wrap = Wrap { format, count: 0, cluster: None };
+    let mut wrap = Wrap { format, cluster: None };
     let mut bytes = stream_head(format);
     for packet in packets {
-        wrap.packet(&packet.body, &mut bytes);
-        if let Ok(mut given) = given.lock() {
-            given.waiting.push_back(packet.rtp);
-        }
+        let Ok(place) = given.lock().map(|mut given| given.give(packet.rtp)) else { return };
+        wrap.packet(place, &packet.body, &mut bytes);
         if to.write_all(&bytes).and_then(|()| to.flush()).is_err() {
             return;
         }
@@ -506,16 +563,23 @@ fn write_packets(mut to: impl Write, format: Format, packets: &Receiver<Packet>,
     }
 }
 
-fn read_sound(mut from: impl Read, format: Format, given: &Mutex<Given>, out: &Out) {
-    let mut bytes = vec![0_u8; format.samples() * 8];
-    let mut samples = vec![0.0_f32; format.samples() * 2];
+/// Reads the blocks, whose times and lengths FFmpeg says before it writes them.
+fn read_sound(mut from: impl Read, format: Format, blocks: &Receiver<(i64, usize)>, given: &Mutex<Given>, out: &Out) {
+    let (mut bytes, mut samples) = (Vec::new(), Vec::new());
     let mut join = Join::default();
-    while from.read_exact(&mut bytes).is_ok() {
-        for (sample, four) in samples.iter_mut().zip(bytes.as_chunks::<4>().0) {
-            let value = f32::from_le_bytes([four[0], four[1], four[2], four[3]]);
-            *sample = if value.is_finite() { value } else { 0.0 };
+    for (time, length) in blocks {
+        bytes.resize(length.min(LONGEST) * 8, 0);
+        if length > LONGEST || from.read_exact(&mut bytes).is_err() {
+            return;
         }
-        let Some(rtp) = given.lock().ok().and_then(|mut given| given.back(Instant::now())) else { continue };
+        // One longer than a packet would run into the next; one shorter ends in silence.
+        samples.clear();
+        samples.extend(bytes.as_chunks::<4>().0.iter().take(format.samples() * 2).map(|four| {
+            let value = f32::from_le_bytes(*four);
+            if value.is_finite() { value } else { 0.0 }
+        }));
+        let rtp = place(format, time).and_then(|place| given.lock().ok()?.back(place));
+        let Some(rtp) = rtp else { continue };
         join.block(rtp, &mut samples, |rtp, piece| out.give(rtp, piece));
     }
 }
@@ -846,28 +910,49 @@ mod tests {
     }
 
     #[test]
-    fn a_packet_the_decoder_left_out_does_not_move_the_ones_after_for_long() {
-        let began = Instant::now();
-        let mut given = Given::new(began);
-        let mut wrong = 0;
-        for n in 0..400_u32 {
-            given.waiting.push_back(n);
-            // The decoder gives nothing for the tenth.
-            if n != 10 && given.back(began + ms(u64::from(n) * 11)) != Some(n) {
-                wrong += 1;
+    fn a_block_has_its_own_packets_number_whatever_was_left_out_or_waited() {
+        for format in [Format::AacEld, Format::Alac, Format::AacLc] {
+            let samples = format.samples() as u64;
+            let mut given = Given::default();
+            // Any number wait at once, as when FFmpeg stands still.
+            for n in 0..3000_u32 {
+                assert_eq!(given.give(n * 7), u64::from(n));
+            }
+            for n in (0..3000_u64).filter(|n| !(500..540).contains(n) && n % 97 != 3) {
+                // The time as it goes in (whole milliseconds), in FFmpeg's samples, a little off.
+                let time = (n * samples * 1000 / 44_100 * 44_100 / 1000) as i64;
+                for off in [-45, 0, 45] {
+                    assert_eq!(place(format, (time + off).max(0)), Some(n), "{} {n}", format.name());
+                }
+                assert_eq!(given.back(n), Some(n as u32 * 7));
             }
         }
-        assert!((1..200).contains(&wrong), "put right within two seconds: {wrong}");
-        assert_eq!(given.waiting.len(), 0);
+        assert_eq!((place(Format::Alac, i64::MAX), place(Format::Alac, -1)), (None, None));
+        // Rubbish that never comes back is not kept without end, and gives nothing a wrong number.
+        let mut given = Given::default();
+        (0..10_000).for_each(|n| assert_eq!(given.give(n), u64::from(n)));
+        assert_eq!(given.waiting.len(), Given::MOST);
+        assert_eq!((given.back(3), given.back(9999), given.back(9999)), (None, Some(9999), None));
+    }
+
+    #[test]
+    fn a_blocks_length_is_read_from_whatever_ffmpeg_says_around_it() {
+        assert_eq!(length(b"lavfi.astats.Overall.Number_of_samples=352.000000\n"), Some(352));
+        assert_eq!(length(b"[alac @ 0x1] Errlavfi.astats.Overall.Number_of_samples=40.000000\r\n"), Some(40));
+        for other in [&b"frame:0 pts:7 pts_time:0.1\n"[..], b"lavfi.astats.Overall.Number_of_samples\n", b"=352\n", b""]
+        {
+            assert_eq!(length(other), None);
+        }
     }
 
     #[test]
     fn ffmpeg_is_told_the_format_in_fixed_words() {
-        let words: Vec<_> = FFMPEG_ARGS.split_whitespace().collect();
-        let at = |word: &str| words.iter().position(|other| *other == word).unwrap();
+        let words = ffmpeg_args();
+        let at = |word: &str| words.iter().position(|other| other == word).unwrap();
         assert_eq!(words[at("-f") + 1], "matroska");
         assert!(at("-f") < at("-i") && at("-threads") < at("-i"));
         assert_eq!(&words[words.len() - 3..], ["-f", "f32le", "pipe:1"]);
+        assert!(words[at("-af") + 1].ends_with("pipe\\\\:2"));
         // The wrapping begins with Matroska's mark and carries the codec's settings.
         for format in [Format::AacEld, Format::Alac, Format::AacLc] {
             let head = stream_head(format);

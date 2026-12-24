@@ -485,7 +485,11 @@ As built (December 2026), it differs from the above in this: the packets wait fo
 for 60 ms (AAC-ELD, whose packets come three times), 100 ms (AAC-LC) or 400 ms (ALAC), and at
 most 128 of them are held; the missing one is asked for at most three times, 30 ms apart; one
 that never comes is silence of its own length, so nothing slips. The child returns the sound at
-its own rate, and the app turns it into the sound card's.
+its own rate, and the app turns it into the sound card's. Each packet's place among them is its
+time in the Matroska stream, and filters have FFmpeg say each block's time and length on standard
+error before it is written, as for the pictures above. (Having it leave out blocks of another
+length instead was tried: FFmpeg 8.0.1 did not leave them out, 9.0.2 did.) So a packet FFmpeg cannot
+decode, one with too few samples, or a computer that stands still moves none of the others.
 
 **In step.** The helper stamps each picture and each piece of sound with the sender's own time.
 The app puts both on its own clock, one that never jumps, so setting the computer's time of day

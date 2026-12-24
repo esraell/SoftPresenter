@@ -803,28 +803,54 @@ fn after_a_stall(kind: &str, came: &[(f64, f64)]) -> (usize, f64) {
     (late, middle)
 }
 
+/// The FFmpeg, with its process number written down, so a test can make it stand still.
+#[cfg(unix)]
+struct Told {
+    folder: PathBuf,
+}
+
+#[cfg(unix)]
+impl Told {
+    fn new(ffmpeg: &std::path::Path, name: &str) -> Told {
+        use std::os::unix::fs::PermissionsExt;
+        let told = Told { folder: std::env::temp_dir().join(format!("sp-mirror-{name}-{}", std::process::id())) };
+        std::fs::create_dir_all(&told.folder).unwrap();
+        let number = told.folder.join("number");
+        let words = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
+        std::fs::write(told.path(), words).unwrap();
+        std::fs::set_permissions(told.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        told
+    }
+
+    fn path(&self) -> PathBuf {
+        self.folder.join("told")
+    }
+
+    /// Stops the one started last, or lets it go on.
+    fn signal(&self, name: &str) {
+        let number = std::fs::read_to_string(self.folder.join("number")).unwrap();
+        assert!(Command::new("kill").args([name, number.trim()]).status().unwrap().success());
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Told {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
 /// FFmpeg stands still for three seconds (a computer with far too much to do): what waited goes
 /// through it, but the room is not shown three seconds of the past.
 #[test]
 #[cfg(unix)]
 fn a_stall_in_decoding_costs_a_jerk_and_not_a_delay() {
-    use std::os::unix::fs::PermissionsExt;
-    let ffmpeg = need_ffmpeg!();
-    let folder = std::env::temp_dir().join(format!("sp-mirror-stall-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    // The same FFmpeg, with its process number written down.
-    let (told, number) = (folder.join("told"), folder.join("number"));
-    let words = format!("#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());
-    std::fs::write(&told, words).unwrap();
-    std::fs::set_permissions(&told, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let came = through_a_stall(told, "nv12", |_| {
-        let number = std::fs::read_to_string(&number).unwrap();
-        let signal = |name: &str| assert!(Command::new("kill").args([name, number.trim()]).status().unwrap().success());
-        signal("-STOP");
+    let told = Told::new(&need_ffmpeg!(), "stall");
+    let came = through_a_stall(told.path(), "nv12", |_| {
+        told.signal("-STOP");
         std::thread::sleep(Duration::from_secs(3));
-        signal("-CONT");
+        told.signal("-CONT");
     });
-    std::fs::remove_dir_all(&folder).unwrap();
     let (late, middle) = after_a_stall("nv12", &came);
     assert!(late <= 8, "{late} pictures of the past were handed on");
     assert!(middle < 100.0, "still {middle} ms late");

@@ -170,11 +170,11 @@ pub fn ffmpeg_args(codec: Codec, width: u32, height: u32, kind: Kind) -> Vec<Str
 /// Has FFmpeg say each picture's number as the picture leaves for its writer, a line in one piece
 /// (`direct`) on standard error: `frame:0 pts:7 pts_time:0.233`. (It says so of pictures that
 /// have a mark, so they are given one. These filters are in every FFmpeg from 5 on.)
-const NUMBERED: &str = "metadata=mode=add:key=sp:value=1,metadata=mode=print:key=sp:direct=1:file=pipe\\\\:2";
+pub const NUMBERED: &str = "metadata=mode=add:key=sp:value=1,metadata=mode=print:key=sp:direct=1:file=pipe\\\\:2";
 
 /// The number in such a line, `-1` when the picture came out without one. FFmpeg may be in the
 /// middle of another line when it writes one.
-fn number(line: &[u8]) -> Option<i64> {
+pub fn number(line: &[u8]) -> Option<i64> {
     let line = String::from_utf8_lossy(line);
     let after = &line[line.rfind("frame:")?..];
     let pts = after.split_once(" pts:")?.1.split_once(" pts_time:")?.0.trim_end();
@@ -593,14 +593,10 @@ impl Drop for Decoder {
     }
 }
 
-/// Passes on the first few things FFmpeg says, cleaned and cut, and reads the rest away.
-pub fn say_ffmpeg_lines(stderr: impl Read) {
-    read_ffmpeg_lines(stderr, |_| false);
-}
-
-/// The same, but for the lines that were meant for `ours`. (It is read to its end: an FFmpeg
-/// nobody listens to stands still.)
-fn read_ffmpeg_lines(stderr: impl Read, mut ours: impl FnMut(&[u8]) -> bool) {
+/// Passes on the first few things FFmpeg says, cleaned and cut, and reads the rest away; but
+/// the lines that were meant for `ours` are not said. (It is read to its end: an FFmpeg nobody
+/// listens to stands still.)
+pub fn read_ffmpeg_lines(stderr: impl Read, mut ours: impl FnMut(&[u8]) -> bool) {
     use std::io::BufRead;
     /// Of a line that doesn't end, this much is kept: one of ours may still come at its end.
     const LONGEST: usize = 4096;

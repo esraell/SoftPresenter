@@ -322,7 +322,7 @@ fn a_sender_with_sound_only_is_heard_and_kept_while_its_sound_comes() {
     assert_eq!(pieces.iter().map(|piece| piece.samples.len() / 2).sum::<usize>(), 20 * 1024);
     assert_joined(&pieces, sound.began);
     let mut sound = SoundOut::setup(&mut sender, &key, (2, 352), ALAC);
-    // (Only the first packets: the last of the kept ones is a short one.)
+    // (Only the first packets: the last of the kept ones is a short one, tested below.)
     sound.packets.truncate(50);
     sound.play(8 * 125, |_| false);
     let last = Instant::now();
@@ -378,5 +378,45 @@ fn rubbish_does_not_stop_the_sound_or_move_it() {
     let pieces = heard(&helper);
     assert_joined(&pieces, sound.time(from));
     assert!((0.37..0.46).contains(&loudest(&pieces, 0)));
+    helper.finish();
+}
+
+/// A packet that decodes to fewer samples than a packet has (the last of the kept Apple Lossless
+/// ones, to 40): they are heard, silence follows for the rest, and nothing after it moves.
+#[test]
+fn a_packet_of_another_length_does_not_move_the_ones_after_it() {
+    let ffmpeg = need_ffmpeg!();
+    let helper = Helper::start(false, Some(ffmpeg));
+    let (mut sender, key, _) = connected(&helper);
+    let mut sound = SoundOut::setup(&mut sender, &key, (2, 352), ALAC);
+    let whole = sound.packets.len() as u32;
+    sound.play(whole * 3 - 1, |_| false);
+    let pieces = heard(&helper);
+    assert_joined(&pieces, sound.began);
+    assert_eq!(pieces.iter().map(|piece| piece.samples.len() / 2).sum::<usize>(), (whole as usize * 3 - 1) * 352);
+    let short: Vec<_> = pieces.iter().filter(|piece| piece.samples.len() != 2 * 352).collect();
+    assert_eq!(short.iter().map(|piece| piece.samples.len() / 2).collect::<Vec<_>>(), [40, 312, 40, 312]);
+    assert!(short[1].samples[200..].iter().all(|sample| *sample == 0.0) && loudest(&pieces[50..51], 0) > 0.05);
+    assert!((loudest(&pieces, 0) - 0.4).abs() < 0.01);
+    helper.finish();
+}
+
+/// FFmpeg stands still for two seconds: the packets that waited come out after it, and each piece,
+/// then and later, has its own time.
+#[test]
+#[cfg(unix)]
+fn a_stall_in_decoding_gives_no_piece_of_sound_anothers_time() {
+    let told = Told::new(&need_ffmpeg!(), "sound-stall");
+    let helper = Helper::start(false, Some(told.path()));
+    let (mut sender, key, _) = connected(&helper);
+    let mut sound = SoundOut::setup(&mut sender, &key, (8, 480), ELD);
+    sound.play(90, |_| false);
+    told.signal("-STOP");
+    sound.play(180, |_| false);
+    told.signal("-CONT");
+    sound.play(270, |_| false);
+    let pieces = heard(&helper);
+    assert_joined(&pieces, sound.began);
+    assert_eq!(pieces.iter().map(|piece| piece.samples.len() / 2).sum::<usize>(), 540 * 480);
     helper.finish();
 }
