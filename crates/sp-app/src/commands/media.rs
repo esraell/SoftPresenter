@@ -1633,7 +1633,7 @@ impl crate::App {
                 Ok(Reply::done(format!("Deleted the media playlist {name}.")))
             }
             Change::StopMediaPlaylist => {
-                self.stop_media_playlist();
+                self.stop_media_playlist_as_asked();
                 Ok(Reply::done("Stopped the media playlist."))
             }
             Change::StepBin { to, said } => {

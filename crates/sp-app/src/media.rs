@@ -1156,6 +1156,7 @@ pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) ->
             .ok_or_else(|| tf("media.picture_empty", "{name}: the picture is empty.", &[("name", &name)]))
     };
     if VIDEOS.contains(&ext.as_str()) {
+        picture_reading::read_start(path);
         return from_system(sp_video::still(path, max_side.min(VIDEO_STILL_SIDE))).map_err(Unread::from);
     }
     let system = SYSTEM_PICTURES.contains(&ext.as_str());
@@ -1169,6 +1170,7 @@ pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) ->
             if picture_reading::holds_nothing(path) {
                 return Err(Refused::Damaged.said(&name));
             }
+            picture_reading::read_through(path, wanted).map_err(|refused| refused.said(&name))?;
             // (A Mac makes room for it: nothing is refused for what is free now.)
             let _turn = picture_reading::turn(needs, &bounds);
             if !wanted.still() {

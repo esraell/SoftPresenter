@@ -15,7 +15,9 @@
 //!    a little for more ([`turn`]);
 //! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole;
 //! 5. one no longer wanted (deleted, or changed) is given up, waiting or between two rows
-//!    ([`Wanted`]): a PNG of one colour can take a small computer a minute, and holds the turn.
+//!    ([`Wanted`]): a PNG of one colour can take a small computer a minute, and holds the turn;
+//! 6. one whose file doesn't answer any more (on a drive that has gone) loses its turn to the next
+//!    ([`at_file`]).
 //!
 //! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
 //! million takes some hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
@@ -28,13 +30,17 @@ use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat};
 use sp_render::Picture;
 
 use crate::i18n::{t, tf};
+
+pub mod at_file;
+
+use at_file::{Answering, AtFile};
 
 /// The most pixels a picture may have, however little memory it takes: a bound on the time a
 /// file made to be slow can take. A banner three metres by one scanned at 600 dots an inch is
@@ -113,6 +119,8 @@ pub struct Bounds {
     pub first: bool,
     /// Whether it is still wanted.
     pub wanted: Wanted,
+    /// How long one operation on a file may last before the turn it holds goes to the next.
+    pub answers_within: Duration,
 }
 
 impl Default for Bounds {
@@ -127,6 +135,7 @@ impl Default for Bounds {
             free: memory_free,
             first: false,
             wanted: Wanted::default(),
+            answers_within: crate::video_wait::limit(),
         }
     }
 }
@@ -276,46 +285,102 @@ pub fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, Refused> {
 
 /// The large pictures waiting to be unpacked, one at a time.
 struct Line {
-    taken: bool,
+    holder: Option<Holder>,
+    /// Those whose turn went to the next because their file didn't answer. One whose file does after
+    /// all waits for the turn again ([`take_turn_back`]).
+    passed_over: Vec<Holder>,
     /// How many of those waiting are for the screens.
     first: usize,
+    /// The number the last turn was given.
+    last: u64,
 }
 
-static LINE: Mutex<Line> = Mutex::new(Line { taken: false, first: 0 });
+/// Who has the turn.
+#[derive(Clone, Debug)]
+struct Holder {
+    turn: u64,
+    first: bool,
+    wanted: Wanted,
+    answers_within: Duration,
+    at: AtFile,
+}
+
+static LINE: Mutex<Line> = Mutex::new(Line { holder: None, passed_over: Vec::new(), first: 0, last: 0 });
 static LINE_MOVED: Condvar = Condvar::new();
 
 fn line() -> MutexGuard<'static, Line> {
     LINE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One large picture's turn to be unpacked, until it is dropped.
-#[derive(Debug)]
-pub struct Turn(());
-
-impl Turn {
-    /// Waits for its turn; `None` once it is no longer wanted.
-    fn take(first: bool, wanted: &Wanted) -> Option<Turn> {
-        let mut line = line();
-        line.first += usize::from(first);
-        while wanted.still() && (line.taken || !first && line.first > 0) {
-            line = LINE_MOVED.wait(line).unwrap_or_else(PoisonError::into_inner);
+impl Holder {
+    /// Waits for the turn, or takes it from one whose file doesn't answer. False once it is no longer
+    /// wanted.
+    fn wait(self, mut line: MutexGuard<'static, Line>) -> bool {
+        line.first += usize::from(self.first);
+        while self.wanted.still() {
+            let now = Instant::now();
+            let due = line.holder.as_ref().map(|holder| holder.at.due(now, self.answers_within));
+            if due.is_none_or(|due| due <= now) && (self.first || line.first == 0) {
+                break;
+            }
+            // (Looked at again only when it can have hung for long enough.)
+            let within = due.map_or(self.answers_within, |due| due.saturating_duration_since(now));
+            let within = within.max(Duration::from_millis(1));
+            line = LINE_MOVED.wait_timeout(line, within).unwrap_or_else(PoisonError::into_inner).0;
         }
-        line.first -= usize::from(first);
-        if !wanted.still() {
+        line.first -= usize::from(self.first);
+        if !self.wanted.still() {
             drop(line);
             // (Those that let it go before them may go now.)
             LINE_MOVED.notify_all();
-            return None;
+            return false;
         }
-        line.taken = true;
-        Some(Turn(()))
+        if let Some(hangs) = line.holder.replace(self) {
+            line.passed_over.push(hangs);
+            drop(line);
+            crate::applog::event("media", "the file of a large picture doesn't answer: the next one has its turn");
+        }
+        true
+    }
+}
+
+/// After an operation on a file: if it lasted so long that this thread's turn went to another picture,
+/// waits for it again. An error once the picture is no longer wanted.
+fn take_turn_back() -> std::io::Result<()> {
+    let mut line = line();
+    if line.passed_over.is_empty() {
+        return Ok(());
+    }
+    let mine = AtFile::mine();
+    let Some(at) = line.passed_over.iter().position(|holder| holder.at.is(&mine)) else { return Ok(()) };
+    let holder = line.passed_over.remove(at);
+    if holder.wait(line) { Ok(()) } else { Err(std::io::Error::other("no longer wanted")) }
+}
+
+/// One large picture's turn to be unpacked, until it is dropped, or its file doesn't answer while
+/// another waits.
+#[derive(Debug)]
+pub struct Turn(u64);
+
+impl Turn {
+    /// Waits for its turn; `None` once it is no longer wanted.
+    fn take(bounds: &Bounds) -> Option<Turn> {
+        let mut line = line();
+        line.last += 1;
+        let turn = line.last;
+        let (first, wanted, answers_within) = (bounds.first, bounds.wanted.clone(), bounds.answers_within);
+        Holder { turn, first, wanted, answers_within, at: AtFile::mine() }.wait(line).then_some(Turn(turn))
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        line().taken = false;
-        LINE_MOVED.notify_all();
+        let mut line = line();
+        line.passed_over.retain(|holder| holder.turn != self.0);
+        // (It may be another's by now.)
+        if line.holder.take_if(|holder| holder.turn == self.0).is_some() {
+            LINE_MOVED.notify_all();
+        }
     }
 }
 
@@ -329,7 +394,7 @@ pub fn turn(needs: u64, bounds: &Bounds) -> Result<Option<Turn>, u64> {
     }
     let mut looks = 0;
     loop {
-        let Some(turn) = Turn::take(bounds.first, &bounds.wanted) else { return Ok(None) };
+        let Some(turn) = Turn::take(bounds) else { return Ok(None) };
         looks += 1;
         let short = (bounds.free)().map(|free| free.saturating_sub(KEEP_FREE)).filter(|room| needs > *room);
         let short = match short {
@@ -502,8 +567,30 @@ pub fn size_of_file(path: &Path, bounds: &Bounds) -> Result<(u32, u32), Refused>
     })
 }
 
-fn open(path: &Path) -> Result<std::io::BufReader<std::fs::File>, Refused> {
-    std::fs::File::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
+fn open(path: &Path) -> Result<std::io::BufReader<Answering>, Refused> {
+    Answering::open(path).map(std::io::BufReader::new).map_err(|e| Refused::Unopened(e.to_string()))
+}
+
+/// How much of a file is read at a time by [`read_through`]: a slow share answers for this much in time.
+const PART: usize = 256 * 1024;
+
+/// Reads a file the system then reads by itself, so that one that doesn't answer is noticed here
+/// ([`at_file`]) and before its turn. The system then has it from its memory of files just read.
+pub fn read_through(path: &Path, wanted: &Wanted) -> Result<(), Refused> {
+    let mut file = open(path)?.into_inner();
+    let mut part = vec![0; PART];
+    while file.read(&mut part).map_err(unread)? > 0 {
+        wanted.check()?;
+    }
+    Ok(())
+}
+
+/// Reads the start of a file that is then opened by itself elsewhere (a video), for the same reason.
+/// Why it can't be read is said there.
+pub fn read_start(path: &Path) {
+    if let Ok(mut file) = Answering::open(path) {
+        let _ = file.read(&mut [0; 4096]);
+    }
 }
 
 /// Unpacks a picture for the screens (see the module's head). Not for the app's main thread.
@@ -755,7 +842,7 @@ fn unpacked<R: BufRead + Seek>(source: R, header: &Header) -> Result<DynamicImag
 /// has no end mark), so it is not said of them. Nor is anything said of a file that can't be read now.
 /// Only the heads of the file's parts are read; not for the app's main thread all the same.
 pub fn cut_short(path: &Path) -> std::io::Result<bool> {
-    ends_early(&mut std::io::BufReader::new(std::fs::File::open(path)?))
+    ends_early(&mut std::io::BufReader::new(Answering::open(path)?))
 }
 
 /// [`cut_short`] of a file open at its start. A file that stops being a PNG on the way isn't said to be
