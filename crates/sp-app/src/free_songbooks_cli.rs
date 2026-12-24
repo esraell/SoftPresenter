@@ -66,7 +66,7 @@ impl LookedSong {
         self.untouched = free_songbooks::untouched(&self.was);
         let then = self.file.as_ref().and_then(|(_, then)| *then);
         self.found = self.file.as_ref().and_then(|(file, _)| outside::stamp(file));
-        if self.used || !self.untouched || self.found != then {
+        if self.used || !self.untouched || !outside::same(self.found, then) {
             self.own = Some(own_song(&self.was));
         }
     }
@@ -973,5 +973,38 @@ mod tests {
         for language in Language::ALL {
             assert_eq!(english_of(&with_language(language, said)), english, "{language:?}");
         }
+    }
+
+    /// A song as it came, whose file is as the app left it, is made ready to stay for nothing: a
+    /// songbook just installed has the sum of what the app wrote in each file's stamp, and the
+    /// disk's own stamp never has one. One whose file was changed is made ready.
+    #[test]
+    fn only_a_songbooks_song_that_may_stay_is_copied() {
+        let dir = std::env::temp_dir().join(format!("sp-songbook-looked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("one.sppres");
+        std::fs::write(&path, "as written").unwrap();
+        let written = outside::stamp(&path).map(|stamp| stamp.holding(b"as written"));
+        let book = free_songbooks::by_id("laudate").expect("the songbook");
+        let song = sp_model::import_song_text("One", "Shore", sp_model::SongTextMode::AsWritten).0;
+        let song = Arc::new(free_songbooks::mark(book, vec![(song, None)], 0).remove(0));
+        let look = |then| {
+            let mut looked = LookedSong {
+                at: 0,
+                was: song.clone(),
+                file: Some((path.clone(), then)),
+                used: false,
+                untouched: false,
+                found: None,
+                own: None,
+            };
+            looked.look();
+            assert!(looked.untouched && looked.found.is_some());
+            looked.own.is_some()
+        };
+        assert!(!look(written), "its file is as the app wrote it");
+        std::fs::write(&path, "changed by another program").unwrap();
+        assert!(look(written), "its file was changed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
