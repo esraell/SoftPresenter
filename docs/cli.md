@@ -199,7 +199,7 @@ mistake impossible:
 | `search WORDS` | Songs with those words in their title or slides, and on which slides. A number (`search 105`) lists the songs whose title starts with it first, then those whose number begins with it in number order, then the other matches; of the same number, the library shown's first |
 | `libraries`, `library NAME` | The libraries with how many songs each has (and how many are missing); one library's songs (with `--json`, each song's number, title, `id` and whether it is `missing`) |
 | `playlists`, `playlist [NAME]` | The playlists; one playlist's items (the one in front if none is named) |
-| `media` | The media bin's pictures and videos |
+| `media` | The media bin's pictures and videos, each with what its tile says is wrong with it here in brackets, such as "(Can't play here)", "(May stutter)" or "(Looks cut off)" |
 | `themes`, `timers`, `messages`, `props`, `macros`, `audio` | Each list, with its state: a timer's kind, time and whether it runs; a message's words and whether it shows; a prop on screen; a macro's steps |
 | `screens`, `displays`, `decklink`, `stage layouts` | Each screen and what it is doing (for a screen on NDI, how many receivers are watching it, or that nobody is; for one on DeckLink, the format it plays in, or why it isn't playing, and where its format comes from), and whether it is see-through (with its alpha) or the key of another (and why it shows black, if it does); the connected displays; the DeckLink outputs, numbered, with their formats and keying and the format a new output starts in, with where it comes from (or why there are none); the stage layouts and the screens that use them |
 | `groups` | The group names that have a jump key, with their colours |

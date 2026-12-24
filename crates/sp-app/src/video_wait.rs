@@ -242,20 +242,20 @@ pub fn behind(name: &str, easier: sp_video::Easier) -> String {
     match easier {
         sp_video::Easier::At1080p => tf(
             "notices.media.video_behind_large",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             at 1080p and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it at 1080p and add it again.",
             name,
         ),
         sp_video::Easier::AsH264 => tf(
             "notices.media.video_behind_format",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Save it \
-             as H.264 (.mp4) and add it again.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Save it as H.264 (.mp4) and add it again.",
             name,
         ),
         sp_video::Easier::Smaller => tf(
             "notices.media.video_behind_smaller",
-            "{name}: this computer can\u{2019}t keep up with this video, so it stutters on the screens. Close \
-             other programs, or use a smaller video.",
+            "{name}: this computer can\u{2019}t keep up with this video, so it stutters or runs late on the \
+             screens. Close other programs, or use a smaller video.",
             name,
         ),
     }

@@ -861,6 +861,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   file is there again (a drive plugged back in); one that can't be read is read again when
   FFmpeg is ready. A picture added this run that can't be read, or a video whose file is gone,
   leaves the bin, saying so; a video that is there and can't be played stays, marked.
+- **A picture's size has a bound** (`picture_reading.rs`). Its size is read from its first bytes, and
+  one that would take more memory than the computer can spare is refused before any of it is
+  unpacked; so is one of more than 2,000 megapixels. One picture may take half of a Mac's or a
+  Windows computer's memory, and three quarters of a Linux computer's, where a very large one must
+  also fit in the memory free just then. A notice says why and names a size that works. What counts is
+  what unpacking takes: a large PNG is shrunk as it is read and takes little.
+- **A PNG that ends too early is told of.** One whose file stops before the picture does, as when it
+  wasn't copied whole, is named in the notices (several make one notice with how many), and where the
+  part that is there can still be shown its tile says **Looks cut off**. Once the file is whole it is
+  read again by itself. Of other kinds, such as JPEG, the file doesn't say, so nothing is said.
 - **Videos are checked as they are added** (`media_check.rs`, with `sp_video::check`), whichever
   way they come in: the bin, a followed folder, a song pack or bundle, `sp media add`, or a box
   on a slide, theme, prop or stage layout. A thread of its own decodes a first picture, and the
@@ -3310,6 +3320,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   shut-down screen shows beside the app; taken back once everything is written. When an installer asks the app to close because it needs a file the app uses (Windows'
   Restart Manager, as a driver or NDI update does), the session goes on: the app saves
   everything and waits until it is written, and stays open, so the screens keep going.
+- **Told to stop by the system, the app saves first** (`stop_signal.rs`). On Linux (a service
+  stopped, a restart, a shut-down) and on a Mac, SIGTERM does what Quit does, and nobody is asked
+  anything; before, it ended the app on the spot, with the last second's changes lost. A second one
+  ends it at once, and so does one that comes while the app is still starting.
+- **What a quit couldn't save is named at the next start.** Changes that could be written neither to
+  their files nor to the "Not saved" folder are named in a notice when the app opens again.
 - **Quit answers while the screens close.** If a screen's window is still being set up on slow
   graphics, the app answers `sp menu Quit` while the screens' thread finishes.
 - **The log says how each NDI screen's pictures went out.** Once a minute, for each NDI screen,

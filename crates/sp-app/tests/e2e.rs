@@ -4384,7 +4384,8 @@ fn a_video_the_computer_falls_behind_on_is_said_once() {
         }
         let notices = copy.ok(&["notices"]).data.to_string();
         // (The test's video is small, and FFV1.)
-        let words = "keep up with this video, so it stutters on the screens. Save it as H.264 (.mp4) and add it again.";
+        let words = "keep up with this video, so it stutters or runs late on the screens. \
+                     Save it as H.264 (.mp4) and add it again.";
         assert_eq!(notices.matches(words).count(), told, "{notices}{}", run.context());
         assert_eq!(notices.matches("keep up with").count(), told, "{notices}{}", run.context());
         assert_eq!(run.log().matches("9.0 pictures shown a second, 30.0 expected").count(), told, "{}", run.context());
