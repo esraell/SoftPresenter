@@ -487,9 +487,14 @@ pub const SECTIONS: &[Section] = &[
             line("macro startup NAME on|off", &["macro.startup"], &["run it when SoftPresenter opens, or not"]),
             line("macro run NAME", &["macro.run"], &[]),
             line(
-                "announce SONG [--slide N] | announce media ITEM | announce media-playlist NAME | announce stop",
-                &["announce", "announce.media", "announce.media-playlist", "announce.stop"],
+                "announce SONG [--slide N] | announce media ITEM | announce stop",
+                &["announce", "announce.media", "announce.stop"],
                 &["goes round by itself until announce stop, or a slide goes on screen"],
+            ),
+            line(
+                "announce media-playlist NAME [--from ITEM]",
+                &["announce.media-playlist"],
+                &["the same of a media playlist, from its first item or the one named"],
             ),
             line(
                 "audio play TRACK | audio pause [on|off] | audio stop | audio volume 0-100 | audio mute on|off",

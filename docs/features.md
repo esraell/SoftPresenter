@@ -1804,7 +1804,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ("Clicks here play on the Announcements layer") and on its tile in the middle ("Plays on
   Announcements"). The same picture in All Media goes where it always went. A pack doesn't carry
   the tick. Switched off, clicks go behind the words again (one while it still plays there goes
-  on there); a click on a phone's media strip is `media show`, behind the words either way.
+  on there). A phone's or browser's media strip says the same line and does the same.
   While a picture or video plays there, it is ringed in orange in the media strip and its
   playlist item is lit, as on the media layer. A media playlist's Play, `sp media show` and a macro's
   Show a Picture or Video step still put it behind the words.

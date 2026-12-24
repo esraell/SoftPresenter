@@ -238,7 +238,7 @@ function remoteApply(all, changed = []) {
       refused: typeof b.refused === 'string' ? b.refused : '',      /* why it can't be shown now, in the app's words */
       sent: b.sent === true,      /* sent from a page: its file goes with it when it is deleted (16 December) */
       ...(b.input && okId(b.input.id) ? { input: b.input.id, inputName: String(b.input.name || b.name || ''), inputFrom: String(b.input.computer || ''), bg: NDI_BG[0] } : {}) }));      /* a video input: the app's page id for its source (16 December) */
-    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null }));      // the app sends each playlist's items (15 December)
+    DOC.mediaPlaylists = ((P.bin || {}).playlists || []).filter(p => okId(p.id)).map(p => ({ id: p.id, name: p.name, items: (Array.isArray(p.items) ? p.items : []).map(x => x && typeof x === 'object' ? x.id : x).filter(okId), follow: null, announce: p.announce === true }));      // the app sends each playlist's items (15 December)
   }
   if (has('inputs') || has('bin')) remoteInputs();
   if (has('timers')) DOC.timers = (P.timers || []).filter(t => okId(t.id)).map(t => { const k = t.kind || {};
@@ -573,7 +573,8 @@ remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; i
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
-remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
+remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(mp.announce ? ['announce', 'media-playlist', mp.id] : ['media-playlist', 'play', mp.name]); });
+remoteWrap('announceFrom', (orig, list, id) => remoteSend(['announce', 'media-playlist', list, '--from', id]));      // only an app that sends the tick (`announce`) is asked this: it knows --from
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
 // A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a
 // notice is dropped.

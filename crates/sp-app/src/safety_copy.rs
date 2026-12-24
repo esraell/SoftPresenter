@@ -1149,7 +1149,7 @@ static ADDED: [Added; 13] = [
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "songbooks_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
     Added { version: "1.1.0-0", of: Holder::Preferences, field: "pack_folder" },
-    Added { version: "1.1.0-0", of: Holder::MediaPlaylist, field: "announce" },
+    Added { version: "1.2.0-0", of: Holder::MediaPlaylist, field: "announce" },
 ];
 
 impl Added {

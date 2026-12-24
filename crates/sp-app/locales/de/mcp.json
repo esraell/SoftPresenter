@@ -96,6 +96,7 @@
   "mcp.confirm.pick": "Folie {slide} von {song} als nächste auswählen.",
   "mcp.confirm.start": "{item} auf den Bildschirmen im Saal starten.",
   "mcp.confirm.announce": "{item} auf der Ebene „Ankündigungen“ abspielen.",
+  "mcp.confirm.announce_slide": "{song} auf der Ebene „Ankündigungen“ abspielen, ab Folie {slide}: {words}",
   "mcp.confirm.hide_words": "Den Text von Folie {slide} von {song} nehmen.",
   "mcp.confirm.open": "{item} im Fenster öffnen.",
   "mcp.confirm.media": "{item} hinter dem Text zeigen.",

@@ -8126,6 +8126,44 @@ fn a_missing_picture_of_a_playlist_is_refused_to_sp_and_a_page_and_next_goes_pas
     copy.quit().assert_clean(&run);
 }
 
+/// A media playlist whose clicks are set to the Announcements layer plays there, over the slides,
+/// from a playlist and by Next, and from one of its items as a tap on it asks for it. Switched off,
+/// it plays behind the words again.
+#[test]
+fn a_media_playlist_set_to_the_announcements_plays_there() {
+    let Some(run) = Run::new("a_media_playlist_set_to_the_announcements_plays_there") else { return };
+    let copy = run.start(&[]);
+    for picture in ["One.png", "Two.png", "Other.png"] {
+        write_png(&run.file(picture), [200, 40, 30]);
+        copy.ok(&["media", "add", &run.file(picture).to_string_lossy()]);
+    }
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "One.png", "Two.png", "to", "Loop"]);
+    copy.ok(&["media-playlist", "announce", "Loop", "on"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media-playlist", "Loop"]);
+    let up = || {
+        let status = copy.status();
+        (status["announcements"].clone(), status["media"].clone())
+    };
+    copy.ok(&["playlist", "go", "1", "1"]);
+    assert_eq!(up(), ("Loop (One.png)".into(), Value::Null), "from a playlist");
+    copy.ok(&["clear"]);
+    copy.ok(&["playlist", "go", "1"]);
+    copy.ok(&["next"]);
+    assert_eq!(up(), ("Loop (One.png)".into(), Value::Null), "by Next");
+    copy.ok(&["announce", "media-playlist", "Loop", "--from", "Two.png"]);
+    assert_eq!(up(), ("Loop (Two.png)".into(), Value::Null), "from one of its items");
+    copy.refused(&["announce", "media-playlist", "Loop", "--from", "Other.png"], "has no Other.png");
+    assert_eq!(up(), ("Loop (Two.png)".into(), Value::Null), "refused, it changes nothing");
+    copy.ok(&["clear"]);
+    copy.ok(&["media-playlist", "announce", "Loop", "off"]);
+    copy.ok(&["playlist", "go", "1", "1"]);
+    let (announced, behind) = up();
+    assert!(announced.is_null() && !behind.is_null(), "behind the words: {announced} {behind}");
+    copy.quit().assert_clean(&run);
+}
+
 /// The same of a playlist that isn't in front, with a reference begun at the computer, so it isn't
 /// opened there: what is missing, or has nothing to play, is refused with why, not said to show, and
 /// nothing on the screens or in the window changes. One that is there plays.

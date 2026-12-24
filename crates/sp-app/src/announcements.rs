@@ -504,6 +504,15 @@ pub fn nothing_to_play() -> &'static str {
     t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.")
 }
 
+/// The slide of a song that follows `after` on the layer: the next one that is on, round to the
+/// first after the last.
+fn next_slide_round(song: &sp_model::Presentation, after: Option<usize>) -> Option<usize> {
+    let enabled: Vec<usize> =
+        song.slides().enumerate().filter(|(_, (_, slide))| slide.enabled).map(|(at, _)| at).collect();
+    let start = after.map_or(0, |after| after + 1);
+    enabled.iter().copied().find(|at| *at >= start).or_else(|| enabled.first().copied())
+}
+
 fn slide_gone() -> String {
     t("tools.announce.slide_gone", "That slide isn\u{2019}t in the presentation any more.").to_owned()
 }
@@ -698,11 +707,7 @@ impl crate::App {
     /// The slide that follows `after` on the Announcements layer: the next one that is on, round
     /// to the first after the last. `None` when the song has no slide that is on.
     fn next_announcement_slide(&self, song: usize, after: Option<usize>) -> Option<usize> {
-        let song = self.show.presentations().get(song)?;
-        let enabled: Vec<usize> =
-            song.slides().enumerate().filter(|(_, (_, slide))| slide.enabled).map(|(at, _)| at).collect();
-        let start = after.map_or(0, |after| after + 1);
-        enabled.iter().copied().find(|at| *at >= start).or_else(|| enabled.first().copied())
+        next_slide_round(self.show.presentations().get(song)?, after)
     }
 
     /// Puts one slide of a song on the Announcements layer.
@@ -1855,8 +1860,8 @@ mod tests {
         assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
     }
 
-    /// A song asked to play on the layer from one of its slides starts there; from one that is
-    /// disabled, or gone, it is refused.
+    /// A song asked to play on the layer from one of its slides starts there, goes on to the next
+    /// and round to the first; from one that is disabled, or gone, it is refused.
     #[test]
     fn a_song_starts_on_the_layer_from_the_slide_asked_for() {
         let mut song = sp_model::parse_song_text("Notices", "One\n\nTwo\n\nThree\n");
@@ -1867,6 +1872,15 @@ mod tests {
         let refused = slide_to_start(&song, ids[1]).expect_err("disabled");
         assert_ne!(slide_to_start(&song, Uuid::new_v4()).expect_err("gone"), refused);
         assert_eq!(slide_to_start(&song, ids[2]), Ok(2), "the others keep their places");
+        song.groups[0].slides[1].enabled = true;
+        song.groups[0].slides[0].enabled = false;
+        let mut round = vec![slide_to_start(&song, ids[1]).expect("on")];
+        for _ in 0..3 {
+            round.extend(next_slide_round(&song, round.last().copied()));
+        }
+        assert_eq!(round, [1, 2, 1, 2], "round, past the one that is off");
+        song.groups[0].slides[0].enabled = true;
+        assert_eq!(next_slide_round(&song, Some(2)), Some(0), "to the first after the last");
     }
 
     /// A media playlist whose clicks are set to the Announcements layer: a click on it, or in the

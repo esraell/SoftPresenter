@@ -1204,13 +1204,13 @@ const SLIDE: &str = "/groups/0/slides/0";
 #[test]
 fn what_1_0_2_drops_comes_back_with_the_newer_version() {
     let library = library("dropped");
-    at_start(&library, "1.1.0", Some("1.0.2"), NOW, &free);
+    at_start(&library, "1.2.0", Some("1.0.2"), NOW, &free);
     let filled = all_filled();
     for (name, file) in &filled {
         put(&library, name, &file.to_string());
     }
-    went(&library, "1.1.0", "1.0.2", NOW + DAY);
-    let (said, _) = at_start(&library, "1.0.2", Some("1.1.0"), NOW + DAY, &free);
+    went(&library, "1.2.0", "1.0.2", NOW + DAY);
+    let (said, _) = at_start(&library, "1.0.2", Some("1.2.0"), NOW + DAY, &free);
     assert_eq!(said, [], "the older one brings nothing back");
 
     // Everything is changed there, and one screen's name.
@@ -1240,7 +1240,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
         .collect();
     assert_eq!(lost, listed, "what 1.0.2 drops is what the list names");
 
-    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 5 * DAY, &free);
+    let (said, log) = at_start(&library, "1.2.0", Some("1.0.2"), NOW + 5 * DAY, &free);
     assert_eq!(said, [Said::BroughtBack], "{log:?}");
     for (name, mut file) in filled {
         match name {
@@ -1252,7 +1252,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
         assert_eq!(value(&library, name), file, "{name}");
     }
     // Once.
-    assert_eq!(at_start(&library, "1.1.0", Some("1.1.0"), NOW + 6 * DAY, &free).0, []);
+    assert_eq!(at_start(&library, "1.2.0", Some("1.2.0"), NOW + 6 * DAY, &free).0, []);
 }
 
 /// A label, a note, a corner and a box's sound cleared in the version gone back to, which knows
@@ -1325,6 +1325,26 @@ fn a_version_gone_back_to_knows_its_own_fields() {
     };
     let all = ADDED.iter().filter(|added| added.version == "1.1.0-0").count();
     assert_eq!(["1.0.1", "1.0.2", "1.1.0-dev.1", "1.1.0", "1.2.0"].map(new_to), [all, all, 0, 0, 0]);
+}
+
+/// Gone back from 1.2 to 1.1, which doesn't know that a media playlist's clicks go to the
+/// Announcements layer and saves the list without it: 1.2 finds it again, with what was changed
+/// there.
+#[test]
+fn a_media_playlists_clicks_come_back_after_a_time_in_1_1() {
+    let library = library("clicks");
+    let full = all_filled();
+    let (_, media) = full.iter().find(|(name, _)| *name == MEDIA).expect("the media list");
+    put(&library, MEDIA, &media.to_string());
+    went(&library, "1.2.0", "1.1.0", NOW);
+    let mut there = media.clone();
+    let playlist = there["playlists"][0].as_object_mut().unwrap();
+    assert_eq!(playlist.remove("announce"), Some(json!(true)));
+    playlist["name"] = json!("Before the service");
+    put(&library, MEDIA, &there.to_string());
+    assert_eq!(at_start(&library, "1.2.0", Some("1.1.0"), NOW + DAY, &free).0, [Said::BroughtBack]);
+    there["playlists"][0]["announce"] = json!(true);
+    assert_eq!(value(&library, MEDIA), there);
 }
 
 /// What a screen's part and format were for is the display it was on, and a round corner is a

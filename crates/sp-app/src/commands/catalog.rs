@@ -667,6 +667,7 @@ const TIMER: Param = Param::Name { key: "timer", of: Kind::Timer };
 const MACRO: Param = Param::Name { key: "macro", of: Kind::Macro };
 const STEP: Param = Param::Words { key: "step", most: usize::MAX };
 const MEDIA: Param = Param::Name { key: "item", of: Kind::Media };
+const FROM_ITEM: Param = Param::Optional(&Param::Name { key: "--from", of: Kind::Media });
 const MEDIA_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::MediaPlaylist };
 const IN_MEDIA_PLAYLIST: Param = Param::Name { key: "in", of: Kind::MediaPlaylist };
 const AUDIO_PLAYLIST: Param = Param::Name { key: "playlist", of: Kind::AudioPlaylist };
@@ -1974,9 +1975,9 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["announce media 2"]),
     row("announce.media-playlist", Show, &["announce", "media-playlist"], Live, Everyone).shows()
         .room()
-        .params(&[MEDIA_PLAYLIST])
-        .says("Play a media playlist on the Announcements layer.")
-        .ex(&["announce media-playlist Loop"]),
+        .params(&[MEDIA_PLAYLIST, FROM_ITEM])
+        .says("Play a media playlist on the Announcements layer, from its first item or the one given.")
+        .ex(&["announce media-playlist Loop", "announce media-playlist Loop --from 2"]),
     row("announce.stop", Show, &["announce", "stop"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()
