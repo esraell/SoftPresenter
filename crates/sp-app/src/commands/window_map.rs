@@ -180,7 +180,6 @@ routes! {
         Menu::NewSong => Songs, Command("song.new");
         Menu::ImportLibraryFolder => Import, Command("song.import");
         Menu::FreeSongbooks => Songs, Command("songbooks");
-        SlideRequest::InsertSlides { .. } => Slides, Command("slide.add");
         // part: needs words, and copies the last slide's layout (D3).
         Menu::NewSlide => Slides, Command("slide.add");
         Menu::CloseWindow => Settings,
