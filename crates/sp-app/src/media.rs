@@ -1158,7 +1158,7 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
         Ok(size) => return Ok(size),
         Err(refused) => refused,
     };
-    if matches!(refused, Refused::TooLarge { .. }) || !cfg!(target_os = "macos") {
+    if matches!(refused, Refused::TooLarge { .. } | Refused::TooLargeToSend { .. }) || !cfg!(target_os = "macos") {
         return Err(match refused {
             Refused::Unknown if SYSTEM_PICTURES.contains(&extension(path).as_str()) => only_on_a_mac(&name),
             refused => refused.said(&name),
@@ -2173,6 +2173,10 @@ mod tests {
         assert!((16_320 * 12_240..210_000_000).contains(&most("/library/Media/Uploads/a.jpg")));
         assert_eq!(most("/library/Media/a.jpg"), picture_reading::MOST_PIXELS);
         assert_eq!(bounds_of(Path::new("/a.jpg"), None).pixels, picture_reading::MOST_PIXELS);
+        let refused =
+            picture_reading::system_need_for(20_000, 12_000, &bounds_of(&uploads.join("a.tif"), Some(uploads)));
+        let said = refused.unwrap_err().said("a.tif");
+        assert!(said.contains("sent from a page") && said.contains("200 million"), "{said}");
     }
 
     #[test]

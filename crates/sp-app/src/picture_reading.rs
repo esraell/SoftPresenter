@@ -158,6 +158,8 @@ fn memory_in_all() -> Option<u64> {
 /// Why a picture isn't read. The words are [`Refused::said`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
+    /// Sent from a page, and more pixels than such a one may have ([`MOST_SENT`]).
+    TooLargeToSend { width: u32, height: u32 },
     /// More pixels than allowed, or more memory than a picture may take on this computer; and the
     /// size of a copy that would do.
     TooLarge { width: u32, height: u32, fits: (u32, u32) },
@@ -194,6 +196,16 @@ impl Refused {
                     ("fit_height", &fits.1.to_string()),
                 ],
             ),
+            Refused::TooLargeToSend { width, height } => tf(
+                "media.too_large_sent",
+                "{name}: too large to be sent from a page ({width} × {height} pixels; at most {most} million in all). Add it at the computer, or send a smaller copy.",
+                &[
+                    ("name", name),
+                    ("width", &width.to_string()),
+                    ("height", &height.to_string()),
+                    ("most", &(MOST_SENT / 1_000_000).to_string()),
+                ],
+            ),
             Refused::NoMemory { needs, fits } => tf(
                 "media.no_memory",
                 "{name}: this computer hasn't enough free memory to open it (it takes {size}). Save a copy of at most {fit_width} × {fit_height} pixels and add that.",
@@ -219,7 +231,11 @@ fn check_size(width: u32, height: u32, bounds: &Bounds) -> Result<(), Refused> {
     if width == 0 || height == 0 {
         return Err(Refused::Empty);
     }
-    if u64::from(width) * u64::from(height) > bounds.pixels || width.max(height) > bounds.side {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > bounds.pixels && pixels <= MOST_PIXELS && bounds.pixels == MOST_SENT {
+        return Err(Refused::TooLargeToSend { width, height });
+    }
+    if pixels > bounds.pixels || width.max(height) > bounds.side {
         return Err(Refused::TooLarge { width, height, fits: smaller(width, height, |_, _| true) });
     }
     Ok(())

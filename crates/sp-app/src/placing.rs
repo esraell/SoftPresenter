@@ -677,6 +677,13 @@ impl App {
     }
 }
 
+/// Whether a box of this prop is being typed in or dragged: taken from under the hand, the next
+/// key would be the editor's own, or Clear All's.
+pub(crate) fn prop_being_edited(state: &HomeState, at: usize) -> bool {
+    let Some(prop) = state.props.get(at) else { return false };
+    Some(prop.id) == open_prop(state) && state.keeps_open_box(&Slide::new(Vec::new()), &prop.name).is_err()
+}
+
 /// [`App::put_media`] for what the window keeps itself: props, stage layouts, and a template open
 /// in the Theme Editor.
 pub(crate) fn put_media_in(
@@ -713,10 +720,7 @@ pub(crate) fn put_media_in(
         }
         Onto::WholeProp(id) => {
             let Some(at) = state.props.iter().position(|prop| prop.id == id) else { return Put::Gone };
-            // Taken from under the hand, the next key would be the editor's own, or Clear All's.
-            let (nothing, name) = (Slide::new(Vec::new()), state.props[at].name.clone());
-            let open = Some(id) == open_prop(state);
-            if open && state.keeps_open_box(&nothing, &name).is_err() {
+            if prop_being_edited(state, at) {
                 return Put::BeingEdited;
             }
             let Some(picture) = media().pop() else { return Put::Done };

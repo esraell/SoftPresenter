@@ -175,6 +175,11 @@ pub(crate) fn prop_settled(
     said
 }
 
+/// Why a prop whose box is being typed in or dragged isn't given a picture.
+fn being_edited(prop: &str) -> String {
+    format!("The prop {prop} is being edited at the computer, so nothing was changed.")
+}
+
 /// What `prop set` answers for the prop with this id, called `was` before: what was done, and
 /// that a prop on screen shows it only when it is next shown.
 pub(crate) fn prop_set_reply(state: &crate::home::HomeState, id: sp_model::Uuid, was: &str, said: &[String]) -> Reply {
@@ -364,6 +369,9 @@ impl crate::App {
             let said = prop_settled(state, index, name, clears);
             return Ok(prop_set_reply(state, id, &was, &said));
         };
+        if crate::placing::prop_being_edited(state, index) {
+            return Err(being_edited(&was));
+        }
         // Copied into the library while the window goes on: all of it is changed once it is there,
         // and the reply waits for it.
         let (called, by) = (item.name.clone(), self.history.by.clone());
@@ -405,7 +413,7 @@ impl crate::App {
         let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
         let was = state.props[index].name.clone();
         if put_media_in(state, Onto::WholeProp(id), false, None, || vec![brought.keep()]) == Put::BeingEdited {
-            return Err(format!("The prop {was} is being edited at the computer, so nothing was changed."));
+            return Err(being_edited(&was));
         }
         let mut said = prop_settled(state, index, name, clears);
         said.push("shows the picture".to_owned());
