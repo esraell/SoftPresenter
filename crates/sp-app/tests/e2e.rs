@@ -14273,6 +14273,56 @@ fn a_media_playlist_waits_for_a_picture_still_being_read() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture deleted while it is waited for is waited for no more: the media playlist that was to
+/// show it goes on, and a video that ended meanwhile is taken off.
+#[test]
+fn a_picture_deleted_while_it_is_waited_for_holds_up_nothing() {
+    let name = "a_picture_deleted_while_it_is_waited_for_holds_up_nothing";
+    let Some(run) = Run::new(name) else { return };
+    let files = ["Slow 1.png", "Slow 2.png", "Blue.png"].map(|name| {
+        write_png(&run.file(name), [30, 90, 200]);
+        run.file(name).to_string_lossy().into_owned()
+    });
+    let video = video_of_length(&run, name, "Grey.mkv", 4).map(|video| video.to_string_lossy().into_owned());
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &files[0], &files[1], &files[2]]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Slow 1.png", "Blue.png", "to", "Loop"]);
+    if let Some(video) = &video {
+        copy.ok(&["media", "add", video]);
+        copy.ok(&["media", "show", "Grey"]);
+        copy.ok(&["video", "end", "clear"]);
+    }
+    copy.quit().assert_clean(&run);
+
+    let slow = [("SOFTPRESENTER_SLOW_PICTURES", "60000:Slow")];
+    let copy = run.start(&slow);
+    let waited_for = |name: &str| {
+        let waits = format!("{name} is shown once it has been read");
+        wait_until(&run, "it to be asked for", Duration::from_secs(10), || run.log().contains(&waits));
+    };
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    waited_for("Slow 1.png");
+    copy.ok(&["media", "delete", "Slow 1.png", "--yes"]);
+    copy.wait_for("the playlist to go on", Duration::from_secs(15), |status| status["media"] == "Blue.png");
+
+    if video.is_some() {
+        copy.ok(&["media", "show", "Grey"]);
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(&["media", "show", "Slow 2.png"]));
+            waited_for("Slow 2.png");
+            // Its four seconds are over: it stays up for the picture that is to replace it.
+            std::thread::sleep(Duration::from_secs(6));
+            assert!(!copy.status()["media"].is_null(), "it waits for the picture{}", run.context());
+            copy.ok(&["media", "delete", "Slow 2.png", "--yes"]);
+            copy.wait_for("the ended video taken off", Duration::from_secs(15), |status| status["media"].is_null());
+            let said = asked.join().expect("a reply");
+            assert!(!said.ok && said.text.contains("no longer in the media bin"), "{}{}", said.text, run.context());
+        });
+    }
+    copy.quit().assert_clean(&run);
+}
+
 #[test]
 fn remote_control_signs_in_takes_a_snapshot_runs_a_command_and_signs_out() {
     const PASSWORD: &str = "a password for this test";

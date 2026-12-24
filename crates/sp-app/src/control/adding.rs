@@ -28,7 +28,7 @@ pub(crate) struct Held {
 impl Held {
     /// Notes that a picture couldn't be read, if this reply is about it.
     pub(crate) fn refused(&mut self, id: Uuid, problem: &str) {
-        if self.waiting.contains(&id) {
+        if self.waiting.contains(&id) && !self.refused.iter().any(|(told, _)| *told == id) {
             self.refused.push((id, problem.to_owned()));
         }
     }

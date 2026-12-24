@@ -388,6 +388,16 @@ impl BinPictures {
         self.small_readers.push(job, first, &self.done_tx, &self.wake);
     }
 
+    /// Has an item's small copy read at once by the reader kept for the screens: it was asked for
+    /// there, and isn't being read.
+    pub fn read_for_a_show(&mut self, id: Uuid, path: &Path) {
+        let stamp = self.new_stamp(id);
+        self.stop_full_reads(id);
+        self.small_coming.insert(id);
+        let job = Job { id, path: path.to_owned(), want: Want::Small, stamp };
+        self.full_reader.push(job, true, &self.done_tx, &self.wake);
+    }
+
     /// Has an item's small copy, if it still waits to be read, read at once, by the reader kept for
     /// the screens: it was asked for there, and the others may be busy with a batch.
     pub fn hurry(&mut self, id: Uuid) {
