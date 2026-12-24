@@ -408,9 +408,8 @@ impl App {
     /// told. Gives what didn't come in whole, for the next start to say.
     pub(crate) fn stop_coming_in(&mut self) -> Vec<String> {
         // The one of Find too: its songs are in their libraries, and it has its report.
-        self.stop_import();
+        let mut lost: Vec<String> = self.stop_import().into_iter().collect();
         let mut unsaved = false;
-        let mut lost = Vec::new();
         for coming in std::mem::take(&mut self.coming_in) {
             unsaved |= coming.known.unsaved;
             if coming.is_in() {
@@ -423,20 +422,24 @@ impl App {
                 let said = format!("SoftPresenter is quitting: {came} songs came in, and {left} more didn't.");
                 self.answer_brought(coming.job, Err(said));
             }
-            let counts = [came, came + left].map(|n| crate::i18n::count(n as u64));
             if !coming.names.is_empty() {
-                let names = coming.names.join(", ");
-                let words = [("name", names.as_str()), ("n", &counts[0]), ("all", &counts[1])];
-                lost.push(crate::i18n::tf(
-                    "notices.import.part_in",
-                    "{name} ({n} of {all} songs are in the library)",
-                    &words,
-                ));
+                lost.push(part_in(&coming.names.join(", "), came, came + left));
             }
         }
         self.with_state(|state| state.libraries_changed |= unsaved);
         lost
     }
+}
+
+/// What the next start says of an import that a quit cut short: what it was of, and how many of its
+/// songs are in the library.
+pub(crate) fn part_in(name: &str, came: usize, all: usize) -> String {
+    let [came, all] = [came, all].map(|n| crate::i18n::count(n as u64));
+    crate::i18n::tf(
+        "notices.import.part_in",
+        "{name} ({n} of {all} songs are in the library)",
+        &[("name", name), ("n", &came), ("all", &all)],
+    )
 }
 
 /// What the bundle left out, said once for it.

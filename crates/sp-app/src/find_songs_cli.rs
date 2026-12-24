@@ -602,12 +602,18 @@ impl crate::App {
         busy.then(|| Instant::now() + Duration::from_millis(4))
     }
 
-    /// Stops the import under way: the songs in stay in, and no more come.
-    pub(crate) fn stop_import(&mut self) {
-        let Some(mut importing) = self.finding.importing.take() else { return };
+    /// Stops the import under way: the songs in stay in, and no more come. Gives what a quit says at
+    /// the next start of one that wasn't whole.
+    pub(crate) fn stop_import(&mut self) -> Option<String> {
+        let mut importing = self.finding.importing.take()?;
         importing.stop.store(true, Ordering::Relaxed);
-        importing.stopped = true;
+        importing.stopped = !(importing.read_all && importing.queue.is_empty());
+        let rest = importing.stopped.then(|| {
+            let all = importing.expected.max(importing.taken);
+            crate::coming_in::part_in(&importing.names.join(", "), importing.taken, all)
+        });
         self.finish_import(importing);
+        rest
     }
 
     /// The import has taken in every song: the card and a notice say what came in, from where,
