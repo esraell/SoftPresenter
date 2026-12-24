@@ -14077,7 +14077,8 @@ fn a_phone_never_shows_another_psalm_than_the_one_it_looked_up() {
     copy.ok(&["bible", "Івана 3:16"]);
     changed(phone(&["bible", PSALM, "--show", "--expect", &mark]));
     let mark = look_up(&mut phone, PSALM);
-    assert!(mark.starts_with("PSA.21.1-"), "what the words alone would now show: {mark}");
+    // (The one verse the Ukrainian Bible has of it, 22:1: the Synodal counts the psalm's title too.)
+    assert!(mark.starts_with("PSA.21.2-21.2/"), "what the words alone would now show: {mark}");
     // The translations changed, and words that name nothing.
     copy.ok(&["bible", "rows", "SYN"]);
     changed(phone(&["bible", PSALM, "--show", "--expect", &mark]));

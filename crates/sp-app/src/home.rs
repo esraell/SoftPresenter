@@ -13184,11 +13184,12 @@ mod tests {
             assert_eq!(page.mark("Psalm 23").as_ref(), Ok(&found), "the English 23rd is the same psalm");
             assert_eq!(typed(&mut page, "Быт 1:1").1, "ru");
             assert_eq!(page.mark("Псалом 22").as_ref(), Ok(&found));
-            // Ukrainian typed at the computer: the same words are another psalm.
+            // Ukrainian typed at the computer: the same words are another psalm. Its first verse is
+            // the Synodal's second, which counts the psalm's title as a verse.
             assert_eq!(typed(&mut page, "Івана 3:16").1, "uk");
-            assert!(title(&mut page).contains(" 21:1-"), "the Synodal's 21st: {}", title(&mut page));
+            assert!(title(&mut page).ends_with(" 21:2-32"), "the Synodal's 21st: {}", title(&mut page));
             let other = page.mark("Псалом 22").expect("a mark");
-            assert!(other.starts_with("PSA.21.1-"), "{other}");
+            assert!(other.starts_with("PSA.21.2-21.32/"), "{other}");
             typed(&mut page, "Быт 1:1");
             assert_eq!(page.mark("Псалом 22").as_ref(), Ok(&found), "Russian again");
             // An option, the translations' order, and one taken away.
