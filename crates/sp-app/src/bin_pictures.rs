@@ -108,6 +108,11 @@ impl Readers {
         }
     }
 
+    /// Whether every reader is at work.
+    fn busy(&self) -> bool {
+        self.queue.lock().is_ok_and(|queue| queue.1 >= self.most)
+    }
+
     /// Takes a waiting job out of the line, to be read elsewhere.
     fn take_waiting(&self, wanted: impl Fn(&Job) -> bool) -> Option<Job> {
         let mut queue = self.queue.lock().ok()?;
@@ -240,6 +245,9 @@ pub struct BinPictures {
     short: HashMap<Uuid, (String, Instant)>,
     /// The same for the full-size picture of the item on screen.
     full_short: Option<(Uuid, Instant)>,
+    /// The item whose full-size picture the log last said there was no memory for (once, not at
+    /// each try).
+    full_short_said: Option<Uuid>,
     /// The item on screen, whose full-size picture is never let go, and when its full-size
     /// picture was asked for, while it is being read (for the log).
     on_screen: Option<Uuid>,
@@ -270,6 +278,7 @@ impl BinPictures {
             full_refused: HashSet::new(),
             short: HashMap::new(),
             full_short: None,
+            full_short_said: None,
             on_screen: None,
             asked: None,
             screens_full: false,
@@ -341,7 +350,7 @@ impl BinPictures {
     fn stop_full_reads(&mut self, id: Uuid) {
         self.full_coming.remove(&id);
         self.full_refused.remove(&id);
-        self.full_short = self.full_short.filter(|(short, _)| *short != id);
+        self.full_settled(id);
         self.full_reader.drop_waiting(|job| job.id == id);
     }
 
@@ -384,12 +393,28 @@ impl BinPictures {
         self.small_readers.push(job, first, &self.done_tx, &self.wake);
     }
 
+    /// Has an item's small copy read at once by the reader kept for the screens: it was asked for
+    /// there, and isn't being read.
+    pub fn read_for_a_show(&mut self, id: Uuid, path: &Path) {
+        let stamp = self.new_stamp(id);
+        self.stop_full_reads(id);
+        self.small_coming.insert(id);
+        self.push_for_a_show(Job { id, path: path.to_owned(), want: Want::Small, stamp });
+    }
+
     /// Has an item's small copy, if it still waits to be read, read at once, by the reader kept for
     /// the screens: it was asked for there, and the others may be busy with a batch.
     pub fn hurry(&mut self, id: Uuid) {
         if let Some(job) = self.small_readers.take_waiting(|job| job.id == id && job.want == Want::Small) {
-            self.full_reader.push(job, true, &self.done_tx, &self.wake);
+            self.push_for_a_show(job);
         }
+    }
+
+    /// Has a small copy asked for on the screens read by the reader kept for them, unless that is at
+    /// work: its file may never answer (a drive that has gone), so the first of the others takes it.
+    fn push_for_a_show(&self, job: Job) {
+        let reader = if self.full_reader.busy() { &self.small_readers } else { &self.full_reader };
+        reader.push(job, true, &self.done_tx, &self.wake);
     }
 
     /// Has a video's length read, for an item whose small copy was read already (one just
@@ -445,8 +470,7 @@ impl BinPictures {
             }
             return self.small.get(&id).cloned();
         }
-        let short = self.full_short.is_some_and(|(short, at)| short == id && at > Instant::now());
-        if !short && !self.full_refused.contains(&id) {
+        if !self.full_waits(id) && !self.full_refused.contains(&id) {
             self.full_short = None;
             let dropped = self
                 .full_reader
@@ -464,6 +488,17 @@ impl BinPictures {
         self.small.get(&id).cloned()
     }
 
+    /// Whether the memory for an item's full-size picture wasn't there, and its next try is to come.
+    fn full_waits(&self, id: Uuid) -> bool {
+        self.full_short.is_some_and(|(short, at)| short == id && at > Instant::now())
+    }
+
+    /// Notes that an item's full-size picture has come, or never can.
+    fn full_settled(&mut self, id: Uuid) {
+        self.full_short = self.full_short.filter(|(short, _)| *short != id);
+        self.full_short_said = self.full_short_said.filter(|said| *said != id);
+    }
+
     /// How long the small copy stood in on the screens for an item whose full-size picture has
     /// just come, if it was asked for there.
     pub fn stood_in(&mut self, id: Uuid) -> Option<std::time::Duration> {
@@ -477,7 +512,11 @@ impl BinPictures {
     /// Has an item's full-size picture read ahead, for an item about to go on screen, unless it
     /// is kept or being read already. Only the newest item asked for waits to be read.
     pub fn read_ahead(&mut self, id: Uuid, path: &Path) {
-        if self.has_full(id, path) || self.full_coming.contains(&id) || self.full_refused.contains(&id) {
+        if self.has_full(id, path)
+            || self.full_coming.contains(&id)
+            || self.full_refused.contains(&id)
+            || self.full_waits(id)
+        {
             return;
         }
         for gone in self.full_reader.drop_waiting(|job| job.want == Want::FullAhead) {
@@ -492,6 +531,7 @@ impl BinPictures {
     /// Keeps a full-size picture, letting go of the one shown longest ago past [`FULL_KEPT`]
     /// (never the one on screen, nor this one).
     fn keep_full(&mut self, id: Uuid, picture: Picture, stamp: u64) {
+        self.full_settled(id);
         self.full.retain(|kept| kept.id != id);
         self.clock += 1;
         self.full.push(Kept { id, picture, used: self.clock, stamp });
@@ -573,11 +613,17 @@ impl BinPictures {
                         Some(Arrived::Full(id))
                     }
                     Err(problem) => {
-                        let said = &problem.said;
-                        crate::applog::event("media", &format!("could not read the full-size picture: {said}"));
+                        if !problem.passing || self.full_short_said != Some(id) {
+                            let said = &problem.said;
+                            crate::applog::event("media", &format!("could not read the full-size picture: {said}"));
+                        }
                         if !problem.passing {
+                            self.full_settled(id);
                             self.full_refused.insert(id);
-                        } else if self.on_screen == Some(id) {
+                            return None;
+                        }
+                        self.full_short_said = Some(id);
+                        if self.on_screen == Some(id) {
                             self.full_short = Some((id, Instant::now() + SHORT_LOOK_EVERY));
                         }
                         None
@@ -852,6 +898,59 @@ mod tests {
         pictures.full_short = Some((id, Instant::now()));
         pictures.for_screens(Some((id, path)));
         assert!(pictures.full_coming.contains(&id), "asked for again");
+    }
+
+    /// A picture asked for goes to the reader kept for the screens, but not behind one it is at work on,
+    /// which may never end: then it is the next of the others.
+    #[test]
+    fn a_picture_asked_for_never_waits_behind_the_one_the_screens_reader_has() {
+        let mut pictures = quiet();
+        // The others are all at work, and stay so.
+        pictures.small_readers.queue.lock().unwrap().1 = SMALL_READERS;
+        let [first, second, third] = [(); 3].map(|()| Uuid::new_v4());
+        for id in [first, second, third] {
+            pictures.read(id, Path::new("/x/none.png"));
+        }
+        pictures.full_reader.queue.lock().unwrap().1 = 1;
+        pictures.hurry(third);
+        let in_line = |readers: &Readers| readers.queue.lock().unwrap().0.iter().map(|job| job.id).collect::<Vec<_>>();
+        assert_eq!(in_line(&pictures.small_readers), [third, first, second]);
+        assert!(in_line(&pictures.full_reader).is_empty());
+        // Not at work, it takes it at once.
+        pictures.full_reader.queue.lock().unwrap().1 = 0;
+        pictures.hurry(third);
+        assert_eq!(in_line(&pictures.small_readers), [first, second]);
+    }
+
+    /// Once the full-size picture of the item on screen has come, however it was asked for (or can
+    /// never come), nothing is left to look at again: it was looked for at each turn of the loop.
+    #[test]
+    fn a_full_size_picture_that_came_is_not_tried_again() {
+        let mut pictures = quiet();
+        let (id, path) = (Uuid::new_v4(), Path::new("/x/none.png"));
+        let read = |pictures: &BinPictures, want, result| Read {
+            id,
+            want,
+            stamp: pictures.stamps[&id],
+            result,
+            length: None,
+            gone: false,
+        };
+        let short = || Err(Unread { said: "none.png: not enough".to_owned(), passing: true });
+        for came in [Ok((picture(8), false)), Err("half written".to_owned().into())] {
+            pictures.forget(id);
+            pictures.for_screens(Some((id, path)));
+            let refused = read(&pictures, Want::FullNow, short());
+            pictures.arrived(refused);
+            assert!(pictures.next_short().is_some());
+            pictures.read_ahead(id, path);
+            assert!(!pictures.full_coming.contains(&id), "its next try is to come");
+            // One asked for before that comes all the same.
+            let ahead = read(&pictures, Want::FullAhead, came);
+            pictures.arrived(ahead);
+            assert_eq!(pictures.next_short(), None);
+            assert!(!pictures.full_due(Instant::now() + SHORT_LOOK_EVERY));
+        }
     }
 
     #[test]

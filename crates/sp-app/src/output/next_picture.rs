@@ -96,12 +96,13 @@ impl Pace {
 }
 
 /// Whether a screen's window set up with `mode` has its pictures paced here (see
-/// [`NextPicture::new`]): one whose surface never waits for its display, on any system, and
-/// every one on an Intel Mac (`intel_mac`). `asked` is the testing aid SOFTPRESENTER_SCREEN_PACE:
-/// 0 leaves an Intel Mac's to the system, as it was, and 1 paces them on any computer, to compare
-/// the two on one with no new build.
-pub(super) fn paced_here(mode: wgpu::PresentMode, intel_mac: bool, asked: Option<&str>) -> bool {
-    mode == wgpu::PresentMode::Mailbox || asked.map_or(intel_mac, |asked| asked.trim() != "0")
+/// [`NextPicture::new`]): one whose surface never waits for its display. `asked` is the testing
+/// aid SOFTPRESENTER_SCREEN_PACE: 1 paces the others too, to compare the two on one computer with
+/// no new build. An Intel Mac's surface, which doesn't keep to its display, was paced so for a
+/// while: on an iMac of 2015 a slide's dissolve then drew about 35 pictures a second, where its
+/// display shows 59.
+pub(super) fn paced_here(mode: wgpu::PresentMode, asked: Option<&str>) -> bool {
+    mode == wgpu::PresentMode::Mailbox || asked.is_some_and(|asked| asked.trim() != "0")
 }
 
 /// The refresh to pace a window to, for one the window system tells (both in thousandths of a
@@ -389,17 +390,14 @@ mod tests {
     }
 
     #[test]
-    fn an_intel_macs_screens_are_paced_here_and_others_only_where_nothing_else_paces_them() {
-        use wgpu::PresentMode::{Fifo, Mailbox};
-        // An Intel Mac's surface is asked to wait for its display, and gives pictures faster all the same.
-        assert!(paced_here(Fifo, true, None), "an Intel Mac's");
-        // An Apple silicon Mac, Windows, and Linux under X11: the system's own wait paces them.
-        assert!(!paced_here(Fifo, false, None), "one that waits for its display");
-        assert!(paced_here(Mailbox, false, None), "a Wayland desktop's");
-        // The testing aid turns an Intel Mac's off, and any computer's on.
-        assert!(!paced_here(Fifo, true, Some("0")));
-        assert!(paced_here(Fifo, false, Some("1")));
-        assert!(paced_here(Mailbox, false, Some("0")));
+    fn a_screens_window_is_paced_here_only_where_nothing_else_paces_it() {
+        use wgpu::PresentMode::{Fifo, FifoRelaxed, Mailbox};
+        assert!(paced_here(Mailbox, None), "a Wayland desktop's");
+        assert!(!paced_here(Fifo, None) && !paced_here(FifoRelaxed, None), "one that waits for its display");
+        // The testing aid paces the others too, and leaves a Wayland desktop's as it is.
+        assert!(paced_here(Fifo, Some("1")));
+        assert!(!paced_here(Fifo, Some("0")));
+        assert!(paced_here(Mailbox, Some("0")));
     }
 
     #[test]

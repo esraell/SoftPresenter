@@ -2446,8 +2446,7 @@ pub(crate) mod tests {
             mixer.add(video);
             until("it is open", || gone_for(gone).is_none());
             some_time();
-            let behind = Counted::behind_for_a_while(&frame, &began);
-            assert!(behind.abs() < WITH_ITS_CLOCK, "{behind:.3} s behind its clock");
+            Counted::keeps_to_its_clock("begun as the next output opens", &frame, &began);
         });
         let heard = frames_heard(&fake, 1);
         assert_eq!((heard[0].0, heard[0].1), (2, 0), "from its first frame, on the next output");

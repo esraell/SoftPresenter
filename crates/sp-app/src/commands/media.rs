@@ -215,7 +215,7 @@ impl Against {
                 state.map_or(Against::Nothing, |state| Against::MediaPlaylists(state.media_playlists.clone()))
             }
             Against::Bin(_) => Against::Bin(seen.bin.to_vec()),
-            Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+            Against::Shown(..) => Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last()),
             Against::Video(layer, _) => Against::Video(*layer, seen.videos.on(*layer).id),
         }
     }
@@ -258,6 +258,8 @@ pub(crate) struct Seen<'a> {
     themes: &'a [sp_model::Theme],
     bin: &'a [MediaItem],
     live: Option<usize>,
+    /// The picture asked for that is still being read (`App::picture_waited_for`).
+    waited: Option<usize>,
     /// The player's own state (`Player::playing`), not the tab's copy, which is brought up to
     /// date only each tick: a second `audio pause on` sent at once is told "already".
     playing: Playing,
@@ -326,10 +328,16 @@ impl<'a> Seen<'a> {
             themes: &app.themes,
             bin: app.show.media(),
             live: app.show.live_media(),
+            waited: app.picture_waited_for(),
             playing: app.player.playing(),
             here: app.only_at_the_computer(crate::remote::policy::AtComputer::FollowFolder),
             videos: Videos::of(app),
         }
+    }
+
+    /// The picture or video asked for last: one still being read, or else the one that shows.
+    fn asked_last(&self) -> Option<usize> {
+        self.waited.or(self.live)
     }
 
     fn ready(&self) -> Result<&'a HomeState, String> {
@@ -1132,7 +1140,7 @@ fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
     if count == 0 {
         return Err("The media bin is empty.".to_owned());
     }
-    let to = match seen.live {
+    let to = match seen.asked_last() {
         Some(at) if forward => (at + 1) % count,
         Some(at) => (at + count - 1) % count,
         None => 0,
@@ -1140,7 +1148,7 @@ fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
     let name = &seen.bin[to].name;
     Ok(planned(
         Change::StepBin { to, said: format!("Showing {name} behind the words.") },
-        Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live),
+        Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last()),
         tf("control.plan.media.show", "Show {item} behind the words.", &[("item", name)]),
         json!({ "does": "show", "item": item_json(seen.bin, to) }),
     ))
@@ -1429,7 +1437,7 @@ fn video_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
         } else {
             t("control.plan.media.ndi_unmute", "Let the NDI item's sound be heard.")
         };
-        let against = Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.live);
+        let against = Against::Shown(seen.bin.iter().map(|item| item.id).collect(), seen.asked_last());
         let data = json!({ "does": "mute", "id": id, "muted": muted });
         return Ok(planned(Change::NdiMute { id, muted }, against, words.to_owned(), data));
     }
@@ -1784,6 +1792,17 @@ mod tests {
         typed.iter().map(|word| (*word).to_owned()).collect()
     }
 
+    /// Next goes on from a picture still being read, not from the one that still shows.
+    #[test]
+    fn next_goes_on_from_a_picture_still_being_read() {
+        let mut bench = Bench::new();
+        bench.live = Some(2);
+        let words = words(&["media", "next"]);
+        let said = |seen: Seen<'_>| plan_words(&seen, &words).expect("a media row on plan and apply").unwrap().words;
+        assert_eq!(said(bench.seen()), "Show Olive.png behind the words.");
+        assert_eq!(said(Seen { waited: Some(0), ..bench.seen() }), "Show Sky.png behind the words.");
+    }
+
     /// A window's state with an audio playlist of two tracks and one more playlist, a media
     /// playlist, and a bin of two pictures and an input tile.
     struct Bench {
@@ -1855,6 +1874,7 @@ mod tests {
                 themes: &[],
                 bin: &self.bin,
                 live: self.live,
+                waited: None,
                 playing: self.playing,
                 here: self.here.clone(),
                 videos: Videos {

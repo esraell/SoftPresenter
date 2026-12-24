@@ -13,7 +13,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::resample::Frame;
 use super::stream::Shared;
@@ -23,6 +23,28 @@ pub const BLOCK: usize = 256;
 
 /// How long a fade that only keeps a change from clicking lasts: 10 ms.
 const DECLICK: Duration = Duration::from_millis(10);
+
+/// A sound output that asks for nothing for this long (a display with the speakers in it asleep)
+/// has stopped, and isn't only taking its sound in large parts.
+const STOPPED: Duration = Duration::from_millis(100);
+
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// In tests the time stands still but for what a test adds to it ([`TIME`]), so a busy computer
+/// is no sound output that stopped.
+#[cfg(test)]
+fn now() -> Instant {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *BEGAN.get_or_init(Instant::now) + TIME.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static TIME: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
 
 /// What the window asks of the deck.
 pub enum Order {
@@ -147,6 +169,13 @@ pub struct Deck {
     returned: SyncSender<Arc<Shared>>,
     controls: Arc<Controls>,
     rate: u32,
+    /// It plays live sound, which goes on while there is no sound output: held back, it would
+    /// come that much after its pictures once there is one.
+    pub live: bool,
+    /// When the block before was made.
+    filled: Option<Instant>,
+    /// The frames the track playing had waiting then.
+    waited: usize,
     current: Option<Voice>,
     /// A track asked to play, waiting for its first frames.
     waiting: Option<(Arc<Shared>, Duration)>,
@@ -172,6 +201,9 @@ impl Deck {
             returned,
             controls,
             rate: rate.max(1),
+            live: false,
+            filled: None,
+            waited: 0,
             current: None,
             waiting: None,
             then: None,
@@ -248,6 +280,7 @@ impl Deck {
                 self.fade_out(old, fade);
             }
             let length = self.frames(fade.max(DECLICK));
+            self.waited = 0;
             self.current = Some(Voice { stream, ramp: Ramp::In { length, done: 0 } });
         }
     }
@@ -274,11 +307,34 @@ impl Deck {
         self.current = Some(Voice { stream, ramp });
     }
 
+    /// The output stopped for `missed` and goes on by itself. Live sound went on coming, and what
+    /// would have played meanwhile is let go: played now, all after it would be that much behind
+    /// its pictures. As much is kept as waited before it stopped, or as it begins with.
+    fn catch_up(&mut self, missed: Duration) {
+        let missed = self.frames(missed) as usize;
+        let Some(Voice { stream, .. }) = &self.current else { return };
+        let waiting = stream.ring.len();
+        let kept = waiting.saturating_sub(missed).max(self.waited).max(stream.start_level);
+        let mut let_go = waiting.saturating_sub(kept);
+        while let_go > 0 {
+            let part = let_go.min(BLOCK);
+            stream.ring.take(&mut self.scratch[..part]);
+            let_go -= part;
+        }
+        self.unpaused = 0.0;
+    }
+
     /// Makes the next block.
     fn fill(&mut self) {
         self.obey();
         self.block = [[0.0; 2]; BLOCK];
-        if sp_video::sound::unheard() {
+        let now = now();
+        let since = self.filled.replace(now).map_or(Duration::ZERO, |before| now.duration_since(before));
+        if self.live && since >= STOPPED && !sp_video::sound::unheard() {
+            self.catch_up(since);
+        }
+        self.waited = self.current.as_ref().map_or(0, |current| current.stream.ring.len());
+        if sp_video::sound::unheard() && !self.live {
             // No sound output just now: the tracks wait where they are, and come in from
             // silence once there is one.
             self.unpaused = 0.0;

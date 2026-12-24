@@ -6028,6 +6028,11 @@ fn a_track_is_played_by_an_assistant_with_full_control_and_its_outcome_said() {
         playing()
     });
     assert!(goes_on || plays["text"] != "Playing Prelude.", "{plays}: its place stays{}", run.context());
+    if !goes_on && copy.ok(&["status"]).data()["audio"]["waiting_for_sound_output"] == true {
+        let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({plays})");
+        copy.quit();
+        return;
+    }
     let shown = if goes_on { "played" } else { "only waited for the sound output" };
     let _ = writeln!(std::io::stderr(), "agent_contract: {name}: the track {shown} ({})", plays["text"]);
     let moved = unhurried(&copy, &token, &["audio", "next"]);
@@ -6514,7 +6519,8 @@ fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
     let Some(copy) = with_full_control(&run) else { return };
     silent_tracks(&run, &copy, &["Prelude", "Organ", "Choir"]);
     let plays = copy.sp(&["audio", "play", "Prelude"]);
-    if !plays.ok() && plays.text().contains("sound output") {
+    // With none it is refused, or waits for one, and the reply says so.
+    if plays.text().contains("sound output") {
         let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: no sound output ({})", plays.text());
         copy.quit();
         return;

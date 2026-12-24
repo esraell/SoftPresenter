@@ -43,9 +43,12 @@ pub(super) const BROKEN_TOLD: u32 = 3;
 /// may tell of the same one without end, as fast as it can, until the output is opened again.
 const BROKEN_RESTS: Duration = Duration::from_millis(20);
 
+/// How long an output that is to move is tried once a second (see [`keep`]).
+const MOVES_WITHIN: Duration = Duration::from_secs(10);
+
 /// Opens an output: a part of the one opening the app holds, opened now if none is held. With no
-/// card that opens it is no error (see [`Output::gone`]), but with only keys on displays it is:
-/// no card is wanted then.
+/// card that opens it is no error (see [`Output::gone`]), nor with only keys on displays, when no
+/// card is wanted ([`withheld`]): what plays is heard once a fill is on one.
 pub(super) fn open() -> Result<Output, String> {
     let shared = Shared::now()?;
     let Form { channels, rate } = shared.form;
@@ -96,9 +99,6 @@ impl Shared {
         let mut one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(shared) = one.upgrade() {
             return Ok(shared);
-        }
-        if withheld() {
-            return Err(ONLY_KEYS.to_owned());
         }
         let shared = Arc::new(Shared::open()?);
         *one = Arc::downgrade(&shared);
@@ -238,6 +238,7 @@ fn hold<S>(
     };
     keep(stream, held, broken, moved, stands_in, || {
         let ready = catch_panic(|| open(Some(form)))?;
+        let opened = ready.form;
         let reader = kept.next_reader();
         let id = reader.id;
         let before = kept.turn.silent.load(Ordering::Relaxed);
@@ -247,6 +248,12 @@ fn hold<S>(
         let missed = kept.keep_up();
         kept.read_by(id);
         set_gone(gone, false);
+        if opened != form {
+            say(&format!(
+                "the sound output was opened at {} Hz with {} channels: what plays at {} Hz with {} is converted",
+                opened.rate, opened.channels, form.rate, form.channels
+            ));
+        }
         Ok((stream, missed))
     })
 }
@@ -276,9 +283,13 @@ fn filled_with_silence(kept: &Kept, before: u64, buffer: Option<u32>) {
             None => asked > 0 && since.elapsed() >= FILLED_AFTER,
         };
         if filled {
-            return;
+            break;
         }
     }
+    crate::trace_sync(format!(
+        "sync sound card opened again: {asked} silent frames asked for in {:.1} ms (its buffer: {buffer:?})",
+        began.elapsed().as_secs_f64() * 1000.0
+    ));
 }
 
 /// The default output, with the system's usual buffer. An error the stream's thread tells of is
@@ -375,6 +386,9 @@ fn keep<S>(
     // When it may be opened again, and the wait after the opening before.
     let mut apart = OPENED_AGAIN_APART;
     let mut next = Instant::now() + if stream.is_none() { apart } else { Duration::ZERO };
+    // It was to move, and until then is tried once a second, however long none opened before: a
+    // display that is back may let its card be opened only a moment later.
+    let mut moved_until = None::<Instant>;
     loop {
         let wait = if stream.is_some() { KEEPER_LOOKS } else { KEEPER_STANDS_IN };
         if let Err(RecvTimeoutError::Disconnected) = held.recv_timeout(wait) {
@@ -413,6 +427,9 @@ fn keep<S>(
         }
         let why = std::mem::take(&mut *told()).first;
         seen = 0;
+        if moving.is_some() {
+            moved_until = Some(Instant::now() + MOVES_WITHIN);
+        }
         let worked = match open() {
             Ok((new, missed)) => {
                 stream = Some(new);
@@ -451,7 +468,8 @@ fn keep<S>(
             }
         };
         // Counted from the end of this opening, however long it took (every output tried in turn).
-        apart = wait_after(apart, worked, OPENED_AGAIN_MOST);
+        let moves = moved_until.is_some_and(|until| Instant::now() < until);
+        apart = if moves { OPENED_AGAIN_APART } else { wait_after(apart, worked, OPENED_AGAIN_MOST) };
         next = Instant::now() + apart;
     }
 }
@@ -606,6 +624,48 @@ mod tests {
         drop(hold);
         assert_eq!(keeper.join().unwrap(), 2);
         assert_eq!(seen.lock().unwrap().last().map(String::as_str), Some("closed vc4hdmi0"));
+    }
+
+    /// A display was away so long that its card is tried only seldom. It is back, and the card
+    /// opens only at the second try: that comes within a few seconds, not half a minute later.
+    #[test]
+    fn a_card_that_is_back_is_tried_again_soon_however_long_it_was_away() {
+        let (tries, back) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+        let (hold, held) = sync_channel::<()>(0);
+        let keeper = std::thread::spawn({
+            let (tries, back) = (tries.clone(), back.clone());
+            move || {
+                let mut told = false;
+                let moved = {
+                    let back = back.clone();
+                    move || {
+                        (back.load(Ordering::Relaxed) && !std::mem::replace(&mut told, true))
+                            .then(|| "to it".to_owned())
+                    }
+                };
+                keep(
+                    None::<()>,
+                    &held,
+                    &Broken::default(),
+                    moved,
+                    |_| {},
+                    move || {
+                        let mut tries = tries.lock().unwrap();
+                        tries.push(Instant::now());
+                        // Tried after 1 s and 2 s while it is away: 4 s would come next.
+                        if tries.len() < 4 { Err("no card".to_owned()) } else { Ok(((), Duration::ZERO)) }
+                    },
+                )
+            }
+        });
+        until("it was tried twice", || tries.lock().unwrap().len() == 2);
+        back.store(true, Ordering::Relaxed);
+        until("it opened", || tries.lock().unwrap().len() == 4);
+        let tries = tries.lock().unwrap().clone();
+        assert!(tries[2] - tries[1] < Duration::from_millis(1500), "tried at once: {:?}", tries[2] - tries[1]);
+        assert!(tries[3] - tries[2] < Duration::from_secs(3), "and soon again: {:?}", tries[3] - tries[2]);
+        drop(hold);
+        assert_eq!(keeper.join().unwrap(), 1);
     }
 
     /// No card opens as the first sound is asked for: a video's sound goes by the clock from its

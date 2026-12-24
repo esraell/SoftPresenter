@@ -1116,8 +1116,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a video's sound has started because FFmpeg's sound hadn't come is made up for: as much of what
   comes after is skipped, so the sound is back in step with the pictures.
   The app never holds, slows or stretches the sound for the pictures. A picture that comes
-  after its time has wholly passed is not shown, though one is still shown five times a
-  second. Pictures that stay behind for a second are started again where the sound will be
+  late is still shown: the one before it would stand in its place, further yet from the
+  sound. Pictures 40 ms late or more (at under 25 a second, one picture's time) are behind;
+  less is not seen. Only once they have been behind for a second are those left out, but for
+  five a second. Pictures that stay behind for a second are started again where the sound will be
   two seconds on, by a second FFmpeg that runs beside the first and takes over when its
   first picture is ready. Until then the screens show the first FFmpeg's pictures, five a
   second and up to a second behind the sound. If the pictures came no faster than they
@@ -1144,8 +1146,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its file's start keeps its first packet: in Matroska and WebM files, AAC and Opus sound came
   20 to 23 ms ahead of the pictures, its first packet (timed before 0) dropped. Its time goes
   round where its pictures do. The last picture's stand while such a pass is started counts as
-  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does (the
-  stand as a video with a start point goes round to it doesn't yet).
+  repeated pictures in the log's `[video]` line, as a stand inside FFmpeg's own loop does, and
+  as the one does while a Mac's own player goes back to a looping video's start (the stand as a
+  video with a start point goes round to it doesn't yet).
   A video FFmpeg plays behind the words, in a slide box or on the Announcements layer can come
   as planes (brightness, and colour at a quarter of the pixels). When FFmpeg is asked to decode
   on the graphics chip it hands over two planes (NV12). When it runs without the chip's decoder,
