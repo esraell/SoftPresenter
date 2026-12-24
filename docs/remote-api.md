@@ -1016,8 +1016,9 @@ Refused before they reach the app, with words saying so (read as the app would r
   the command is carried out and again as each message is sent. That is set up at the computer; every device paired (whatever its role) and a Stream
   Deck's key, a room phone and an AI assistant only list them (`outputs`, `output list`), and
   their list never says where an output sends;
-- **AirPlay**: `mirror …`, and the answer to "may this device show its screen?"
-  (`notices answer N mirror:allow|mirror:deny`): a device is let onto the screens at the computer;
+- **AirPlay**: `mirror …` (switching it on or off, its name, whether each device is asked about).
+  The answer to "may this device show its screen?" (`notices answer N mirror:allow|mirror:deny`)
+  is open to a page with Control, and to a room phone at a Room box only;
 - **the app's language**: `settings set language=…`;
 - **starting with the computer**: `settings set start_at_login=…` (Settings › About › Start when
   this computer starts, the computer's own sign-in items);

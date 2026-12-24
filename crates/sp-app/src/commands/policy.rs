@@ -46,8 +46,6 @@ pub enum Why {
     OneWordSong,
     /// Every song read again: one at a time from a page.
     ReloadAll,
-    /// Letting a device show its screen is decided at the computer.
-    Mirror,
     /// Reading the saved sign-ins again may have macOS ask at the computer.
     Keychain,
     /// Anonymous reports are turned on or off at the computer.
@@ -114,11 +112,6 @@ impl Refusal {
                 t("remote.refused.reload_all", "From the remote page, name the song to read again: song reload SONG")
                     .to_owned()
             }
-            Why::Mirror => t(
-                "remote.at_computer.mirror",
-                "Letting a phone, iPad or Mac show its screen is decided at the computer, not from the remote page.",
-            )
-            .to_owned(),
             Why::Keychain => t(
                 "remote.at_computer.keychain",
                 "Reading the saved sign-ins again is done at the computer, where macOS may ask, not from the remote page.",
@@ -329,7 +322,6 @@ fn at_computer(spec: &Spec, words: &[String]) -> Why {
         "song.new-file" | "prop.new-picture" => Why::OneWordName(spec.words.join(" ")),
         "slide.web" | "object.add-web" | "object.set-url" => at(At::WebPage),
         "screen.add-ndi" | "screen.set-ndi" => at(At::Ndi),
-        "notices.answer-mirror" => Why::Mirror,
         "notices.answer-keychain" => Why::Keychain,
         "notices.answer-reports" => Why::Reports,
         "settings.set-language" => Why::Language,

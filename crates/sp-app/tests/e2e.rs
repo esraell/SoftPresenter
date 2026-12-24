@@ -23402,3 +23402,109 @@ fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
     assert!(!props().contains("Hall Logo"), "{}", props());
     boxed.quit().assert_clean(&room_run);
 }
+
+/// At a room's box, its phones run AirPlay as they run any video input: they add the tile, let
+/// a device in or turn it away, and show it. The switch stays the computer's: once off there, a
+/// phone can't bring it back by taking the tile away and adding it. On an ordinary computer a
+/// room phone lets nobody in.
+#[test]
+#[cfg(unix)]
+fn a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only() {
+    let Some(run) = Run::new("a_room_phone_lets_a_screen_in_at_the_rooms_own_box_only") else { return };
+    let mirror = StandInMirror::new(&run);
+    let program = mirror.program();
+    let boxed = run.start_with(&["--screens-only"], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
+    let (page, mut phone) = joined_room_phone(&run, &boxed);
+    let ok = |phone: &mut remote::Socket, id: u64, args: &[&str]| {
+        let reply = page.command(phone, id, args);
+        assert_eq!(reply["ok"], true, "{args:?}: {reply}{}", run.context());
+        reply
+    };
+    // The phone adds it, which switches it on.
+    ok(&mut phone, 1, &["media", "input", "add", "AirPlay"]);
+    wait_for_mirror(&boxed, "it listening", |mirror| mirror["on"] == true && !mirror["port"].is_null());
+    let question = |name: &str| {
+        let mut id = String::new();
+        wait_until(&run, "the question in the notices", Duration::from_secs(20), || {
+            let notices = boxed.ok(&["notices"]).data;
+            let found = notices
+                .as_array()
+                .and_then(|all| all.iter().find(|one| one["text"].as_str().is_some_and(|text| text.contains(name))));
+            id = found.map(|one| one["id"].to_string()).unwrap_or_default();
+            !id.is_empty()
+        });
+        id
+    };
+    // One is turned away, the next let in: nothing is on the screens until the phone shows it.
+    mirror.says(&serde_json::json!({"event": "asks", "id": 1, "name": "A stranger"}));
+    let asked = question("A stranger");
+    ok(&mut phone, 2, &["notices", "answer", &asked, "mirror:deny"]);
+    mirror.says(&serde_json::json!({"event": "asks", "id": 2, "name": "Anna's iPhone"}));
+    let asked = question("Anna's iPhone");
+    ok(&mut phone, 3, &["notices", "answer", &asked, "mirror:allow"]);
+    wait_until(&run, "both answers at the helper", Duration::from_secs(20), || {
+        mirror.heard().contains(r#"{"deny":1}"#) && mirror.heard().contains(r#"{"allow":2}"#)
+    });
+    mirror.says(&serde_json::json!({"event": "connected", "id": 2, "name": "Anna's iPhone"}));
+    mirror.sends(2);
+    wait_for_mirror(&boxed, "its picture", |mirror| mirror["pictures"].as_u64().unwrap_or(0) > 0);
+    assert!(boxed.status()["media"].is_null(), "it went on the screens by itself{}", run.context());
+    ok(&mut phone, 4, &["media", "show", "AirPlay"]);
+    boxed.wait_for("the screen shown", Duration::from_secs(10), |status| status["media"] == "AirPlay");
+
+    // The switch is the computer's, on and off, and so is whether it asks.
+    for (id, args) in [(5, &["mirror", "off"][..]), (6, &["mirror", "ask", "off"])] {
+        assert_eq!(page.command(&mut phone, id, args)["ok"], false, "{args:?}");
+    }
+    boxed.ok(&["mirror", "off"]);
+    boxed.ok(&["media", "delete", "AirPlay", "--yes"]);
+    ok(&mut phone, 7, &["media", "input", "add", "AirPlay"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(boxed.ok(&["mirror"]).data["on"], false, "switched off at the computer stays off");
+    boxed.quit().assert_clean(&run);
+
+    // An ordinary computer, with a window: the question is not a room phone's to answer.
+    let other = run.beside();
+    let copy = other.start_with(&[], &[("SOFTPRESENTER_MIRROR_HELPER", &program)]);
+    let (page, mut phone) = joined_room_phone(&other, &copy);
+    copy.ok(&["mirror", "on"]);
+    wait_for_mirror(&copy, "it listening", |mirror| !mirror["port"].is_null());
+    mirror.says(&serde_json::json!({"event": "asks", "id": 9, "name": "Tom's iPad"}));
+    wait_for_mirror(&copy, "the question", |mirror| mirror["asking"][0]["id"] == 9);
+    let notices = copy.ok(&["notices"]).data;
+    let asked = notices
+        .as_array()
+        .and_then(|all| all.iter().find(|one| one["text"].as_str().is_some_and(|text| text.contains("Tom's iPad"))));
+    let asked = asked.expect("the question")["id"].to_string();
+    let refused = page.command(&mut phone, 1, &["notices", "answer", &asked, "mirror:allow"]);
+    assert_eq!((refused["ok"].as_bool(), refused["code"].as_str()), (Some(false), Some("refused_role")), "{refused}");
+    assert!(!mirror.heard().contains(r#"{"allow":9}"#));
+    copy.quit().assert_clean(&other);
+}
+
+/// The remote page switched on in a copy, and a phone let in with the room's code.
+#[cfg(unix)]
+fn joined_room_phone(run: &Run, copy: &Copy<'_>) -> (remote::Page, remote::Socket) {
+    assert!(run.sp_with_input(&["remote", "password"], Some("a password for this test")).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    copy.ok(&["remote", "port", &port.to_string()]);
+    copy.ok(&["remote", "on"]);
+    let certificate = std::fs::read(run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let code = opened.data["url"].as_str().and_then(|url| url.rsplit('/').next()).expect("the code").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let origin = page.origin();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let token = joined
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the phone's token")
+        .to_owned();
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    (page, phone)
+}

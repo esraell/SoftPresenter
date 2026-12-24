@@ -4047,11 +4047,14 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Answer a question, as its button does.")
         .ex(&["notices answer 1 outside:reload", "notices answer 1 drop:add"]).seen(Seen::Always),
-    // Letting a device show its screen is decided at the computer.
-    row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, Computer)
+    // Letting a device show its screen: at the computer, from a page with Control, and at a Room
+    // box from its phones, as nobody sits at it. With an AirPlay box on the screens the picture
+    // is seen at once.
+    row("notices.answer-mirror", Settings, &["notices", "answer"], Configure, NotButtons)
+        .room_at_a_box()
         .params(&[Param::Name { key: "notice", of: Kind::Notice }, Param::Words { key: "answer", most: 1 }])
         .says("Let a device show its screen, or not, as the question's button does.")
-        .ex(&["notices answer 1 mirror:allow"]),
+        .ex(&["notices answer 1 mirror:allow"]).seen(Seen::Always),
     // Reading the saved sign-ins again may have the computer ask the person at it first.
     row("notices.answer-keychain", Settings, &["notices", "answer"], Machine, Computer)
         .params(&[
