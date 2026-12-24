@@ -18,19 +18,24 @@ use sp_model::{
 };
 
 use super::library::Own;
-use super::{NotImported, Refused, file_name, import_document_with, is_song_document, title_from_name, unreadable};
+use super::library_folder::child;
+use super::{
+    NotImported, Refused, file_name, import_document_with, is_song_document, is_taken_by_itself, title_from_name,
+    unreadable,
+};
 use crate::find_songs;
 use crate::pro_media::{Found, Shown};
 
 const SONGS: &str = "Libraries";
 const LISTS: &str = "Playlists";
 
-/// Its songs' folder and the files of its lists: the rest (its pictures, what somebody put beside them)
-/// is looked through as any folder is.
-pub fn own(folder: &Path) -> Own {
+/// The files of its lists, and its songs' folder, of which the song documents are the library's: the
+/// rest (its pictures, what somebody put beside them) is looked through as any folder is.
+pub(super) fn own(folder: &Path) -> Own {
     let lists = std::iter::once(PLAYLISTS).chain(OTHER_LISTS.map(|(file, _)| file));
-    let lists = lists.map(|file| folder.join(LISTS).join(file));
-    Own::these(std::iter::once(folder.join(SONGS)).chain(lists).collect())
+    let these = lists.map(|file| folder.join(LISTS).join(file)).collect();
+    let songs = child(folder, SONGS, true).map(|songs| songs.path());
+    Own { these, through: songs.into_iter().collect(), ..Own::default() }
 }
 
 /// The file of its playlists, as it is said.
@@ -67,7 +72,7 @@ pub struct SongFile {
 #[derive(Default)]
 struct Looked {
     songs: Vec<SongFile>,
-    /// Files there that are no song documents, and folders that can't be looked in, by name.
+    /// Files there that no import takes, and folders that can't be looked in, by name.
     others: Vec<String>,
     /// How many files and folders were past the most looked at.
     cut: usize,
@@ -129,7 +134,9 @@ fn look(folder: &Path, until: &dyn Fn() -> bool) -> Result<Looked, Refused> {
                     looked.cut += 1;
                 }
             } else if !is_song_document(&path) {
-                looked.others.push(name);
+                if !is_taken_by_itself(&path, marks.cloud) {
+                    looked.others.push(name);
+                }
             } else if looked.songs.len() >= MOST_CARRIED_SONGS {
                 looked.cut += 1;
             } else {

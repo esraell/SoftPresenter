@@ -18,7 +18,7 @@ use super::library_folder::{
     add, child, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
 };
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
-use super::{Refused, Why, file_name, unreadable, verse_library};
+use super::{Refused, Why, file_name, is_taken_by_itself, unreadable};
 use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
@@ -44,22 +44,10 @@ pub fn is_one(path: &Path) -> bool {
     files.any(|entry| !marks(&entry).cloud && marked_song::is_one(&entry.path()))
 }
 
-/// The folders that are the library, of the folder they are in; or all of a folder of songs, but for
-/// another program's library in it ([`other_library`]).
-pub fn own(folder: &Path) -> Own {
-    match songs_of(folder) {
-        Some(songs) if songs != folder => {
-            let sets = child(folder, SETS, true).map(|sets| sets.path());
-            Own::these(std::iter::once(songs).chain(sets).collect())
-        }
-        _ => Own::all_but(other_library(folder, folder)),
-    }
-}
-
-/// Another program's library in the folder of songs, which its own reader reads. (In `path`, that has
-/// the folder of songs, it is the songs' file of all of `path`.)
-fn other_library(path: &Path, songs: &Path) -> Option<PathBuf> {
-    if songs == path { verse_library::in_folder(songs) } else { verse_library::whole(path) }
+/// The folders of its songs and sets, which are looked all through. No file there is the library's
+/// alone: its own have names that no other reader takes, and what others take is left to them.
+pub(super) fn own(folder: &Path) -> Own {
+    Own { through: songs_of(folder).into_iter().chain(named(folder, SETS)).collect(), ..Own::default() }
 }
 
 /// Every song of the library, handed to `each` as it is read, then its sets as playlists, then
@@ -78,7 +66,6 @@ fn read_marked(
     let refused = |why: Why| Refused { said: unreadable(&file_name(path), &why.words()), why };
     let songs = songs_of(path).ok_or_else(|| refused(Why::Reader(Reason::DocumentDamaged)))?;
     let mut left: Vec<LeftBehind> = Vec::new();
-    let other_library = other_library(path, &songs);
     // Each song by the name of its file, which is how a set names it; `None` for a name that
     // songs in two folders have.
     let mut by_name: HashMap<String, Option<(String, String)>> = HashMap::new();
@@ -86,13 +73,14 @@ fn read_marked(
         if until() {
             return Ok(());
         }
+        if is_taken_by_itself(&file.path, file.cloud) {
+            continue;
+        }
         let song = if file.cloud {
             no_words(&file, NoWords::InCloud)
         } else if std::fs::metadata(&file.path).is_err() {
             still_there(&songs).map_err(refused)?;
             no_words(&file, NoWords::Missing)
-        } else if other_library.as_ref() == Some(&file.path) {
-            continue;
         } else if !marked_song::is_one(&file.path) {
             add(&mut left, unknown(&file.path));
             continue;
@@ -141,6 +129,7 @@ fn read_marked(
                 each(Carried::Playlist(CarriedPlaylist { id: file.key, folders: file.folders, ..set }));
                 stays.into_iter().for_each(|kind| add(&mut left, kind));
             }
+            None if is_taken_by_itself(&file.path, file.cloud) => {}
             None => add(&mut left, unknown(&file.path)),
         }
     }
@@ -186,7 +175,7 @@ mod tests {
             tree.write(place, &song(title));
         }
         tree.write("Songs/Broken", b"<song><lyrics> One</lyrics>");
-        tree.write("Songs/readme.txt", b"Buy lamps");
+        tree.write("Songs/readme.pdf", b"Buy lamps");
         tree.write("Songs/.hidden", &song("Hidden"));
         let item = |name: &str| format!("<slide_group name=\"{name}\" type=\"song\"/>");
         let items = [item("harbour"), item("Tide"), item("Gone")].concat();
@@ -238,7 +227,7 @@ mod tests {
         };
         // Two songs have the second name, and none the third: neither is guessed at.
         assert_eq!(set.items, [item("Harbour", "Quiet Harbour"), item("/Tide", "Tide"), item("/Gone", "Gone")]);
-        let names = vec!["readme.txt".to_owned(), "Cut".to_owned()];
+        let names = vec!["readme.pdf".to_owned(), "Cut".to_owned()];
         assert_eq!(left, &LeftBehind { kind: LeftKind::Unknown, count: 2, names });
     }
 

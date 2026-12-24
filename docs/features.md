@@ -664,8 +664,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Find also takes a folder `Songs` of song files without an ending, whose lyrics are lines with marks
   (`[V1]`, `[C]`), with the sets in the folder `Sets` beside it as playlists. Such a folder dropped or
   chosen brings its songs, and says that Find brings its playlists.
-  Two of these libraries in one folder are both read, and what lies beside a library in its folder (in
-  OpenLP's folder of songs too) comes as from any folder. When one can't be read, the others come and it
+  Two of these libraries in one folder are both read, and what lies beside a library's own files, in
+  its folders of songs too, comes as from any folder. When one can't be read, the others come and it
   is said. Find says on its row that a library is from OpenLP or Quelea.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks

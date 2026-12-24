@@ -51,18 +51,13 @@ pub(super) fn is_chosen(file: &Path) -> bool {
 }
 
 /// The songs' file of a folder that is the program's data folder.
-pub(super) fn whole(folder: &Path) -> Option<PathBuf> {
+fn whole(folder: &Path) -> Option<PathBuf> {
     songs_in(folder).filter(|songs| songs.parent() != Some(folder) && is_songs(songs))
-}
-
-/// The songs' file that lies in this folder itself.
-pub(super) fn in_folder(folder: &Path) -> Option<PathBuf> {
-    child(folder, SONGS, false).map(|songs| songs.path()).filter(|songs| is_songs(songs))
 }
 
 /// The files of the program's data folder that are read or said ([`beside`]). What a person put beside
 /// them is found by itself.
-pub fn own(folder: &Path) -> Own {
+pub(super) fn own(folder: &Path) -> Own {
     let lists = LISTS.map(|(name, ..)| name).into_iter().chain(OTHERS).map(|name| list_file(folder, name));
     let bibles = within(folder, "bibles").into_iter().flat_map(|inside| entries(&inside)).filter(is_bible);
     Own::these(whole(folder).into_iter().chain(lists).chain(bibles.map(|bible| bible.path())).collect())

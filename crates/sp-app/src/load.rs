@@ -232,6 +232,14 @@ pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
 const LARGEST_SONG_FILE: u64 = 4 * 1024 * 1024;
 
+/// Whether an import takes this file of a library's folder by itself, so that the library's reader
+/// leaves it to that. One only in the cloud (`cloud`) isn't opened: its name says it.
+fn is_taken_by_itself(path: &Path, cloud: bool) -> bool {
+    is_importable_by_ending(path)
+        || is_song_file(path)
+        || (!cloud && std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) && is_importable(path))
+}
+
 /// True for a file SoftPresenter can import as a song (besides its own song files). An OpenLyrics
 /// file is told by what it holds, not by its `.xml` ending alone (see [`openlyrics::is_openlyrics`]).
 pub fn is_importable(path: &Path) -> bool {
@@ -588,20 +596,20 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
     };
     // What is in a folder, but for what its libraries have: they are one of the files. With the name of
     // the library that it goes into.
-    let mut owned: Vec<PathBuf> = Vec::new();
+    let mut claimed = library::Claimed::default();
     let mut files: Vec<(PathBuf, Option<String>)> = Vec::new();
     let mut inside_of = |folder: &Path, files: &mut Vec<(PathBuf, Option<String>)>| {
         let real = library::real(folder);
         let kinds = library::whole_kinds(&real);
-        let own = library::own(&real, &kinds);
+        let name = if kinds.is_empty() { name_of(folder) } else { whose(folder) };
+        let kinds = claimed.new_kinds(&real, kinds);
+        claimed.add(&real, &kinds);
         let mut inside = listed(&real);
-        inside.retain(|entry| !own.has(entry) && !library::is_own(&owned, entry));
-        if kinds.is_empty() {
-            return (inside, name_of(folder));
+        inside.retain(|entry| !claimed.has(entry));
+        if !kinds.is_empty() {
+            files.push((real, name.clone()));
         }
-        owned.extend(own.these);
-        files.push((real, whose(folder)));
-        (inside, whose(folder))
+        (inside, name)
     };
     for path in paths {
         if !path.is_dir() {

@@ -22,7 +22,7 @@ const DATABASE: &str = "database_new";
 const ITS_FILES: [&str; 5] = ["script", "log", "lobs", "data", "properties"];
 
 /// The database's files in its folder: a pack saved beside them is found by itself.
-pub fn own(folder: &Path) -> Own {
+pub(super) fn own(folder: &Path) -> Own {
     Own::these(ITS_FILES.iter().map(|ending| folder.join(format!("{DATABASE}.{ending}"))).collect())
 }
 

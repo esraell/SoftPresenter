@@ -968,8 +968,8 @@ struct Walk<'a> {
     entries: usize,
     /// The folders looked in already (a folder added inside Documents is looked in once).
     walked: HashSet<PathBuf>,
-    /// The folders listed as one library, so a folder added inside one isn't listed again.
-    libraries: Vec<PathBuf>,
+    /// What the libraries listed have, so nothing of them is listed again.
+    libraries: load::library::Claimed,
     /// The room the playlists found so far take, over all the libraries.
     lists: RefCell<Room>,
     /// Each folder's look takes this much longer (`SOFTPRESENTER_FIND_SONGS_SLOW`).
@@ -1015,7 +1015,7 @@ impl<'a> Walk<'a> {
             held: std::cell::Cell::default(),
             entries: 0,
             walked: HashSet::new(),
-            libraries: Vec::new(),
+            libraries: load::library::Claimed::default(),
             lists: RefCell::new(Room::for_lists(limits.lists)),
             slow: slow(),
             marks,
@@ -1119,7 +1119,7 @@ impl<'a> Walk<'a> {
         if self.cut() || !self.walked.insert(dir.to_path_buf()) {
             return Ok(());
         }
-        if self.skip.iter().any(|skip| skip == dir) || self.libraries.iter().any(|library| dir.starts_with(library)) {
+        if self.skip.iter().any(|skip| skip == dir) || self.libraries.has(dir) {
             return Ok(());
         }
         if !self.slow.is_zero() {
@@ -1143,23 +1143,11 @@ impl<'a> Walk<'a> {
         if entries.iter().any(|entry| marked(&entry.file_name().to_string_lossy())) {
             return Ok(());
         }
-        let kinds = self.libraries_of(dir, at, depth, shallow);
+        let kinds = self.libraries.new_kinds(dir, self.libraries_of(dir, at, depth, shallow));
         if !kinds.is_empty() {
-            // What its libraries have is listed by nobody else, nor when a folder inside is looked in;
-            // what else is there is looked through as in any folder.
-            let own = load::library::own(dir, &kinds);
-            if own.all {
-                self.libraries.push(dir.to_path_buf());
-            }
-            entries.retain(|entry| {
-                let path = entry.path();
-                let has = own.has(&path);
-                if has && !own.all {
-                    self.libraries.push(path);
-                }
-                !has
-            });
-            self.libraries.extend(own.these);
+            // What its libraries have is listed by nobody else; what else is there is looked through as in
+            // any folder.
+            self.libraries.add(dir, &kinds);
             for kind in kinds {
                 if let Ok(mut source) =
                     library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.stopped())
@@ -1168,7 +1156,7 @@ impl<'a> Walk<'a> {
                     self.say(Found::Source(Box::new(source)));
                 }
             }
-            if entries.is_empty() {
+            if self.libraries.has(dir) {
                 return Ok(());
             }
         }
@@ -1205,7 +1193,7 @@ impl<'a> Walk<'a> {
             }
             // Only by its name first: the system is asked about the files that may hold songs.
             let Some(ending) = ending_of(&path, shallow) else { continue };
-            if load::library::is_own(&self.libraries, &path) {
+            if self.libraries.has(&path) {
                 continue;
             }
             let mut marks = (self.marks)(entry);
@@ -2188,8 +2176,7 @@ fn from_words(source: &Source) -> String {
             tf("settings.find.from_openlp_at", "from OpenLP \u{b7} {where}", &at)
         }
         Some(Origin::Quelea) => tf("settings.find.from_quelea_at", "from Quelea \u{b7} {where}", &at),
-        Some(Origin::Marks) => tf("settings.find.with_marks_at", "lyrics with marks \u{b7} {where}", &at),
-        Some(Origin::OpenLp) | None => place,
+        Some(Origin::OpenLp | Origin::Marks) | None => place,
     }
 }
 
@@ -2213,14 +2200,17 @@ pub fn row_words(source: &Source) -> (String, String, String) {
         ),
         _ => from_words(source),
     };
+    // (A folder of files with marks is that to a person: song files.)
+    let of_marks = source.from == Some(load::library::Origin::Marks);
+    let what = if of_marks { Kind::SongFiles } else { source.kind }.name();
     let (name, line) = match source.kind {
         // A place that couldn't be looked in: the place, and its folder.
         Kind::Place => (place, source.path.display().to_string()),
-        kind if source.why.is_some() || source.cloud => (
+        _ if source.why.is_some() || source.cloud => (
             source.name.clone(),
-            tf("settings.find.line_unread", "{kind} \u{b7} {where}", &[("kind", kind.name()), ("where", &place)]),
+            tf("settings.find.line_unread", "{kind} \u{b7} {where}", &[("kind", what), ("where", &place)]),
         ),
-        kind => {
+        _ => {
             // A count and its word are never parted at a line's end.
             let songs =
                 tn("settings.find.songs", source.songs as u64, "{n} song", "{n} songs", &[]).replace(' ', "\u{a0}");
@@ -2229,7 +2219,7 @@ pub fn row_words(source: &Source) -> (String, String, String) {
                 tf(
                     "settings.find.line",
                     "{kind} \u{b7} {where} \u{b7} {songs}",
-                    &[("kind", kind.name()), ("where", &place), ("songs", &songs)],
+                    &[("kind", what), ("where", &place), ("songs", &songs)],
                 ),
             )
         }
@@ -3202,6 +3192,7 @@ pub(crate) mod tests {
         let found = search(at(&tree, &["Documents"]), Library::default(), Vec::new());
         let kinds: Vec<(&str, Kind)> = found.iter().map(|source| (source.name.as_str(), source.kind)).collect();
         assert_eq!(kinds, [("Worship", Kind::Folder), ("Old", Kind::SongFiles)]);
+        assert_eq!(row_words(&found[0]).1, "Song files \u{b7} Documents \u{203a} Worship \u{b7} 1\u{a0}song");
         let [list] = found[0].playlists.as_slice() else { panic!("one playlist: {found:#?}") };
         assert_eq!((found[0].fresh(), list.new.len(), list.missing), (1, 1, 0));
         assert_eq!(read_again(&found[0], &|| false, &mut Vec::new()).0.len(), 1);
