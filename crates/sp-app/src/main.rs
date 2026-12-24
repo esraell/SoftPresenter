@@ -4450,7 +4450,7 @@ struct Running {
     ndi_unsure: bool,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
-    /// The display each screen has in a copy that runs its screens only.
+    /// The display that is each screen's own in a copy that runs its screens only.
     room_had: screens::RoomHad,
     /// The times the system said the displays changed, as the log was told of them.
     displays_said: applog::Sparing,
