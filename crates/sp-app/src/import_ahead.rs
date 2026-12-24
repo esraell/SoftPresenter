@@ -175,6 +175,12 @@ impl Room {
         Room::of(most_held(crate::picture_reading::memory_in_all()))
     }
 
+    /// For the playlists of every library a search finds, held until they are brought in or another
+    /// search starts: this much at most, and less on a computer with little memory.
+    pub(crate) fn for_lists(most: usize) -> Room {
+        Room::of(most.min(most_held(crate::picture_reading::memory_in_all()) / 16))
+    }
+
     pub(crate) fn of(most: usize) -> Room {
         Room { most, held: 0, out: Vec::new(), partly: Vec::new() }
     }
