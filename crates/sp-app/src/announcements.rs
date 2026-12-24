@@ -34,14 +34,9 @@ fn announcement_end_action(item: &MediaItem) -> VideoEnd {
     item.video.end_action.unwrap_or(VideoEnd::Loop)
 }
 
-fn announcement_video_player(
-    item: &MediaItem,
-    looping: bool,
-    with_ffmpeg: bool,
-    volume: f32,
-) -> Result<sp_video::Player, String> {
+fn announcement_video_player(item: &MediaItem, looping: bool, volume: f32) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping, range: crate::video_range(item.video) };
-    video_sound::open(&item.path, with_ffmpeg, begin, volume)
+    video_sound::open(&item.path, begin, volume)
 }
 
 /// Something asked to play on the Announcements layer.
@@ -479,7 +474,7 @@ impl crate::App {
             } else {
                 announcement_end_action(&item) == VideoEnd::Loop
             };
-            match self.open_announcement_video(&item, loops, false) {
+            match self.open_announcement_video(&item, loops) {
                 Ok(player) => video = Some(player),
                 Err(problem) => {
                     crate::applog::problem("announcements", &problem);
@@ -593,15 +588,10 @@ impl crate::App {
     }
 
     /// Opens a video for the layer: playing, looping or not.
-    fn open_announcement_video(
-        &self,
-        item: &MediaItem,
-        looping: bool,
-        with_ffmpeg: bool,
-    ) -> Result<sp_video::Player, String> {
+    fn open_announcement_video(&self, item: &MediaItem, looping: bool) -> Result<sp_video::Player, String> {
         let path = &item.path;
         let volume = self.video_volume(Place::Announcements(item.id));
-        let mut player = announcement_video_player(item, looping, with_ffmpeg, volume)?;
+        let mut player = announcement_video_player(item, looping, volume)?;
         player.play();
         crate::applog::event(
             "announcements",
@@ -821,35 +811,14 @@ impl crate::App {
         let on = self.announcing.as_mut()?;
         let player = on.video.as_mut()?;
         crate::applog::problem("announcements", &problem);
-        let uses_ffmpeg = player.uses_ffmpeg();
-        let item = self
-            .announcing
-            .as_ref()
-            .and_then(|on| on.item)
-            .and_then(|id| self.show.media().iter().find(|item| item.id == id));
-        let fallback = match item {
-            Some(item) if !uses_ffmpeg => {
-                let looping = if matches!(what, Announce::MediaPlaylist(_)) {
-                    !self.announcement_has_others()
-                } else {
-                    announcement_end_action(item) == VideoEnd::Loop
-                };
-                self.open_announcement_video(item, looping, true)
-            }
-            _ => Err(problem),
-        };
-        let on = self.announcing.as_mut()?;
-        match fallback {
-            Ok(player) => {
-                // The screens take the pictures from FFmpeg now; the same slide, so no dissolve.
-                if let Some((_, frames)) = on.shown.video.as_mut() {
-                    *frames = player.frames();
-                }
-                on.video = Some(player);
-                let shown = on.shown.clone();
-                if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
-                    output.send(OutputMsg::Announcement(Some(shown)));
-                }
+        // The screens go on taking its pictures, FFmpeg's now.
+        let goes_on = if player.uses_ffmpeg() { Err(problem) } else { player.go_on_with_ffmpeg() };
+        match goes_on {
+            Ok(()) => {
+                crate::applog::event(
+                    "announcements",
+                    &format!("playing the video {} with FFmpeg instead", crate::file_name(player.path())),
+                );
                 Some(Instant::now() + Duration::from_millis(100))
             }
             Err(problem) => {
@@ -1117,7 +1086,11 @@ mod tests {
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {
         crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
             let item = MediaItem::new("Notices".to_owned(), path.to_owned());
-            announcement_video_player(&item, true, with_ffmpeg, 0.0)
+            let mut player = announcement_video_player(&item, true, 0.0)?;
+            if with_ffmpeg {
+                player.go_on_with_ffmpeg()?;
+            }
+            Ok(player)
         });
     }
 

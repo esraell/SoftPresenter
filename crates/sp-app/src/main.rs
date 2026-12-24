@@ -6174,7 +6174,7 @@ impl App {
         // and the system's player reads its file on a thread of its own (which the system has
         // kept waiting for minutes); each says in the log how long it took (`tick_video`).
         let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-        match video_sound::open(&item.path, false, begin, volume) {
+        match video_sound::open(&item.path, begin, volume) {
             Ok(mut player) => {
                 let engine = if player.uses_ffmpeg() { "FFmpeg" } else { "the system's player" };
                 applog::event("video", &format!("opening {} with {engine}", item.path.display()));
@@ -7257,9 +7257,7 @@ impl App {
         if self.slide_videos.is_empty() {
             return None;
         }
-        let quiet = self.quiet();
         let mut wait = Duration::from_secs(1);
-        let mut switched = false;
         let mut troubles: Vec<(String, String)> = Vec::new();
         for video in &mut self.slide_videos {
             let video_sound::BoxVideo { file, player, .. } = &mut *video;
@@ -7279,13 +7277,11 @@ impl App {
             if player.problem().is_none() || player.uses_ffmpeg() || self.slide_video_refused.contains(file) {
                 continue;
             }
-            let path = images::resolve(file);
-            let Some(path) = path.filter(|path| video.go_to_ffmpeg(path, quiet).is_ok()) else {
-                self.slide_video_refused.insert(video.file.clone());
+            if player.go_on_with_ffmpeg().is_err() {
+                self.slide_video_refused.insert(file.clone());
                 continue;
-            };
-            applog::event("video", &format!("playing {} in a box with FFmpeg instead", path.display()));
-            switched = true;
+            }
+            applog::event("video", &format!("playing {} in a box with FFmpeg instead", player.path().display()));
         }
         for (file, problem) in troubles {
             applog::event("video", &format!("could not play {file} in a box on the slide: {problem}"));
@@ -7293,9 +7289,6 @@ impl App {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.trouble(problem);
             }
-        }
-        if switched {
-            self.refresh_output();
         }
         Some(Instant::now() + wait)
     }
@@ -7519,23 +7512,24 @@ impl App {
             // The system's player couldn't play it (an AV1 video on a Mac without AV1 hardware,
             // say): FFmpeg plays it instead, from where it was.
             if !player.uses_ffmpeg()
-                && let Some((id, mut failed)) = self.video.take()
-                && let Some(item) = self.show.media().iter().find(|item| item.id == id).cloned()
+                && let Some((id, mut player)) = self.video.take()
             {
-                say_video_pace(&mut failed, true);
-                let loops = self.loops_now(&item);
-                let volume = self.video_volume(video_sound::Place::Media);
-                let running = self.running.as_mut()?;
-                let begin = sp_video::Begin { looping: loops, range: video_range(item.video) };
-                match video_sound::open(&item.path, true, begin, volume) {
-                    Ok(mut fallback) => {
-                        applog::event("video", &format!("playing {} with FFmpeg instead", item.path.display()));
-                        fallback.play();
+                say_video_pace(&mut player, true);
+                match player.go_on_with_ffmpeg() {
+                    Ok(()) => {
+                        applog::event(
+                            "video",
+                            &format!(
+                                "playing {} with FFmpeg instead, from {:.1} s",
+                                player.path().display(),
+                                player.position()
+                            ),
+                        );
                         self.end_video_wait();
-                        self.video_wait = (!fallback.ready())
+                        self.video_wait = (!player.ready())
                             .then(|| video_wait::FirstPicture::new(Instant::now(), video_wait::limit()));
-                        self.video = Some((id, fallback));
-                        // The screens take their pictures from the new player.
+                        self.video = Some((id, player));
+                        // The screens keep what they show until FFmpeg's first picture.
                         self.refresh_output();
                     }
                     Err(problem) => {

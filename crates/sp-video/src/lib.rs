@@ -941,6 +941,15 @@ impl Engine {
         }
     }
 
+    /// Whether the system's player played it for a while with no picture, and stopped it for that.
+    fn gave_none(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            return player.gave_none();
+        }
+        false
+    }
+
     /// Whether its sound plays now through the system's player, so the sound's output runs.
     fn plays_sound(&self) -> bool {
         #[cfg(target_os = "macos")]
@@ -1100,6 +1109,9 @@ pub struct Player {
     end_taken: bool,
     /// How far in it was when last looked at, to see a looping video go round between two looks.
     last_position: f64,
+    /// The place it has reached, while its engine plays it without a problem: `None` until it has
+    /// given a picture. FFmpeg goes on from there (see [`Player::go_on_with_ffmpeg`]).
+    reached: Option<f64>,
     /// A file that took over since this was last asked, or why one lined up couldn't.
     handed_over: Option<Result<PathBuf, String>>,
     /// How its pictures reach the screens (the next file's too, once it takes over).
@@ -1134,8 +1146,7 @@ impl Player {
         Engine::open(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
     }
 
-    /// Opens a video with FFmpeg, for when the system's player has failed on it (an AV1 video
-    /// on a Mac without AV1 hardware, say).
+    /// Opens a video with FFmpeg, whatever it is.
     pub fn open_with_ffmpeg(path: &Path, lend: Lend, begin: Begin) -> Result<Player, String> {
         let pace = Arc::default();
         Engine::open_with_ffmpeg(path, lend, &pace, begin).map(|engine| Player::with(engine, path, lend, pace, begin))
@@ -1160,6 +1171,7 @@ impl Player {
             ended_at_point: false,
             end_taken: false,
             last_position: begin.range.bounds(None).0,
+            reached: None,
             handed_over: None,
             pace,
             fps_told,
@@ -1332,6 +1344,7 @@ impl Player {
         self.ended_at_point = false;
         self.engine.seek(to);
         self.last_position = to;
+        self.reached = self.reached.map(|_| to);
         self.pace.break_run();
     }
 
@@ -1499,6 +1512,9 @@ impl Player {
     pub fn tick(&mut self) -> Duration {
         #[cfg(target_os = "macos")]
         self.finish_opening();
+        if self.engine.gave_picture() && self.engine.problem().is_none() {
+            self.reached = Some(self.position());
+        }
         self.tell_fps();
         self.tick_pace(self.moving());
         if self.next.is_some()
@@ -1513,9 +1529,7 @@ impl Player {
     fn tick_pass(&mut self) -> Duration {
         let wait = self.engine.tick();
         #[cfg(target_os = "macos")]
-        if let Engine::System(player) = &self.engine
-            && player.gave_none()
-        {
+        if self.engine.gave_none() {
             keep_gave_none(&self.path);
         }
         if self.range == PlaybackRange::default() || self.ended_at_point {
@@ -1623,17 +1637,44 @@ impl Player {
             next.output_seen_running();
         }
         next.play();
-        self.fps_told = next.fps();
-        self.pace.takes_over(self.fps_told);
-        let old = std::mem::replace(&mut self.engine, next);
-        *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
-        self.opened = Instant::now();
+        let old = self.change_engine(next);
         self.path = path.clone();
         self.range = range;
-        self.ended_at_point = false;
         self.last_position = range.bounds(self.duration()).0;
+        self.reached = None;
         self.handed_over = Some(Ok(path));
         drop(old);
+    }
+
+    /// Another engine plays from now on, and the screens take its pictures. Gives the one before.
+    fn change_engine(&mut self, engine: Engine) -> Engine {
+        self.fps_told = engine.fps();
+        self.pace.takes_over(self.fps_told);
+        let old = std::mem::replace(&mut self.engine, engine);
+        *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
+        self.opened = Instant::now();
+        self.ended_at_point = false;
+        old
+    }
+
+    /// FFmpeg plays it from now on, in place of the system's player, which has failed on it: from
+    /// the place that one had reached (its start, if it never gave a picture), playing or paused as
+    /// it was, looping between the same points, as loud, and with the same file lined up. Its
+    /// [`Frames`] go on working. The error is a sentence for the operator, and changes nothing.
+    pub fn go_on_with_ffmpeg(&mut self) -> Result<(), String> {
+        // One stopped for giving no picture was playing.
+        let plays = self.engine.playing() || self.engine.gave_none();
+        let begin = Begin { looping: self.looping, range: self.range };
+        let mut ffmpeg = Engine::open_with_ffmpeg(&self.path, self.lend, &self.pace, begin)?;
+        ffmpeg.set_volume(self.volume);
+        drop(self.change_engine(ffmpeg));
+        if let Some(reached) = self.reached {
+            self.seek(reached);
+        }
+        if plays {
+            self.engine.play();
+        }
+        Ok(())
     }
 }
 
@@ -1773,6 +1814,8 @@ mod tests {
         /// Asked to play, waiting for the output.
         pub(super) waiting: bool,
         output_runs: Arc<AtomicBool>,
+        /// Whether it has failed, as the system's player can in the middle.
+        failed: bool,
         /// How many times it began to wait.
         waits: Arc<AtomicUsize>,
     }
@@ -1788,6 +1831,7 @@ mod tests {
                 gate: gate::Gate::new(true),
                 waiting: false,
                 output_runs: output_runs.clone(),
+                failed: false,
                 waits: waits.clone(),
             };
             Player::with(Engine::Waiting(Box::new(waiting)), path, Lend::Rows, pace, begin)
@@ -1863,7 +1907,7 @@ mod tests {
         }
 
         pub(super) fn problem(&self) -> Option<String> {
-            self.inner.problem()
+            self.failed.then(|| "The video could not be played.".to_owned()).or_else(|| self.inner.problem())
         }
 
         pub(super) fn tick(&mut self) -> Duration {
@@ -1947,6 +1991,64 @@ mod tests {
         assert!(furthest > 1.0, "it played on from 0.2 s once the output ran: furthest {furthest:.2} s");
         assert_eq!(handed, Some(Ok(blue.clone())), "the blue video took over at the end of the red one's pass");
         assert_eq!(player.path(), blue.as_path());
+    }
+
+    /// The system's player fails in the middle of a video, playing or paused, and FFmpeg goes on from
+    /// where it was, as it was. It played the video from its start, and played a paused one.
+    #[test]
+    fn ffmpeg_goes_on_where_the_systems_player_failed_playing_or_paused() {
+        let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
+            crate::skipped("FFmpeg isn't on this computer: going on after a failure wasn't checked");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("softpresenter-goes-on-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let red = dir.join("red.mkv");
+        marker_video_of(&ffmpeg, &red, true, 20);
+        let begin = Begin { looping: true, range: PlaybackRange { starts_at: Some(1.0), ends_at: Some(19.0) } };
+        // In the middle and playing, in the middle and paused, and before it gave any picture.
+        for (reached, paused) in [(Some(8.0), false), (Some(8.0), true), (None, false)] {
+            let mut player = Waiting::player(&red, begin, &Arc::new(AtomicBool::new(true)), &Arc::default());
+            player.set_volume(0.25);
+            player.play();
+            let (mut seen, mut handed) = (Vec::new(), None);
+            if let Some(reached) = reached {
+                let opened = Instant::now();
+                while !player.gave_picture() && opened.elapsed() < Duration::from_secs(10) {
+                    run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+                }
+                player.tick();
+                player.seek(reached);
+                run(&mut player, Duration::from_millis(300), &mut seen, &mut handed);
+            }
+            if paused {
+                player.pause();
+            }
+            let was = player.position();
+            let Engine::Waiting(engine) = &mut player.engine else { panic!("the stand-in") };
+            engine.failed = true;
+            player.tick();
+            assert!(player.problem().is_some());
+            player.go_on_with_ffmpeg().expect("FFmpeg opens it");
+            assert!(player.uses_ffmpeg() && player.problem().is_none());
+            let now = player.position();
+            match reached {
+                Some(_) => assert!(now >= 8.0 && (now - was).abs() < 0.2, "it goes on at {now:.2} s, from {was:.2} s"),
+                None => assert_eq!(now, 1.0, "from its start point"),
+            }
+            assert_eq!((player.playing(), player.volume(), player.looping()), (!paused, 0.25, true));
+            let changed = Instant::now();
+            while !player.gave_picture() && changed.elapsed() < Duration::from_secs(10) {
+                run(&mut player, Duration::from_millis(20), &mut seen, &mut handed);
+            }
+            assert!(player.gave_picture(), "FFmpeg gives its pictures");
+            seen.clear();
+            run(&mut player, Duration::from_millis(700), &mut seen, &mut handed);
+            let (first, last) = (seen[0], *seen.last().unwrap());
+            assert!(first >= now - 0.05 && first < now + 1.0, "from {first:.2} s, not {now:.2}");
+            assert_eq!(last - first > 0.4, !paused, "from {first:.2} to {last:.2} s, paused: {paused}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A loop between points whose end is the file's end stops at each pass's end and is played

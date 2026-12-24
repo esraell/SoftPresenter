@@ -38,12 +38,8 @@ pub fn volume(state: Option<&HomeState>, quiet: bool, place: Place) -> f32 {
 }
 
 /// Opens a video, paused, as loud as `volume` says: the only place the app opens one.
-pub fn open(path: &Path, with_ffmpeg: bool, begin: sp_video::Begin, volume: f32) -> Result<sp_video::Player, String> {
-    let mut player = if with_ffmpeg {
-        sp_video::Player::open_with_ffmpeg(path, sp_video::Lend::Planes, begin)
-    } else {
-        sp_video::Player::open(path, sp_video::Lend::Planes, begin)
-    }?;
+pub fn open(path: &Path, begin: sp_video::Begin, volume: f32) -> Result<sp_video::Player, String> {
+    let mut player = sp_video::Player::open(path, sp_video::Lend::Planes, begin)?;
     player.set_volume(volume);
     Ok(player)
 }
@@ -59,14 +55,8 @@ pub struct BoxVideo {
 impl BoxVideo {
     /// Opens it, looping, and plays it.
     pub fn play(file: String, path: &Path, place: Place, quiet: bool) -> Result<BoxVideo, String> {
-        let player = open_box(path, false, volume(None, quiet, place))?;
+        let player = open_box(path, volume(None, quiet, place))?;
         Ok(BoxVideo { file, player, place })
-    }
-
-    /// FFmpeg plays it from now on, in place of the system's player.
-    pub fn go_to_ffmpeg(&mut self, path: &Path, quiet: bool) -> Result<(), String> {
-        self.player = open_box(path, true, volume(None, quiet, self.place))?;
-        Ok(())
     }
 
     /// It plays on, now in `place`: heard, or not, as that says.
@@ -78,9 +68,9 @@ impl BoxVideo {
     }
 }
 
-fn open_box(path: &Path, with_ffmpeg: bool, volume: f32) -> Result<sp_video::Player, String> {
+fn open_box(path: &Path, volume: f32) -> Result<sp_video::Player, String> {
     let begin = sp_video::Begin { looping: true, ..Default::default() };
-    let mut player = open(path, with_ffmpeg, begin, volume)?;
+    let mut player = open(path, begin, volume)?;
     player.play();
     Ok(player)
 }
@@ -132,7 +122,7 @@ mod tests {
 
     /// A box video with a player of FFmpeg's (`None`, with a line said, on a computer without it).
     fn playing_in(place: Place) -> Option<BoxVideo> {
-        let made = open_box(Path::new("/x/none.mkv"), true, volume(None, false, place));
+        let made = open_box(Path::new("/x/none.mkv"), volume(None, false, place));
         let Ok(player) = made else {
             assert!(
                 !(cfg!(target_os = "linux") && std::env::var_os("GITHUB_ACTIONS").is_some()),
@@ -150,15 +140,13 @@ mod tests {
     fn a_stage_screens_video_stays_silent_when_ffmpeg_takes_over() {
         let Some(mut stage) = playing_in(Place::StageBox) else { return };
         assert_eq!(stage.player.volume(), 0.0);
-        stage.go_to_ffmpeg(Path::new("/x/none.mkv"), false).unwrap();
+        stage.player.go_on_with_ffmpeg().unwrap();
         assert!(stage.player.playing());
         assert_eq!(stage.player.volume(), 0.0, "FFmpeg's player is as silent as the one before it");
 
         let Some(mut slide) = playing_in(Place::SlideBox) else { return };
-        slide.go_to_ffmpeg(Path::new("/x/none.mkv"), false).unwrap();
+        slide.player.go_on_with_ffmpeg().unwrap();
         assert_eq!(slide.player.volume(), 1.0, "the slide's is heard");
-        slide.go_to_ffmpeg(Path::new("/x/none.mkv"), true).unwrap();
-        assert_eq!(slide.player.volume(), 0.0, "not on a quiet run");
     }
 
     /// The slide with the video goes, and a stage screen's layout has the same one: it plays on
