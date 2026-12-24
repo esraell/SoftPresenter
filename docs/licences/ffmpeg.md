@@ -56,11 +56,11 @@ What the LGPL asks, and how the app meets it:
   put their own build of `ffmpeg` and `ffprobe` in their place.
 - **No FFmpeg code is in SoftPresenter itself**, so SoftPresenter's licence is its own.
 
-## dav1d, the AV1 decoder in every build
+## dav1d, the AV1 decoder
 
 FFmpeg's own AV1 decoder works only through video hardware. So `scripts/build-ffmpeg.sh` builds
-dav1d, VideoLAN's AV1 decoder, first, and links it into both programs on every system
-(`--enable-libdav1d`), so AV1 plays on the processor where the hardware doesn't take it.
+dav1d, VideoLAN's AV1 decoder, first, and links it into both programs, for
+the Mac, Windows and Linux (`--enable-libdav1d`), so AV1 plays on the processor where the hardware doesn't take it.
 The Windows package has it from the build published as `ffmpeg-windows-9.0.2-2` on (below).
 
 - **The source:** dav1d 1.5.4 as VideoLAN publishes it, unchanged,
@@ -149,7 +149,8 @@ configuration) and `nv-codec-headers.txt` (below).
 
 - **LGPL 2.1 or later,** as on the Mac: no `--enable-gpl`, `--enable-version3` or
   `--enable-nonfree`, `--disable-autodetect`, and the script refuses a build that says otherwise.
-- **dav1d** is linked in, as on the Mac, on every processor.
+- **dav1d** is linked in, as on the Mac. That was built and tried on a PC (amd64). The script links
+  it in on arm64 too, but no arm64 package has been built with it yet.
 - **Hardware decoders, on a PC (amd64):** VA-API for Intel and AMD graphics, and NVIDIA's NVDEC,
   for H.264, HEVC, VP9, AV1 and the other codecs FFmpeg has them for. Neither needs
   `--enable-nonfree`: FFmpeg's only non-free hardware options are `cuda-nvcc` and `cuda-sdk`, and

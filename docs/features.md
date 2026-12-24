@@ -1039,7 +1039,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   played as it is, never converted first. FFmpeg comes inside the app (an LGPL build of FFmpeg
   9.0.2, with its licence and source in the app's Resources), so nothing needs installing; AV1
   is decoded by the video hardware where it can (Macs from M3 on), and otherwise on the processor
-  by dav1d, which is built into the app's FFmpeg on every system. A video nothing on the
+  by dav1d, which is built into the app's FFmpeg on the Mac, Windows and Linux (amd64). A video nothing on the
   computer can decode says so in the notices, and one the screens steadily fall behind on (for
   twenty seconds, fewer than two thirds of its pictures, or of 30 a second) is named there once, with what to do. On Windows every video plays
   through FFmpeg, whose LGPL build (`ffmpeg.exe`, `ffprobe.exe`) sits beside the program in the
