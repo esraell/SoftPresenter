@@ -3721,6 +3721,10 @@ impl Direct {
                 (from, goes_round, limit),
             ),
         };
+        #[cfg(test)]
+        if tests::refuses_a_start(&self.path) {
+            return Err("FFmpeg could not be started: refused, as the test says".to_owned());
+        }
         let mut child = pictures.spawn().map_err(|e| format!("FFmpeg could not be started: {e}"))?;
         let (Some(out), Some(errors)) = (child.stdout.take(), child.stderr.take()) else {
             return Err("FFmpeg could not be started.".to_owned());
@@ -4961,6 +4965,10 @@ fn tell<R>(told: &Mutex<Told>, change: impl FnOnce(&mut Told) -> R) -> R {
     change(&mut told.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// How long a video that has played rests before FFmpeg, which the computer just refused to start
+/// for it (busy, or with no files left to open for a moment), is asked once more.
+const REST_AFTER_REFUSED: Duration = Duration::from_millis(300);
+
 /// A player's own thread: asks FFmpeg what the video is, opens the sound output, starts FFmpeg,
 /// and then carries out what the holder asks until the player is let go, which ends FFmpeg.
 /// Everything that can wait on the computer (two programs started, a sound device opened,
@@ -5005,6 +5013,9 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
     });
     let (mut start, mut seeks, mut starts, mut told_seeks) = (Some(0.0), 0u64, 0u32, 0u64);
     let (mut said_opened, mut said_first, mut said_decoding) = (false, false, false);
+    // Whether FFmpeg has been started for it, and until when a start refused since rests before
+    // the one more try it gets (`start` keeps it meanwhile, and all that is asked is taken).
+    let (mut has_started, mut resting) = (false, None::<Instant>);
     loop {
         // Everything asked so far is taken together, so FFmpeg is started once for all of it.
         loop {
@@ -5017,14 +5028,33 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
         if start.is_none() {
             start = direct.start_again_from();
         }
-        if let Some(from) = start.take() {
+        let due = start.take_if(|_| resting.is_none_or(|until| Instant::now() >= until));
+        let made = due.and_then(|from| {
             let starting = Instant::now();
             let why = std::mem::take(&mut direct.why);
+            let went_on = direct.went_on;
             let started = direct.start_at(
                 from,
                 #[cfg(target_os = "linux")]
                 told,
             );
+            if has_started
+                && resting.is_none()
+                && let Err(problem) = &started
+            {
+                // The holder still reads the run before, whose last picture stays on the screens.
+                direct.why = why;
+                direct.why.push(format!("a start that was refused ({problem})"));
+                direct.went_on = went_on;
+                start = Some(from);
+                resting = Some(Instant::now() + REST_AFTER_REFUSED);
+                return None;
+            }
+            has_started |= started.is_ok();
+            resting = None;
+            Some((from, starting, why, started))
+        });
+        if let Some((from, starting, why, started)) = made {
             starts += 1;
             // Every start after the first is said, with what asked for it: one nobody can see
             // the reason for holds the pictures up for as long as FFmpeg takes to start.
@@ -5059,7 +5089,7 @@ fn play_on_this_thread(opening: Opening, asks: &Receiver<Ask>, told: &Arc<Mutex<
                     told.problem.get_or_insert(problem);
                 }
             });
-        } else if seeks != told_seeks {
+        } else if start.is_none() && seeks != told_seeks {
             // A seek to where it already was, made without starting FFmpeg: the holder is told it
             // is made, or it would take the video to be on its way there for good.
             told_seeks = seeks;
@@ -8126,6 +8156,48 @@ mod tests {
             look_until(&mut player, |player, _| player.ended() || player.problem().is_some());
             assert_eq!(player.problem(), None, "{test}");
             assert!(player.ended(), "{test}: played on, it has");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The videos whose next starts of FFmpeg are refused, and how many of them.
+    static REFUSED: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+
+    /// Whether this start of the pictures' FFmpeg is refused, as a test asked; it is counted.
+    pub(super) fn refuses_a_start(path: &Path) -> bool {
+        let mut refused = REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, left)) = refused.iter_mut().find(|(of, left)| of == path && *left > 0) else { return false };
+        *left -= 1;
+        true
+    }
+
+    /// FFmpeg refused once when a video that has played is moved is asked again, and the video
+    /// goes on from there, with nothing said to be wrong; refused twice, or as the video opens, it
+    /// can't play.
+    #[test]
+    fn a_start_of_ffmpeg_refused_in_the_middle_is_tried_once_more() {
+        for (test, refused, at_first, plays) in
+            [("refused-once", 1, false, true), ("refused-twice", 2, false, false), ("refused-first", 1, true, false)]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, None, false) else { return };
+            let refuse = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner).push((path.clone(), refused));
+            if at_first {
+                refuse();
+            }
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.play();
+            if !at_first {
+                look_until(&mut player, |_, newest| newest.is_some());
+                refuse();
+                player.seek(2.5);
+            }
+            let newest = look_until(&mut player, |player, newest| {
+                newest.is_some_and(|number| number >= 75) || player.problem().is_some()
+            });
+            assert_eq!(player.problem().is_none(), plays, "{test}: {:?}", player.problem());
+            assert_eq!(newest.is_some_and(|number| number >= 75), plays, "{test}: {newest:?}");
             drop(player);
             let _ = std::fs::remove_dir_all(&dir);
         }
