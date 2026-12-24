@@ -1240,7 +1240,7 @@ mod tests {
     #[test]
     fn the_file_is_said_in_whole_megabytes() {
         use crate::i18n::{Language, with_language};
-        assert_eq!(with_language(Language::English, || size_words(SIZE)), "23 MB");
+        assert_eq!(with_language(Language::English, || size_words(23_239_219)), "23 MB");
         assert_eq!(with_language(Language::English, || size_words(400)), "1 MB");
     }
 }
