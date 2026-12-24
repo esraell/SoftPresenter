@@ -1147,7 +1147,9 @@ mod tests {
         // The three rows of the open menu, each with whether it is ticked.
         let rows = |show: &Show, state: &mut HomeState| {
             let item = show.media()[0].clone();
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| item_menu(ui, show, state, 0, &item));
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                item_menu(ui, show, state, 0, &item);
+            });
             let update = output.platform_output.accesskit_update.clone().expect("accesskit is on");
             output.drop_without_applying_deltas();
             ["Scale to Fill", "Scale to Fit", "Stretch to Fill"].map(|words| {
