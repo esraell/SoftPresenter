@@ -4852,6 +4852,12 @@ impl App {
                 Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?))
             })
             .unwrap_or((1440.0, 900.0));
+        // Never smaller than its least size, where the display has room for that: the least
+        // size given to the system below holds a window only while its edge is dragged, on
+        // Windows and macOS, not as it is made (a window asked for at 800 × 480 opened that
+        // small, with a layout made for more).
+        let least = interface_size::HOME_SMALLEST_WINDOW;
+        let (width, height) = (width.max(f64::from(least.x)), height.max(f64::from(least.y)));
         // The window opens inside the work area of the display it opens on (the part the
         // taskbar or the menu bar leaves), no larger than it, and centred: the operating
         // system's own place for a new window cascades down and off a small screen.
@@ -4861,7 +4867,7 @@ impl App {
         let (frame_w, frame_h) = ((16.0 * scale) as u32, (40.0 * scale) as u32);
         let wanted_inner = ((width * scale) as u32, (height * scale) as u32);
         let mut home_attrs = app_window(Window::default_attributes()).with_title("SoftPresenter");
-        let min_inner = (1100.0 * scale, 700.0 * scale);
+        let min_inner = (f64::from(least.x) * scale, f64::from(least.y) * scale);
         match work {
             Some(work) => {
                 let put = displays::place_home_window(
@@ -4884,7 +4890,7 @@ impl App {
             None => {
                 home_attrs = home_attrs
                     .with_inner_size(winit::dpi::LogicalSize::new(width, height))
-                    .with_min_inner_size(winit::dpi::LogicalSize::new(1100.0, 700.0));
+                    .with_min_inner_size(winit::dpi::LogicalSize::new(least.x, least.y));
             }
         }
         // Quiet and capture runs do not take the keyboard. Their windows normally open
