@@ -3535,7 +3535,7 @@ fn laid_like_the_renderer(
                     let of = sp_render::under_of(&layers, theme, w, h);
                     let at = of.lone_media((pw, ph)).unwrap_or_else(|| panic!("alone: {what}"));
                     let parts = sp_render::build_layer_parts(&mut fonts, &layers, theme, w, h);
-                    assert_eq!(parts.over.encoding().is_empty(), !with_words, "{what}");
+                    assert_eq!(sp_render::draws_nothing(&parts.over), !with_words, "{what}");
                     let side = painter.cache_split(device, queue, parts.under, &parts.over, w, h).expect("cache");
                     let target = target_texture(device, w, h);
                     let paints = painter.paints();

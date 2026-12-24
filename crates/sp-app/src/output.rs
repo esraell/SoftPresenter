@@ -8051,7 +8051,7 @@ impl Output {
         let kept = self.steady.swap_remove(at);
         let laid = self.blend.fits_over(&kept.side, &kept.side, target)
             && self.lay_media(&kept.video, &kept.under, target, For::Window(id));
-        if laid && !kept.over.encoding().is_empty() {
+        if laid && !sp_render::draws_nothing(&kept.over) {
             let blending = Instant::now();
             let whole = sp_render::Weights { from: 1.0, to: 0.0, plus: [0.0; 3] };
             self.blend.draw_over(&self.device, &self.queue, &kept.side, &kept.side, whole, target);

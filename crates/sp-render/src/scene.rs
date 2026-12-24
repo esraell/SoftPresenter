@@ -200,6 +200,13 @@ pub struct Parts {
     pub overflow: bool,
 }
 
+/// Whether a scene draws nothing at all. The encoding's own `is_empty` knows only of shapes and
+/// pictures: words by themselves are glyph runs, which it does not count.
+pub fn draws_nothing(scene: &Scene) -> bool {
+    let encoding = scene.encoding();
+    encoding.is_empty() && encoding.resources.glyph_runs.is_empty()
+}
+
 /// Draws every layer as [`build_layers`] does, but in the two parts of [`Parts`].
 pub fn build_layer_parts(fonts: &mut Fonts, layers: &Layers, theme: &Theme, target_w: u32, target_h: u32) -> Parts {
     let under = build_under(layers, theme, target_w, target_h);
@@ -2909,6 +2916,20 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+
+    /// Words by themselves, with no outline, box or picture, are something drawn; no slide is not.
+    #[test]
+    fn a_slide_of_plain_words_draws_something_and_no_slide_draws_nothing() {
+        let theme = Theme::default();
+        let mut fonts = Fonts::bundled_only();
+        let words = Slide::new(vec![sp_model::Object::text(sp_model::Role::primary(), "Morning light")]);
+        let mut over = |slide| {
+            let layers = Layers { slide, ..Default::default() };
+            build_layer_parts(&mut fonts, &layers, &theme, 640, 360).over
+        };
+        assert!(!draws_nothing(&over(Some(&words))));
+        assert!(draws_nothing(&over(None)));
+    }
 
     /// What is measured without drawing is what the drawing says, for words that fit and words
     /// that don't, in every template of the built-in theme.
