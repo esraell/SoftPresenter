@@ -12204,6 +12204,42 @@ mod tests {
         assert!(looks <= 400 / 8 + 2, "{looks} looks in 0.4 s");
     }
 
+    /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture is
+    /// made of the slide, which would be a new one each time. A slide that stands still is kept
+    /// from the drawing it cuts in with.
+    #[test]
+    fn words_that_scroll_or_build_over_a_video_are_not_kept_in_a_texture() {
+        let test = "words_that_scroll_or_build_over_a_video_are_not_kept_in_a_texture";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        if output.painter.paints_on_worker() || !output.fade_cache {
+            println!("SKIPPED: {test}: no slide is kept as it cuts in here");
+            return;
+        }
+        output.targets = vec![screen_that_refuses(&device, "Cuts", [])];
+        output.frame.enabled = true;
+        output.frame.video = Some(sp_video::Frames::Live(sp_video::LiveFrames::new()));
+        output.video_picture = sp_render::Picture::from_rgba(2, 2, vec![90; 16]);
+        output.look = sp_model::Transition::of(sp_model::TransitionKind::Cut);
+        let still = sp_model::Object::text(sp_model::Role::primary(), "Morning light");
+        let mut scrolls = still.clone();
+        scrolls.text_style_mut().expect("a text").scroll = Some(sp_model::Scroll::Up);
+        let mut builds = still.clone();
+        builds.build_in =
+            Some(sp_model::Build { seconds: 60.0, ..sp_model::Build::of(sp_model::BuildEffect::Dissolve) });
+        for (what, object, kept) in [("still", still, 1), ("scrolls", scrolls, 0), ("builds", builds, 0)] {
+            output.frame.slide = Some(Arc::new(Slide::new(vec![object])));
+            output.slide_on = Instant::now();
+            output.draw(true);
+            assert_eq!(output.steady.len(), kept, "{what}: as it cuts in");
+            let textures = output.painter.moving_pictures();
+            for _ in 0..5 {
+                output.draw(false);
+            }
+            assert_eq!(output.steady.len(), 0, "{what}: a whole drawing keeps none");
+            assert!(output.painter.moving_pictures() <= textures, "{what}: no texture is made for a refresh");
+        }
+    }
+
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.
     #[test]
     fn a_picture_read_in_a_fade_has_the_screens_that_do_not_fade_drawn_after_it() {

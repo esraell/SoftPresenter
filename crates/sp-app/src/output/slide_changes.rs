@@ -2,6 +2,11 @@
 //! video lost around each change, beside those lost in the rest of the same play (one play loses
 //! more than another whatever is shown, so only the same play can be compared), and how long after
 //! the change the screens' thread next looked at the video.
+//!
+//! What the line doesn't hold: a change is counted from when its drawing began, not from the
+//! operator's key, so waiting behind the thread's work before it isn't in it; and a video that
+//! stood for a second or more counts as paused, so a stall that long is left out (the video's own
+//! line has its longest gap).
 
 use std::time::{Duration, Instant};
 
@@ -13,6 +18,8 @@ const AFTER: Duration = Duration::from_millis(500);
 const SAY_EVERY: Duration = Duration::from_secs(60);
 /// A video that gave no picture for longer than this was paused, or looked for in another place.
 const STOOD: Duration = Duration::from_secs(1);
+/// The most changes the line lists one by one: over a paused video any number can come.
+const LISTED: usize = 60;
 
 /// One part of a play: how long it lasted, and the pictures lost in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -134,7 +141,7 @@ impl Counts {
         if self.lost_in_each.is_empty() {
             return None;
         }
-        let each: Vec<String> = self.lost_in_each.iter().map(u64::to_string).collect();
+        let each: Vec<String> = self.lost_in_each.iter().take(LISTED).map(u64::to_string).collect();
         let part = |part: &Part| {
             format!(
                 "{} in {:.1} s ({} not looked for while due)",
@@ -149,7 +156,7 @@ impl Counts {
             (Some(middle), Some(most)) => {
                 let ms = |time: &Duration| time.as_secs_f64() * 1000.0;
                 format!(
-                    "; from hearing of a change to the next look at the video: middle {:.1} ms, most {:.1}",
+                    "; from the start of its drawing to the next look at the video: middle {:.1} ms, most {:.1}",
                     ms(middle),
                     ms(most)
                 )
@@ -159,7 +166,7 @@ impl Counts {
         Some(format!(
             "What was on screen changed {} times over the video. Its pictures lost around the changes: {}, by change {}; in \
              the rest of the play: {}{looked}",
-            each.len(),
+            self.lost_in_each.len(),
             part(&self.changing),
             each.join(" "),
             part(&self.quiet)
