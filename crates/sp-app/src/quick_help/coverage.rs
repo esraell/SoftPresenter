@@ -203,15 +203,30 @@ fn cases() -> Vec<(String, Drawn)> {
         let mut state = HomeState { move_offer: Some(offer), ..HomeState::default() };
         case(&format!("Move to Applications, {name}"), home(&show, &mut state));
     }
-    // A song pack's two windows: one to be made, with a video, and one that came, with a song that
-    // is different here.
-    let export = || crate::pack::Export::plan(Vec::new(), &[], None, |_| None, &|_| None, |_| None);
-    let taking = crate::home::pack_sheet::Taking::new(export(), "Sunday".into(), Vec::new(), Some("1 GB".into()));
+    // A song pack's two windows: one to be made, with a video, small and with its list of songs; and one
+    // that came, with a song that is different here.
+    let songs = (0..20).map(|n| sp_model::parse_song_text(&format!("Song {n}"), "Light over the bay\n")).collect();
+    let mut export = crate::pack::Export::plan(songs, &[], None, |_| None, &|_| None, |_| None);
+    export.videos.push(("Media/a.mp4".to_owned(), std::path::PathBuf::from("no such video.mp4")));
+    let taking = crate::home::pack_sheet::Taking::new(export, "Sunday".into(), Vec::new(), None);
     let mut state = HomeState { pack_to_take: Some(taking), ..HomeState::default() };
     case("Take to Another Computer", home(&show, &mut state));
+    state.pack_to_take.as_mut().expect("the pack").choosing = true;
+    case("Take to Another Computer, Choose Songs", home(&show, &mut state));
     let mut state = HomeState::default();
     state.packs_to_bring.push_back(crate::home::pack_sheet::Bringing::sample(2));
     case("Bring In", home(&show, &mut state));
+    // With its list, a field to look for a title, and a song that is different here.
+    let mut choosing = crate::home::pack_sheet::Bringing::sample(20);
+    choosing.choosing = true;
+    let mut state = HomeState::default();
+    state.packs_to_bring.push_back(choosing);
+    case("Bring In, Choose Songs", home(&show, &mut state));
+    // What an import brought.
+    let report = crate::import_report::tests::report();
+    let songs = crate::home::pack_sheet::SongsIn::of(&report, &std::collections::HashMap::new());
+    let mut state = HomeState { songs_in: Some(songs), ..HomeState::default() };
+    case("What Came In", home(&show, &mut state));
     // A video input on the screens: its meter, its SOUND key and its stats under the preview.
     let mut state = HomeState { input_stats_open: true, ..HomeState::default() };
     state.input_live = Some(crate::video_inputs::Live {

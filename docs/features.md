@@ -223,9 +223,13 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   mixer's: each computer has its own settings of its desk.
   On a Mac and Windows the screens close before SoftPresenter waits for these to be saved, however slow
   the library's folder is. A quit waits until they are, on a Mac the Dock's Quit and a log-out too. After
-  ten seconds the log says which it still waits for; a song, a theme or a list too (fifty at most), once
-  their saving stands still, not while a long import is still being written. With SoftPresenter's own Quit
-  a notice says it too, while the Dock's Quit and a log-out leave the window no moment to say anything. If the app is ended before they are saved, the next start names them.
+  ten seconds the log says which it still waits for, and a song, a theme or a list you changed is named
+  too, also behind a long import that is still being written: fifty at most, your last changes first, and
+  one line ("other changes") for those there is no room for. The import's songs are named one by one only
+  once their saving stands still and there are few; otherwise as "songs from an import". With
+  SoftPresenter's own Quit a notice names your changes too, once saving stands still, while the Dock's
+  Quit and a log-out leave the window no moment to say anything. If the app is ended before they are
+  saved, the next start names them.
   When Windows ends the session, or the system tells the app to stop (SIGTERM), it waits ten seconds for
   these four, all together, and the next start names what wasn't saved by then. The next start can name
   them only where this run's note could be written: on Windows and Linux it is in the library's folder,
@@ -247,7 +251,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   settings. So is one the app isn't allowed to open (macOS kept it out of Documents), which only
   the log names at the start, as what keeps the app out is said once; the first change that
   can't be saved then says so, once ("Could not save the screens: the file couldn't be read when
-  SoftPresenter started, …"). A start turned away because another copy has the library, and a
+  SoftPresenter started, …"). One over 512 MB is told with what helps: to rename it in the same folder,
+  keeping `.json`, then start again (there the daily tidy still sees it, and leaves the pictures it
+  may name). A start turned away because another copy has the library, and a
   list of the displays (`--list-displays`), only look at the settings, and leave a damaged file to
   the copy that opens the window. A copy kept aside never stops the library's daily tidy: what it
   names still counts.
@@ -345,8 +351,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a playlist's Take to Another Computer…, or `sp song export SONG… [--playlist NAME] --to
   FILE.sppack [--no-videos]` makes one: the songs (or a playlist with its songs), the themes
   they set for themselves, and their pictures and videos (offered with their size, and left out
-  on request). The playlist's window says what the file will hold and what it can't: fonts,
-  Bibles, messages, props, timers, macros and the main theme stay behind, and are named. The disk
+  on request). From the window all of these, and File › Export Songs…, open the same small window: what
+  the file will hold in a line ("Sunday: 3 songs, 1 picture, 1 video (14 MB)"), Save to a File…
+  (Return), and Choose Songs…, a list to untick songs in, with their words. It says what the file
+  can't hold: fonts, Bibles, messages, props, timers and macros stay behind, and are named, and so,
+  over the list, does the main theme. The folder a pack was saved in last is offered for the next,
+  and the notice that it is saved has Show in Finder (Show in Folder on Windows and Linux). The disk
   is asked for room first, and a file over 4 GB is refused where it is known not to fit (told once
   the file comes to that on Windows); the file is read back before it takes its place, and a stick
   is to be ejected. The export leaves out VoxLive live display boxes and says how many were left out.
@@ -361,26 +371,35 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   at its end; one that is here already keeps its own, and the window says where they differ) and its
   media playlists (with theirs, the time each is shown and which are switched off, but not a folder
   one follows; one this computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
-  asks to be updated to open). A pack opened in the window is asked about in the notices, and when
-  nothing has been on the screens for ten minutes its window opens by itself. It doesn't during a
-  service (between two songs neither), while a field is being typed in, or with Settings, the editor or
-  another window open, so that it never comes over the show: Look Inside… in the notice opens it when
-  the person wants it. With two packs, the second waits until the first is in, and is compared with
-  the library again, so a song that is in both comes in once. Once it is open the page behind it takes no clicks, and Escape, Return, Space,
-  ← and → are the window's own (Escape closes it), while a clicker's Page Down and Page Up, the F rows
-  and the Clear keys do what they always do. In the window nothing comes in before **Bring It In**: the window
-  says what is new (up to three titles, then how many more), how many pictures and videos are in the
-  file, and what is the same, different and missing here, and shows each song that is different
-  slide by slide beside the one here, with Keep Both (chosen; the one from home comes in as
-  "Amazing Grace (from home)"), Use the One from Home and Use the One at Church. Songs are compared
-  by all that is in them, pictures too, and one typed on both computers is found by its title.
+  asks to be updated to open). A pack opened in the window is asked about in the notices as soon as its
+  own list is read, before its videos are, and when nothing has been on the screens for ten minutes
+  its window opens by itself. It doesn't during a service (between two songs neither), while a field is
+  being typed in, or with Settings, the editor or another window open, so that it never comes over the
+  show: Choose Songs… in the notice opens it when the person wants it. With two packs, the second waits
+  until the first is in, and is compared with the library again, so a song that is in both comes in
+  once. Once it is open the page behind it takes no clicks, and Escape, Return, Space, ← and → are the
+  window's own (Escape closes it, Return is its main key), while a clicker's Page Down and Page Up, the
+  F rows and the Clear keys do what they always do. The window is small: how many songs, pictures and
+  videos there are, how many songs are different here, what of it isn't on this computer or is
+  damaged, and **Bring It In**, which works while the pack is still being opened and compared: both are
+  kept of what is different. If part of it then proves damaged, nothing comes in, and it asks once more
+  whether to bring in the rest. **Choose Songs…** makes the window larger: every song with a tick and
+  how it stands (New, Already here, Different), its words when it is pressed, Untick All and Tick All,
+  and a field to look for a title with more than twelve. A song unticked stays out, and its playlist
+  leaves it out too. One that is different is shown slide by slide beside the one here, with Keep Both
+  (chosen; the one from home comes in as "Amazing Grace (from home)"), Use the One from Home and Use the
+  One at Church. Songs are compared by all that is in them, pictures too, and one typed on both
+  computers is found by its title.
+  Once it is in, one notice says so ("Sunday is in: 3 songs."): Go to It opens its playlist (nothing
+  else does), See Songs lists what came with the words, and Undo takes all of it back but what was
+  changed since.
   Closing the window brings in nothing. A theme or media playlist that is different here comes in
   beside the one here; a theme whose songs are all the same here is left as it is here, and named. The screens and the open playlist stay as they are; Go to It in the notice
   opens the pack's playlist. `sp` doesn't ask: `--check` only says, and `--keep-different`,
   `--replace`, `--keep-both` or `--skip` choose (skipped by default, and those that are different
   are named). Before any is replaced, each one's file
   is copied as it was into a new folder of the library's, "Backup before replacing" and the date,
-  which the notice names (the song waiting on Reload or Keep mine too), with the song as
+  which its report names (the song waiting on Reload or Keep mine too), with the song as
   SoftPresenter has it where the file isn't that. The copies are made and written to the disk
   while the window and the screens go on, and the notices say so; only then do the pack's songs
   come in. A song changed meanwhile is copied again first; one that can't be copied isn't
@@ -673,14 +692,33 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
+- **Bringing songs across from OpenLP and Quelea.** OpenLP keeps its songs in one database,
+  `songs.sqlite`, in its folder of data; Quelea saves chosen songs as a song pack (`.qsp`). Import
+  files, a drop, Find songs on this computer and `sp song import` take the database, the folder of data
+  (`openlp`, or the folder in it) and a pack. Each song comes with its parts, its order, its details and
+  its translation; one of OpenLP's goes into a library named after its songbook. What doesn't come is
+  counted by kind (chords, notes, themes, Bibles) in a line of the notice, or in the report Find leaves.
+  A database with changes waiting beside it, or one that changes while it is read, brings nothing in,
+  and it says to close the program first. Quelea's own database can't be read: choosing one of its
+  files, or its folder `database_new`, says to export the songs there as a pack. Both files are read
+  whole, 256 MB at most, one library at a time, and never changed. This is shown with files made for the
+  tests, not with files either program saved.
+  Find also takes a folder `Songs` of song files without an ending, whose lyrics are lines with marks
+  (`[V1]`, `[C]`), with the sets in the folder `Sets` beside it as playlists. Such a folder dropped or
+  chosen brings its songs, and says that Find brings its playlists.
+  Two of these libraries in one folder are both read, and what lies beside a library's own files, in
+  its folders of songs too, comes as from any folder. When one can't be read, the others come and it
+  is said. Find says on its row that a library is from OpenLP or Quelea.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents), OpenLP's songs and Quelea's packs
+  (above), folders of songs with marks (above),
   folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
-  Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose
+  Documents, Downloads, Desktop and SoftProjector's folder, in OpenLP's folder where this computer has one (`openlp` in the user's
+  application data; one moved elsewhere has to be added), and in any folder added with Choose
   a Folder… (Search Another Folder… once a search has found nothing), on a thread of its own.
   Before a search the card is one line, Look for songs you already have, whose sentence says
   where it looks, a folder added joining it ("…SoftProjector's folder and Worship songs."), and
@@ -697,7 +735,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   looks into hidden folders (named with a dot, or
   marked hidden on Windows), app or library bundles, Safari's downloads under way,
   `node_modules` and caches, never through a link (on Windows a junction or a mounted drive is
-  one too), eight folders deep, 200,000 files and 90 seconds at most, and never in
+  one too), eight folders deep, 200,000 files and 90 seconds at most
+  (a library or folder found by then is read to its end, however long that takes, unless it is
+  stopped), and never in
   SoftPresenter's own library. A file only in the cloud (iCloud Drive's on a Mac, a OneDrive
   placeholder on Windows) is never opened, which would download it: a songbook there is a row
   saying "In the cloud, not on this computer", and a folder's song files there are said under
@@ -724,17 +764,25 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   title, those that can't come first, each new one with a tick, the others saying why not ("Already
   here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
   how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
-  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  out of every source it is in. When a source has several libraries (ProPresenter keeps each in a
+  folder of its own), its songs stand under their libraries' names, each name with a tick of its own
+  and how many of its new songs are ticked: one press leaves a whole library out, an old copy or
+  another group's, and its songs go from the list until the next press takes them back. A song that
+  is in another of them too then comes from there. The row names what is left out, and says how many
+  songs of it come all the same because a playlist ticked has them ("23 songs from Youth come with
+  your playlists"). `sp songs find --import N --library NAME…` takes only the libraries named. A
+  library with playlists has Choose Playlists… too, none of them
   ticked: each with the folders it is in there, its day, how many items it has and how many of its
   songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
   the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
   front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
   a placeholder with its name, and the report counts and names it, as it does a song found by the
-  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  name of its file only, and one with an order of its own there (with the order's name). ProPresenter's folder (up to version 21, or a copy of
   it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
   folder in Libraries still go into a library of that name, with their pictures and videos, and its
-  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
-  read or is only in the cloud, the row says so and the songs come all the same. Then
+  playlists are read from the one file `Playlists/Library`. The playlists of all the libraries a search finds may hold 64 MB
+  together (less on a computer with little memory). When that file isn't there, can't be
+  read, is only in the cloud or goes past that, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
@@ -754,14 +802,24 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Undo Import, there again after a restart. The report gives counts first: what came in; what came
   in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
   Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
-  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what could not come in; the files that had a problem; the presentations known by the names of their
+  pictures alone. Show Names lists the songs of a count, with
   what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
   Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
   (never the one in front), and the songs that are as they came, their
   files, and a library the import made once it is empty. A song changed since, open, on the
   screens, in a playlist or another library, or played by a macro or a slide stays, and the report
-  names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
-  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  names it with why; nothing on the screens changes, and Redo puts the others back. While songs
+  come in (another import, a song pack) it waits: they pass over the songs that are here already. Its pictures and videos stay in the media
+  bin. Its notice has See Songs (the list of what came in, with the words) and Undo, as a song pack's
+  has, whose report is kept with these. Files dropped on the window and File › Import leave no
+  report: they come in at once and go where they were put. Their notice has See Songs too when two
+  songs or more came, and that of File › Import has Undo until something else is changed. It takes back
+  what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
+  in the library they went into; what is on the screens stays there, a song that stays keeps its place in
+  that playlist or library, and the notice says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
+  import into All Presentations it takes the songs, off the screens too.) An import of more than 30 songs
+  into a playlist, which asks first, has no Undo in its notice. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
   Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
   to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
@@ -815,7 +873,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   songs show it, and shown behind that slide's words, and a video set to loop keeps looping.
   Dropped on a playlist, all of a bundle's songs go in, in that order, where the line shows (on
   a playlist's row in the chooser, at its end). A song the library has already, word for word
-  under the same title, isn't added again; the notice says how many were there. Bundles
+  under the same title, isn't added again; the notice says how many were there. A presentation
+  without words is known by what its slides show, in every import: two of one title with other
+  pictures are two, and the same one is found again under whatever name its pictures were copied.
+  Pictures of one length are told apart by their first and last 64 KB (a BMP, TIFF or PSD by all of
+  it). When its pictures can't be looked into, as their folder was moved or they are only in the cloud,
+  one of the same title in the library, with as many pictures, one of them of the same name and none
+  that can be opened another, is it (of several, the one with the most names the same). How many were
+  known so is said on Find's row, in its import's report and in the notice of an import by hand. Bundles
   exported by the program (pictures kept under the paths they had on the computer they came
   from) and ones written by other tools (bare file names) are both read. A picture or video the
   bundle doesn't hold is named in the window's notice and the song's words come in all the same;
@@ -1835,8 +1900,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   last choice, after Remove from Playlist, is **Delete Song from Library…**, which deletes the
   song itself after asking. The question says "It's on the screens now; it comes off." when the
   song is on screen ("One of them is on the screens now; it comes off." for several), and "It's
-  playing on the Announcements layer; that stops." when it plays there. An import undone takes its
-  songs off both the same way; one with words typed in Edit Words and not yet put in stays, in the
+  playing on the Announcements layer; that stops." when it plays there. An import undone with Edit ›
+  Undo takes its songs off both the same way (the Undo in its notice doesn't); one with words typed in Edit Words and not yet put in stays, in the
   library and on the screens, and the app says so.
 - The tool tabs under Clear All in the right column, each a list of cards. A card's ⋯, or a
   right-click on it, opens what else it can do. The tabs are chosen by keys named in words, in
@@ -5029,7 +5094,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   left whole), props, stage layouts, macros, settings, Not saved and the backups, and songs kept
   elsewhere that a playlist, library or macro names. If any of them can't be read whole, or a
   folder such a song is in can't be reached, nothing moves and the log says why; a settings file
-  kept aside as damaged ("… (could not be read).json") is read as far as it goes instead. Only files the
+  kept aside as damaged ("… (could not be read).json") is read as far as it goes instead. Something
+  half-saved over 512 MB stops it only when it is of one of the app's own files, not a song pack or a video. Only files the
   app named itself go (a picture put in the folder by hand stays), never one changed in the last
   week, never while a song pack is being opened, and it stops if a song or setting is saved while
   it works. A half-saved file stays if it may be the only copy of what was being saved. The log

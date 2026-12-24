@@ -5465,6 +5465,88 @@ fn a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer() {
     copy.quit().assert_clean(&run);
 }
 
+/// On a Mac, one video after another started through `sp`, with nobody at the mouse or the keyboard,
+/// doesn't keep every player the system made for them. The system lets go of some things only as it
+/// handles an event (the mouse, a key), and with none 160 finished players of 200 were still in
+/// memory. (An event of the system's own, just before the last video, would hide the fault.)
+///
+/// Seen to need the cure only on macOS 11.6. Newer systems (seen on 27.3) don't keep the players
+/// even without it, so that it passes there proves nothing: the line it says names the system.
+#[cfg(target_os = "macos")]
+#[test]
+fn finished_videos_leave_no_players_behind_with_nobody_at_the_computer() {
+    let name = "finished_videos_leave_no_players_behind_with_nobody_at_the_computer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Bars.mp4") else { return };
+    const STARTS: usize = 30;
+    // The one just made, and a few the system hasn't quite finished with.
+    const MOST_IN_MEMORY: usize = 6;
+    // Testing aid: SOFTPRESENTER_COUNT_PLAYERS says in the log, as each player is made, how many of
+    // those made so far are in memory.
+    let copy = run.start(&[("SOFTPRESENTER_COUNT_PLAYERS", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    for start in 1..=STARTS {
+        copy.ok(&["media", "show", "bars"]);
+        wait_until(&run, "the system's player made", Duration::from_secs(10), || {
+            players_in_memory(&run.log()).len() >= start
+        });
+        copy.ok(&["clear", "media"]);
+    }
+    let counted = players_in_memory(&run.log());
+    let system = Command::new("sw_vers").arg("-productVersion").output().expect("sw_vers");
+    let system = String::from_utf8_lossy(&system.stdout);
+    say(&format!("{name}: macOS {}, players in memory as each was made: {counted:?}", system.trim()));
+    assert!(
+        counted.last().is_some_and(|last| *last <= MOST_IN_MEMORY),
+        "finished players stayed in memory; as each was made there were {counted:?}{}",
+        run.context()
+    );
+    // It quits cleanly with a player only just let go.
+    copy.quit().assert_clean(&run);
+}
+
+/// How many of the system's players were in memory as each was made, as the log says with
+/// `SOFTPRESENTER_COUNT_PLAYERS`.
+#[cfg(target_os = "macos")]
+fn players_in_memory(log: &str) -> Vec<usize> {
+    let counts = log.lines().filter_map(|line| line.split_once(" of the system's players made, "));
+    counts.filter_map(|(_, rest)| rest.split_once(" in memory")?.0.parse().ok()).collect()
+}
+
+/// On a Mac, the screens' thread lets go, as each of its passes ends, of what the system handed it to
+/// be let go of later: a playing video left a few hundred bytes behind for every picture shown, for as
+/// long as the app ran. An object of the app's own, left the same way at each look for a picture,
+/// stands in for the system's, so this shows that the thread's pool is emptied while a video plays,
+/// not what the system puts in it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_playing_video_leaves_nothing_behind_on_the_screens_thread() {
+    let name = "a_playing_video_leaves_nothing_behind_on_the_screens_thread";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Bars.mp4") else { return };
+    // Those of the pass under way.
+    const MOST_LEFT: usize = 5;
+    // Testing aid: SOFTPRESENTER_COUNT_AUTORELEASED leaves the object, and says in the log every hundred
+    // looks how many are still in memory.
+    let copy = run.start(&[("SOFTPRESENTER_COUNT_AUTORELEASED", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media", "set", "bars", "loop=on"]);
+    copy.ok(&["media", "show", "bars"]);
+    let left = || -> Vec<usize> {
+        let log = run.log();
+        let counts = log.lines().filter_map(|line| line.split_once(" looks for a video's picture, "));
+        counts.filter_map(|(_, rest)| rest.split_once(" left")?.0.parse().ok()).collect()
+    };
+    wait_until(&run, "five hundred looks for a picture", Duration::from_secs(60), || left().len() >= 5);
+    let left = left();
+    say(&format!("{name}: left in memory at each hundred looks: {left:?}"));
+    assert!(left.iter().all(|left| *left <= MOST_LEFT), "left behind: {left:?}{}", run.context());
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// On a Mac, a video whose sound the system can't play (it would play silently, with nothing said) is
 /// played with FFmpeg, sound and pictures both; one with a sound track it does play, or none, stays with
 /// the system's player.
@@ -12576,6 +12658,250 @@ fn stage_pictures(log: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// When each picture of a stage screen on NDI was handed over, in seconds of the day, with how bright
+/// the parts named by `SOFTPRESENTER_NDI_SAMPLE` were, as the log has it.
+fn stage_picture_times(log: &str) -> Vec<(f64, String)> {
+    log.lines()
+        .filter_map(|line| {
+            let (head, rest) = line.split_once("Testing aid: the NDI picture of the stage screen ")?;
+            let mut time = head.split_whitespace().nth(1)?.split(':').map(|part| part.parse::<f64>().ok());
+            let (hours, minutes, seconds) = (time.next()??, time.next()??, time.next()??);
+            Some((hours * 3600.0 + minutes * 60.0 + seconds, rest.split_once(" is ")?.1.to_owned()))
+        })
+        .collect()
+}
+
+/// Five parts side by side over the one item of `with_one_large_item`'s layout, so that one figure for
+/// another shows.
+const LARGE_ITEM: &str = "460,390,200,300;660,390,200,300;860,390,200,300;1060,390,200,300;1260,390,200,300";
+
+/// A copy with NDI's stand-in and `switches`, two slides to fade between ("Two slides", the first on
+/// the screens, its own fade over), a transition of `seconds`, and the stage layout "Large": nothing
+/// but a clock that shows its seconds, or a timer (`item`). `None`, said, on a computer that draws in
+/// software.
+fn with_one_large_item<'r>(run: &'r Run, item: &str, seconds: u32, switches: &[(&str, &str)]) -> Option<Copy<'r>> {
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    let shows = if item == "clock" { r#"{"hours_24":true,"seconds":true}"# } else { "{}" };
+    let layout = format!(
+        r#"[{{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e41","name":"Large","boxes":[],"objects":[{{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e42","name":"Item","role":"{item}","frame":{{"x":460.0,"y":390.0,"w":1000.0,"h":300.0}},"shows":{shows},"kind":"text","text":""}}]}}]"#
+    );
+    std::fs::write(run.data.join("stage-layouts.json"), layout).expect("the stage layouts");
+    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM")]);
+    let file = run.file("Two slides.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    let mut all = vec![("SOFTPRESENTER_PRETEND_NDI", "1")];
+    all.extend(switches);
+    let copy = run.start(&all);
+    if draws_in_software(&copy) {
+        say_skipped(run.name, "this computer draws in software, too slowly for a fade to keep its time");
+        copy.quit().assert_clean(run);
+        return None;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", &format!("transition=dissolve:{seconds}")]);
+    copy.ok(&["go", "Two slides", "1"]);
+    // (The first slide may fade in, or not.)
+    std::thread::sleep(Duration::from_secs(u64::from(seconds) + 2));
+    Some(copy)
+}
+
+/// Adds a stage screen on NDI with that layout.
+fn add_the_large_stage_screen(copy: &Copy<'_>) {
+    copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Large stage"]);
+    copy.ok(&["screen", "set", "Choir", "layout=Large"]);
+}
+
+/// Each fade that ran to its end, from the log: how many seconds it took, how many pictures it drew,
+/// and how many of them went to NDI and DeckLink.
+fn fades_drawn(log: &str) -> Vec<(f64, u32, u32)> {
+    log.lines()
+        .filter_map(|line| {
+            let (seconds, rest) = line.split_once(" fade of ")?.1.split_once(" s drew ")?;
+            let steps = rest.split(' ').next()?.parse().ok()?;
+            let sent = rest
+                .split_once(" of its pictures went to NDI")
+                .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+                .unwrap_or(0);
+            Some((seconds.parse().ok()?, steps, sent))
+        })
+        .collect()
+}
+
+/// Goes to the other slide (`step`) and waits for the end of its fade.
+fn fade_to(run: &Run, copy: &Copy<'_>, step: &str) {
+    let ended = fades_drawn(&run.log()).len();
+    copy.ok(&[step]);
+    let began = Instant::now();
+    while fades_drawn(&run.log()).len() == ended && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fades_drawn(&run.log()).len() > ended, "the fade never ended, or was cut short{}", run.context());
+}
+
+/// The stage screen's clock (or timer) showed each second once in what the log says from `from` on: it
+/// never stood for a second more than its own, and changed no more often than seconds went by. (One
+/// passed over makes it stand 2 s; what is left up to that, and either way of the count, is for a busy
+/// computer. A picture sent again with the same figures is no change.)
+fn assert_each_second_came_once(run: &Run, from: usize) {
+    let log = run.log();
+    let pictures = stage_picture_times(log.get(from..).unwrap_or_default());
+    let (first, last) = match pictures.as_slice() {
+        [first, .., last] => (first, last),
+        _ => panic!("fewer than two pictures were sent to the stage: {pictures:?}{}", run.context()),
+    };
+    let changed: Vec<f64> = pictures.windows(2).filter(|two| two[0].1 != two[1].1).map(|two| two[1].0).collect();
+    let mut stood_since = first.0;
+    let mut longest = 0.0_f64;
+    for at in changed.iter().copied().chain([last.0]) {
+        longest = longest.max(at - stood_since);
+        stood_since = at;
+    }
+    let (span, changes) = (last.0 - first.0, changed.len() as f64);
+    say(&format!("{}: {changes} changes in {span:.1} s, the longest stood {longest:.2} s", run.name));
+    assert!(longest < 1.8, "it stood for {longest:.2} s: {pictures:?}{}", run.context());
+    assert!((changes - span).abs() <= 1.5, "{changes} changes in {span:.1} s: {pictures:?}{}", run.context());
+}
+
+/// A stage screen's clock goes on through the audience's fade. While a fade was under way only its
+/// steps were drawn, so the clock stood until the second after its end: 2 to 3 s with a fade of 1 s.
+#[test]
+fn a_stage_clock_on_ndi_goes_on_through_a_fade() {
+    let Some(run) = Run::new("a_stage_clock_on_ndi_goes_on_through_a_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 5, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
+        return;
+    };
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// The same where the audience's own picture on NDI fades: the clock goes with the fade's pictures.
+#[test]
+fn a_stage_clock_on_ndi_goes_on_through_a_fade_that_goes_to_ndi_too() {
+    let Some(run) = Run::new("a_stage_clock_on_ndi_goes_on_through_a_fade_that_goes_to_ndi_too") else { return };
+    let switches = [("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM), ("SOFTPRESENTER_NDI", "Stream")];
+    let Some(copy) = with_one_large_item(&run, "clock", 5, &switches) else { return };
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    std::thread::sleep(Duration::from_millis(2500));
+    let fade = *fades_drawn(run.log().get(from..).unwrap_or_default()).last().expect("the fade");
+    assert!(fade.2 > 0, "the audience's fade went to NDI: {fade:?}{}", run.context());
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// Short fades one after another, each ending somewhere else in its second: none is missing or comes
+/// twice round a fade's end.
+#[test]
+fn a_stage_clock_on_ndi_misses_no_second_round_the_ends_of_fades() {
+    let Some(run) = Run::new("a_stage_clock_on_ndi_misses_no_second_round_the_ends_of_fades") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 1, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
+        return;
+    };
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    for step in ["next", "previous", "next", "previous", "next", "previous"] {
+        fade_to(&run, &copy, step);
+        std::thread::sleep(Duration::from_millis(1200));
+    }
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// A countdown on a stage screen goes on through a fade as its clock does.
+#[test]
+fn a_stage_countdown_on_ndi_goes_on_through_a_fade() {
+    let Some(run) = Run::new("a_stage_countdown_on_ndi_goes_on_through_a_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "timer", 5, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
+        return;
+    };
+    copy.ok(&["timer", "new", "Sermon", "countdown", "5:00"]);
+    // Half way through a second: a stage screen is drawn as the computer's seconds begin, so the
+    // countdown's own never begin just as it is drawn.
+    let into_second = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_millis()));
+    std::thread::sleep(Duration::from_millis((1450 - into_second) % 1000));
+    copy.ok(&["timer", "start", "Sermon"]);
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// The time on the stage costs the audience's fade nothing: as many steps, and as many of its pictures
+/// sent, with a stage clock on NDI as without one. (A guard of the clock's place in the fade: the
+/// fault it was mended with stood still, and cost nothing either.)
+#[test]
+fn a_stage_clock_takes_no_pictures_from_the_audiences_fade() {
+    let Some(run) = Run::new("a_stage_clock_takes_no_pictures_from_the_audiences_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 3, &[("SOFTPRESENTER_NDI", "Stream")]) else { return };
+    let two_fades = || {
+        let from = run.log().len();
+        for step in ["next", "previous"] {
+            fade_to(&run, &copy, step);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let fades = fades_drawn(run.log().get(from..).unwrap_or_default());
+        assert_eq!(fades.len(), 2, "{fades:?}{}", run.context());
+        fades.iter().fold((0, 0), |(steps, sent), fade| (steps + fade.1, sent + fade.2))
+    };
+    let without = two_fades();
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let with = two_fades();
+    say(&format!("two fades of 3 s (steps, sent to NDI): {without:?} without a stage clock, {with:?} with one"));
+    assert!(without.0 > 0 && without.1 > 0, "{without:?}{}", run.context());
+    let enough = |with: u32, without: u32| f64::from(with) >= 0.7 * f64::from(without);
+    assert!(enough(with.0, without.0), "steps: {with:?}, {without:?} without{}", run.context());
+    assert!(enough(with.1, without.1), "sent to NDI: {with:?}, {without:?} without{}", run.context());
+    // Nor is the stage's own picture counted as one of the fade's.
+    assert!(enough(without.1, with.1), "sent to NDI: {with:?}, {without:?} without{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A message that counts down on the audience's screens never cuts their fade short: it goes on once
+/// the fade has ended. (A guard: a whole drawing at each second would end the fade at the first.)
+#[test]
+fn a_message_with_the_time_cuts_no_fade_short() {
+    let Some(run) = Run::new("a_message_with_the_time_cuts_no_fade_short") else { return };
+    let whole = [("SOFTPRESENTER_NDI_SAMPLE", "0,0,1920,1080"), ("SOFTPRESENTER_NDI", "Stream")];
+    let Some(copy) = with_one_large_item(&run, "clock", 3, &whole) else { return };
+    copy.ok(&["timer", "new", "Walk-in", "countdown", "5:00"]);
+    copy.ok(&["timer", "start", "Walk-in"]);
+    copy.ok(&["message", "show", "--text", "Starts in {Timer: Walk-in}"]);
+    add_the_large_stage_screen(&copy);
+    // (The message's own fade is over by then.)
+    std::thread::sleep(Duration::from_secs(5));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    let ended = run.log().len();
+    std::thread::sleep(Duration::from_millis(4000));
+    let fades = fades_drawn(run.log().get(from..).unwrap_or_default());
+    assert!(matches!(fades.as_slice(), [(seconds, ..)] if *seconds > 2.7), "to its end: {fades:?}{}", run.context());
+    assert_each_second_came_once(&run, from);
+    // The message's time goes on after it.
+    let log = run.log();
+    let sent: Vec<&str> = (log.get(ended..).unwrap_or_default().lines())
+        .filter_map(|line| line.split_once("the NDI picture of the audience screen ")?.1.split_once(" is "))
+        .map(|(_, mean)| mean.trim())
+        .collect();
+    let changes = sent.windows(2).filter(|two| two[0] != two[1]).count();
+    assert!((2..=6).contains(&changes), "{changes} changes in 4 s after the fade: {sent:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// How far each of a stage screen's pictures had got from one whole picture (`old`, 0) to another
 /// (`new`, 1): the picture of the audience screen on it, and its own words.
 fn stage_fade(pictures: &[(f64, f64)], old: (f64, f64), new: (f64, f64)) -> Vec<(f64, f64)> {
@@ -16038,6 +16364,38 @@ fn a_songbook_isnt_removed_once_the_app_is_quitting() {
     copy.quit().assert_clean(&run);
 }
 
+/// Songs, slides and packs asked for while a quit waits for the library's folder don't come in, and
+/// whoever asked is told so.
+#[test]
+fn an_import_asked_for_while_the_app_quits_is_told_that_it_does_not_come() {
+    let name = "an_import_asked_for_while_the_app_quits_is_told_that_it_does_not_come";
+    let Some(run) = Run::new(name) else { return };
+    let files = ["Late.txt", "Late.pptx", "Late.sppack"].map(|file| run.file(file));
+    for file in &files {
+        std::fs::write(file, song_text(&[("Verse 1", "Asked for too late")])).expect("a file");
+    }
+    // Slow to write, so the quit waits long enough for all three to be asked for.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_WRITES", "1500")]);
+    let from = run.log().len();
+    for title in ["Amber", "Birch", "Cedar", "Damson"] {
+        copy.ok(&["song", "new", title, "--words", "New words"]);
+    }
+    copy.sp(&["menu", "Quit"]);
+    wait_for_log(&run, from, "files to be written before quitting", Duration::from_secs(30));
+    for file in &files {
+        let reply = copy.sp(&["song", "import", &file.to_string_lossy(), "--wait"]);
+        assert!(!reply.ok && reply.text.contains("SoftPresenter is quitting"), "{reply:?}{}", run.context());
+    }
+    copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+    // The next start opens the roads again.
+    let copy = run.start(&[]);
+    let have = titles(&copy);
+    assert!(have.iter().any(|title| title == "Damson") && !have.iter().any(|title| title == "Late"), "{have:?}");
+    copy.ok(&["song", "import", &files[0].to_string_lossy(), "--wait"]);
+    assert!(titles(&copy).iter().any(|title| title == "Late"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A free songbook's song with words typed in Edit Words, open or left there without Done, stays
 /// when the songbook is removed, and the words are in it after a quit.
 #[test]
@@ -16504,7 +16862,7 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     assert_eq!(items, ["Harbour Hymn"]);
     assert!(copy.ok(&["songs"]).text.contains("Harbour Hymn"));
     let notices = copy.ok(&["notices"]).text;
-    assert!(notices.contains("Imported 1 song: \u{201c}Harbour Hymn\u{201d}."), "{notices}");
+    assert!(notices.contains("Harbour Evening is in: 1 song."), "{notices}");
     assert!(!notices.contains("Skipped"), "{notices}");
     assert_eq!(copy.status()["playlist"]["listed"], false, "All Presentations stays listed");
     copy.ok(&["notices", "answer", &offers("pack:go-to").expect("Go to It"), "pack:go-to"]);
@@ -18811,6 +19169,130 @@ fn a_big_import_on_a_slow_disk_keeps_answering_and_quitting_keeps_every_song() {
     assert_eq!(counts, Some((Some(SONGS as u64), Some(0), true)), "its songs, none missing, and its id: {libraries}");
     copy.ok(&["go", "Test Song 300", "2"]);
     assert_eq!(copy.status()["live"]["words"], "The second verse of test song 300");
+    copy.quit().assert_clean(&run);
+}
+
+/// `--library` names the libraries it took, and an import that can't start leaves out none of them for
+/// the next.
+#[test]
+fn one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out() {
+    use sp_model::pro_example::{field, presentation_of, slide_of};
+    let words = |text: &str| field(1, &[field(2, b"Box"), field(13, &field(5, text.as_bytes()))].concat());
+    let Some(run) = Run::new("one_library_of_a_folder_is_brought_in_by_name_and_a_refusal_leaves_nothing_out") else {
+        return;
+    };
+    let church = run.file("Church");
+    std::fs::create_dir_all(church.join("Playlists")).expect("the playlists' folder");
+    for (library, title) in [("Main", "Lantern Song"), ("Youth", "Harbour Song")] {
+        let line = words(&format!(r"{{\rtf1 A line of {title}}}"));
+        let song = presentation_of(title, &[("a", slide_of("a", &[line], [1920.0, 1080.0], &[]))]);
+        let folder = church.join("Libraries").join(library);
+        std::fs::create_dir_all(&folder).expect("the library's folder");
+        std::fs::write(folder.join(format!("{title}.pro")), song).expect("the song document");
+    }
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--library", "youth"]).text;
+    assert!(brought.starts_with("1 song came in") && brought.contains("Libraries taken: Youth."), "{brought}");
+    assert_eq!((titles_like(&copy, "Harbour Song"), titles_like(&copy, "Lantern Song")), (1, 0));
+    // Everything in Youth is here now: refused, and Main isn't left out by it.
+    find();
+    copy.refused(&["songs", "find", "--import", "1", "--library", "Youth"], "Nothing ticked has songs new");
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(!brought.contains("Libraries taken"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern Song"), 1, "{brought}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A song pack another program saved is found and brought in, and that program's own database is
+/// refused with what to do.
+#[test]
+fn a_song_pack_is_found_and_imported_and_its_programs_database_is_refused() {
+    use sp_model::song_pack_example::small;
+    let Some(run) = Run::new("a_song_pack_is_found_and_imported_and_its_programs_database_is_refused") else {
+        return;
+    };
+    let packs = run.file("Packs");
+    std::fs::create_dir_all(packs.join("database_new")).expect("the folders");
+    std::fs::write(packs.join("Sunday.qsp"), small()).expect("the pack");
+    let script = packs.join("database_new/database_new.script");
+    std::fs::write(&script, "CREATE SCHEMA PUBLIC\n").expect("the database");
+    let copy = run.start(&[]);
+    let found = copy.ok(&["songs", "find", "--in", &packs.to_string_lossy()]);
+    let sources = found.data["sources"].as_array().cloned().unwrap_or_default();
+    let rows: Vec<_> = sources.iter().map(|row| (row["name"].as_str(), row["new"].as_u64())).collect();
+    assert_eq!(rows, [(Some("Sunday"), Some(3)), (Some("database_new"), Some(0))], "{}", found.text);
+    assert!(found.text.contains("as a song pack (.qsp)"), "{}", found.text);
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    assert_eq!(titles_like(&copy, "Lantern"), 1);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert_eq!(titles_like(&copy, "Lantern"), 0, "taken back{}", run.context());
+    copy.refused(&["song", "import", &script.to_string_lossy()], "as a song pack (.qsp)");
+    copy.quit().assert_clean(&run);
+}
+
+/// Two presentations of pictures with one title are two, however often their library is brought in;
+/// and a playlist brought in later, with nothing else, has the songs that are here already.
+#[test]
+fn a_library_found_again_brings_its_playlists_with_the_songs_here_already() {
+    use sp_model::pro_example::{
+        PICTURE, field, item, number, presentation_of, slide_of, titled_song_showing, typed_media_action, uuid,
+    };
+    let Some(run) = Run::new("a_library_found_again_brings_its_playlists_with_the_songs_here_already") else {
+        return;
+    };
+    let church = run.file("Church");
+    let put = |file: &str, bytes: &[u8]| {
+        let file = church.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder");
+        std::fs::write(file, bytes).expect("the file");
+    };
+    for (library, rgb, end) in [("Main", [200, 30, 30], ""), ("Youth", [30, 30, 200], "a longer file")] {
+        let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+        let welcome = presentation_of("Welcome", &[("a", slide_of("a", &[], [1920.0, 1080.0], &shows))]);
+        put(&format!("Libraries/{library}/Welcome.pro"), &welcome);
+        let picture = church.join(format!("Libraries/{library}/Slide1.png"));
+        write_png(&picture, rgb);
+        let mut bytes = std::fs::read(&picture).expect("the picture");
+        bytes.extend(end.as_bytes());
+        std::fs::write(&picture, bytes).expect("the picture");
+    }
+    put("Libraries/Main/Lantern Song.pro", &titled_song_showing("Lantern Song", &[]));
+    let named = |title: &str, library: &str| {
+        let place = format!("Libraries/{library}/{title}.pro");
+        let place = field(4, &[number(1, 10), field(2, place.as_bytes())].concat());
+        let song = [field(1, &uuid("item")), field(2, title.as_bytes()), field(4, &field(1, &place))].concat();
+        field(1, &song)
+    };
+    let items = [named("Welcome", "Youth"), named("Lantern Song", "Main"), named("Welcome", "Main")].concat();
+    let list = [field(1, &uuid("sunday")), field(2, b"Sunday"), number(3, 1), field(13, &items)].concat();
+    let root = [field(1, &uuid("root")), number(3, 4), field(12, &field(1, &list))].concat();
+    put("Playlists/Library", &[field(1, b""), number(2, 1), field(3, &root)].concat());
+    let copy = run.start(&[]);
+    let find = || copy.ok(&["songs", "find", "--in", &church.to_string_lossy()]);
+    find();
+    let brought = copy.ok(&["songs", "find", "--import", "1"]).text;
+    assert!(brought.starts_with("3 songs came in"), "{brought}");
+    find();
+    copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    let brought = copy.ok(&["songs", "find", "--import", "1", "--playlists"]).text;
+    assert_eq!((titles_like(&copy, "Welcome"), titles_like(&copy, "Lantern Song")), (2, 1), "{brought}");
+    let playlist = copy.ok(&["playlist", "Sunday"]).data;
+    let rows = playlist.as_array().cloned().unwrap_or_default();
+    let kinds: Vec<&str> = rows.iter().filter_map(|row| row["kind"].as_str()).collect();
+    assert_eq!(kinds, ["song"; 3], "{playlist}{}", run.context());
+    assert_ne!(rows[0]["id"], rows[2]["id"], "each Welcome is its own: {playlist}");
+    // Its pictures moved away, it is here all the same, however often it is looked for.
+    for library in ["Main", "Youth"] {
+        std::fs::remove_file(church.join(format!("Libraries/{library}/Slide1.png"))).expect("the picture removed");
+    }
+    for _ in 0..2 {
+        find();
+        copy.refused(&["songs", "find", "--import", "1"], "everything here is already in your library");
+    }
+    assert_eq!(titles_like(&copy, "Welcome"), 2);
     copy.quit().assert_clean(&run);
 }
 
@@ -23138,6 +23620,85 @@ fn an_if_rev_refusal_names_only_what_the_page_may_read() {
     copy.quit().assert_clean(&run);
 }
 
+/// A phone joined to the room undoes and redoes what such phones changed, and nothing of the
+/// operator's: not a change made at the computer, nor a phone's own that the computer took back. A dry
+/// run says so in the same words, and neither changes the song.
+#[test]
+fn a_room_phones_undo_and_redo_leave_what_the_computer_did() {
+    let Some(run) = Run::new("a_room_phones_undo_and_redo_leave_what_the_computer_did") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["song", "new", "Harbour Song", "--words", "Light the lamps"]);
+    let (page, _buttons, _editing) = two_programs_paired(&run, &copy);
+    let opened = copy.ok(&["remote", "room", "open"]);
+    let url = opened.data["url"].as_str().expect("the address to join").to_owned();
+    let body = serde_json::json!({ "code": url.rsplit('/').next().expect("the code") }).to_string();
+    let origin = page.origin();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let cookie = joined.header("set-cookie").expect("a cookie").to_owned();
+    let token = cookie
+        .strip_prefix(&format!("{}=", remote::COOKIE))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the device's token")
+        .to_owned();
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+
+    let mut number = 0;
+    let mut sent = |args: &[&str], dry_run: bool| {
+        number += 1;
+        let mut message = serde_json::json!({"type": "command", "id": number, "args": args});
+        if dry_run {
+            message["dry_run"] = Value::Bool(true);
+        }
+        page.send(&mut phone, message);
+        for _ in 0..500 {
+            let message = page.receive(&mut phone).unwrap_or_else(|code| panic!("closed ({code:?}): {args:?}"));
+            if message["type"] == "reply" && message["id"] == number {
+                return message["reply"].clone();
+            }
+        }
+        panic!("no reply to {args:?}");
+    };
+    let words = || copy.ok(&["slides", "Harbour Song"]).data[0]["words"].as_str().expect("its words").to_owned();
+    let refused = |reply: &Value, said: &str| {
+        assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("refused_role")), "{reply}");
+        assert!(reply["text"].as_str().is_some_and(|text| text.contains(said)), "{said}: {reply}");
+    };
+    let before = words();
+    let changed = sent(&["slide", "text", "Harbour Song", "1", "From the hall"], false);
+    assert_eq!(changed["ok"], true, "{changed}");
+    copy.ok(&["slide", "text", "Harbour Song", "1", "From the desk"]);
+
+    // The computer's change is the last one: the phone takes nothing back, nor is told it may.
+    for dry_run in [true, false] {
+        refused(&sent(&["undo"], dry_run), "Undo it at the computer first");
+        assert_eq!(words(), "From the desk");
+    }
+    // Taken back at the computer, the phone's own is next, and goes back and forth from the phone.
+    copy.ok(&["undo"]);
+    assert_eq!(words(), "From the hall");
+    refused(&sent(&["redo"], false), "The change to redo was made");
+    for (word, left) in [("undo", before.as_str()), ("redo", "From the hall")] {
+        for dry_run in [true, false] {
+            let reply = sent(&[word], dry_run);
+            assert_eq!(reply["ok"], true, "{word}: {reply}");
+        }
+        assert_eq!(words(), left, "{word}");
+    }
+    // The phone's change taken back at the computer stays so.
+    copy.ok(&["undo"]);
+    for dry_run in [true, false] {
+        refused(&sent(&["redo"], dry_run), "Redo it at the computer");
+        assert_eq!(words(), before);
+    }
+    copy.ok(&["redo"]);
+    assert_eq!(words(), "From the hall", "the computer may");
+    copy.ok(&["remote", "off"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A copy started with `--screens-only` opens no window of its own and paints nothing for one,
 /// yet runs the show as any copy does: `status`, a song shown and stepped through, a picture from
 /// the media bin behind it, a message over it, all cleared again. Its one screen (a fresh copy's,
@@ -27144,6 +27705,50 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     copy.quit().assert_clean(&run);
 }
 
+/// While a song pack comes in, an import isn't taken back: the pack has passed over the songs that
+/// are here already. Once it is in, it is. Nor does Undo take out songs imported into All Songs.
+#[test]
+fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
+    let Some(run) = Run::new("an_import_is_not_taken_back_while_a_song_pack_comes_in") else { return };
+    let file = run.file("Listed import.txt");
+    std::fs::write(&file, "[Verse 1]\nWords kept for Sunday").expect("the song");
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_FILES", &file.to_string_lossy())]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    for title in &lamps {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || lamps.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    // The last change there is, for Undo to come to.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Listed import");
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let reply = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        copy.refused(&["songs", "find", "--undo"], "being brought in already");
+        copy.refused(&["undo"], "being brought in already");
+        assert!(words("Lamp 0007").contains("at church"), "it was still coming in{}", run.context());
+        import.join().expect("the import")
+    });
+    assert!(reply.ok, "{}{}", reply.text, run.context());
+    assert!(words("Star 0000").contains("in the morning"), "it stayed{}", run.context());
+    assert!(words("Listed import").contains("kept for Sunday"), "so did it{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    copy.quit().assert_clean(&run);
+}
+
 /// Two packs with the same songs, brought in together: the second is compared with what the first
 /// brought, so a song new in both, or different here in both, comes in once.
 #[test]
@@ -27198,6 +27803,84 @@ fn a_pack_whose_comparing_panics_is_said_and_the_next_still_comes_in() {
     assert_eq!(quitted.log.matches(aid).count(), 1, "{}", quitted.log);
 }
 
+/// A pack whose songs to replace can't be copied, as that goes wrong, is said and changes nothing; the
+/// next one still comes in, and Undo Import isn't held up by it.
+#[test]
+fn a_pack_whose_copying_panics_is_said_and_holds_nothing_up() {
+    let Some(run) = Run::new("a_pack_whose_copying_panics_is_said_and_holds_nothing_up") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 2)]);
+    let packs = ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    for pack in &packs {
+        copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", pack]);
+    }
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nA lamp at church"]);
+    wait_for(&run, "the words saved", &|| song_file_with(&run.data, "A lamp at church").is_some());
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let wrong = "Something went wrong while reading Lamps.sppack";
+    copy.refused(&["song", "import", &packs[0], "--replace"], wrong);
+    assert!(words("Lamp 0000").contains("at church"), "nothing of it came{}", run.context());
+    copy.ok(&["song", "import", &packs[1], "--replace"]);
+    assert!(words("Lamp 0000").contains("in the morning"), "the next came in{}", run.context());
+    copy.ok(&["songs", "find", "--undo"]);
+    copy.refused(&["song", "text", "Star 0000"], "");
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
+/// Copying goes wrong once some of a pack is in: it says how much, and where the songs as they were
+/// are. A pack that waited is compared again, so a song the first one brought isn't passed over where
+/// its words differ.
+#[test]
+fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again() {
+    let name = "a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack again")]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let [first, next] =
+        ["Lamps", "Others"].map(|name| run.file(&format!("{name}.sppack")).to_string_lossy().into_owned());
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &first]);
+    copy.ok(&export);
+    // In both packs with different words, and not here: new to both as they are opened.
+    copy.ok(&["song", "words", "Lamp 0006", "[Verse 1]\nA lamp at home"]);
+    copy.ok(&["song", "export", "Lamp 0006", "--to", &next]);
+    copy.ok(&["song", "delete", "Lamp 0006", "--yes"]);
+    let here: Vec<&String> = lamps.iter().filter(|title| *title != "Lamp 0006").collect();
+    for title in &here {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+    }
+    let saved = || here.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    wait_for(&run, "the words saved", &saved);
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let (failed, came) = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &first, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
+        let waiting = scope.spawn(|| run.sp(&["song", "import", &next, "--keep-different"]));
+        // Changed since it was copied: copied again once the others are in.
+        copy.ok(&["song", "words", "Lamp 0007", "[Verse 1]\nLamp in between"]);
+        (import.join().expect("the import"), waiting.join().expect("the next"))
+    });
+    assert!(!failed.ok, "{}{}", failed.text, run.context());
+    for part in ["Lamps.sppack (7 of 8 songs are in the library)", "library's folder, in Backup before replacing "] {
+        assert!(failed.text.contains(part), "{part}: {}{}", failed.text, run.context());
+    }
+    assert!(words("Lamp 0007").contains("in between"), "it stays as it was{}", run.context());
+    assert!(came.ok, "{}{}", came.text, run.context());
+    assert!(words("Lamp 0006").contains("in the morning"), "the first pack's{}", run.context());
+    assert!(words("Lamp 0006 (from home)").contains("at home"), "the next one's{}", run.context());
+    let quitted = copy.quit();
+    assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
+    // The one panic is the testing aid's.
+    assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.
 #[test]
 fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
@@ -27227,6 +27910,311 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     let said = copy.ok(&["notices"]).text;
     assert!(said.contains(named), "as it waited for an answer: {said}");
     assert_eq!(titles_like(&copy, "Lamp"), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// A pack is asked about while it is still being opened. Bring It In pressed then brings it in once it
+/// is open; closed then, nothing comes in, and the folder it was being opened in goes.
+#[test]
+fn a_pack_is_answered_while_it_is_still_being_opened() {
+    let Some(run) = Run::new("a_pack_is_answered_while_it_is_still_being_opened") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", &pack]);
+    for title in ["Lamp 0000", "Lamp 0001"] {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_SLOW_FILES", "3000")]);
+    let question = || {
+        let notices = copy.ok(&["notices"]).data;
+        let asks = |notice: &&Value| {
+            let actions = notice["actions"].as_array();
+            actions.is_some_and(|all| all.iter().any(|action| action["id"] == "pack:bring-in"))
+        };
+        notices.as_array().and_then(|all| all.iter().find(asks)).map(|notice| notice["id"].to_string())
+    };
+    let opening = || {
+        let all = std::fs::read_dir(&run.data).expect("the data folder").flatten();
+        all.filter(|entry| entry.file_name().to_string_lossy().starts_with(".opening-pack-")).count()
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:cancel"]);
+    assert!(question().is_none(), "answered once");
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!((titles_like(&copy, "Lamp"), opening()), (0, 0), "nothing of it is left{}", run.context());
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it asks again", &|| question().is_some());
+    copy.ok(&["notices", "answer", &question().expect("the question"), "pack:bring-in"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0, "it is still being opened{}", run.context());
+    assert!(copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "{}", run.context());
+    wait_for(&run, "its songs are in", &|| titles_like(&copy, "Lamp") == 2);
+    wait_for(&run, "its folder is gone", &|| opening() == 0);
+    assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
+    copy.quit().assert_clean(&run);
+}
+
+/// One Undo takes a whole pack back: its new song and its playlist go, and the song it replaced is as it
+/// was. A song changed since stays, and the notice's See Songs has a report that says which.
+#[test]
+fn a_pack_is_taken_back_whole_by_the_undo_in_its_notice() {
+    let Some(run) = Run::new("a_pack_is_taken_back_whole_by_the_undo_in_its_notice") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let (first, second) = (elsewhere.file("Harbour.sppack"), elsewhere.file("Evening.sppack"));
+    copy.ok(&["song", "export", "Lamp 0000", "--to", &first.to_string_lossy()]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nSung another way"]);
+    let songs = ["Lamp 0000", "Lamp 0001", "Lamp 0002", "--playlist", "Evening"];
+    let to = second.to_string_lossy().into_owned();
+    copy.ok(&[&["song", "export"][..], &songs, &["--to", &to]].concat());
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &first.to_string_lossy()]);
+    let words = || copy.ok(&["song", "text", "Lamp 0000"]).text;
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        let all = notices.as_array().cloned().unwrap_or_default();
+        all.iter().find(offers).map(|notice| (notice["id"].to_string(), notice["text"].to_string()))
+    };
+    copy.ok(&["song", "import", &to, "--replace"]);
+    let (id, said) = notice("import:undo").expect("Undo in its notice");
+    assert!(said.contains("Evening is in: 3 songs."), "{said}");
+    assert!(words().contains("Sung another way"));
+    copy.ok(&["notices", "answer", &id, "import:undo"]);
+    wait_for(&run, "the pack is taken back", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Hymn 0 in the morning"), "as it was{}", run.context());
+    assert!(!copy.ok(&["playlists"]).text.contains("Evening"));
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert!(words().contains("Sung another way"), "Redo has the pack's again");
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["song", "words", "Lamp 0000", "[Verse 1]\nChanged at church"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Changed at church"));
+    wait_for(&run, "it says that one stays", &|| {
+        notice("import:songs").is_some_and(|(_, said)| said.contains("1 song stays"))
+    });
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(report.contains("Lamp 0000") && report.contains("changed since"), "{report}");
+
+    // One that stays as it is on the screens is as it was at a later try, and isn't said to stay then.
+    copy.ok(&["song", "import", &to, "--replace"]);
+    copy.ok(&["go", "Lamp 0000"]);
+    let undo = notice("import:undo").expect("Undo in its notice").0;
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "what can go has gone", &|| titles_like(&copy, "Lamp") == 1);
+    assert!(words().contains("Sung another way"), "it is on the screens");
+    assert_eq!(copy.status()["live"]["song"], "Lamp 0000");
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["songs", "find", "--undo"]);
+    assert!(words().contains("Changed at church"), "as it was{}", run.context());
+    let report = copy.ok(&["songs", "find", "--report", "--names"]).text;
+    assert!(!report.contains("took the place") && !report.contains("on the screens"), "{report}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Songs of File › Import: their notice shows them and takes them out again, and no longer once something
+/// else was done.
+#[test]
+fn songs_imported_by_hand_are_seen_and_taken_back_from_their_notice() {
+    let Some(run) = Run::new("songs_imported_by_hand_are_seen_and_taken_back_from_their_notice") else { return };
+    let folder = songs_in(&run, "Lamp", 3);
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &folder)]);
+    copy.ok(&["library", "open", "all"]);
+    let notice = |answer: &str| {
+        let notices = copy.ok(&["notices"]).data;
+        let offers = |notice: &&Value| {
+            notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+        };
+        notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+    };
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    assert_eq!(notice("import:undo"), notice("import:songs"), "both in one notice");
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "they are out", &|| titles_like(&copy, "Lamp") == 0);
+    wait_for(&run, "the notice is gone", &|| notice("import:songs").is_none());
+    copy.ok(&["redo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3, "Redo has them again{}", run.context());
+    copy.ok(&["undo"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+
+    // One deleted since has gone from it: the others still go.
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["song", "delete", "Lamp 0000", "--yes"]);
+    copy.ok(&["notices", "answer", &notice("import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the others are out", &|| titles_like(&copy, "Lamp") == 0);
+
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice("import:undo").is_some());
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "delete", "Evening"]);
+    wait_for(&run, "Undo is gone from it", &|| notice("import:undo").is_none());
+    copy.ok(&["notices", "answer", &notice("import:songs").expect("See Songs stays"), "import:songs"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 3);
+    copy.quit().assert_clean(&run);
+}
+
+/// The key of the newest notice that offers this answer, to give it.
+fn notice_offering(copy: &Copy<'_>, answer: &str) -> Option<String> {
+    let notices = copy.ok(&["notices"]).data;
+    let offers = |notice: &&Value| {
+        notice["actions"].as_array().is_some_and(|all| all.iter().any(|action| action["id"] == answer))
+    };
+    notices.as_array().and_then(|all| all.iter().find(offers)).map(|notice| notice["id"].to_string())
+}
+
+/// Undo in an import's notice never takes a song off the screens, neither the slide nor the Announcements
+/// layer: those songs stay, and the notice names them. The others go, and Redo has them again.
+#[test]
+fn undo_in_an_imports_notice_leaves_its_songs_on_the_screens() {
+    let Some(run) = Run::new("undo_in_an_imports_notice_leaves_its_songs_on_the_screens") else { return };
+    let files = ["Harbour", "Notices", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(files).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["announce", "Notices"]);
+    let up = || {
+        let status = copy.status();
+        assert_eq!(status["live"]["song"], "Harbour", "{status}");
+        assert_eq!(status["announcements"], "Notices, slide 1", "{status}");
+    };
+    up();
+    let undo = notice_offering(&copy, "import:undo").expect("it is still the last step");
+    copy.ok(&["notices", "answer", &undo, "import:undo"]);
+    wait_for(&run, "the other is out", &|| !titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    let have = titles(&copy);
+    assert!(have.contains(&"Harbour".to_owned()) && have.contains(&"Notices".to_owned()), "{have:?}");
+    let said = copy.ok(&["notices"]).text;
+    for title in ["Harbour", "Notices"] {
+        assert!(said.contains(&format!("{title} stays in your library: on the screens.")), "{said}");
+    }
+    assert!(notice_offering(&copy, "import:songs").is_some(), "and can be seen");
+    copy.ok(&["redo"]);
+    assert!(titles(&copy).contains(&"Lantern".to_owned()));
+    up();
+    copy.quit().assert_clean(&run);
+}
+
+/// Undo in the notice of an import into a playlist takes its new songs too, not only their items; a song
+/// that was here before only leaves the playlist. It is one step: Redo has all of it again. One on the
+/// screens keeps its place.
+#[test]
+fn undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too() {
+    let Some(run) = Run::new("undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too") else {
+        return;
+    };
+    let before = std::path::PathBuf::from(songs_in(&run, "Lamp", 1));
+    let new = ["Harbour", "Lantern"].map(|title| {
+        let file = run.file(&format!("{title}.txt"));
+        std::fs::write(&file, song_text(&[("Verse 1", &format!("{title} words"))])).expect("the song's file");
+        file
+    });
+    let paths = std::env::join_paths(std::iter::once(before.join("Lamp 0000.txt")).chain(new)).unwrap();
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", paths.to_str().unwrap())]);
+    copy.ok(&["song", "import", &before.to_string_lossy()]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "header", "Opening", "in", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    let items = || -> Vec<String> {
+        let items = copy.ok(&["playlist", "Sunday"]).data;
+        let items = items.as_array().expect("its items").iter();
+        items.map(|item| item["title"].as_str().unwrap_or_default().to_owned()).collect()
+    };
+    let new_here = || titles(&copy).iter().filter(|title| ["Harbour", "Lantern"].contains(&title.as_str())).count();
+    let whole = ["Opening", "Lamp 0000", "Harbour", "Lantern"];
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "Undo in its notice", &|| notice_offering(&copy, "import:undo").is_some());
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+    copy.ok(&["notices", "answer", &notice_offering(&copy, "import:undo").expect("the notice"), "import:undo"]);
+    wait_for(&run, "the new songs are out", &|| new_here() == 0);
+    assert_eq!((items(), titles_like(&copy, "Lamp")), (vec!["Opening".to_owned()], 1), "one was here before");
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("2 songs of the import were taken back."), "{said}");
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2), "one step{}", run.context());
+
+    copy.ok(&["go", "Harbour"]);
+    copy.ok(&["undo"]);
+    assert_eq!(copy.status()["live"]["song"], "Harbour");
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    copy.ok(&["redo"]);
+    assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+
+    // One that stays for another reason, here another playlist, keeps its place too.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Harbour", "to", "Evening"]);
+    copy.ok(&["undo"]);
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Harbour stays in your library") && said.contains("Evening"), "{said}");
+    // Its playlist renamed meanwhile, Redo has the songs again and says that they aren't in it.
+    copy.ok(&["playlist", "rename", "Sunday", "to", "Morning"]);
+    copy.refused(&["redo"], "has changed since");
+    assert_eq!(new_here(), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// `--without` leaves songs out of a pack, and out of its playlist, as it is made and as it comes in. The
+/// notice that a pack is saved can show the file.
+#[test]
+fn songs_are_left_out_of_a_pack_by_title() {
+    let Some(run) = Run::new("songs_are_left_out_of_a_pack_by_title") else { return };
+    let elsewhere = run.beside();
+    let folder = songs_in(&elsewhere, "Lamp", 3);
+    let copy = elsewhere.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    for title in ["Lamp 0000", "Lamp 0001", "Lamp 0002"] {
+        copy.ok(&["playlist", "add", title, "to", "Evening"]);
+    }
+    let pack = elsewhere.file("Evening.sppack").to_string_lossy().into_owned();
+    let export = ["song", "export", "--playlist", "Evening", "--to", &pack, "--without"];
+    copy.refused(&[&export[..], &["River"]].concat(), "There is no song River in the pack");
+    copy.ok(&[&export[..], &["lamp 0000"]].concat());
+    wait_for(&elsewhere, "it is saved, with a key that shows it", &|| {
+        copy.ok(&["notices"]).data.to_string().contains("file:show")
+    });
+    copy.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.refused(&["song", "import", &pack, "--without", "Lamp 0000"], "There is no song Lamp 0000 in the pack");
+    assert_eq!(titles_like(&copy, "Lamp"), 0);
+    copy.ok(&["song", "import", &pack, "--without", "Lamp 0001"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 1);
+    let list = copy.ok(&["playlist", "Evening"]).text;
+    assert!(list.contains("Lamp 0002") && !list.contains("Lamp 0001") && !list.contains("Lamp 0000"), "{list}");
     copy.quit().assert_clean(&run);
 }
 

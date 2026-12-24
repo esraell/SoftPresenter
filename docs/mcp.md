@@ -504,7 +504,10 @@ never does, is under it.
   password; connecting VoxLive, Canva or TimelyChurch, or anything holding a key or a sign-in;
   sending a screen over NDI or renaming its NDI output; importing or exporting files, or anything
   that names a file or folder on the computer (an assistant's words are only ever words: the disk
-  is never looked at for them); web pages on slides.
+  is never looked at for them); web pages on slides; setting which camera opens a microphone when
+  it goes on air (`mixer follow INPUT unmute …`, `atem audio INPUT afv`, and `mixer link` on a
+  channel that such a rule names). The rules a person has set keep working, and with Full control
+  an assistant may take a camera out of them.
 - **Not without Full control** (refused as "This needs Full control, which isn't the level chosen
   now", with the level that is): adding NDI inputs; changing Settings, themes, or a song, slide or
   playlist already made;

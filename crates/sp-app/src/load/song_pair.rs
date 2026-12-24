@@ -10,6 +10,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use super::library::ReadEach;
 use super::{Caution, EachSong, Refused, Why};
 use crate::i18n::{count, t, tf, tn};
 use sp_model::NoWords;
@@ -131,17 +132,32 @@ type Both = (Vec<u8>, Vec<u8>);
 /// Both files as they are at one moment, or nothing once `until` says to stop. `between`: called
 /// when both are read (tests change them there).
 fn read_both(songs: &Path, words: &Path, until: &dyn Fn() -> bool, between: &dyn Fn()) -> Result<Option<Both>, Why> {
+    let waiting = || has_changes_waiting(songs) || has_changes_waiting(words);
+    let read = read_at_one_moment(&[songs, words], &waiting, until, between)?;
+    Ok(read.and_then(|files| <[Vec<u8>; 2]>::try_from(files).ok()).map(|[songs, words]| (songs, words)))
+}
+
+/// These files, each whole, as they are at one moment, or nothing once `until` says to stop;
+/// [`Why::OpenElsewhere`] when they keep changing, or `waiting` says that changes aren't in them
+/// yet. `between`: called when all are read (tests change them there).
+pub(super) fn read_at_one_moment(
+    files: &[&Path],
+    waiting: &dyn Fn() -> bool,
+    until: &dyn Fn() -> bool,
+    between: &dyn Fn(),
+) -> Result<Option<Vec<Vec<u8>>>, Why> {
+    let looks = || files.iter().map(|file| look(file)).collect::<Result<Vec<Look>, Why>>();
     for _ in 0..TRIES {
-        if has_changes_waiting(songs) || has_changes_waiting(words) {
+        if waiting() {
             return Err(Why::OpenElsewhere);
         }
-        let before = (look(songs)?, look(words)?);
-        let read = (read_whole(songs, until)?, read_whole(words, until)?);
+        let before = looks()?;
+        let read = files.iter().map(|file| read_whole(file, until)).collect::<Result<Vec<_>, Why>>()?;
         if until() {
             return Ok(None);
         }
         between();
-        if before == (look(songs)?, look(words)?) && !has_changes_waiting(songs) && !has_changes_waiting(words) {
+        if before == looks()? && !waiting() {
             return Ok(Some(read));
         }
     }
@@ -164,7 +180,8 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
 }
 
 /// Whether an SQLite database has changes that aren't in it yet: a write-ahead log with anything in
-/// it, or a journal of a change under way (one kept from a change that ended starts with nothing).
+/// it, or a journal of a change under way (one kept from a change that ended starts with nothing). A
+/// journal that can't be read may be one.
 /// A database given as a link has them beside the file it leads to, or, where the system opens it by
 /// the link's own name (Windows), beside the link: both places are looked in.
 pub(crate) fn has_changes_waiting(database: &Path) -> bool {
@@ -184,9 +201,10 @@ fn has_changes_beside(database: &Path) -> bool {
     if other("-wal").is_some() {
         return true;
     }
+    let Some(journal) = other("-journal") else { return false };
     let mut head = Vec::new();
-    let journal = other("-journal").and_then(|journal| std::fs::File::open(journal).ok());
-    journal.is_some_and(|file| file.take(8).read_to_end(&mut head).is_ok()) && head == JOURNAL
+    let read = std::fs::File::open(journal).and_then(|file| file.take(8).read_to_end(&mut head));
+    read.is_err() || head == JOURNAL
 }
 
 /// Why a song has no words to bring, as the end of a sentence or on its own.
@@ -249,29 +267,76 @@ pub fn wordless_words(songs: &[(String, Vec<String>)]) -> Option<String> {
     })
 }
 
-/// The songs of the library for an import of files, and what is said of those left out, the first
-/// few by name (Find songs on this computer lists every one).
-pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
+/// [`import`], with each of these readers in turn: two programs may keep their libraries in one
+/// folder. One that is refused is said beside what the others give; when none gives a song, that is
+/// the answer.
+pub(super) fn import_all(
+    path: &Path,
+    readers: &[ReadEach],
+    until: &dyn Fn() -> bool,
+    each: EachSong,
+) -> Result<Vec<Caution>, Refused> {
+    let (mut cautions, mut refused, mut read) = (Vec::new(), Vec::<Refused>::new(), false);
+    for read_each in readers {
+        match import(path, *read_each, until, &mut *each) {
+            Ok(said) => {
+                read = true;
+                cautions.extend(said);
+            }
+            Err(why) => refused.push(why),
+        }
+    }
+    if !read && !refused.is_empty() {
+        let said: Vec<&str> = refused.iter().map(|refused| refused.said.as_str()).collect();
+        return Err(Refused { said: said.join(" "), why: refused[0].why.clone() });
+    }
+    let said = refused.into_iter().filter(|refused| refused.why != Why::NoSongs).map(|refused| refused.said);
+    cautions.extend(said.map(|said| Caution { short: said.clone(), said, whole_file: false }));
+    Ok(cautions)
+}
+
+/// The songs of the library `read_each` reads for an import of files, and what is said of those left
+/// out, the first few by name (Find songs on this computer lists every one), and of what else is
+/// there and doesn't come.
+fn import(path: &Path, read_each: ReadEach, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     const NAMED: usize = 5;
+    let (mut lists, mut behind) = (0_usize, Vec::new());
     let (mut came, mut left, mut wordless) = (0_usize, Vec::new(), Vec::new());
     let mut unsure = None;
     read_each(path, until, &mut |carried| match carried {
-        Carried::Song(stored) => match stored.song {
-            Ok(song) => {
-                came += 1;
-                if !stored.wordless.is_empty() {
-                    wordless.push((song.title.clone(), stored.wordless));
+        Carried::Song(stored) => {
+            stored.left.into_iter().for_each(|kind| super::add_left(&mut behind, kind));
+            match stored.song {
+                Ok(song) => {
+                    came += 1;
+                    if !stored.wordless.is_empty() {
+                        wordless.push((song.title.clone(), stored.wordless));
+                    }
+                    each(song, stored.library);
                 }
-                each(song, None);
+                Err(why) => left.push((stored.title, why)),
             }
-            Err(why) => left.push((stored.title, why)),
-        },
+        }
         Carried::Said(Said::UnsureLetters { songs, .. }) => unsure = Some(letters_unsure(path, songs)),
-        // This reader hands over nothing else.
-        Carried::Said(_) | Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+        Carried::Playlist(_) => lists += 1,
+        Carried::Left(kind) => super::add_left(&mut behind, kind),
+        // None of the readers asked here hands over any of these.
+        Carried::Said(_) | Carried::Media(_) | Carried::Look(_) => {}
     })?;
     let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
-    let mut cautions: Vec<Caution> = unsure.into_iter().chain(wordless_words(&wordless)).map(caution).collect();
+    let lists = (lists > 0).then(|| {
+        tn(
+            "notices.import.lists_by_find",
+            lists as u64,
+            "{name} has {n} playlist too: Settings \u{203a} Song files \u{203a} Find brings it in.",
+            "{name} has {n} playlists too: Settings \u{203a} Song files \u{203a} Find brings them in.",
+            &[("name", &super::file_name(path))],
+        )
+    });
+    let behind = crate::import_report::also_there(behind.iter().map(|left| (left.kind.name(), left.count)))
+        .map(|said| format!("{}: {said}", super::file_name(path)));
+    let said = unsure.into_iter().chain(wordless_words(&wordless)).chain(lists).chain(behind);
+    let mut cautions: Vec<Caution> = said.map(caution).collect();
     if left.is_empty() {
         if came == 0 && !until() {
             let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());

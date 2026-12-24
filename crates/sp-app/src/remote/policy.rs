@@ -470,11 +470,35 @@ mod tests {
             &["notices", "answer", "3", "outside:reload"],
             &["notices", "clear"],
             &["notices", "seen"],
+            &["announce", "song-uid"],
+            &["announce", "media", "media-uid"],
+            &["version", "keep", "on"],
+            &["version", "keep", "off"],
+            // The playlists, arranged from the page
+            &["playlist", "new", "Friday Evening"],
+            &["playlist", "rename", "Friday Evening", "to", "Friday at 7"],
+            &["playlist", "rename", "4", "to", "Friday at 7", "--rev", rev],
+            &["playlist", "add", "song-uid", "at", "3"],
+            &["playlist", "add", "song-uid", "to", "Friday Evening"],
+            &["playlist", "header", "Worship", "at", "3"],
+            &["playlist", "placeholder", "Sermon slides", "in", "Friday Evening"],
+            &["playlist", "media", "media-uid", "at", "3"],
+            &["playlist", "media-playlist", "list-uid", "at", "3"],
+            &["playlist", "move", "item-uid", "to", "2"],
+            &["playlist", "move", "#item-uid", "#other-uid", "to", "2"],
+            &["playlist", "fill", "item-uid", "with", "song-uid"],
+            &["playlist", "fill", "item-uid", "with", "media", "media-uid"],
+            &["playlist", "remove", "item-uid"],
         ];
         let owned = |line: &[&str]| line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
         for line in sent {
             assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
             assert_eq!(refusal(Role::Room, &owned(line)), None, "{line:?} for a room phone");
+        }
+        // Deleting a playlist: a page signed in with the password only, so a room phone isn't offered it.
+        for line in [&["playlist", "delete", "Friday Evening"][..], &["playlist", "delete", "4", "--rev", rev]] {
+            assert_eq!(refusal(Role::Control, &owned(line)), None, "{line:?}");
+            assert!(refusal(Role::Room, &owned(line)).is_some(), "{line:?} for a room phone");
         }
     }
 
@@ -1134,9 +1158,11 @@ mod tests {
     }
 
     /// The window's own show moves made commands are open to the admin and a device paired to run
-    /// the show, and to no room phone.
+    /// the show, and to a room phone at a Room box alone (the owner, 24 Dec 2026). Enter
+    /// (`show-picked`) is a room phone's nowhere.
     #[test]
-    fn the_windows_show_moves_go_to_control_and_buttons_and_no_room_phone() {
+    fn the_windows_show_moves_go_to_control_and_buttons_and_to_a_room_phone_at_a_room_box_alone() {
+        use crate::commands::policy::{Principal, Why, decide, refused_by_room_box};
         let moves = [
             "words hide",
             "words show",
@@ -1145,7 +1171,6 @@ mod tests {
             "pick 3",
             "pick next",
             "pick previous",
-            "show-picked",
             "video level",
             "video level 80",
             "video play --layer announcements",
@@ -1157,8 +1182,18 @@ mod tests {
         for line in moves {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
             assert_eq!(refusal(Role::Buttons, &words(line)), None, "{line} for a paired device");
-            assert!(refusal(Role::Room, &words(line)).is_some(), "{line} is open to a room phone");
+            assert_eq!(refusal(Role::Room, &words(line)), None, "{line} for a room phone");
+            let at = |room_box| refused_by_room_box(Role::Room, Via::Paired, room_box, &words(line));
+            assert_eq!(at(true), None, "{line} for a phone at a Room box");
+            let elsewhere = at(false).unwrap_or_else(|| panic!("{line} is open to a phone at an ordinary computer"));
+            assert!(matches!(elsewhere.why, Why::RoomAtABox(_)), "{line}: {elsewhere:?}");
         }
+        // Refused by its row, before where the phone is joined is asked.
+        let enter = words("show-picked");
+        assert_eq!(refusal(Role::Control, &enter), None);
+        assert_eq!(refusal(Role::Buttons, &enter), None);
+        let refused = decide(Principal::Page { role: Role::Room, via: Via::Paired }, &enter).err();
+        assert!(matches!(refused.map(|refused| refused.why), Some(Why::Room(_))), "at a Room box or not");
         // What a room phone has of the video stays as it was; a video's end, kept with its item,
         // stays the admin's on either layer.
         for line in ["video play", "video pause", "video seek 30", "video mute on"] {
@@ -2021,8 +2056,8 @@ mod tests {
     ];
 
     /// What stays with the admin, though Control may send it: settings of any kind, the screens'
-    /// setup, deleting what is kept on the box, and commands made after room phones were given
-    /// what they have. Said in Room's words.
+    /// setup, deleting what is kept on the box, and what the owner kept from room phones. Said in
+    /// Room's words.
     const ROOM_ADMIN: &[&str] = &[
         // Deleting what is kept, and the Bible page's settings and a folder followed (18 and 23
         // Dec 2026): taking an item out of a list, and media, stay a room phone's.
@@ -2065,14 +2100,7 @@ mod tests {
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
-        "song words Amazing x",
-        "song loop Amazing on",
-        "SONG LOOP Amazing off",
-        "audio track move Prelude to 1",
-        "audio track rename Prelude to Organ",
         "audio track remove Prelude",
-        "audio playlist use Walk-in",
-        "audio playlist rename Walk-in to Prelude",
         "canva stop",
         "theme template delete Classic Lyrics in Offering",
         "stage layout delete Band",
@@ -2124,22 +2152,16 @@ mod tests {
     ];
 
     /// The rows open to Control that a room phone may not send, by id: settings, deleting what
-    /// is kept on the box, the window's own show moves, the sound desk, a Stream Deck, the show
-    /// keys, live values (an object linked to one among them), how each screen goes out, and the
-    /// shapes made after room phones were given what they have. Editing objects, props, a theme's
-    /// templates and stage layouts is a room phone's (the owner, 20 Dec 2026). Pinned, so a row
+    /// is kept on the box, the window's Enter, the sound desk, a Stream Deck, the show keys, live
+    /// values (a prop or a theme linked to one among them), how each screen goes out, and all of a
+    /// song's words replaced. Editing objects, props, a theme's templates and stage layouts is a
+    /// room phone's (the owner, 20 Dec 2026), and at a Room box so are the window's other show
+    /// moves and all it takes to prepare (24 Dec 2026). Pinned, so a row
     /// closed or opened to room phones is a decision made here.
     const ROOM_CLOSED: &[&str] = &[
         "screens",
         "ready",
-        "words.hide",
-        "words.show",
-        "pick",
-        "pick.slide",
-        "pick.step",
         "show-picked",
-        "video.level",
-        "video.level-set",
         "stage.layout-delete",
         "timer.delete",
         "value.list",
@@ -2162,10 +2184,6 @@ mod tests {
         "macro.delete",
         "macro.startup",
         "audio.playlist.delete",
-        "audio.playlist.use",
-        "audio.playlist.rename",
-        "audio.track.move",
-        "audio.track.rename",
         "audio.track.remove",
         "media-playlist.follow-off",
         "media-playlist.delete",
@@ -2188,21 +2206,16 @@ mod tests {
         "bible.language",
         "bible.language-set",
         "bible.remove",
-        "song.new-blank",
-        "song.new-into",
         "song.delete",
         "playlist.delete",
         "library.delete",
         "song.words",
-        "song.loop",
         "song.arrangement.delete",
         "theme.main",
         "theme.delete",
         "theme.template-delete",
         "theme.link",
         "version.remove",
-        "slide.add-blank",
-        "slide.add-media",
         "slide.delete",
         "object.delete",
         "displays",
@@ -2676,8 +2689,7 @@ mod tests {
     }
 
     /// The rows closed to room phones are those [`ROOM_CLOSED`] names, and Room refuses each of
-    /// their examples (and the shapes its rows decide by their words: the Announcements layer's
-    /// video, a transition's direction) as a room phone's.
+    /// their examples as a room phone's.
     #[test]
     fn the_rows_closed_to_room_phones_are_pinned() {
         use crate::commands::catalog::CATALOG;
@@ -2695,15 +2707,12 @@ mod tests {
                 assert!(room(example).is_some(), "{}: “{example}”", spec.id);
             }
         }
-        for line in [
-            "video play --layer announcements",
-            "song transition Hymn push from-left 0.6",
-            "slide transition Hymn 2 push left 1",
-            "song new Hymn --theme Classic",
-            "slide add Amazing Grace --blank",
-        ] {
-            assert!(room(line).is_some(), "{line}");
-            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+        // All of a song's words: why, and what to do instead (the owner, 24 Dec 2026).
+        use crate::i18n::{Language, with_language};
+        let said = with_language(Language::English, || room("song words Amazing x")).unwrap_or_default();
+        assert!(said.contains("no Undo") && said.contains("slide by slide"), "{said}");
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            assert_ne!(with_language(language, || room("song words Amazing x")).as_deref(), Some(said.as_str()));
         }
         // What a room phone had stays: a transition with no direction, a song with its words.
         for line in [

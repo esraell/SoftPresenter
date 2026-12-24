@@ -2532,7 +2532,7 @@ body.dash-card-b .tabbody .card:last-of-type { box-shadow: none; }
 @media (prefers-reduced-motion: reduce) { body.dash .layer, body.dash .clearall, body.dash .card .btn, body.dash .card .iconbtn { transition: none; } }
 
 /* a timer's settings, folded out under its card: the card grows, as one piece */
-.tm-card { cursor: pointer; }
+.tm-card[data-a] { cursor: pointer; }
 .tm-card.over .time { min-width: 9ch; text-align: right; }      /* room for the minus sign, so the name never moves */
 .tm-fold { display: grid; gap: 6px; padding: 9px 10px 10px; margin-top: -7px; background: var(--well); border-radius: 0 0 var(--r-key) var(--r-key); overflow: hidden; }
 .tm-card.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
@@ -3299,10 +3299,10 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* The open video handle on a phone (PROPOSED 14 December, from the app's test of the page): with all its rows it left the
    slides about one row tall. On a phone it leaves out Gone and Length (the line above the handle already shows where the
-   video is) and, on the remote page, Volume (set at the computer). ?phonevid=full shows every row, as before. */
+   video is) and, on the remote page, Volume (set at the computer, unless that is a Room box). ?phonevid=full shows every row, as before. */
 @media (--phone) {
   body:not(.phonevid-full) .program .vd-pre .vd-line { display: none; }
-  body.rm-page:not(.phonevid-full) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
+  body.rm-page:not(.phonevid-full):not(.rm-box) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
 }
 
 /* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
@@ -4065,7 +4065,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
   /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
      "done at the computer". Each comes back when the app has its command. */
-  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
 
@@ -4124,7 +4124,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2 #left .plbtn { min-width: 0; max-width: 100%; }
   /* on the real page: the sample backgrounds are added at the computer, and the cards do not look as if they open (the Add
      Media and Add Video Input tiles show, since 16 December) */
-  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app .lv-h .iconbtn { display: none !important; }
+  body.ph2.ph-app [data-a="sampleBackgrounds"], body.ph2.ph-app .bin .none [data-a], body.ph2.ph-app:not(.rm-box) .lv-h .iconbtn, body.ph2.ph-app.rm-box .lv-h .iconbtn:not([data-a="audioNew"]) { display: none !important; }
   /* keys a finger can hit: the sign-in page, and the cards' Off/On pair */
   /* Screen's small readout beside the preview: two short lines that are not cut at the top, and the words wrap */
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout { overflow: visible; gap: 2px; }

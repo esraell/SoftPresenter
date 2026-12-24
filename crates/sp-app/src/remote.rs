@@ -2388,19 +2388,13 @@ impl crate::App {
                         // (`run_control`), so the page can wait for its change to show.
                         let engine = self.show_state.clone();
                         let reads = crate::control::only_reads(&args) || crate::live_values::is_reading(&args);
-                        self.run_control(
-                            el,
-                            &args,
-                            Some(&from),
-                            crate::By::Page(caller.name),
-                            true,
-                            move |mut answer| {
-                                if answer.ok && !reads {
-                                    answer.put("state", Self::page_state(&engine));
-                                }
-                                let _ = reply.send(reply_for_page(answer));
-                            },
-                        );
+                        let by = crate::By::of_page(caller.role, caller.name);
+                        self.run_control(el, &args, Some(&from), by, true, move |mut answer| {
+                            if answer.ok && !reads {
+                                answer.put("state", Self::page_state(&engine));
+                            }
+                            let _ = reply.send(reply_for_page(answer));
+                        });
                         self.remote_call = false;
                         self.remote_from = None;
                         self.remote_main_connected = None;

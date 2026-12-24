@@ -14,6 +14,8 @@
   // Harbour Lights' item in the playlist in front: by its own id ("ru" + uid) since the app gives items one, else by number
   const HARB = () => playlist().items.find(x => x.song && byId(DOC.songs, x.song) && byId(DOC.songs, x.song).title === 'Harbour Lights'), HK = () => HARB().id;
   const aimText = (n, rev) => HARB().uid ? `--aim ${HARB().uid}` + (n != null ? ` ${n}` : '') : `--aim ${HARB().num}` + (n != null ? ` ${n}` : '') + ` --rev ${rev}`;
+  // The page in another role: the sample page takes it from its address, the served one from the app
+  const asRole = (role, f) => { const you = REMOTE.you, here = location.pathname + location.search + location.hash; REMOTE.you = { ...(you || {}), role }; history.replaceState(null, '', location.pathname + (location.search ? location.search + '&' : '?') + 'role=' + role + location.hash); try { return f(); } finally { REMOTE.you = you; history.replaceState(null, '', here); } };
   const run = async (name, fn) => { area = name; try { await fn(); } catch (e) { fails.push(`${name}: threw after ${n} checks: ${e.message}`); } };
 
   await run('Connecting', async () => {
@@ -701,6 +703,198 @@
     const r = await remoteSend(['menu', 'Quit']);
     ok('a refusal comes back in the app’s own words, as the cue', !r.ok && q('#hint').textContent === 'Choosing from the menu bar is done at the computer, not from the remote page.');
   });
+  await run('A key works, or isn’t there', async () => {
+    const m0 = DOC.media[0], harb = byId(DOC.songs, HARB().song), line = (items, name) => items.find(i => i && i.t === name), names = items => items.filter(i => i.t).map(i => i.t);
+    const had = JSON.stringify([DOC.playlists, DOC.media]), macros0 = REMOTE.parts.macros || [];
+    let i = REMOTE.sent.length; line(M.song([harb.id]), 'Play on Announcements Layer').f();
+    ok('Play on Announcements Layer sends the presentation to it, by its id', sentSince(i).join('|') === `announce ${harb.appId || harb.num}` && !state.ann);
+    i = REMOTE.sent.length; line(M.media([m0.id]), 'Play on Announcements Layer').f();
+    ok('and a picture or video', sentSince(i).join('|') === `announce media ${REMOTE.mediaById ? m0.id : m0.num || m0.name}` && !state.ann);
+    state.annLast = m0.id; i = REMOTE.sent.length; A.media([m0.id]); state.annLast = null;
+    ok('a tap on a picture is a tap, whatever played on the announcements layer', sentSince(i).join('|') === `media show ${REMOTE.mediaById ? m0.id : m0.num || m0.name}`);
+    const live = REMOTE.parts.live;
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, announcements: m0.name, layers: { ...(live.layers || {}), announcements: true } } } }); await wait(20);
+    ok('what plays on it is named, with no row of keys the app says nothing for', !!state.ann && annName() === m0.name && !q('[data-a^="annVideo:"]'));
+    remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live } }); await wait(20);
+    const n0 = NOTES.length, r0 = refusals; slideOp(HK(), 0, 'copy'); slideOp(HK(), 0, 'style');
+    ok('nothing says it was copied', NOTES.length === n0 && refusals === r0 + 2 && !state.clip);
+    ok('a slide has no ⋯ whose every line is done at the computer', !q('#slides .slide [data-a^="menu:slide"]') && !M.slide([HK(), 0]).length);
+    { const was = REMOTE.parts.versions; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { versions: { versions: [{ id: 'v1', name: 'Easter' }], on: { id: 'v1', keep: false } } } });
+      i = REMOTE.sent.length; line(M.version(), 'Keep It Until Switched Back').f(); ok('a theme version is kept by the app', sentSince(i).join('|') === 'version keep on' && state.version.keep === false);
+      remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { versions: was || null } }); }
+    ok('Transitions holds what the app takes, with no tick of the sample’s', names(M.transAll()).join('|') === 'Goes On to the Next Song|Stays on the Last Slide');
+    ok('a rule or a heading with nothing under it goes', JSON.stringify(remoteLines([{ sep: true }, { head: 'A' }, { t: 'x' }, { sep: true }, { head: 'B' }, { t: 'y', app: 'show' }, { sep: true }, { t: 'z', sub: [{ t: 'zz' }] }, null, { sep: true }])) === JSON.stringify([{ head: 'B' }, { t: 'y', app: 'show' }]));
+    ok('the song’s bar has no key for what can’t be kept from here', !q('#slides [data-a^="songInfo:"], #slides [data-a^="songNotes:"], #slides [data-a^="songArr:"], #slides [data-a^="menu:arr"]'));
+    // the tabs: no form that can't be saved, no entry the app didn't send
+    for (const [tab, card] of [['Timers', 'timerOpen'], ['Messages', 'messageOpen'], ['Props', 'propOpen']]) { click(`tab:${tab}`); await wait(10);
+      ok(`${tab}: a card opens no settings to fill in, and has no ⋯`, !q(`#tabbody [data-a^="${card}:"]`) && !q('#tabbody .tm-fold') && !q('#tabbody .lv-more') && !q('#tabbody .lv-h .iconbtn')); }
+    click('tab:Messages'); ok('a saved message claims no look', !/Band/.test(q('#tabbody').textContent));
+    click('tab:Macros'); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: [{ name: 'Lights down', steps: [] }, { name: 'Lights up', steps: [] }] } });
+    ok('a macro wears no colour the app didn’t send', DOC.macros.length === 2 && DOC.macros.every(m => m.color === '#808080')); remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { macros: macros0 } });
+    click('tab:Audio'); ok('Audio offers no playlist made up here, and no track to rename', !q('#tabbody [data-c="audioPl"]') && !q('#tabbody .lv-plrow') && !q('#tabbody .lv-more') && !q('#tabbody [data-a="audio:add"]'));
+    click('tab:Timers');
+    { const box = document.createElement('div'); put(box, inputDeep({ m: { name: 'Camera' }, x: { kind: 'ndi', id: 'STUDIO (Camera)', from: 'STUDIO', live: true, fmt: '' } }));
+      ok('a video input on screen shows no figures the app didn’t send', /STUDIO/.test(box.textContent) && !/dropped|Mbit|kHz|a second/.test(box.textContent)); }
+    ok('and none of it changed the page’s copy', JSON.stringify([DOC.playlists, DOC.media]) === had);
+  });
+  // One way for every change (remoteChange). The app is played by hand: what it answers, and that nothing here changes before.
+  await run('A change goes one way', async () => {
+    const sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '';
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[0] !== 'trial') return real(text); got.push(m); };
+    const reply = async (n, r) => { remoteTake({ type: 'reply', id: got[n].id, reply: r }); await wait(5); };
+    try {
+      const v = REMOTE.version; let one = remoteChange(['trial', 'one'], ['playlists']);
+      ok('it says which state it counts on, and when it was pressed', got.length === 1 && got[0].expect.version === v && got[0].expect.epoch === REMOTE.epoch && got[0].expect.parts.join() === 'playlists' && (REMOTE.clock === null || Number.isInteger(got[0].sent)));
+      let r0 = refusals; const two = await remoteChange(['trial', 'two']);
+      ok('another pressed before the answer isn’t sent, and says why', got.length === 1 && two.busy && refusals === r0 + 1 && hint() === NO_ANSWER_SAID);
+      const moved = 'That changed since this page last showed it. Look again, then try.', n0 = NOTES.length; r0 = refusals;
+      await reply(0, { ok: false, code: 'changed', text: moved, data: { moved: ['playlists'] } });
+      ok('changed by somebody else meanwhile: the app’s own words say so, once', !(await one).ok && refusals === r0 + 1 && hint() === moved && NOTES.length === n0);
+      const asked = 'Delete the choir’s list? 3 people use it.', ask = { ok: false, text: asked, data: { ask: { question: asked, yes: 'Delete It', token: 'tok7' } } }; r0 = refusals;
+      one = remoteChange(['trial', 'three'], ['playlists']); const v3 = got[1].expect.version; await reply(1, ask);
+      ok('the app’s question is this page’s sheet, with the app’s own yes, and not a refusal', !!state.sheet && q('#sheet .ui-sh b').textContent === 'Delete the choir’s list?' && /3 people use it/.test(q('#sheet .ui-sb').textContent) && q('#sheet .btn.primary').textContent === 'Delete It' && refusals === r0);
+      REMOTE.version++; click(q('#sheet .btn.primary')); await wait(5);
+      ok('the yes sends the same again with the app’s token, counting on the same state as the question', got.length === 3 && got[2].args.join(' ') === 'trial three' && got[2].ask === 'tok7' && got[2].expect.version === v3 && !state.sheet);
+      await reply(2, { ok: true, text: 'Deleted the choir’s list.' }); ok('and its answer is the change’s', (await one).ok && NOTES.length === n0);
+      one = remoteChange(['trial', 'four']); await reply(3, ask); closeSheet(); const no = await one;
+      ok('a question closed or cancelled sends nothing more', no.no === true && got.length === 4 && !got[3].expect);
+      one = remoteChangeSaid(['trial', 'five']); await reply(4, { ok: true, text: 'Added River to Friday.' }); await one;
+      ok('what can’t be seen here is told in the notices, in the app’s words, once it is done', NOTES.length === n0 + 1 && NOTES[0].text === 'Added River to Friday.');
+      one = remoteChange(['trial', 'six']); const v6 = got.length; await reply(5, { ok: true, text: '', warnings: [{ text: 'Not saved over its file.' }] }); await one;
+      ok('a change that went through with something to see to says it', v6 === 6 && hint() === 'Not saved over its file.');
+      NOTES.shift(); renderNote();
+    } finally { delete sock.send; if (state.sheet) closeSheet(); }
+  });
+  await run('The playlists', async () => {
+    const was = { playlist: REMOTE.parts.playlist, playlists: REMOTE.parts.playlists, bin: REMOTE.parts.bin, live: REMOTE.parts.live }, P = was.playlist, uid = n => P.items[n - 1].uid, key = n => 'ru' + uid(n), rev = '00aa00aa00aa00aa';
+    const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts }), sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '';
+    const pls = more => [...was.playlists.map(p => ({ ...p, order_rev: rev })), { front: false, items: 2, name: 'Friday to Sunday, at 7', number: 3, rev: 'f1', order_rev: rev }, ...(more || [])];
+    let answer = null;      // what the app says next; without one, that it is done, after sending what it changed
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || m.args[0] !== 'playlist' || m.args.length < 3 || m.args[1] === 'open') return real(text); got.push(m); if (answer !== 'wait') remoteTake({ type: 'reply', id: m.id, reply: answer || { ok: true, text: `Done: ${m.args.join(' ')}` } }); };
+    const line = (items, name) => items.find(i => i && i.t && i.t.startsWith(name)), sent = async f => { const i = got.length; f(); await wait(20); return got.slice(i); }, words = ms => ms.map(m => m.args.join(' ')).join(' | '), counts = m => m.expect ? m.expect.parts.join() : '';
+    const button = name => all('#sheet button').find(b => b.textContent.trim() === name), type = v => { $('askVal').value = v; click(button('OK')); }, on = () => JSON.stringify([state.live, state.on && state.on.title, state.mediaOn]);
+    const made = () => JSON.stringify(DOC.playlists.map(p => [p.name, p.items.map(i => i.id)])), other = () => DOC.playlists.find(p => p.name === 'Friday to Sunday, at 7'), n0 = NOTES.length;
+    try {
+      change({ playlists: pls() }); await until(() => !!REMOTE.library || (remoteFetchSongs(), false)); const page0 = made(), shown = on(); let s;
+      // moving: a place counted in the playlist as this page shows it
+      s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('Move Up sends the item, by its own id, to the place before', words(s) === `playlist move ${uid(3)} to 2` && counts(s[0]) === 'playlist');
+      s = await sent(() => line(M.item([key(3)]), 'Move Down').f()); ok('Move Down to the one after', words(s) === `playlist move ${uid(3)} to 4`);
+      ok('the first goes no higher and the last no lower', line(M.item([key(1)]), 'Move Up').dim && line(M.item([key(6)]), 'Move Down').dim);
+      state.itemPick = [key(2), key(3)]; s = await sent(() => line(M.item([key(2)]), 'Move 2 Down').f()); ok('two picked move together', words(s) === `playlist move #${uid(2)} #${uid(3)} to 3`);
+      state.itemPick = [key(2), key(5)]; ok('two with others between them aren’t pushed together by one press', !line(M.item([key(2)]), 'Move 2')); state.itemPick = [];
+      // dragging
+      const drop = (from, to, after) => listDrop({ what: 'moveItem', to, after }, { args: [from] });
+      s = await sent(() => drop(key(2), key(5), true)); ok('an item dragged down lands where the line showed', words(s) === `playlist move ${uid(2)} to 5`);
+      s = await sent(() => drop(key(5), key(2), false)); ok('and up', words(s) === `playlist move ${uid(5)} to 2`);
+      s = await sent(() => listDrop({ what: 'mediaAfterItem', to: key(2) }, { args: [DOC.media[0].id] })); ok('a picture dropped on an item goes in after it', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3` && counts(s[0]) === 'playlist');
+      { const row = q(`#left [data-drag="item:${key(5)}"]`), tile = q(`#slides [data-drag="slide:${HK()},1"]`), from = el => ({ ...dragOf(el), el }); if (row && tile) {
+        dragging = from(q(`#left [data-drag="item:${key(2)}"]`)); const a = dropFor(row, { clientY: 0 }); dragging = from(q(`#slides [data-drag="slide:${HK()},0"]`)); const b = dropFor(tile, {}); dragging = null;
+        ok('an item can be dropped among the items, and a slide nowhere: its order isn’t changed from here', !!a && a.what === 'moveItem' && b === null); } }
+      // adding, right after the open item
+      state.openItem = key(2); ok('Add to Playlist offers what the app takes from here', M.addItem().filter(i => i.t).map(i => i.t).filter(x => x !== 'A media playlist').join('|') === 'A song…|A header…|A placeholder…|A picture or video');
+      line(M.addItem(), 'A song').f(); await until(() => !!state.sheet); ok('a song is picked from the whole library', all('#pickList .rowbtn').length === REMOTE.library.songs.length && REMOTE.library.songs.length > 1 && !/0 slides/.test(q('#sheet').textContent));
+      { const f = q('#sheet .search'); f.value = 'harb'; f.dispatchEvent(new Event('input', { bubbles: true })); ok('narrowed by what is typed', all('#pickList .rowbtn').length === 1 && /Harbour Lights/.test(q('#pickList').textContent)); }
+      s = await sent(() => click(q('#pickList .rowbtn'))); ok('and goes in right after the open item', words(s) === `playlist add ${P.items[1].id} at 3` && counts(s[0]) === 'playlist' && !state.sheet);
+      line(M.addItem(), 'A header').f(); s = await sent(() => type('Offering, at 5')); ok('a header is one name, whatever is in it', s.length === 1 && s[0].args.length === 5 && s[0].args[2] === 'Offering, at 5' && words(s) === 'playlist header Offering, at 5 at 3' && !state.sheet);
+      line(M.addItem(), 'A placeholder').f(); s = await sent(() => type('Sermon')); ok('a placeholder', words(s) === 'playlist placeholder Sermon at 3');
+      s = await sent(() => line(line(M.addItem(), 'A picture or video').sub, DOC.media[0].name).f()); ok('a picture', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3`);
+      s = await sent(() => line(M.media([DOC.media[0].id]), 'Add to Playlist').f()); ok('and the same from the picture’s own menu', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3`);
+      line(M.addItem(), 'A header').f(); change({ playlists: pls().map(p => ({ ...p, front: p.number === 3 })), playlist: { ...P, name: 'Friday to Sunday, at 7', items: [], rev: 'f1' } });
+      s = await sent(() => type('Late')); ok('another playlist put in front meanwhile: it still goes into the one it was meant for', words(s) === 'playlist header Late in Sunday Morning' && counts(s[0]) === 'playlists');
+      change({ playlists: pls(), playlist: P }); state.openItem = key(2);
+      // a placeholder
+      A.fillSlot([key(6)]); await until(() => !!state.sheet); s = await sent(() => click(all('#pickList .rowbtn').find(b => /Morning Hills/.test(b.textContent)))); ok('a placeholder is filled by its own id', words(s) === `playlist fill ${uid(6)} with ${P.items[2].id}` && counts(s[0]) === 'playlist');
+      s = await sent(() => listDrop({ what: 'mediaInSlot', id: key(6) }, { args: [DOC.media[0].id] })); ok('with a picture too', words(s) === `playlist fill ${uid(6)} with media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num}`);
+      // taking out asks, since this page has no Undo
+      s = await sent(() => line(M.item([key(3)]), 'Remove from Playlist').f()); ok('Remove asks first, naming the item', !s.length && !!state.sheet && /Morning Hills/.test(q('#sheet').textContent));
+      s = await sent(() => click(button('Cancel'))); ok('Cancel sends nothing', !s.length && !state.sheet);
+      removeItems([key(3), key(4)]); s = await sent(() => click(button('Remove'))); ok('Remove takes out what was named, by each one’s id', words(s) === `playlist remove #${uid(3)} #${uid(4)}` && counts(s[0]) === 'playlist');
+      { removeItems([key(3)]); const v = REMOTE.version; change({ playlists: pls().map(p => p.front ? { ...p, items: 5, rev: 'f4' } : p), playlist: { ...P, items: P.items.filter(i => i.uid !== uid(4)).map((i, n) => ({ ...i, item: n + 1 })), rev: 'f4' } }); s = await sent(() => click(button('Remove'))); ok('changed by somebody else while it was asked, it is counted on as it was, so the app refuses', s.length === 1 && s[0].expect.version === v); change({ playlists: pls(), playlist: P }); state.openItem = key(2); }
+      // another playlist
+      s = await sent(() => line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'Friday').f()); ok('a song goes into another playlist by that one’s name, as one word', s.length === 1 && s[0].args.length === 5 && words(s) === `playlist add ${P.items[1].id} to Friday to Sunday, at 7` && counts(s[0]) === 'playlists');
+      ok('and the app’s word of it is in the notices', NOTES.length > n0 && /^Done: playlist add/.test(NOTES[0].text));
+      line(line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub, 'New Playlist').f(); s = await sent(() => type('Easter')); ok('a new playlist with the song in it', words(s) === `playlist new Easter | playlist add ${P.items[1].id} to Easter`);
+      { playlistDelete(frontPl().id); ok('the open one says that another opens in its place', /another playlist opens/.test(q('#sheet .ui-sb').textContent)); closeSheet(); }
+      // new, rename, delete
+      A.newPlaylist(); s = await sent(() => type('Christmas')); ok('New Playlist makes it and puts nothing in front', words(s) === 'playlist new Christmas' && !state.sheet && playlist().name === 'Sunday Morning');
+      answer = { ok: false, text: 'There is already a playlist called Friday.' }; A.newPlaylist(); s = await sent(() => type('Friday')); ok('one the app refuses keeps the sheet and what was typed, with the app’s words', !!state.sheet && $('askVal').value === 'Friday' && hint() === answer.text); closeSheet(); answer = null;
+      line(M.pl([other().id]), 'Rename').f(); ok('Rename opens a sheet with the name', !!state.sheet && $('askVal').value === 'Friday to Sunday, at 7'); s = await sent(() => type('Youth to Friday')); ok('and sends the old name and the new, each one word', s.length === 1 && s[0].args.length === 5 && words(s) === 'playlist rename Friday to Sunday, at 7 to Youth to Friday' && counts(s[0]) === 'playlists' && made() === page0);
+      s = await sent(() => line(M.pl([other().id]), 'Delete Playlist').f()); ok('Delete Playlist asks first, by its name', !s.length && /Friday to Sunday, at 7/.test(q('#sheet .ui-sh').textContent)); s = await sent(() => click(button('Delete'))); ok('and then deletes it', words(s) === 'playlist delete Friday to Sunday, at 7' && counts(s[0]) === 'playlists');
+      { line(M.pl([other().id]), 'Delete Playlist').f(); const v = REMOTE.version; change({ playlists: pls().map(p => p.number === 3 ? { ...p, items: 5, rev: 'f2' } : p) }); s = await sent(() => click(button('Delete'))); ok('added to by somebody else while it was asked, it is counted on as it was, so the app refuses', s.length === 1 && s[0].expect.version === v); change({ playlists: pls() }); }
+      change({ playlists: pls([{ front: false, items: 0, name: 'Sunday morning', number: 4, rev: 'e1', order_rev: rev }]) });
+      line(M.pl([DOC.playlists[3].id]), 'Delete Playlist').f(); s = await sent(() => click(button('Delete'))); ok('two of one name: the number, with the order it was read in', words(s) === `playlist delete 4 --rev ${rev}`); change({ playlists: pls() });
+      // somebody else changed it
+      const moved = 'That changed since this page last showed it. Look again, then try.'; answer = { ok: false, code: 'changed', text: moved, data: { moved: ['playlist'] } };
+      s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('moved by somebody else meanwhile, the app’s words say so and the page stays as the app has it', hint() === moved && made() === page0); answer = null;
+      ok('nothing here changed the page’s copy, or what the congregation sees', made() === page0 && on() === shown);
+      // who may
+      asRole('room', () => { ok('a phone in a room may rename a playlist, and isn’t offered to delete it', pageRole() === 'room' && !line(M.pl([other().id]), 'Delete') && !!line(M.pl([other().id]), 'Rename')); });
+      { const you = REMOTE.you, has = box => { REMOTE.you = { ...(you || {}), room_box: box }; try { return asRole('room', () => !!line(M.media([DOC.media[0].id]), 'Delete')); } finally { REMOTE.you = you; } };
+        ok('it is offered to delete a picture at a Room box, where the app takes that from it, and not at an ordinary computer', has(true) && !has(false) && !!line(M.media([DOC.media[0].id]), 'Delete')); }
+      asRole('buttons', () => { ok('a page of buttons has no playlist menus', pageRole() === 'buttons' && !['pl', 'item', 'song', 'addItem'].some(remoteHasMenu)); });
+      s = await sent(async () => { const back = { ...REMOTE.you }; asRole('buttons', () => { moveItems([key(3)], 1); fillItem(key(6), { song: HARB().song }); playlistDelete(other().id); removeItems([key(3)]); }); REMOTE.you = back; }); ok('and sends none of it', !s.length && !state.sheet);
+      if (phApp()) { click('phTab:playlist'); await wait(80); const k = q('.ph-svc [data-a="phEdit"]'); ok('the phone has Reorder or Remove', !!k && k.getClientRects().length > 0); click(k); await wait(30);
+        ok('its rows are the playlist’s items, with no Undo it can’t keep', all('#phEdit .ph-ed-row').length === 6 && !q('#phEdit [data-a="phEditUndo"]'));
+        s = await sent(() => click(`phMove:${key(3)},-1`)); ok('Up moves an item up', words(s) === `playlist move ${uid(3)} to 2` && !q('#phEdit [data-a="phEditUndo"]'));
+        s = await sent(() => click(`phRemove:${key(3)}`)); ok('Remove asks', !s.length && !!state.sheet); s = await sent(() => click(button('Remove'))); ok('and takes it out', words(s) === `playlist remove ${uid(3)}`);
+        change({ playlist: { ...P, items: P.items.filter(i => i.uid !== uid(3)).map((i, n) => ({ ...i, item: n + 1 })), rev: 'f3' } }); await wait(80); ok('and the page follows the app', all('#phEdit .ph-ed-row').length === 5);
+        change({ playlist: P }); await wait(60); click('#phEdit [data-a="phEdit"]'); click('phTab:remote'); await wait(30); }
+      else { ok('the computer’s page has New Playlist and each playlist’s ⋯', !!q('#left [data-a="newPlaylist"]') && all('#left .sh-dots[data-a^="menu:pl,"]').length === DOC.playlists.length);
+        state.itemPick = [key(4)]; document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true })); ok('the Delete key asks too', !!state.sheet && /John 3:16/.test(q('#sheet').textContent)); closeSheet(); state.itemPick = []; }
+    } finally { delete sock.send; dragging = null; if (state.sheet) closeSheet(); NOTES.splice(0, NOTES.length - n0); renderNote(); change(was); state.openItem = HK(); render(); await wait(60); }
+  });
+  // What a Room box takes from its phone (you.room_box), and an ordinary computer doesn't. The app is played by hand.
+  await run('At a Room box', async () => {
+    const you = REMOTE.you, sock = REMOTE.socket, real = sock.send.bind(sock), got = [], hint = () => (q('#hint') || {}).textContent || '', src0 = state.src, open0 = state.openItem, libs0 = DOC.libraries, song = byId(DOC.songs, HARB().song), id = song.appId;
+    const mine = a => ['themes', 'video level', 'song', 'audio playlist', 'audio playlists', 'library add'].some(x => a.join(' ').startsWith(x)) , said = {};      // a command's start → the answer; a function is asked each time
+    sock.send = text => { const m = JSON.parse(text); if (m.type !== 'command' || !mine(m.args) || m.args[0] === 'songs') return real(text); got.push(m); const line = m.args.join(' '), k = Object.keys(said).filter(x => line.startsWith(x)).sort((a, b) => b.length - a.length)[0];
+      const r = k ? said[k] : { ok: true, text: `Done: ${line}` }; if (r) setTimeout(() => remoteTake({ type: 'reply', id: m.id, reply: r }), 1); };
+    const since = async (f, ms = 60) => { const i = got.length; await f(); await wait(ms); return got.slice(i).map(m => m.args.join(' ')); }, box = (on, more) => { REMOTE.you = { ...(you || {}), room_box: on, ...more }; render(); };
+    const A1 = 'aaaaaaaa-0000-4000-8000-0000000000a1', A2 = 'aaaaaaaa-0000-4000-8000-0000000000a2', NEW = 'aaaaaaaa-0000-4000-8000-0000000000a3', button = name => all('#sheet button').find(b => b.textContent.trim() === name), n0 = NOTES.length;
+    said['themes'] = { ok: true, text: '', data: { themes: [{ id: A1, name: 'Evening' }, { id: A2, name: 'Morning' }] } };
+    said[`song info ${id}`] = null; const info = { ok: true, text: '', data: { theme: 'Morning', transition: { kind: 'Dissolve', seconds: .7 }, loops: false } };
+    try {
+      // an ordinary computer
+      box(false); const lv = DOC.settings.sound.video.level; let r0 = refusals, s = await since(() => A.newSong([])); ok('at an ordinary computer, New says it is done there and asks for nothing', !s.length && !state.sheet && refusals === r0 + 1 && hint() === REASON.edit);
+      r0 = refusals; s = await since(() => A.audioNew([])); ok('and so does a new audio playlist', !s.length && !state.sheet && refusals === r0 + 1);
+      r0 = refusals; s = await since(() => TYPED.soundLevel('40', null), 400); ok('and the level videos play at, whose slider goes back', !s.length && refusals === r0 + 1 && /at the computer/.test(hint()) && DOC.settings.sound.video.level === lv);
+      ok('a song’s menu there has no theme, transition or loop', !M.song([song.id]).some(i => ['Theme', 'Transition', 'Loop to First Slide'].includes(i.t)));
+      // a box
+      said['video level'] = { ok: true, text: '', data: { level: 65 } }; box(true); s = await since(() => remoteLevel()); ok('at a box the level is read', s.join() === 'video level' && DOC.settings.sound.video.level === 65);
+      s = await since(() => { for (const v of ['60', '50', '40']) TYPED.soundLevel(v, null); }, 500); ok('the slider sends where it stops, once', s.length === 1 && /^video level 40$/.test(s[0]));
+      said['video level 90'] = { ok: false, text: 'The level is kept by the mixer.' }; r0 = refusals; s = await since(() => TYPED.soundLevel('90', null), 500); ok('refused, it goes back and says why', s[0] === 'video level 90' && refusals === r0 + 1 && hint() === 'The level is kept by the mixer.' && DOC.settings.sound.video.level === 65 && s[1] === 'video level');
+      // a song's look
+      let items; s = await since(() => { items = M.song([song.id]); }); const ln = name => items.find(i => i.t === name); ok('a song’s theme, transition and loop wait, grey, until the app says how they are', s.join() === `song info ${id}` && ['Theme', 'Transition', 'Loop to First Slide'].every(x => ln(x) && ln(x).dim));
+      said[`song info ${id}`] = info; await since(() => { items = M.song([song.id]); }); ok('and are then ticked as the app has them', !ln('Theme').dim && ln('Theme').sub.map(i => i.t + (i.on ? '*' : '')).join() === 'The songs theme,Evening,Morning*' && ln('Transition').sub.filter(i => i.on).map(i => i.t).join() === 'Dissolve' && !ln('Loop to First Slide').on);
+      s = await since(() => ln('Theme').sub[1].f()); ok('a theme goes by its id', s.join() === `song theme ${id} ${A1}`); s = await since(() => ln('Theme').sub[0].f()); ok('the songs’ theme is main', s.join() === `song theme ${id} main`);
+      s = await since(() => ln('Transition').sub.find(i => i.t === 'Fade Black').f()); ok('another transition keeps the seconds', s.join() === `song transition ${id} fade black 0.7`); s = await since(() => ln('Transition').sub[0].f()); ok('and the usual one clears it', s.join() === `song transition ${id} none`);
+      s = await since(() => ln('Loop to First Slide').f()); ok('the loop goes on', s.join() === `song loop ${id} on`); said[`song info ${id}`] = { ...info, data: { ...info.data, loops: true, theme: 'Main' } }; await since(() => { items = M.song([song.id]); }); s = await since(() => ln('Loop to First Slide').f()); ok('and off, when it is on', ln('Loop to First Slide').on && s.join() === `song loop ${id} off` && ln('Theme').sub[0].on);
+      // a new song
+      state.src = { type: 'pl', id: frontPl().id }; state.openItem = HK(); render(); const place = playlist().items.findIndex(i => i.id === HK()) + 2, name = playlist().name;
+      await since(() => A.newSong([])); ok('New Presentation opens with the app’s themes', !!state.sheet && [...q('#sheet .np-theme').options].map(o => o.textContent).join() === 'Main Theme,Evening,Morning');
+      const fill = (title, words) => { $('npName').value = title; $('npWords').value = words; $('npWords').dispatchEvent(new Event('input', { bubbles: true })); $('npAuthor').value = 'A. Writer'; $('npCcli').value = '1234'; };
+      fill('New Dawn', '[Verse 1]\nThe dawn, at 5'); said['song new'] = { ok: false, text: 'There is no room on the disk.' }; r0 = refusals; s = await since(() => click(button('Create')));
+      ok('refused, the sheet stays with what was typed', s.join() === `song new New Dawn --words [Verse 1]\nThe dawn, at 5 --playlist ${name} at ${place}` && !!state.sheet && $('npWords').value.includes('The dawn') && hint() === 'There is no room on the disk.' && !button('Create').disabled);
+      said['song new'] = { ok: true, text: 'Made New Dawn.', data: { id: NEW } }; s = await since(() => click(button('Create'))); ok('made, it goes in right after the open item, and its author and number follow', !state.sheet && s[1] === `song info ${NEW} author=A. Writer ccli=1234` && s.length === 2);
+      DOC.libraries = [...DOC.libraries, { id: 'lbHymns', name: 'Hymns', songs: [] }]; state.src = { type: 'lib', id: 'lbHymns' };
+      await since(() => A.newSong([])); click('npStart:blank'); $('npName').value = 'Notices'; s = await since(() => click(button('Create'))); ok('from a library’s list, blank slides are made and join that library', s.join(' | ') === `song new Notices --blank | library add ${NEW} to Hymns`);
+      state.src = src0; DOC.libraries = libs0;
+      // a new audio playlist
+      said['audio playlists'] = { ok: true, text: '', data: ['Playlist (3 tracks)', 'Before the service (1 tracks)'] }; await since(() => A.audioNew([])); ok('a new audio playlist offers a name that is free', !!state.sheet && $('askVal').value === 'Playlist 2');
+      s = await since(() => click(button('OK'))); ok('and is made by it', s.join() === 'audio playlist new Playlist 2');
+      // buttons only
+r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRole() === 'buttons'; A.newSong([]); A.audioNew([]); TYPED.soundLevel('30', null); remoteLevel(); remoteChange(['song', 'loop', id, 'on']); ok('a page of buttons is one here', is); }), 500); ok('and gets none of it', !s.length && refusals === r0 + 4 && !state.sheet);
+    } finally { delete sock.send; REMOTE.you = you; DOC.libraries = libs0; if (state.sheet) closeSheet(); state.src = src0; state.openItem = open0; NOTES.splice(0, NOTES.length - n0); renderNote(); render(); }
+  });
+  await run('New words are in the app’s languages', async () => {
+    const box = REMOTE.you, themes = REMOTE.themes; REMOTE.you = { ...(box || {}), room_box: true }; REMOTE.themes = []; const el = document.createElement('button'); el.className = 'sh-add'; const plain = document.createElement('button'); document.body.append(el, plain);
+    const seen = () => { const out = []; const w = document.createTreeWalker($('sheet'), NodeFilter.SHOW_TEXT); for (let n = w.nextNode(); n; n = w.nextNode()) if (n.nodeValue.trim() && !n.parentElement.closest('textarea, .rm-content')) out.push(n.nodeValue.trim()); for (const e of all('#sheet [title]')) out.push(e.title); for (const e of all('#sheet input[placeholder]')) out.push(e.placeholder); return out; };
+    const sheets = { new: () => A.newPlaylist(), rename: () => renameAt('', 'Friday', () => false, 'Rename playlist', 'Name', APP_KEEPS), header: () => ask('New header', 'Name', '', () => false, APP_KEEPS), place: () => ask('New placeholder', 'What it keeps a place for', '', () => false, APP_KEEPS), song: () => remoteWrapped.newSong() };
+    const remoteWrapped = { newSong: () => { state.sheet = null; openNewSong(); } }, openNewSong = () => { const sock = REMOTE.socket, real = sock.send.bind(sock); sock.send = text => { const m = JSON.parse(text); if (m.args && m.args[0] === 'themes') return remoteTake({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: { themes: [] } } }); real(text); }; A.newSong([]); setTimeout(() => { delete sock.send; }, 20); };
+    try { for (const [name, open] of Object.entries(sheets)) { open(); await wait(40); const en = seen(); for (const l of ['es', 'ru', 'uk', 'de']) { await UI.set(l); await wait(40); const now = seen(), same = en.filter((w, i) => now[i] === w && !/^(OK|Name|Text)$/.test(w)); ok(`in ${l}, the ${name} sheet has no English left${same.length ? ': ' + same.join(' | ') : ''}`, en.length > 2 && !same.length); } await UI.set('en'); await wait(20); closeSheet(); }
+      el.textContent = 'New'; plain.textContent = 'New'; await UI.set('de'); await wait(40); ok('“New” over the songs isn’t “New timer”', el.textContent === 'Neu' && plain.textContent === 'Neuer Timer');
+    } finally { await UI.set('en'); el.remove(); plain.remove(); if (state.sheet) closeSheet(); REMOTE.you = box; REMOTE.themes = themes; render(); await wait(30); }
+  });
   await run('Disconnected', async () => {
     REMOTE.socket.close(4000); await wait(60);
     ok('disconnected at the computer, it stays so and says how to connect again', REMOTE.status === 'stopped' && !REMOTE.socket && q('#connBtn span').textContent === 'Connect');
@@ -799,8 +993,8 @@
     ok(`no menu line run (${window.REMOTE_MENUWALK}) opens a file chooser or makes something here${bad.length ? ': ' + bad.slice(0, 8).join(', ') : ''}`, lines > 20 && !bad.length);
     // 4b. sheets that could only end in the sentence say it at once; Export claims nothing; signing out still asks
     { const hintNow = () => (q('#hint') || {}).textContent || '', n0 = NOTES.length; $('hint') && ($('hint').textContent = '');
-      A.newPlaylist(); ok('New Playlist says its sentence at once, with no sheet to fill in first', !state.sheet && hintNow() === REASON.edit);
-      $('hint').textContent = ''; M.pl([playlist().id]).find(i => i && i.t === 'Rename').f(); ok('Rename opens no name for typing: it says the sentence', !state.sheet && !q('.renaming, [contenteditable]') && hintNow() === REASON.edit);
+      A.newLibrary(); ok('New Library says its sentence at once, with no sheet to fill in first', !state.sheet && hintNow() === REASON.edit);
+      $('hint').textContent = ''; pickSong('A song for something the app can’t keep', () => {}); ok('nor is a song asked for in vain', !state.sheet && hintNow() === REASON.edit);
       $('hint').textContent = ''; exportSheet('Service', []); ok('Export says it is done at the computer, and no notice claims a pack was made', !state.sheet && /Exporting is done at the computer/.test(hintNow()) && NOTES.length === n0);
       $('hint').textContent = ''; mutate(() => {}); toast('Added 2 songs'); ok('a notice that would follow a refused change is not shown', NOTES.length === n0); await wait(10);
       M.link().find(i => i && i.t && i.t.startsWith('Sign Out')).f(); ok('Sign Out of This Device still asks first', !!state.sheet && /Sign out of this device/.test(q('#sheet .ui-sh b').textContent)); closeSheet(); }
@@ -1071,6 +1265,28 @@
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });
+  await run('Hide the Words and Show Again', async () => {
+    // Whatever key they are on: the app is asked, and the page's own picture waits for it
+    const sock = REMOTE.socket, was = state.on, last = state.lastOff, shows = JSON.stringify(state.on || null); let i = REMOTE.sent.length, stopped = 0;
+    const press = { preventDefault: () => { stopped++; } };
+    ok('the app is asked, once each, and the key does nothing else', runKeyAction('hideWords', press) === true && runKeyAction('showAgain', press) === true && sentSince(i).join() === 'words hide,words show' && stopped === 2);
+    ok('the page’s picture is not changed by the press', state.on === was && JSON.stringify(state.on || null) === shows && state.lastOff === last);
+    const no = 'Nothing is on screen.'; sock.send = text => { const m = JSON.parse(text); sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: false, text: no } })); };
+    try { const r0 = refusals; runKeyAction('hideWords'); await until(() => refusals > r0);
+      ok('a refusal is said in the app’s own words, and the picture stays', refusals === r0 + 1 && q('#hint').textContent.includes(no) && state.on === was && JSON.stringify(state.on || null) === shows); }
+    finally { delete sock.send; }
+    // Done: once the app says the words are hidden, the page stops showing them, until they are back
+    const live = REMOTE.parts.live, drawn = () => { const box = document.createElement('div'); put(box, screenHTML(null)); return box.querySelector('.lv-slide'); };
+    const tell = async more => { remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { live: { ...live, ...more } } }); await wait(60); };
+    try { await tell({ words_hidden: false }); const line = slideWords(state.on.slide).trim().split('\n')[0], before = drawn();
+      ok('with the words on screen the page shows the app’s picture of the slide', !!line && !state.on.hidden && !!before.querySelector('.sl-img') && before.textContent.includes(line));
+      await tell({ words_hidden: true }); const after = drawn();
+      ok('once they are hidden, neither that picture nor the words are drawn', state.on.hidden === true && !!after && !after.querySelector('.sl-img') && !after.textContent.includes(line));
+      await tell({ words_hidden: false }); ok('and shown again, both are back', !state.on.hidden && !!drawn().querySelector('.sl-img') && drawn().textContent.includes(line)); }
+    finally { await tell({}); }
+    ok('hiding the words is never held back by a press not answered yet, as a Clear isn’t; showing them is', takesOff(['words', 'hide']) && !takesOff(['words', 'show']));
+    i = REMOTE.sent.length; runKeyAction('clearAll'); ok('the other keys go on as before', sentSince(i).join() === 'clear all');
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));
@@ -1164,7 +1380,7 @@
       click([...q('#sheet').querySelectorAll('button')].find(b => b.textContent === 'Delete'));
       ok('the yes sends it again with the app’s token, changing nothing here', await until(() => got.length === 2) && got[1].ask === 'tok1' && DOC.media.some(m => m.id === 'sentsky'));
       remoteTake({ type: 'reply', id: got[1].id, reply: { ok: true, text: 'Deleted Sky.png from the media bin, and its file from this computer.' } });
-      const r0 = refusals; del('sentsky'); remoteTake({ type: 'reply', id: got[2].id, reply: { ok: false, text: '“Sky.png” is on the screens now. Take it off first, then delete it.' } });
+      await wait(5); const r0 = refusals; del('sentsky'); remoteTake({ type: 'reply', id: got[2].id, reply: { ok: false, text: '“Sky.png” is on the screens now. Take it off first, then delete it.' } });
       ok('one on the screens is refused in the app’s words, with no question', await until(() => refusals === r0 + 1) && !state.sheet);
     } finally { delete sock.send; }
     let i = REMOTE.sent.length;

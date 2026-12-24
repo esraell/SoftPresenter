@@ -1128,7 +1128,7 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
     let (send, receive) = sync_channel::<ThumbnailJob>(4);
     let _ = std::thread::Builder::new().name("ndi-thumbnails".to_owned()).spawn(move || {
         for job in receive {
-            match job {
+            crate::main_pool::pass(|| match job {
                 ThumbnailJob::Ndi(thumbnail, picture) => {
                     let picture = picture.shrunk(320);
                     if let Ok(mut newest) = thumbnail.newest.lock() {
@@ -1136,7 +1136,7 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
                     }
                 }
                 ThumbnailJob::Capture { source, thumbnail, frame, active } => {
-                    let Some(picture) = frame.thumbnail() else { continue };
+                    let Some(picture) = frame.thumbnail() else { return };
                     if let Ok(active) = active.lock()
                         && *active
                     {
@@ -1148,7 +1148,7 @@ fn thumbnail_worker() -> SyncSender<ThumbnailJob> {
                         }
                     }
                 }
-            }
+            });
         }
     });
     send

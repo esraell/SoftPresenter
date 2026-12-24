@@ -127,7 +127,7 @@ fn stamp_just_read(path: &Path) -> Option<Stamp> {
 /// A file's text, with its stamp from before it was read ([`Stamp::just_read`]).
 pub fn read_text(path: &Path) -> std::io::Result<(String, Option<Stamp>)> {
     let stamp = stamp(path);
-    let text = std::fs::read_to_string(path)?;
+    let text = crate::whole_file::read_text_most(path, crate::whole_file::LARGEST_OWN)?;
     let stamp = stamp.map(|stamp| stamp.just_read(text.as_bytes()));
     Ok((text, stamp))
 }
@@ -304,6 +304,11 @@ pub enum Waiting {
     LookInPack(u64),
     /// The notice that a song pack is in, with its Go to It (by the notice's number).
     Playlist(u64),
+    /// Its See Songs, and its Undo.
+    SeeSongs(u64),
+    TakeBack(u64),
+    /// The notice that a song pack was saved, with its Show in Finder.
+    SavedFile(u64),
     /// The notice that no camera can be used (`camera_access`).
     Camera,
     /// An AI assistant's command waiting on the person's yes (by its question's number,

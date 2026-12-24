@@ -104,6 +104,15 @@ fn channels(channels: &[mixer::Channel]) -> String {
 }
 
 impl Desk {
+    /// Whether this links, or parts, a pair of channels a camera's row names one of: a step for a
+    /// linked pair's second goes to its first, so the row would open, or close, another
+    /// microphone than the one it was given.
+    pub(crate) fn moves_a_rules_microphone(&self, mixer: &Connection) -> bool {
+        let mixer::Change::Link { first, second, .. } = &self.change else { return false };
+        let named = |channel: &mixer::Channel| [*first, *second].contains(&channel.strip());
+        mixer.settings.follow.iter().any(|row| row.unmute.iter().chain(&row.mute).any(named))
+    }
+
     pub(crate) fn words(&self) -> String {
         use mixer::Change;
         match &self.change {

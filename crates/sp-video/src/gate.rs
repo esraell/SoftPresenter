@@ -34,6 +34,11 @@ impl Gate {
         Gate { has_sound, ..Gate::default() }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn has_sound(&self) -> bool {
+        self.has_sound
+    }
+
     /// Asked to play at `now`: whether the player is told at once (true), or waits for the
     /// sound's output to be seen running first. At once without sound, when it plays already,
     /// when its own sound stopped a moment ago (a pass of a ranged loop, a pause and play), or

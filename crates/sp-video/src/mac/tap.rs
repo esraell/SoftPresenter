@@ -57,7 +57,21 @@ const APART: u32 = 1;
 const TOGETHER: u32 = 2;
 
 /// The item's clock, read on the thread the tap is called on.
-struct Clock(Retained<CMTimebase>);
+pub(super) struct Clock(Retained<CMTimebase>);
+
+impl Clock {
+    /// `None` until the item has one.
+    pub(super) fn of(item: &AVPlayerItem) -> Option<Clock> {
+        // SAFETY: a plain getter on a live object.
+        unsafe { item.timebase() }.map(Clock)
+    }
+
+    /// Where it is, in seconds, and how fast it goes.
+    pub(super) fn now(&self) -> (f64, f64) {
+        // SAFETY: plain readings of a live object's values (see below).
+        unsafe { (self.0.time().seconds(), self.0.rate()) }
+    }
+}
 
 // SAFETY: a timebase is a Core Media object made to be read from any thread (the system's own
 // rendering threads read the very same one), and its reference count may be changed from any
@@ -102,8 +116,7 @@ impl Tapped {
         let mut inputs: Vec<Retained<AVAudioMixInputParameters>> = Vec::new();
         for track in tracks.iter() {
             let feed = Arc::new(Feed::new());
-            // SAFETY: a plain getter on a live object.
-            let clock = unsafe { item.timebase() }.map(Clock);
+            let clock = Clock::of(item);
             let storage = Box::into_raw(Box::new(Storage {
                 feed: feed.clone(),
                 clock,
@@ -336,8 +349,9 @@ unsafe extern "C-unwind" fn process(
     // How far ahead of the speakers this piece is: its time in the video, less the time the
     // item's clock says is playing now, at the speed it is playing.
     let ahead = storage.clock.as_ref().map_or(0.0, |clock| {
-        // SAFETY: plain readings of live objects' values (see `Clock`).
-        let (now, speed, start) = unsafe { (clock.0.time().seconds(), clock.0.rate(), range.start.seconds()) };
+        let (now, speed) = clock.now();
+        // SAFETY: a plain reading of a value's own seconds.
+        let start = unsafe { range.start.seconds() };
         let ahead = (start - now) / speed;
         if speed > 0.0 && ahead.is_finite() { ahead.clamp(0.0, MOST_AHEAD) } else { 0.0 }
     });

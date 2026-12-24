@@ -66,28 +66,35 @@ document.addEventListener('dragend', e => {
   if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 10) return;      // it really was dragged, then brought back: that is a change of mind, not a click
   if (d && d.home && d.el.isConnected && d.el.dataset.a) act(d.el.dataset.a, d.el, e);      // a sloppy click: it ended on the thing it started on
 });
+// A drop that changes a playlist is one of its changes (show.js); true when it was one. A song from the catalog joins the library first.
+function listDrop(t, d) {
+  const items = state.src.type === 'pl' ? playlist().items : [], at = id => items.findIndex(i => i.id === id) + (t.after ? 1 : 0), joined = key => { let j; mutate(() => { j = catJoin(key); }); return j; };
+  if (t.what === 'moveItem') { const ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]];      // the picked items move together, in their order, to the one line
+    if (!ids.includes(t.to)) moveItems(ids, items.slice(0, at(t.to)).filter(i => !ids.includes(i.id)).length); return true; }
+  if (t.what === 'songTo' && t.type === 'pl') { const ids = state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]; state.songPick = [];
+    songsInto(t.id, ids.map(id => id.startsWith('wla-') ? joined(id.slice(4)).id : id)); return true; }
+  if (t.what === 'mediaAfterItem') { addItem({ kind: 'media', media: d.args[0] }, undefined, at(t.to) + 1); return true; }
+  if (t.what === 'mediaInSlot') { fillItem(t.id, { media: d.args[0] }); return true; }
+  if (t.what === 'findToItem' || t.what === 'findInSlot') {      // a slide found by its words brings its whole song. The search and its results stay, for the next one, and the
+    // view stays on what is open: the new item flashes where it landed and opens when clicked (the owner, 26 November)
+    let [kind, ...a] = d.args; if (kind === 'cat') { const j = joined(a[0]); kind = 'song'; a = [j.id]; if (j.from.with) toast(`“${j.title}” is in your library now, with its ${CATALOG.langs[j.from.with].en} version below`); }
+    if (t.what === 'findInSlot') fillItem(t.to, { song: a[0] });
+    else addItem(kind === 'song' ? { kind: 'song', song: a[0] } : { kind: 'passage', passage: { book: a[0], chapter: +a[1], from: +a[2], to: +a[3] } }, undefined, at(t.to));
+    renderFind(); $('find').blur(); return true; }      // the words and results stay, but the box gives up the keyboard: Space, the arrows and a clicker run the show at once (the app, 27 November)
+  return false;
+}
 document.addEventListener('drop', e => {
   const t = dropFor(e.target, e), d = dragging; if (!t) return; if (t.what === 'stay') return e.preventDefault();      // not a place to drop: the drag's end decides what happens
   dragging = null; clearDropMarks(); if (d) d.el.classList.remove('drag-src'); document.body.classList.remove('is-dragging', 'is-dragging-song', 'is-dragging-find'); pointerHeld = false; e.preventDefault();
+  if (listDrop(t, d)) return flushRender();
   mutate(() => {
     if (t.what === 'moveSlide') {       // the picked slides move together, in their order; the slide on screen stays on screen
       const key = d.args[0], from = +d.args[1], sl = deckByKey(key).song.slides, idx = targets(key, from), moving = idx.map(i => sl[i]), before = sl[t.to];
       if (moving.includes(before)) return;
       [...idx].reverse().forEach(i => sl.splice(i, 1)); sl.splice(sl.indexOf(before) + (t.after ? 1 : 0), 0, ...moving); state.picked = { deck: null, set: [] };
     }
-    if (t.what === 'moveItem') {      // the picked items move together, in their order, to the one line
-      const items = playlist().items, ids = itemSel().includes(d.args[0]) ? itemSel() : [d.args[0]], moving = items.filter(i => ids.includes(i.id)), before = byId(items, t.to);
-      if (moving.includes(before)) return; moving.forEach(it => items.splice(items.indexOf(it), 1)); items.splice(items.indexOf(before) + (t.after ? 1 : 0), 0, ...moving); }
-    if (t.what.startsWith('find')) {      // a slide found by its words brings its whole song. The search and its results stay, for the next one, and the
-      // view stays on what is open: the new item flashes where it landed and opens when clicked (the owner, 26 November)
-      let [kind, ...a] = d.args; if (kind === 'cat') { const j = catJoin(a[0]); kind = 'song'; a = [j.id]; if (j.from.with) toast(`“${j.title}” is in your library now, with its ${CATALOG.langs[j.from.with].en} version below`); }      // from the catalog: it joins the library as it goes in
-      const item = () => kind === 'song' ? { id: newId('it'), kind: 'song', song: a[0] } : { id: newId('it'), kind: 'passage', passage: { book: a[0], chapter: +a[1], from: +a[2], to: +a[3] } };
-      const name = kind === 'song' ? songById(a[0]).title : `${a[0]} ${a[1]}:${a[2]}${a[3] !== a[2] ? '-' + a[3] : ''}`;
-      if (t.what === 'findToItem') { const items = playlist().items, it = item(); items.splice(items.indexOf(byId(items, t.to)) + (t.after ? 1 : 0), 0, it); dropFlash(it.id); }
-      if (t.what === 'findInSlot') { const it = byId(playlist().items, t.to); it.song = a[0]; dropFlash(it.id); }
-      if (t.what === 'findTo' && t.type === 'pl') { const p = byId(DOC.playlists, t.id); p.items.push(item()); toast(`Added ${name} to ${p.name}.`); }
-      if (t.what === 'findTo' && t.type === 'lib') { const l = byId(DOC.libraries, t.id); if (!l.songs.includes(a[0])) l.songs.push(a[0]); toast(`Added ${name} to ${l.name}.`); }
-      renderFind(); $('find').blur(); }      // the words and results stay, but the box gives up the keyboard: Space, the arrows and a clicker run the show at once (the app, 27 November)
+    if (t.what === 'findTo') { let [kind, id] = d.args; if (kind === 'cat') id = catJoin(id).id;      // into the library listed
+      const l = byId(DOC.libraries, t.id); if (!l.songs.includes(id)) l.songs.push(id); toast(`Added ${songById(id).title} to ${l.name}.`); renderFind(); $('find').blur(); }
     if (t.what === 'moveEdTile') {      // templates (within the set shown), props, stage layouts and themes, as slides are
       const [kind, id] = d.args, th = edTarget().theme, L = { tpl: th && th.templates, prop: DOC.props, layout: DOC.stageLayouts, theme: DOC.themes }[kind];
       if (L) { const it = byId(L, id), before = byId(L, t.to); if (kind === 'theme' && before && before.builtIn && !t.after) return; if (it && before && it !== before) { L.splice(L.indexOf(it), 1); L.splice(L.indexOf(before) + (t.after ? 1 : 0), 0, it); } } }
@@ -97,14 +104,11 @@ document.addEventListener('drop', e => {
     if (t.what === 'moveStep') { const st = byId(DOC.macros, d.args[0]).steps, from = +d.args[1]; let to = t.to + (t.after ? 1 : 0); if (from < to) to--; st.splice(to, 0, st.splice(from, 1)[0]); }
     if (t.what === 'moveTrack') { const pl = byId(DOC.audio, d.args[0]), from = +d.args[1]; let to = t.to + (t.after ? 1 : 0); if (from < to) to--; trackMove(pl, from, to); }
     if (t.what === 'songTo') { const ids = (state.songPick.includes(d.args[0]) ? state.songPick : [d.args[0]]).map(id => id.startsWith('wla-') ? catJoin(id.slice(4)).id : id);      // a catalog song joins the library as it goes
-      if (t.type === 'pl') { const p = byId(DOC.playlists, t.id); ids.forEach(id => p.items.push({ id: newId('it'), kind: 'song', song: id })); toast(ids.length > 1 ? `Added ${ids.length} songs to ${p.name}.` : `Added ${songById(ids[0]).title} to ${p.name}.`); }
-      else { const l = byId(DOC.libraries, t.id); ids.forEach(id => { if (!l.songs.includes(id)) l.songs.push(id); }); toast(ids.length > 1 ? `Added ${ids.length} songs to ${l.name}.` : `Added ${songById(ids[0]).title} to ${l.name}.`); }
+      const l = byId(DOC.libraries, t.id); ids.forEach(id => { if (!l.songs.includes(id)) l.songs.push(id); }); toast(ids.length > 1 ? `Added ${ids.length} songs to ${l.name}.` : `Added ${songById(ids[0]).title} to ${l.name}.`);
       state.songPick = []; }
     if (t.what === 'mediaOnSlide') targets(t.key, t.s).forEach(i => { deckByKey(t.key).song.slides[i].media = d.args[0]; });
     if (t.what === 'mediaSlideAt') { const m = mediaById(d.args[0]), sl = deckByKey(t.key).song.slides, by = sl[t.s], ns = slide(by.group, '', '', { media: m.id, label: mediaLabel(m), objects: [] });      // it joins the group of the slide it lands beside, so an arrangement sings it there
       sl.splice(t.s + (t.after ? 1 : 0), 0, ns); state.picked = { deck: null, set: [] }; state.flash = ns.id; setTimeout(() => { if (state.flash === ns.id) { state.flash = null; render(); } }, 1400); }
-    if (t.what === 'mediaAfterItem') { const items = playlist().items; items.splice(items.indexOf(byId(items, t.to)) + 1, 0, { id: newId('it'), kind: 'media', media: d.args[0] }); }
-    if (t.what === 'mediaInSlot') { const it = byId(playlist().items, t.id); it.kind = 'media'; it.media = d.args[0]; delete it.song; }
     if (t.what === 'mediaAsSlide') { const m = mediaById(d.args[0]); deckByKey(t.key).song.slides.push(slide('', '', '', { media: m.id, label: m.name, objects: [] })); }
   });
 });

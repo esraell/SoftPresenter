@@ -233,7 +233,7 @@ fn tells(before: &[sp_streamdeck::Found], found: &[sp_streamdeck::Found], again:
 fn watch(proxy: LoopWaker, again: Arc<AtomicBool>, waits: Arc<Mutex<Held>>) {
     let mut before = Vec::new();
     loop {
-        let found = sp_streamdeck::find();
+        let found = crate::main_pool::pass(sp_streamdeck::find);
         let tell = tells(&before, &found, again.swap(false, Ordering::AcqRel));
         let waiting = waits.lock().map(|waits| waits.clone()).unwrap_or_default();
         if tell || !waiting.is_empty() {
@@ -320,7 +320,8 @@ fn paint(
     let mut pictures: HashMap<u64, Vec<u8>> = HashMap::new();
     let mut failed: HashMap<u64, u8> = HashMap::new();
     for paint in asked {
-        let written = match paint {
+        // (A picture is read back from the graphics card: `main_pool`.)
+        let written = crate::main_pool::pass(|| match paint {
             Paint::Brightness(percent) => link.set_brightness(percent),
             Paint::Key { key, face, drawn } => {
                 if let Some(Drawn { texture, device, queue }) = drawn {
@@ -350,7 +351,7 @@ fn paint(
                     }
                 }
             }
-        };
+        });
         if written.is_err() {
             gone();
             return;
@@ -1279,6 +1280,13 @@ mod tests {
             let (code, why) = control(admin).unwrap_or_else(|| panic!("{admin}"));
             assert_eq!(code, Code::RefusedRole, "{admin}");
             assert!(why.contains("Stream Deck key"), "{admin}: {why}");
+        }
+        // Nor setting which camera opens a microphone, whoever put the command on the key (the
+        // owner, 24 Dec 2026), in any role a file can give a deck.
+        for text in ["mixer follow 1 unmute 1", "mixer link 1", "atem audio 2 afv"] {
+            for role in [policy::Role::Control, policy::Role::Buttons, policy::Role::Room, policy::Role::Read] {
+                assert!(key_refusal(role, &words(text), false).is_some(), "{text}: {role:?}");
+            }
         }
         assert_eq!(control("output list"), None);
         assert_eq!(control("next"), None);

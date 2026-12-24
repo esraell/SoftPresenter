@@ -135,6 +135,26 @@ const ASK_AGAIN_LONGEST: Duration = Duration::from_secs(30);
 const SHOWN_AFTER: u32 = 8;
 const SHOWN_WITHIN: Duration = Duration::from_secs(2);
 
+/// What becomes of a drawing of the window ([`SetUp::showing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Showing {
+    /// Shown as always.
+    Now,
+    /// Shown, and nothing else happens to the window until the picture is out.
+    ThenRest,
+    /// Not shown; the window is drawn again a frame on.
+    Later,
+    /// Not shown: the window is minimised, and drawn again once it is back.
+    Minimised,
+}
+
+/// How long after it was shown a picture is out ([`Showing::ThenRest`]): two refreshes of the
+/// window's display, given in thousandths of a hertz, and at most a tenth of a second.
+pub(crate) fn out_after(refresh: Option<u32>) -> Duration {
+    let one = refresh.filter(|rate| *rate > 0).map_or(FRAME, |rate| Duration::from_secs_f64(1000.0 / f64::from(rate)));
+    (2 * one).min(Duration::from_millis(100))
+}
+
 /// A surface's settings, and whether the surface really has them.
 pub(crate) struct SetUp {
     config: wgpu::SurfaceConfiguration,
@@ -212,6 +232,30 @@ impl SetUp {
     /// has another size, or the surface is not set up.
     pub(crate) fn behind(&self, window: (u32, u32)) -> bool {
         !self.done || self.wanted(window).is_some_and(|wanted| wanted != self.size())
+    }
+
+    /// True when the surface has the size a window of this size wants (whether or not its set-up
+    /// worked), and for a minimised window.
+    pub(crate) fn fits(&self, window: (u32, u32)) -> bool {
+        self.wanted(window).is_none_or(|wanted| wanted == self.size())
+    }
+
+    /// Whether a drawing is shown, where a window is shown only pictures of its own size
+    /// ([`shown_only_when_it_fits`]). `dragging` while a drag is held back and its last size is
+    /// younger than [`SETTLE`]; `took_on` when this drawing set the surface up at a new size.
+    ///
+    /// Showing a picture only queues it: the driver copies it into the window a refresh or so
+    /// later, on a thread of its own, when the window may have its next size already. So in
+    /// mid-drag only the drawing that took a size on is shown, and the window's thread, which is
+    /// the one that gives the window its next size, rests until that picture is out.
+    pub(crate) fn showing(&self, window: (u32, u32), dragging: bool, took_on: bool) -> Showing {
+        match self.wanted(window) {
+            None => Showing::Minimised,
+            Some(wanted) if wanted != self.size() => Showing::Later,
+            Some(_) if !dragging => Showing::Now,
+            Some(_) if took_on && self.done => Showing::ThenRest,
+            Some(_) => Showing::Later,
+        }
     }
 
     /// How long after the last try the next may be made.
@@ -712,9 +756,7 @@ pub(crate) fn window_pictures(surface: wgpu::Surface<'static>, came: Option<Box<
     };
     let surface = Arc::new(surface);
     Pictures::new(match (asks(), came) {
-        (Asks::OnItsThread, Some(came)) => {
-            NextPicture::asking(surface, move |surface: &wgpu::Surface<'static>| in_a_pool(|| ask(surface)), came)
-        }
+        (Asks::OnItsThread, Some(came)) => NextPicture::asking(surface, ask, came),
         (Asks::HereForAsLong, _) | (Asks::OnItsThread, None) => NextPicture::asked_here(surface, ask),
         (Asks::HereBriefly, _) => {
             let late = std::sync::Mutex::new(Duration::ZERO);
@@ -730,21 +772,6 @@ pub(crate) fn window_pictures(surface: wgpu::Surface<'static>, came: Option<Box<
             })
         }
     })
-}
-
-/// Runs one asking on the window's own thread. On a Mac inside an autorelease pool: what the
-/// graphics library and the system hand out for a while on the way (the window it looks the
-/// layer's up for, say) is otherwise let go only when the thread ends, which this one never
-/// does, where the window's thread has the system's own pool around each turn of its loop.
-fn in_a_pool<T>(ask: impl FnOnce() -> T) -> T {
-    #[cfg(target_os = "macos")]
-    {
-        objc2::rc::autoreleasepool(|_| ask())
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        ask()
-    }
 }
 
 /// How long the graphics library may wait for a window's next picture, and whether DirectX 12
@@ -1342,9 +1369,198 @@ pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
     sp_render::vello::util::runs_on_processor(name, kind)
 }
 
+/// How long a window has to keep its size for a drag to count as at rest.
+pub(crate) const SETTLE: Duration = Duration::from_millis(120);
+/// The longest a drag that is held back and never rests goes without a size taken on, where the
+/// window is shown nothing meanwhile: so it doesn't look as if it had stopped.
+const LONGEST_HELD: Duration = Duration::from_secs(2);
+
+/// When a new size of the operator's window is taken on; `None` for at once, as it is unless the
+/// drag is held back: because a set-up took long, or because the window is
+/// [`shown_only_when_it_fits`], where every drag is. Held back, that is once the size, which came
+/// at `changed`, has kept for [`SETTLE`]. `waiting_since`, given only for such a window, is when the surface was first behind since its last
+/// set-up ended: [`LONGEST_HELD`] after that a size is taken on all the same.
+///
+/// No more often: each set-up is another chance for a driver to hold the window's thread (on an
+/// Intel UHD 770 with Vulkan, 1 in 40 took half a second or a whole one).
+pub(crate) fn taken_on_at(held_back: bool, changed: Instant, waiting_since: Option<Instant>) -> Option<Instant> {
+    let rests = changed + SETTLE;
+    held_back.then(|| waiting_since.map_or(rests, |since| rests.min(since + LONGEST_HELD)))
+}
+
+/// Whether the operator's window is shown nothing while its surface has another size than it, and
+/// every drag held back from its first size on, so that it never shows a picture of a size it no
+/// longer has: with Vulkan on Windows, where a driver may still copy such a picture into the
+/// window on a thread of its own as the size changes again.
+pub(crate) fn shown_only_when_it_fits(backend: wgpu::Backend) -> bool {
+    cfg!(windows) && backend == wgpu::Backend::Vulkan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How the set-ups of a window go.
+    #[derive(Clone, Copy)]
+    struct Way {
+        /// How long each takes, in milliseconds.
+        took: u64,
+        /// The window is shown only pictures of its own size.
+        only_when_it_fits: bool,
+        /// Drawings come every 4 ms, not only with a new size and when the rule asks for one.
+        drawn_all_the_time: bool,
+    }
+
+    const SLOW: Way = Way { took: 20, only_when_it_fits: true, drawn_all_the_time: true };
+
+    /// Gives a window whose surface has the size 0 these sizes, each with its time (in
+    /// milliseconds), and goes by the rule for a long time after. Returns its set-ups: when each
+    /// was made, and at which size.
+    fn set_ups(sizes: &[(u64, u32)], way: Way) -> Vec<(u64, u32)> {
+        let start = Instant::now();
+        let ms = |ms| start + Duration::from_millis(ms);
+        let (mut has, mut made) = (0, Vec::new());
+        let (mut held_back, mut waiting, mut heard, mut wake) = (false, None, 0, None);
+        let (mut now, end) = (0, sizes.last().expect("a size").0 + 10_000);
+        while now < end {
+            let told = sizes.iter().filter(|(at, _)| *at <= now).count();
+            let comes = told > heard || wake.is_some_and(|at| at <= ms(now));
+            if told > 0 && (comes || way.drawn_all_the_time) {
+                let (changed, size) = sizes[told - 1];
+                let pending = told > heard || waiting.is_some();
+                (heard, wake) = (told, None);
+                held_back |= pending && way.only_when_it_fits;
+                if pending {
+                    let since = *waiting.get_or_insert(ms(now));
+                    let at = taken_on_at(held_back, ms(changed), way.only_when_it_fits.then_some(since));
+                    if at.is_none_or(|at| at <= ms(now)) {
+                        waiting = None;
+                        if size != has {
+                            made.push((now, size));
+                            has = size;
+                            now += way.took;
+                            held_back = way.took > 8;
+                        }
+                    } else {
+                        wake = at;
+                    }
+                }
+            }
+            now += if way.drawn_all_the_time { 4 } else { 1 };
+        }
+        assert_eq!(has, sizes[sizes.len() - 1].1, "the last size is always taken on");
+        made
+    }
+
+    /// A new size every 16 ms, for this long.
+    fn drag(lasts: u64) -> Vec<(u64, u32)> {
+        (0..=lasts / 16).map(|n| (n * 16, n as u32 + 1)).collect()
+    }
+
+    #[test]
+    fn one_new_size_is_taken_on_once_soon_after_it_came() {
+        // Maximised, put back, snapped to a side, moved to another display.
+        for took in [20, 45, 500, 1000] {
+            let made = set_ups(&[(0, 7), (5000, 9)], Way { took, ..SLOW });
+            assert_eq!(made.iter().map(|(_, size)| *size).collect::<Vec<_>>(), [7, 9], "{took} ms: {made:?}");
+            assert!((120..=124).contains(&made[0].0) && (5120..=5124).contains(&made[1].0), "{took} ms: {made:?}");
+        }
+    }
+
+    #[test]
+    fn a_drag_has_one_set_up_once_it_rests() {
+        for lasts in [16, 400, 1800] {
+            let (sizes, made) = (drag(lasts), set_ups(&drag(lasts), SLOW));
+            let (rests, last) = sizes[sizes.len() - 1];
+            assert_eq!(made.len(), 1, "{lasts} ms: {made:?}");
+            assert!(made[0].1 == last && (rests + 120..=rests + 124).contains(&made[0].0), "{lasts} ms: {made:?}");
+        }
+        // Where pictures of another size may be shown: the first size as well, as ever.
+        assert_eq!(set_ups(&drag(1800), Way { only_when_it_fits: false, ..SLOW }).len(), 2);
+    }
+
+    #[test]
+    fn a_size_that_never_rests_is_taken_on_every_two_seconds_from_the_last_ones_end() {
+        for took in [20, 500, 1000] {
+            let made = set_ups(&drag(20_000), Way { took, ..SLOW });
+            assert!((2000..=2004).contains(&made[0].0), "{took} ms: {made:?}");
+            // (The last one comes as the size rests.)
+            let (_, during) = made.split_last().expect("some");
+            assert!(during.len() >= 6 && made.len() <= 11, "{took} ms: {made:?}");
+            assert!(during.windows(2).all(|two| two[1].0 >= two[0].0 + took + 2000), "{took} ms: {made:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_that_comes_back_to_the_surfaces_own_is_not_set_up() {
+        let made = set_ups(&[(0, 5), (16, 6), (32, 0)], SLOW);
+        assert!(made.is_empty(), "{made:?}");
+    }
+
+    #[test]
+    fn the_last_size_is_taken_on_with_nothing_else_to_wake_the_window() {
+        let still = Way { drawn_all_the_time: false, ..SLOW };
+        assert_eq!(set_ups(&[(0, 7)], still), [(120, 7)]);
+        assert_eq!(set_ups(&drag(160), still), [(280, 11)]);
+    }
+
+    #[test]
+    fn a_drag_is_followed_live_only_where_pictures_of_another_size_may_be_shown() {
+        // However quick its set-ups are: one of them says nothing of the next.
+        let quick = Way { took: 2, ..SLOW };
+        assert_eq!(set_ups(&drag(1600), quick).len(), 1);
+        let live = Way { only_when_it_fits: false, ..quick };
+        assert!(set_ups(&drag(1600), live).len() > 80);
+        assert_eq!(set_ups(&[(0, 7)], live), [(0, 7)], "one size, at once");
+    }
+
+    #[test]
+    fn a_window_fits_its_surface_only_at_its_own_size() {
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            width: 800,
+            height: 600,
+            present_mode: wgpu::PresentMode::Fifo,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+        };
+        let set_up = SetUp::new(config, 1000, Instant::now(), |_| true);
+        assert!(set_up.fits((800, 600)) && !set_up.fits((800, 601)) && !set_up.fits((1200, 600)));
+        assert!(set_up.fits((0, 0)), "minimised: nothing to wait for");
+    }
+
+    #[test]
+    fn a_picture_is_out_after_two_refreshes_of_its_own_display() {
+        let ms = |refresh| out_after(refresh).as_secs_f64() * 1000.0;
+        assert!((ms(Some(60_000)) - 33.3).abs() < 0.1);
+        assert!((ms(Some(30_000)) - 66.7).abs() < 0.1);
+        assert!((ms(Some(144_000)) - 13.9).abs() < 0.1);
+        assert_eq!(ms(Some(10_000)), 100.0, "no longer than a tenth of a second");
+        assert!((ms(None) - 33.3).abs() < 0.1 && ms(Some(0)) == ms(None), "not said: as at 60");
+    }
+
+    #[test]
+    fn in_mid_drag_only_the_drawing_that_took_a_size_on_is_shown() {
+        let mut set_up = SetUp::new(config(800, 600), 8192, Instant::now(), |_| true);
+        let (own, other) = ((800, 600), (801, 600));
+        // (dragging, took a size on)
+        for dragging in [false, true] {
+            for took_on in [false, true] {
+                assert_eq!(set_up.showing(other, dragging, took_on), Showing::Later, "never at another size");
+                assert_eq!(set_up.showing((0, 0), dragging, took_on), Showing::Minimised);
+            }
+        }
+        assert_eq!(set_up.showing(own, true, false), Showing::Later, "its next size may be on its way");
+        assert_eq!(set_up.showing(own, true, true), Showing::ThenRest);
+        assert_eq!(set_up.showing(own, false, false), Showing::Now);
+        assert_eq!(set_up.showing(own, false, true), Showing::Now, "a size that has rested");
+        // A set-up that was lost has nothing to show.
+        set_up.refused();
+        assert_eq!(set_up.showing(own, true, true), Showing::Later);
+    }
 
     #[test]
     fn a_drawing_waits_for_the_picture_it_asks_for_and_only_looks_for_one_asked_before() {
@@ -1371,7 +1587,6 @@ mod tests {
             assert_eq!(asks_as_told(Some("Brief"), mac), Asks::HereBriefly);
             assert_eq!(asks_as_told(Some(" Thread "), mac), Asks::OnItsThread);
         }
-        assert_eq!(in_a_pool(|| 7), 7);
     }
 
     /// Pictures asked for on a thread of the window's own, as a Mac's are: numbered, each coming

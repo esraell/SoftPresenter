@@ -979,11 +979,12 @@ pub const SECTIONS: &[Section] = &[
                 ],
             ),
             line(
-                "songs find --import N…|NAME [--playlists]",
+                "songs find --import N…|NAME [--library NAME…] [--playlists]",
                 &["songs.find-import"],
                 &[
                     "bring in the new songs of those numbered (or the one named),",
                     "each into a library of its name; songs already here stay out;",
+                    "--library takes only the libraries named, of one with several;",
                     "--playlists brings all their playlists too, as new playlists",
                 ],
             ),
@@ -1304,20 +1305,22 @@ pub const SECTIONS: &[Section] = &[
             ),
             line("song keep SONG", &["song.keep"], &["save SoftPresenter's version over a file changed outside it"]),
             line(
-                "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos]",
+                "song export SONG… [--playlist NAME] --to FILE.sppack [--no-videos] [--without SONG…]",
                 &["song.export"],
                 &[
                     "a song pack of the songs (and the playlist), with the themes",
-                    "they set, their pictures and videos, to open on another computer",
+                    "they set, their pictures and videos, to open on another computer;",
+                    "--without leaves songs out of it, and out of its playlist",
                 ],
             ),
             line(
-                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different]",
+                "song import FILE.sppack [--check|--skip|--replace|--keep-both|--keep-different] [--without SONG…]",
                 &["song.import-pack", "job"],
                 &[
                     "a song pack's songs; ones already here are skipped unless told",
                     "(--check only says what is new, different and missing here;",
-                    "--keep-different keeps both of those that are different)",
+                    "--keep-different keeps both of those that are different;",
+                    "--without leaves songs out, by title)",
                     "(a pack with videos goes on in the background: add --wait to",
                     "wait for it, or ask with job N)",
                 ],
@@ -2245,15 +2248,15 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 \"Some shapes\" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction. \"At a Room box\" means it is the
-computer's alone anywhere else.
+its number but not its name, say, or, for a phone away from a Room box, a transition with no direction.
+\"At a Room box\" means the role may send it to a SoftPresenter Room box, and nowhere else.
 ";
 
 /// Who may send a row's command, by its examples: each role its row is open to, marked where only
 /// some of its examples are open to it.
 #[cfg(test)]
 fn who_may(spec: &Spec) -> Vec<String> {
-    use super::policy::{Principal, decide, row_open};
+    use super::policy::{Principal, decide, refused_by_room_box, row_open};
     use crate::remote::policy::{Role, Via};
     let examples: Vec<Vec<String>> = spec
         .examples
@@ -2274,8 +2277,12 @@ fn who_may(spec: &Spec) -> Vec<String> {
             continue;
         }
         let said = if spec.opens.password { "Admin" } else { said };
-        let said = if spec.opens.only_at_a_box { format!("{said} (at a Room box)") } else { said.to_owned() };
-        let open = examples.iter().filter(|args| decide(Principal::Page { role, via: Via::Password }, args).is_ok());
+        let at_a_box = spec.opens.only_at_a_box || (role == Role::Room && spec.opens.room_at_a_box);
+        let said = if at_a_box { format!("{said} (at a Room box)") } else { said.to_owned() };
+        let elsewhere = |args: &Vec<String>| at_a_box || refused_by_room_box(role, Via::Paired, false, args).is_none();
+        let open = examples
+            .iter()
+            .filter(|args| decide(Principal::Page { role, via: Via::Password }, args).is_ok() && elsewhere(args));
         who.push(if open.count() == examples.len() { said } else { format!("{said} (some shapes)") });
     }
     if examples.iter().any(|args| decide(Principal::Assistant, args).is_ok()) {

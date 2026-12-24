@@ -733,8 +733,8 @@ fn edit_of(shelf: &impl Shelf, id: &str, words: &[String]) -> Result<(usize, Edi
             let shown = std::path::Path::new(file)
                 .file_name()
                 .map_or_else(|| file.clone(), |name| name.to_string_lossy().into_owned());
-            let bytes = std::fs::read(file).map_err(|e| format!("Could not read {shown}: {e}"))?;
-            (at, Edit::File { text: sp_model::decode_text(&bytes), shown })
+            let text = crate::load::words_for_a_command(file, &shown)?;
+            (at, Edit::File { text, shown })
         }
         "song.arrangement.use"
         | "song.arrangement.set"

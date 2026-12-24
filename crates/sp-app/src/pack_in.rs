@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 use sp_model::{ShowAction, Uuid};
 
 use crate::coming_in::{Coming, Pace, part_in};
+use crate::find_songs::Brought;
+use crate::import_report::Came;
+use crate::import_report_cli::Gathered;
 use crate::pack_keep::{Kept, Step, Waiting};
 use crate::pack_look::How;
 use crate::put_song::{Change, Kind};
@@ -28,6 +31,17 @@ struct PackMedia {
     added: usize,
     /// How many media playlists it added.
     lists: usize,
+}
+
+/// How a pack's coming in ended, for the notice that says so.
+#[derive(Default)]
+pub(crate) struct Ended {
+    /// What its playlist is called here.
+    pub(crate) playlist: Option<String>,
+    /// The import's report, for See Songs and Undo.
+    pub(crate) report: Option<Uuid>,
+    /// What the notice says, in short: all there is to say is in the report, and in a command's reply.
+    pub(crate) words: Option<String>,
 }
 
 /// How many packs cut short are remembered: those cut short last.
@@ -65,8 +79,11 @@ pub(crate) struct Progress {
     replaced: Vec<String>,
     waits: Vec<String>,
     skipped: Vec<String>,
+    left_out: Vec<String>,
     not_kept: Vec<String>,
     not_written: Vec<String>,
+    /// What its report and its step to undo are made of.
+    gathered: Option<Gathered>,
     pace: Pace,
 }
 
@@ -146,6 +163,7 @@ impl App {
     /// the imports before it. With no window yet, there is nothing to keep going: in one go.
     pub(crate) fn pack_comes_in(&mut self, mut waiting: Waiting) -> Step {
         if !std::mem::replace(&mut waiting.going.started, true) {
+            waiting.going.gathered = Some(self.gather_import(&[]));
             let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
             // Every song kept beside the one here, by one word: the copies are known again. Chosen song
             // by song they never are, as a choice of Keep Both brings the song whatever came before.
@@ -212,12 +230,12 @@ impl App {
             return (Some(waiting), false);
         }
         let job = waiting.job;
-        let (result, playlist) = match self.pack_again(*waiting) {
+        let (result, ended) = match self.pack_again(*waiting) {
             Ok(Step::Copying(_)) => return (None, false),
-            Ok(Step::Done(result)) => (result, None),
+            Ok(Step::Done(result)) => (result, Ended::default()),
             Err(waiting) => self.pack_is_in(*waiting),
         };
-        self.pack_finished(job, result, playlist);
+        self.pack_finished(job, result, ended);
         (None, true)
     }
 
@@ -236,8 +254,8 @@ impl App {
     pub(crate) fn stop_pack(&mut self, mut waiting: Waiting) -> Option<String> {
         let (job, came, all) = (waiting.job, waiting.going.here(), waiting.opened.songs.len());
         if waiting.going.left.is_empty() && waiting.going.again.is_empty() {
-            let (result, playlist) = self.pack_is_in(waiting);
-            self.pack_finished(job, result, playlist);
+            let (result, ended) = self.pack_is_in(waiting);
+            self.pack_finished(job, result, ended);
             return None;
         }
         self.pack_pass_over(&mut waiting.going);
@@ -245,6 +263,12 @@ impl App {
         applog::event("pack", &said);
         self.finish_job(job, Err(said));
         let name = waiting.opened.name.clone();
+        // What is in has its report all the same, as Find's import has when a quit cuts it short.
+        if let Some(gathered) = waiting.going.gathered.take() {
+            let from = vec![(pack::shown(&name), waiting.going.added.len())];
+            let brought = Brought { came: waiting.going.came(), from, stopped: true, ..Brought::default() };
+            self.end_gathering(gathered, &brought, &[], (0, 0));
+        }
         waiting.give_up();
         Some(part_in(&name, came, all))
     }
@@ -254,7 +278,9 @@ impl App {
     pub(crate) fn stop_packs(&mut self) -> Vec<String> {
         let mut lost = Vec::new();
         for asked in self.running.iter_mut().flat_map(|running| running.home_state.packs_to_bring.drain(..)) {
-            // (One being compared again is taken away at the next start, as one being opened is.)
+            // (One being compared again is taken away at the next start, as one being opened is if its
+            // thread doesn't get to it.)
+            asked.stop.store(true, std::sync::atomic::Ordering::Relaxed);
             if let Some(opened) = asked.opened {
                 let _ = std::fs::remove_dir_all(&opened.staging);
             }
@@ -274,7 +300,7 @@ impl App {
 
     /// After a pass: the songs are drawn with the pack's themes, and the media bin's file has what
     /// their slides show.
-    fn pack_pass_over(&mut self, going: &mut Progress) {
+    pub(crate) fn pack_pass_over(&mut self, going: &mut Progress) {
         if going.new_themes > std::mem::replace(&mut going.themes_told, going.new_themes) {
             self.themes_changed();
         }
@@ -309,13 +335,19 @@ impl App {
             replaced,
             waits,
             skipped,
+            left_out,
             not_kept,
             not_written,
+            gathered,
             ..
         } = going;
         let Some(n) = left.pop_front() else { return false };
         let more = !left.is_empty();
         let song = &opened.songs[n];
+        if how.leaves_out(song.id) {
+            left_out.push(song.title.clone());
+            return more;
+        }
         // `with`: the one here it is compared with, by its id, or by its title.
         let with = how.with(song.id);
         // A song whose file can't be read is skipped as here already: never a second copy, and
@@ -480,9 +512,11 @@ impl App {
                     let song = Arc::new(song);
                     let (id, written) = (song.id, song.clone());
                     let save = |guard| {
-                        writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
+                        let mut save = writer::Save::new(file.clone(), writer::Kind::Song, guard, move || {
                             sp_model::to_library_json(&written).into_bytes()
-                        })
+                        });
+                        save.import = true;
+                        save
                     };
                     if self.song_in_use(index, true) || self.holds_changes(index, &file) {
                         // Not the app's own save: once written, the file reads as changed. The
@@ -513,26 +547,35 @@ impl App {
                         }
                     } else {
                         let guard = self.pack_guard(id, &file, kept);
+                        let was = self.show.presentations().get(index).cloned();
                         self.take_version(index, song, file.clone());
+                        self.pack_went_over(gathered.as_mut(), index, was);
                         let seq = self.writer.write(save(guard));
                         self.stamps.writing(&file, seq);
                         replaced.push(title);
                     }
                 }
                 None => {
+                    let was = self.show.presentations().get(index).cloned();
                     self.put_own_song(&Change::new(index, song, Kind::Imported));
+                    self.pack_went_over(gathered.as_mut(), index, was);
                     replaced.push(title);
                 }
             },
             None => {
                 mine.insert(song.id);
-                let (_, key) = self.store_song(song);
+                let (at, key) = self.store_song(song);
+                let mut into_library = None;
                 if let Some(id) = *library
                     && let Some(running) = self.running.as_mut()
                     && let Some(into) = running.home_state.libraries.iter_mut().find(|l| l.id == id)
                 {
                     into.songs.push(key);
                     running.home_state.libraries_changed = true;
+                    into_library = Some(id);
+                }
+                if let Some(gathered) = gathered {
+                    self.gather_song(gathered, at, None, Came { library: into_library, ..Came::default() });
                 }
                 added.push(title);
             }
@@ -540,15 +583,22 @@ impl App {
         more
     }
 
-    /// All of a pack's songs are in: its playlist comes, as a new playlist. Says what came in, and
-    /// what its playlist is called here.
-    fn pack_is_in(&mut self, mut waiting: Waiting) -> (Result<String, String>, Option<String>) {
+    /// Notes that the song here at `index` got the pack's version, for Undo.
+    fn pack_went_over(&self, gathered: Option<&mut Gathered>, index: usize, was: Option<Arc<sp_model::Presentation>>) {
+        if let (Some(gathered), Some(was), Some(now)) = (gathered, was, self.show.presentations().get(index)) {
+            gathered.went_over(index, was, now.clone());
+        }
+    }
+
+    /// All of a pack's songs are in: its playlist comes, as a new playlist, and the import has its report
+    /// and is a step to undo. Says what came in.
+    fn pack_is_in(&mut self, mut waiting: Waiting) -> (Result<String, String>, Ended) {
         let began = Instant::now();
         self.pack_pass_over(&mut waiting.going);
         let _ = std::fs::remove_dir_all(&waiting.opened.staging);
         let Some(dir) = crate::bible_store::data_dir() else {
             let problem = crate::i18n::t("notices.no_library_folder", "Could not find the library folder.").to_owned();
-            return (Err(problem), None);
+            return (Err(problem), Ended::default());
         };
         let Waiting { opened, how, look, kept, brought, going, .. } = waiting;
         let mut brought = brought.unwrap_or_default();
@@ -564,8 +614,10 @@ impl App {
             replaced,
             waits,
             skipped,
+            left_out,
             not_kept,
             not_written,
+            mut gathered,
             pace,
             ..
         } = going;
@@ -577,6 +629,10 @@ impl App {
         // The playlist's pictures and videos, and its media playlists (with theirs), come into the
         // media bin and the media playlists, and the items point at them.
         let mut playlist = opened.playlist.clone();
+        // A song left out isn't in it either.
+        if let Some(playlist) = &mut playlist {
+            playlist.leave_out(|id| how.leaves_out(id));
+        }
         for item in playlist.iter_mut().flat_map(|playlist| playlist.items.iter_mut()) {
             match item {
                 service::Item::Song { key, .. } => remap(key),
@@ -624,17 +680,9 @@ impl App {
                 playlist_here = Some(playlist.name.clone());
                 playlist_name = Some(format!("{} (here already)", playlist.name));
             } else {
-                let mut name = playlist.name.clone();
-                let mut n = 2;
-                while services.list.iter().any(|have| have.name == name) {
-                    name = format!("{} ({n})", playlist.name);
-                    n += 1;
-                }
-                playlist.name.clone_from(&name);
-                services.list.push(playlist);
-                services.changed = true;
-                playlist_here = Some(name.clone());
-                playlist_name = Some(name);
+                let name = gathered.as_mut().map(|gathered| gathered.put_list(services, playlist));
+                playlist_here.clone_from(&name);
+                playlist_name = name;
             }
         }
         if let Some(running) = self.running.as_mut() {
@@ -644,7 +692,8 @@ impl App {
         // In words.
         // (Every title: this is also what `sp` answers.)
         let list = |titles: &[String]| crate::pack_look::in_quotes(titles).join(", ");
-        let mut parts = Vec::new();
+        // `counted`: what the report counts by itself. `wrong`: what the notice says too.
+        let (mut parts, mut counted, mut wrong) = (Vec::new(), Vec::new(), Vec::new());
         if !added.is_empty() {
             parts.push(crate::i18n::tn(
                 "notices.pack.imported",
@@ -654,6 +703,7 @@ impl App {
                 &[("names", &list(&added))],
             ));
         }
+        counted.extend(parts.last().cloned());
         if !replaced.is_empty() {
             parts.push(crate::i18n::tf("notices.pack.replaced", "Replaced: {names}.", &[("names", &list(&replaced))]));
         }
@@ -663,6 +713,9 @@ impl App {
                 "Skipped, already here: {names}.",
                 &[("names", &list(&skipped))],
             ));
+        }
+        if !left_out.is_empty() {
+            parts.push(crate::i18n::tf("pack.look.damaged", "Left out: {names}.", &[("names", &list(&left_out))]));
         }
         if !waits.is_empty() {
             parts.push(crate::i18n::tf(
@@ -677,6 +730,7 @@ impl App {
                 "Not replaced, as the file could not be written: {names}.",
                 &[("names", &list(&not_written))],
             ));
+            wrong.extend(parts.last().cloned());
         }
         if !not_kept.is_empty() {
             parts.push(crate::i18n::tf(
@@ -684,14 +738,9 @@ impl App {
                 "Not replaced, as no copy could be kept first ({error}): {names}.",
                 &[("error", &kept.why()), ("names", &list(&not_kept))],
             ));
+            wrong.extend(parts.last().cloned());
         }
-        if let Some(folder) = &kept.folder_name() {
-            parts.push(crate::i18n::tf(
-                "notices.pack.kept",
-                "The songs as they were are in the library's folder, in {folder}.",
-                &[("folder", folder)],
-            ));
-        }
+        parts.extend(kept.where_words());
         let playlist_in = playlist_name.is_some();
         match playlist_name {
             Some(name) if name.ends_with("(here already)") => {
@@ -701,11 +750,14 @@ impl App {
                     &[("name", name.trim_end_matches(" (here already)"))],
                 ));
             }
-            Some(name) => parts.push(crate::i18n::tf(
-                "notices.pack.playlist_added",
-                "Added the playlist {name}.",
-                &[("name", &name)],
-            )),
+            Some(name) => {
+                parts.push(crate::i18n::tf(
+                    "notices.pack.playlist_added",
+                    "Added the playlist {name}.",
+                    &[("name", &name)],
+                ));
+                counted.extend(parts.last().cloned());
+            }
             None => {}
         }
         if new_themes > 0 {
@@ -741,6 +793,7 @@ impl App {
                 "Brought {what}.",
                 &[("what", &things.join(crate::i18n::t("notices.list.and", " and ")))],
             ));
+            counted.extend(parts.last().cloned());
         }
         if lost_actions > 0 {
             parts.push(if lost_actions == 1 {
@@ -763,19 +816,50 @@ impl App {
                 "Left out of the pack: {names}.",
                 &[("names", &opened.ignored.join(", "))],
             ));
+            wrong.extend(parts.last().cloned());
         }
         parts.extend(look.iter().flat_map(|look| look.told_after(&how)));
         // Nothing usable in the pack (only things left out) is a failure; songs skipped because
         // they are here already are not.
         let anything =
-            !added.is_empty() || !replaced.is_empty() || !skipped.is_empty() || !waits.is_empty() || playlist_in;
+            [&added, &replaced, &skipped, &left_out, &waits].iter().any(|some| !some.is_empty()) || playlist_in;
+        // The notice says one thing: this is in, and has so many songs. What went wrong comes after it; the
+        // rest is behind See Songs. With nothing new it says so in full.
+        let new_list = gathered.as_ref().is_some_and(Gathered::has_lists);
+        let name = playlist_here.clone().unwrap_or_else(|| {
+            let file = pack::shown(&opened.name);
+            file.strip_suffix(".sppack").map(str::to_owned).unwrap_or(file)
+        });
+        let short = (came > 0 || new_list).then(|| {
+            let words = crate::i18n::tn(
+                "notices.pack.is_in",
+                (came + skipped.len()) as u64,
+                "{name} is in: {n} song.",
+                "{name} is in: {n} songs.",
+                &[("name", &name)],
+            );
+            let unsaid = look.as_ref().and_then(crate::pack_look::Look::wrong_told);
+            std::iter::once(words).chain(wrong).chain(unsaid).collect::<Vec<_>>().join(" ")
+        });
+        let brought_in = Brought {
+            came,
+            from: vec![(pack::shown(&opened.name), added.len())],
+            left_out: skipped.len(),
+            ..Brought::default()
+        };
+        // (It counts the songs that came, the playlist, the pictures and the videos itself.)
+        let report = gathered.and_then(|mut gathered| {
+            gathered.say(parts.iter().filter(|said| !counted.contains(said)).cloned());
+            self.end_gathering(gathered, &brought_in, &[], (pictures, videos))
+        });
         let said = if parts.is_empty() {
             crate::i18n::t("notices.pack.empty", "The pack had no songs in it.").to_owned()
         } else {
             parts.join(" ")
         };
         self.say_pack_took(&kept, &pace, came, began.elapsed());
-        (if anything { Ok(said) } else { Err(said) }, playlist_here)
+        let ended = Ended { playlist: playlist_here, report, words: Some(short.unwrap_or_else(|| said.clone())) };
+        (if anything { Ok(said) } else { Err(said) }, ended)
     }
 
     /// Says in the log how long a pack's songs took to come in. The folder of copies goes when none

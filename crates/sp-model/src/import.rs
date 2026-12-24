@@ -168,14 +168,14 @@ enum Script {
     Cyrillic,
 }
 
-fn is_repeat_mark(word: &str) -> bool {
+pub(crate) fn is_repeat_mark(word: &str) -> bool {
     let word = word.trim_matches(['(', ')', '[', ']', '{', '}']);
     let marker = ['x', 'X', 'х', 'Х', '×'];
     let digits = word.strip_prefix(marker).or_else(|| word.strip_suffix(marker));
     digits.is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
 }
 
-fn is_chord(word: &str) -> bool {
+pub(crate) fn is_chord(word: &str) -> bool {
     fn root(word: &str) -> Option<&str> {
         let rest = word.strip_prefix(['A', 'B', 'C', 'D', 'E', 'F', 'G'])?;
         Some(rest.strip_prefix(['#', 'b', '♯', '♭']).unwrap_or(rest))

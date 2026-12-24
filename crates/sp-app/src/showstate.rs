@@ -425,7 +425,7 @@ impl Who {
             crate::By::Computer => Who::Computer,
             crate::By::CommandLine => Who::Program,
             crate::By::Assistant { .. } => Who::Assistant,
-            crate::By::Page(_) => Who::Page { device: device.map(str::to_owned) },
+            crate::By::Page(_) | crate::By::RoomPhone(_) => Who::Page { device: device.map(str::to_owned) },
         }
     }
 

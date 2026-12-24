@@ -1,6 +1,13 @@
 {
   "_note": "New Presentation file choices.",
   "import.close": "Закрыть",
+  "import.see_songs": "Посмотреть песни",
+  "import.see.title": "Что добавлено",
+  "import.see.gone": "Список добавленного тогда уже не хранится.",
+  "import.see.stays": "Остаётся: {why}",
+  "import.see.taken": "Убрана",
+  "import.see.deleted": "Потом удалена",
+  "import.see.replaced": "Заменила здешнюю",
   "import.pictures_as_slides": "Картинки как слайды",
   "import.pictures_as_slides.line": "Картинки, выбранные вместе, становятся одной презентацией, по слайду на каждую, в порядке номеров в их названиях",
   "import.presentation": "Презентация",

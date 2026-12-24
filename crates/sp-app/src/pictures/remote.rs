@@ -640,16 +640,12 @@ impl Shared {
     /// The picture kept on disk for an address, decoded, with what to check it by.
     fn kept_on_disk(&self, url: &str, allow_local: bool) -> Option<(Picture, Validators)> {
         let (picture, about) = self.disk_files(url, allow_local)?;
-        let about = std::fs::read(about).ok().filter(|about| about.len() <= 16 * 1024)?;
+        let about = crate::whole_file::read_most(&about, 16 * 1024).ok()?;
         let kept: Kept = serde_json::from_slice(&about).ok()?;
         if kept.url != url || kept.allow_local != allow_local {
             return None;
         }
-        let length = std::fs::metadata(&picture).ok()?.len();
-        if length > self.limits.bytes {
-            return None;
-        }
-        let bytes = std::fs::read(&picture).ok()?;
+        let bytes = crate::whole_file::read_most(&picture, self.limits.bytes).ok()?;
         Some((self.decode(&bytes).ok()?, kept.validators))
     }
 

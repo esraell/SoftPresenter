@@ -10,18 +10,34 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sp_model::carried::{
-    Carried, CarriedItem, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_SONGS, NotRead, Said,
+    Carried, CarriedFile, CarriedItem, CarriedPlaylist, CarriedSong, LeftBehind, LeftKind, MOST_CARRIED_SONGS, NotRead,
+    Said,
 };
-use sp_model::{LARGEST_PRO_FILE, NoWords, ProSongKnown, Reason, SongTextMode, match_pro_songs, read_pro_playlists};
+use sp_model::{
+    LARGEST_PRO_FILE, NoWords, ProSongKnown, Reason, SongTextMode, Uuid, match_pro_songs, read_pro_playlists,
+};
 
-use super::{NotImported, Refused, file_name, import_document_with, is_song_document, title_from_name, unreadable};
+use super::library::Own;
+use super::library_folder::child;
+use super::{
+    NotImported, Refused, file_name, import_document_with, is_song_document, is_taken_by_itself, title_from_name,
+    unreadable,
+};
 use crate::find_songs;
+use crate::pro_media::{Found, Shown};
 
 const SONGS: &str = "Libraries";
 const LISTS: &str = "Playlists";
-/// The folders in it that are the library: the rest (its pictures, what somebody put beside them)
-/// is looked through as any folder is.
-pub const OWN: &[&str] = &[SONGS, LISTS];
+
+/// The files of its lists, and its songs' folder, of which the song documents are the library's: the
+/// rest (its pictures, what somebody put beside them) is looked through as any folder is.
+pub(super) fn own(folder: &Path) -> Own {
+    let lists = std::iter::once(PLAYLISTS).chain(OTHER_LISTS.map(|(file, _)| file));
+    let these = lists.map(|file| folder.join(LISTS).join(file)).collect();
+    let songs = child(folder, SONGS, true).map(|songs| songs.path());
+    Own { these, through: songs.into_iter().collect(), ..Own::default() }
+}
+
 /// The file of its playlists, as it is said.
 pub const LISTS_FILE: &str = "Playlists/Library";
 /// The files in `Playlists`: of the playlists, and of its lists of pictures and videos and of
@@ -37,7 +53,7 @@ const NAMED: usize = 10;
 
 /// Told by its two folders, neither of them a link: a folder named Libraries alone may be anyone's.
 pub fn is_one(folder: &Path) -> bool {
-    OWN.iter().all(|own| std::fs::symlink_metadata(folder.join(own)).is_ok_and(|meta| meta.is_dir()))
+    [SONGS, LISTS].iter().all(|own| std::fs::symlink_metadata(folder.join(own)).is_ok_and(|meta| meta.is_dir()))
 }
 
 /// A song document of such a library.
@@ -56,7 +72,7 @@ pub struct SongFile {
 #[derive(Default)]
 struct Looked {
     songs: Vec<SongFile>,
-    /// Files there that are no song documents, and folders that can't be looked in, by name.
+    /// Files there that no import takes, and folders that can't be looked in, by name.
     others: Vec<String>,
     /// How many files and folders were past the most looked at.
     cut: usize,
@@ -118,7 +134,9 @@ fn look(folder: &Path, until: &dyn Fn() -> bool) -> Result<Looked, Refused> {
                     looked.cut += 1;
                 }
             } else if !is_song_document(&path) {
-                looked.others.push(name);
+                if !is_taken_by_itself(&path, marks.cloud) {
+                    looked.others.push(name);
+                }
             } else if looked.songs.len() >= MOST_CARRIED_SONGS {
                 looked.cut += 1;
             } else {
@@ -145,12 +163,14 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
         if until() {
             return Ok(());
         }
-        let song = if file.cloud {
+        let read = if file.cloud {
             Err(NoWords::InCloud)
         } else {
-            import_document_with(&file.path, SongTextMode::PairLanguages)
-                .map(|read| read.song)
-                .map_err(|refused| no_words(&refused))
+            import_document_with(&file.path, SongTextMode::PairLanguages).map_err(|refused| no_words(&refused))
+        };
+        let (song, shown) = match read {
+            Ok(read) => (Ok(read.song), read.shown.unwrap_or_default()),
+            Err(why) => (Err(why), Shown::default()),
         };
         if let Ok(song) = &song {
             known.push(ProSongKnown::of(file.key.as_str(), song));
@@ -160,9 +180,9 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
             key: file.key,
             library: file.library,
             song,
-            // The import reads the document itself again, with what its slides show.
-            behind: Vec::new(),
-            boxes: Vec::new(),
+            // One without words is known by these. The import reads the document itself again.
+            behind: files(shown.behind),
+            boxes: files(shown.boxes),
             wordless: Vec::new(),
             left: Vec::new(),
         })));
@@ -179,6 +199,12 @@ pub fn read_each(folder: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(C
     }
     playlists(folder, until, &known, each);
     Ok(())
+}
+
+/// The files a document shows, where the import looks for them.
+fn files(shown: Vec<(Uuid, Found)>) -> Vec<(Uuid, CarriedFile)> {
+    let file = |found: Found| CarriedFile { path: found.path, other: None, name: found.name, looping: found.looping };
+    shown.into_iter().map(|(at, found)| (at, file(found))).collect()
 }
 
 /// Why a document has no song to bring.
@@ -309,9 +335,35 @@ pub(crate) mod tests {
         tree
     }
 
+    /// Testing aid: `SP_WRITE_SAMPLE_LIBRARY=<folder>` writes a library of three folders of songs
+    /// (one an old copy of another) and that playlist into its `Documents/Church`, to try the app
+    /// with: `SOFTPRESENTER_FIND_SONGS_HOME=<folder>`.
+    #[test]
+    #[ignore = "writes a sample library to try the app with; needs SP_WRITE_SAMPLE_LIBRARY"]
+    fn write_the_sample_library() {
+        let Some(folder) = std::env::var_os("SP_WRITE_SAMPLE_LIBRARY") else { return };
+        let church = PathBuf::from(folder).join("Documents/Church");
+        assert!(!church.exists(), "{} is there already", church.display());
+        let titled = |title: &str| titled_song_showing(title, &[]);
+        let files = [
+            ("Libraries/Main/Lantern Song.pro", document()),
+            ("Libraries/Main/River Song.pro", titled("River Song")),
+            ("Libraries/Main old copy/River Song.pro", titled("River Song")),
+            ("Libraries/Main old copy/Winter Song.pro", titled("Winter Song")),
+            ("Libraries/Youth/Harbour Lights.pro", titled("Harbour Lights")),
+            ("Libraries/Youth/Morning Light.pro", titled("Morning Light")),
+            ("Playlists/Library", sunday()),
+        ];
+        for (file, bytes) in files {
+            let file = church.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+    }
+
     fn read(tree: &Tree) -> Vec<Carried> {
         let mut all = Vec::new();
-        crate::load::library::read_each(&tree.0.join("Church"), &|| false, &mut |carried| all.push(carried))
+        super::read_each(&tree.0.join("Church"), &|| false, &mut |carried| all.push(carried))
             .unwrap_or_else(|refused| panic!("{}", refused.said));
         all
     }

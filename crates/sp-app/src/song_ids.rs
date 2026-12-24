@@ -637,7 +637,7 @@ fn small_json_text(path: &Path) -> Option<String> {
     if !meta.is_file() || meta.len() > MAX_JSON_BYTES {
         return None;
     }
-    fs::read_to_string(path).ok()
+    crate::whole_file::read_text_most(path, MAX_JSON_BYTES).ok()
 }
 
 struct Written {

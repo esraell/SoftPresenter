@@ -136,7 +136,8 @@ pub struct Opens {
     /// values or a Stream Deck.
     pub room: bool,
     /// A room phone may send it to a Room box, never to an ordinary computer room phones have
-    /// joined (`App::refused_at_a_room_box`): the media there is the church's own.
+    /// joined (`App::refused_at_a_room_box`): the media there is the church's own, and the show
+    /// moves and the preparing the owner gave phones on 24 Dec 2026 are a Room box's.
     pub room_at_a_box: bool,
     /// Whichever pages and devices may send it, they may to a Room box alone, where nobody sits at
     /// the computer; anywhere else it is the computer's (`App::refused_at_a_room_box`).
@@ -1124,26 +1125,31 @@ pub const CATALOG: &[Spec] = &[
         .ex(&["go --aim 2", "go --aim 2 3"]),
     // The window's Hide the Words and Show Again keys, carried out as the keys are.
     row("words.hide", Show, &["words", "hide"], Live, Everyone).shows()
+        .room_at_a_box()
         .runs(&SHOW)
         .since(UNRELEASED)
         .says("The words off the slide on screen; its background and media stay.")
         .ex(&["words hide"]),
     row("words.show", Show, &["words", "show"], Live, Everyone).shows()
+        .room_at_a_box()
         .since(UNRELEASED)
         .says("The hidden words back on, or else the slide the last clear took off.")
         .ex(&["words show"]),
     // The slide picked to go on screen next, as a click set to pick picks one; Enter, and
     // `show-picked`, put it on (one function for both: `App::enter_does`).
     row("pick", Show, &["pick"], Read, Everyone)
+        .room_at_a_box()
         .since(UNRELEASED)
         .says("The slide picked to go on screen next.")
         .ex(&["pick"]),
     row("pick.slide", Show, &["pick"], Live, Everyone)
+        .room_at_a_box()
         .params(&[SLIDE])
         .since(UNRELEASED)
         .says("Pick a slide of the song the window shows (a verse in the Bible view) to go on screen next.")
         .ex(&["pick 3"]),
     row("pick.step", Show, &["pick"], Live, Everyone)
+        .room_at_a_box()
         .params(&[Param::Choice { key: "step", values: &["next", "previous", "prev"] }])
         .since(UNRELEASED)
         .says("Move the pick to the next slide in the order sung, or the one before.")
@@ -1233,10 +1239,12 @@ pub const CATALOG: &[Spec] = &[
     // Every video's level, on either layer, as VOLUME under the preview and Settings › Sound set
     // it (kept with the settings, as the audio's volume is).
     row("video.level", Media, &["video", "level"], Read, Everyone)
+        .room_at_a_box()
         .since(UNRELEASED)
         .says("Every video's level, from 0 to 100.")
         .ex(&["video level"]),
     row("video.level-set", Media, &["video", "level"], Live, Everyone).runs(&MEDIA_ROWS)
+        .room_at_a_box()
         .params(&[PERCENT])
         .since(UNRELEASED)
         .says("Every video's level, on either layer, from 0 to 100.")
@@ -2059,21 +2067,25 @@ pub const CATALOG: &[Spec] = &[
     // The Audio tab's own controls: its Playlist choice and Rename, and a track's row (dragged,
     // renamed, taken out), always in the playlist the tab shows.
     row("audio.playlist.use", Media, &["audio", "playlist", "use"], Prepare, NotButtons).runs(&MEDIA_ROWS)
+        .room_at_a_box()
         .params(&[AUDIO_PLAYLIST])
         .since(UNRELEASED)
         .says("The audio playlist the Audio tab shows, where Add puts tracks.")
         .ex(&["audio playlist use Walk-in"]).seen(Seen::Never),
     row("audio.playlist.rename", Media, &["audio", "playlist", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room_at_a_box()
         .params(&[AUDIO_PLAYLIST, Param::Words { key: "to", most: usize::MAX }])
         .since(UNRELEASED)
         .says("Rename an audio playlist.")
         .ex(&["audio playlist rename Walk-in to \"Walk-in music\""]).seen(Seen::Never),
     row("audio.track.move", Media, &["audio", "track", "move"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room_at_a_box()
         .params(&[Param::Name { key: "track", of: Kind::Track }, PLACE])
         .since(UNRELEASED)
         .says("Move a track of the audio playlist shown to another place.")
         .ex(&["audio track move Prelude to 1"]).seen(Seen::WhenUp(Kind::Track)),
     row("audio.track.rename", Media, &["audio", "track", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
+        .room_at_a_box()
         .params(&[Param::Name { key: "track", of: Kind::Track }, Param::Words { key: "to", most: usize::MAX }])
         .since(UNRELEASED)
         .says("Rename a track of the audio playlist shown.")
@@ -2384,13 +2396,15 @@ pub const CATALOG: &[Spec] = &[
         .since(UNRELEASED)
         .says("The follow rule: which camera opens which mics.")
         .ex(&["mixer follow"]),
-    row("mixer.follow-set", Settings, &["mixer", "follow"], Configure, Admin)
+    // A rule that opens a microphone by itself is a person's to set, never an assistant's (the
+    // owner, 24 Dec 2026). Taking a camera out of it opens none.
+    row("mixer.follow-set", Settings, &["mixer", "follow"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .params(&[CAMERA, Param::Words { key: "channels", most: usize::MAX }])
         .touches(&[])
         .since(UNRELEASED)
         .says("When the switcher puts a camera on program, unmute these channels and mute those.")
-        .ex(&["mixer follow 1 unmute 1 2 mute 3"]).seen(Seen::Always),
+        .ex(&["mixer follow 1 unmute 1 2 mute 3"]),
     row("mixer.follow-off", Settings, &["mixer", "follow"], Configure, Admin)
         .runs(&SETTINGS_ROWS)
         .params(&[CAMERA, Param::Flag { word: "off" }])
@@ -2789,12 +2803,14 @@ pub const CATALOG: &[Spec] = &[
         .says("A new presentation, its words given as song text.")
         .ex(&["song new \"Morning Song\" --words \"Wake up, wake up\""]).seen(Seen::Never),
     row("song.new-blank", Songs, &["song", "new"], Prepare, NotButtons)
+        .room_at_a_box()
         .runs(&SONGS_MADE)
         .params(&[TITLE, Param::Flag { word: "--blank" }])
         .says("A new presentation of one blank slide.")
         .ex(&["song new \"Morning Song\" --blank"]).seen(Seen::Never),
     // New Presentation in one step: its theme, a blank slide's template, the playlist it goes into.
     row("song.new-into", Songs, &["song", "new"], Prepare, NotButtons)
+        .room_at_a_box()
         .runs(&SONGS_MADE)
         .params(&[
             TITLE,
@@ -2849,11 +2865,12 @@ pub const CATALOG: &[Spec] = &[
     row("songs.find-import", Import, &["songs", "find"], Prepare, Computer)
         .params(&[
             Param::Words { key: "--import", most: usize::MAX },
+            Param::Optional(&Param::Words { key: "--library", most: usize::MAX }),
             Param::Optional(&Param::Flag { word: "--playlists" }),
         ])
         .finishes(Job)
         .says("Bring in the new songs of those found, each into a library of its name.")
-        .ex(&["songs find --import 1 2", "songs find --import 1 --playlists"]),
+        .ex(&["songs find --import 1 2", "songs find --import 1 --library Main --playlists"]),
     // The window's card has the last import's; the others kept are for `sp` alone.
     row("songs.find-report", Import, &["songs", "find"], Read, Computer)
         .params(&[
@@ -3114,6 +3131,7 @@ pub const CATALOG: &[Spec] = &[
         .says("Replace a song's words with song text given in the request (32 KB at most).")
         .ex(&["song words \"Amazing Grace\" \"[Verse 1]\\nAmazing grace, how sweet the sound\""]).seen(Seen::WhenUp(Kind::Song)),
     row("song.loop", Songs, &["song", "loop"], Edit, NotButtons)
+        .room_at_a_box()
         .runs(&SONG_ROWS)
         .params(&[SONG, ON_OFF])
         .undo(Undoable)
@@ -3452,17 +3470,19 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&Param::Name { key: "--playlist", of: Kind::Playlist }),
             Param::File { key: "--to", exists: false },
             Param::Optional(&Param::Flag { word: "--no-videos" }),
+            Param::Optional(&Param::Words { key: "--without", most: usize::MAX }),
         ])
-        .says("A song pack of songs, and a playlist, to open on another computer.")
+        .says("A song pack of songs, and a playlist, to open on another computer; --without leaves songs out.")
         .ex(&["song export \"Amazing Grace\" --to grace.sppack"]),
     row("song.import-pack", Import, &["song", "import"], Prepare, Computer)
         .params(&[
             Param::File { key: "file", exists: true },
             Param::Optional(&Param::Choice { key: "same", values: &["--check", "--skip", "--replace", "--keep-both", "--keep-different"] }),
+            Param::Optional(&Param::Words { key: "--without", most: usize::MAX }),
         ])
         .finishes(Job)
-        .says("A song pack's songs; ones already here are skipped unless told.")
-        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check"]),
+        .says("A song pack's songs; ones already here are skipped unless told, and --without leaves songs out.")
+        .ex(&["song import grace.sppack --keep-both", "song import grace.sppack --check", "song import sunday.sppack --without \"Amazing Grace\""]),
     row("job", Import, &["job"], Read, Everyone)
         .room()
         .params(&[Param::Number { key: "job", min: 1.0, max: f64::MAX, unit: Unit::Place }])
@@ -3530,6 +3550,7 @@ pub const CATALOG: &[Spec] = &[
     // A slide with no words: empty, laid out like the one before it (Add Slide), or showing a
     // media bin item (Add to … as a Slide).
     row("slide.add-blank", Slides, &["slide", "add"], Edit, NotButtons)
+        .room_at_a_box()
         .runs(&SLIDE_ROWS)
         .params(&[
             SONG,
@@ -3542,6 +3563,7 @@ pub const CATALOG: &[Spec] = &[
         .says("A new empty slide, laid out like the one before it.")
         .ex(&["slide add \"Amazing Grace\" after 2 --blank"]).seen(Seen::WhenUp(Kind::Song)),
     row("slide.add-media", Slides, &["slide", "add"], Edit, NotButtons)
+        .room_at_a_box()
         .runs(&SLIDE_ROWS)
         .params(&[
             SONG,
@@ -4614,38 +4636,34 @@ mod tests {
         assert!(checked > 40, "{checked} examples");
     }
 
-    /// The window's own show moves made commands (the words hidden and shown again, the slide
-    /// picked for Enter and Enter, every video's level, any video on the Announcements layer) go
-    /// to a device paired to run the show and to no room phone.
+    /// The window's own show moves made commands (the words hidden and shown again, a slide lined
+    /// up, every video's level, any video on the Announcements layer) go to a device paired to run
+    /// the show, and to a room phone at a Room box alone (the owner, 24 Dec 2026). Enter
+    /// (`show-picked`) is not a room phone's: its page puts a slide on by naming it.
     #[test]
-    fn room_phones_get_none_of_the_windows_show_moves() {
-        let moves = [
-            "words.hide",
-            "words.show",
-            "pick",
-            "pick.slide",
-            "pick.step",
-            "show-picked",
-            "video.level",
-            "video.level-set",
-        ];
+    fn room_phones_get_the_windows_show_moves_at_a_room_box_alone() {
+        use crate::commands::policy::refused_by_room_box;
+        use crate::remote::policy::{Via, refusal};
+        let moves = ["words.hide", "words.show", "pick", "pick.slide", "pick.step", "video.level", "video.level-set"];
         let mut checked = 0;
         for spec in CATALOG {
-            let layered = spec.words[0] == "video";
             for example in spec.examples {
-                if !moves.contains(&spec.id) && !(layered && example.contains("--layer")) {
+                if !moves.contains(&spec.id) && !(spec.words[0] == "video" && example.contains("--layer")) {
                     continue;
                 }
                 let args = received(spec, example);
-                let room = crate::remote::policy::refusal(Role::Room, &args);
-                assert!(room.is_some(), "{}: “{example}” is open to a room phone", spec.id);
+                assert_eq!(refusal(Role::Room, &args), None, "{}: “{example}”", spec.id);
+                let at = |room_box| refused_by_room_box(Role::Room, Via::Paired, room_box, &args);
+                assert_eq!(at(true), None, "{}: “{example}” at a Room box", spec.id);
+                assert!(at(false).is_some(), "{}: “{example}” at an ordinary computer", spec.id);
                 if spec.reach == Everyone {
-                    assert_eq!(crate::remote::policy::refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
+                    assert_eq!(refusal(Role::Buttons, &args), None, "{}: “{example}”", spec.id);
                 }
                 checked += 1;
             }
         }
-        assert!(checked >= 16, "{checked} examples");
+        assert!(checked >= 15, "{checked} examples");
+        assert!(refusal(Role::Room, &["show-picked".to_owned()]).is_some());
     }
 
     /// The objects of slides, props, templates and stage layouts are read on a room phone, a

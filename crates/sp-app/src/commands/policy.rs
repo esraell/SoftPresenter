@@ -61,6 +61,9 @@ pub enum Why {
     Room(String),
     /// A room phone may use this command at a Room box alone, and this computer is none.
     RoomAtABox(String),
+    /// A room phone doesn't replace all of a song's words while its page has no Undo (the owner,
+    /// 24 Dec 2026).
+    RoomSongWords,
     /// A program paired to read can't use this command.
     Read(String),
     /// A main desk sends no commands.
@@ -150,6 +153,11 @@ impl Refusal {
                 "A phone joined to the room can use {command} at a room's own box only. Here, do it at the computer, or from a page signed in with the password.",
                 &[("command", &named(name))],
             ),
+            Why::RoomSongWords => t(
+                "remote.refused.room_song_words",
+                "A phone joined to the room can't replace a song's words yet, because it has no Undo to bring the old ones back. Change them slide by slide, or replace them on a page signed in with the password.",
+            )
+            .to_owned(),
             Why::Read(name) => tf(
                 "remote.refused.read",
                 "A device paired to read can't use {command}: it only reads.",
@@ -227,19 +235,11 @@ fn page(role: Role, via: Via, spec: &Spec, parsed: &Parsed) -> Result<(), Refusa
             (!(row_open(role, spec) && by_number)).then(|| Why::Buttons(name_for(role, spec, words)))
         }
         Role::Room => {
-            // The Announcements layer's video, and a transition's direction, are not a room
-            // phone's.
-            let layer = (spec.words[0] == "video")
-                .then(|| words.iter().position(|w| w.eq_ignore_ascii_case("--layer")))
-                .flatten();
-            let direction = matches!(spec.id, "song.transition" | "slide.transition")
-                && crate::service_cli::direction_typed(parsed.rest())
-                    .map_or(true, |(_, direction)| direction.is_some());
-            match layer {
-                Some(at) if row_open(role, spec) => Some(Why::Room(words[..=at].join(" "))),
-                _ if !row_open(role, spec) || direction => Some(Why::Room(name_for(role, spec, words))),
-                _ => None,
-            }
+            // (What it may send to a Room box alone is [`refused_by_room_box`]'s.)
+            (!row_open(role, spec)).then(|| match spec.id {
+                "song.words" => Why::RoomSongWords,
+                _ => Why::Room(name_for(role, spec, words)),
+            })
         }
         Role::Read => (!row_open(role, spec)).then(|| Why::Read(words[0].clone())),
     };
@@ -278,10 +278,25 @@ pub fn admins_at_a_room_box(spec: &Spec) -> bool {
     !row_open(Role::Room, spec) && matches!(spec.access, Configure | Machine | Remove | Secret | Setup)
 }
 
+/// Of a row open to room phones anywhere, the words they may send to a Room box alone, named: the
+/// video of a layer (the Announcements'), and a transition's direction. (A whole row's is
+/// `Opens::room_at_a_box`.)
+fn at_a_box_by_its_words(parsed: &Parsed) -> Option<String> {
+    let (spec, words) = (parsed.spec, &parsed.words);
+    if spec.words[0] == "video" {
+        let layer = words.iter().position(|w| w.eq_ignore_ascii_case("--layer"))?;
+        return Some(words[..=layer].join(" "));
+    }
+    let transition = matches!(spec.id, "song.transition" | "slide.transition");
+    let directed =
+        || crate::service_cli::direction_typed(parsed.rest()).map_or(true, |(_, direction)| direction.is_some());
+    (transition && directed()).then(|| spec.words.join(" "))
+}
+
 /// Why one let by its role and its way in ([`decide`]) may still not send this, for what the
 /// computer is: a Room box (`room_box`) keeps to its admin what [`admins_at_a_room_box`] says, and
-/// a room phone may send some rows to a Room box alone (`Opens::room_at_a_box`), as every page and
-/// device may some (`Opens::only_at_a_box`). What the state of
+/// a room phone may send some rows, and some words, to a Room box alone (`Opens::room_at_a_box`,
+/// [`at_a_box_by_its_words`]), as every page and device may some (`Opens::only_at_a_box`). What the state of
 /// the app adds is `App::refused_at_a_room_box`'s. `None` when it may.
 pub fn refused_by_room_box(role: Role, via: Via, room_box: bool, args: &[String]) -> Option<Refusal> {
     let parsed = resolve(args)?;
@@ -290,7 +305,12 @@ pub fn refused_by_room_box(role: Role, via: Via, room_box: bool, args: &[String]
         return Some(computers_alone(spec, &parsed.words));
     }
     let why = match role {
-        Role::Room => (spec.opens.room_at_a_box && !room_box).then(|| Why::RoomAtABox(spec.words.join(" "))),
+        Role::Room if !room_box => {
+            let named =
+                if spec.opens.room_at_a_box { Some(spec.words.join(" ")) } else { at_a_box_by_its_words(&parsed) };
+            named.map(Why::RoomAtABox)
+        }
+        Role::Room => None,
         _ => (room_box && via != Via::Password && admins_at_a_room_box(spec))
             .then(|| Why::RoomAdmin(parsed.words[..2.min(parsed.words.len())].join(" "))),
     };
@@ -593,16 +613,27 @@ mod tests {
 # others may send there what they may elsewhere.
 #
 # Not here, as it isn't told by the words: a redo, refused to who may not send what it does again;
+# a room phone's undo or redo of a change no such phone made, or its redo of one undone elsewhere;
 # a box its main computer drives, where phones and paired programs only watch; the picture's mute
 # with NDI on screen; media on the screens, not deleted by a room phone; a theme an audience screen
-# draws with as its own; what an operator has open in an editor; the sound desk's Main LR, outputs
+# draws with as its own; what an operator has open in an editor; two channels linked where a
+# camera's rule names one, refused to an assistant; the sound desk's Main LR, outputs
 # and groups, which the mixer itself refuses to all but the computer, whatever the row says. Other
 # shapes than the examples' may be refused.
 #
 ";
 
     /// Shapes no example shows, whose rights are their own.
-    const MORE_SHAPES: [(&str, &str); 1] = [("output.set", "output set files-1 rate=5")];
+    const MORE_SHAPES: &[(&str, &str)] = &[
+        ("output.set", "output set files-1 rate=5"),
+        ("video.play", "video play --layer announcements"),
+        ("video.loop", "video loop on --layer announcements"),
+        ("song.transition", "song transition Hymn push from-left 0.6"),
+        ("slide.transition", "slide transition Hymn 2 push left 1"),
+        ("song.new-into", "song new Hymn --theme Classic"),
+        ("song.new-into", "song new Hymn --blank --template Words"),
+        ("song.new-into", "song new Hymn --playlist Sunday"),
+    ];
 
     /// Every example of every row, for every sender: what each decision answers today is kept in
     /// `rights.txt`, so that no change to a row or to a check opens or shuts anything unseen.
@@ -707,9 +738,10 @@ mod tests {
         use crate::commands::resolve::by_id;
         use crate::control::McpCall;
         use crate::mcp::policy::{Switches, decide_at};
+        // A rule that opens a microphone when a camera goes on air is the computer's too.
         let computers = ["mixer.connect", "mixer.disconnect", "mixer.allow", "mixer.ceiling-set", "mixer.automation"]
             .into_iter()
-            .chain(["mixer.softkey", "mixer.scene"])
+            .chain(["mixer.softkey", "mixer.scene", "mixer.follow-set"])
             .chain(["atem.connect", "atem.switch", "atem.disconnect", "atem.allow"]);
         let computers: Vec<&Spec> = computers.map(|id| by_id(id).expect(id)).collect();
         // By the row itself, not only by the list of what no agent may do.
@@ -887,20 +919,35 @@ mod tests {
             assert!(refused(page(Role::Buttons), line), "{line}: Buttons");
             assert!(!refused(page(Role::Control), line), "{line}: Control");
         }
-        // Room phones: what their page never sends, of editing and of each screen's state.
+        // Room phones: what they prepare at a Room box alone (the owner, 24 Dec 2026).
         for line in [
             "song new Hymn --theme Classic",
-            "song new Hymn --template Words",
+            "song new Hymn --blank --template Words",
             "song new Hymn --playlist Sunday",
             "song new Hymn --blank",
             "slide add Hymn --blank",
             "slide add Hymn --media Walk-in",
             "song transition Hymn push from-left 0.6",
             "slide transition Hymn 2 push left 1",
-            "screens",
-            "displays",
-            "decklink",
+            "song loop Hymn on",
+            "audio playlist use Walk-in",
+            "audio playlist rename Walk-in to Before",
+            "audio track move Prelude to 1",
+            "audio track rename Prelude to Organ",
         ] {
+            let at = |room_box| refused_by_room_box(Role::Room, Via::Paired, room_box, &args(line));
+            assert!(!refused(page(Role::Room), line) && at(true).is_none(), "{line}: a phone at a Room box");
+            let elsewhere = at(false).unwrap_or_else(|| panic!("{line}: a phone at an ordinary computer"));
+            assert!(matches!(elsewhere.why, Why::RoomAtABox(_)) && elsewhere.code == Code::RefusedRole, "{line}");
+            assert!(refused(page(Role::Buttons), line), "{line}: Buttons");
+        }
+        // What has no direction, names no layer, or only makes a song, stays a room phone's anywhere.
+        for line in ["song transition Hymn fade 1", "slide transition Hymn 2 push", "video play", "song new Hymn"] {
+            let elsewhere = refused_by_room_box(Role::Room, Via::Paired, false, &args(line));
+            assert!(!refused(page(Role::Room), line) && elsewhere.is_none(), "{line}");
+        }
+        // And what they never send, of each screen's state.
+        for line in ["screens", "displays", "decklink"] {
             assert!(refused(page(Role::Room), line), "{line}: Room");
             assert!(!refused(page(Role::Control), line), "{line}: Control");
         }
@@ -913,6 +960,42 @@ mod tests {
         for line in ["playlist list", "playlist Sunday", "playlist 2", "playlists --rev", "output", "output list"] {
             assert!(!refused(Principal::Assistant, line), "{line}: assistants");
         }
+    }
+
+    /// What the owner decided on 24 Dec 2026 and what stayed as it was, for a phone at a Room box
+    /// and the programs paired with one: the phone links what a slide shows to a live value, and
+    /// adds a camera; it reads no list of values, sets none, and never replaces a song's words; a
+    /// program paired with the box, or a deck's key, deletes nothing there but media and sets
+    /// nothing up.
+    #[test]
+    fn the_owners_seven_answers_hold_at_a_room_box() {
+        let at_the_box = |role: Role, via: Via, line: &str| {
+            let args = args(line);
+            decide(Principal::Page { role, via }, &args).err().or_else(|| refused_by_room_box(role, via, true, &args))
+        };
+        let phone = |line: &str| at_the_box(Role::Room, Via::Paired, line).map(|refused| refused.why);
+        for line in [
+            "slide link Hymn 1 Total show-when fundraiser.raised",
+            "media input add STREAM-PC",
+            "words hide",
+            "pick 3",
+            "video level 40",
+            "video pause --layer announcements",
+            "media delete 2 --yes",
+        ] {
+            assert_eq!(phone(line), None, "{line}");
+        }
+        for line in ["value list", "value set score 3", "show-picked", "mixer mute 1", "audio track remove Prelude"] {
+            assert!(matches!(phone(line), Some(Why::Room(_))), "{line}: {:?}", phone(line));
+        }
+        assert_eq!(phone("song words Hymn New"), Some(Why::RoomSongWords));
+        for (role, via) in [(Role::Control, Via::Paired), (Role::Control, Via::Deck), (Role::Buttons, Via::Paired)] {
+            for line in ["song delete Hymn --yes", "slide delete Hymn 1", "settings set continuous=on", "theme main X"]
+            {
+                assert!(at_the_box(role, via, line).is_some(), "{line}: {role:?} {via:?}");
+            }
+        }
+        assert_eq!(at_the_box(Role::Control, Via::Paired, "media delete 2 --yes"), None);
     }
 
     /// Forms of one command: the rows of the same words, those that read and those that change apart
@@ -941,7 +1024,7 @@ mod tests {
     fn the_forms_of_a_command_have_the_same_rights_or_a_reason() {
         const FILE: &str = "it takes a file, or a page's address, of the computer's";
         const SETTING: &str = "it answers for this computer, or sets it up";
-        const LATER: &str = "made after room phones were given what they have, and not opened to them yet";
+        const AT_A_BOX: &str = "the owner's decision of 24 Dec 2026: a room phone's at a Room box alone";
         const REASONS: &[(&str, &str)] = &[
             ("status.wait", "a wait holds a place on the app's main thread; a page is sent each change"),
             ("message.show-text", "its words are kept, as Quick message: no button's to write"),
@@ -950,15 +1033,16 @@ mod tests {
             ("prop.new-picture", FILE),
             ("media-playlist.follow-off", "following a folder is the computer's; stopping it takes no folder"),
             ("deck.set-picture", FILE),
+            ("mixer.follow-off", "taking a camera out of the rule opens no microphone; setting one is a person's"),
             ("bible.add", "it adds to a playlist: no button's"),
             ("bible.install-file", FILE),
             ("song.new-file", FILE),
-            ("song.new-blank", LATER),
-            ("song.new-into", LATER),
+            ("song.new-blank", AT_A_BOX),
+            ("song.new-into", AT_A_BOX),
             ("song.arrangement.delete", "a room phone deletes nothing kept"),
             ("song.reload-all", "every song at once: from a page, one song at a time"),
-            ("slide.add-blank", LATER),
-            ("slide.add-media", LATER),
+            ("slide.add-blank", AT_A_BOX),
+            ("slide.add-media", AT_A_BOX),
             ("slide.web-off", "a web page is put on a slide at the computer; taking it off opens none"),
             ("object.add-web", FILE),
             ("object.set-url", FILE),

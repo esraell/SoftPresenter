@@ -701,9 +701,12 @@ fn who_may_words(spec: &Spec) -> String {
         (open, 0) => may.push(format!("a page signed in with the password{}", some(open))),
         (open, _) => may.push(format!("a page with Control{}", some(open))),
     }
+    // Most of what a room phone may do it may anywhere; some rows, only at a Room box.
+    let at_a_box = spec.opens.room_at_a_box || spec.opens.only_at_a_box;
+    let room_phone = if at_a_box { "a room phone (at a Room box)" } else { "a room phone" };
     for (role, who) in [
         (Role::Buttons, "a device paired to run the show (Buttons)"),
-        (Role::Room, "a room phone"),
+        (Role::Room, room_phone),
         (Role::Read, "a program paired to read"),
     ] {
         match sent(role, Via::Paired) {

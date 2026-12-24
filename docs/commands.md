@@ -21,8 +21,8 @@ Who may send each:
   there, it may send many more than this column shows: [mcp.md](mcp.md) says which it never may.
 
 "Some shapes" means the role may send some of the command's shapes and not others: a playlist by
-its number but not its name, say, or a transition with no direction. "At a Room box" means it is the
-computer's alone anywhere else.
+its number but not its name, say, or, for a phone away from a Room box, a transition with no direction.
+"At a Room box" means the role may send it to a SoftPresenter Room box, and nowhere else.
 
 ## Show
 
@@ -39,11 +39,11 @@ computer's alone anywhere else.
 | `next` | `next --aim 2` | Next, as if that item of the playlist in front were the open one. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `previous` | `previous --aim 2` | Previous, as if that item of the playlist in front were the open one. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `go` | `go --aim 2` | A slide of that item of the playlist in front on screen, leaving the window's open item alone. | Computer, Control, Buttons, Room | What is on screen or playing |
-| `words hide` | `words hide` | The words off the slide on screen; its background and media stay. | Computer, Control, Buttons, Assistants | What is on screen or playing |
-| `words show` | `words show` | The hidden words back on, or else the slide the last clear took off. | Computer, Control, Buttons, Assistants | What is on screen or playing |
-| `pick` | `pick` | The slide picked to go on screen next. | Computer, Control, Buttons, Assistants | Nothing |
-| `pick` | `pick 3` | Pick a slide of the song the window shows (a verse in the Bible view) to go on screen next. | Computer, Control, Buttons, Assistants | What is on screen or playing |
-| `pick` | `pick next` | Move the pick to the next slide in the order sung, or the one before. | Computer, Control, Buttons, Assistants | What is on screen or playing |
+| `words hide` | `words hide` | The words off the slide on screen; its background and media stay. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
+| `words show` | `words show` | The hidden words back on, or else the slide the last clear took off. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
+| `pick` | `pick` | The slide picked to go on screen next. | Computer, Control, Buttons, Room (at a Room box), Assistants | Nothing |
+| `pick` | `pick 3` | Pick a slide of the song the window shows (a verse in the Bible view) to go on screen next. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
+| `pick` | `pick next` | Move the pick to the next slide in the order sung, or the one before. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
 | `show-picked` | `show-picked` | What Enter puts on screen: the slide picked, else the open item from its first slide. | Computer, Control, Buttons, Assistants | What is on screen or playing |
 | `group` | `group C` | A group's first slide on screen. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `hotkey` | `hotkey A` | The slide with that hot key on screen. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -72,8 +72,8 @@ computer's alone anywhere else.
 | `song new` | `song new "Morning Song"` | A new presentation. | Computer, Control, Room | Adds something new |
 | `song new` | `song new "Morning Song" morning.txt` | A new presentation, its words from a song text file. | Computer | Adds something new |
 | `song new` | `song new "Morning Song" --words "Wake up, wake up"` | A new presentation, its words given as song text. | Computer, Control, Room, Assistants | Adds something new |
-| `song new` | `song new "Morning Song" --blank` | A new presentation of one blank slide. | Computer, Control | Adds something new |
-| `song new` | `song new "Morning Song" --words "Wake up" --theme Hymns --playlist Sunday at 2` | A new presentation with its theme, a blank slide's template, and a playlist it goes into, at a place. | Computer, Control | Adds something new |
+| `song new` | `song new "Morning Song" --blank` | A new presentation of one blank slide. | Computer, Control, Room (at a Room box) | Adds something new |
+| `song new` | `song new "Morning Song" --words "Wake up" --theme Hymns --playlist Sunday at 2` | A new presentation with its theme, a blank slide's template, and a playlist it goes into, at a place. | Computer, Control, Room (at a Room box) | Adds something new |
 | `libraries` | `libraries` | The libraries, with how many songs each has. | Computer, Control, Buttons, Room, Read | Nothing |
 | `library` | `library 2` | A library's songs. | Computer, Control, Buttons (some shapes), Room | Nothing |
 | `library open` | `library open Hymns` | Show a library's songs in the window, or all songs. | Computer, Control, Buttons, Room | What is on screen or playing |
@@ -94,7 +94,7 @@ computer's alone anywhere else.
 | `song info` | `song info "Amazing Grace"` | A song's details: artist, author, publisher, year, CCLI number. | Computer, Control, Buttons, Room, Assistants | Nothing |
 | `song info` | `song info "Amazing Grace" author=Newton year=1779` | Set a song's details. | Computer, Control, Room | Something kept; undo takes it back |
 | `song words` | `song words "Amazing Grace" "[Verse 1]\nAmazing grace, how sweet the sound"` | Replace a song's words with song text given in the request (32 KB at most). | Computer, Control | Something kept; undo takes it back |
-| `song loop` | `song loop Announcements on` | Loop to First Slide: Next on the song's last slide goes back to the first. | Computer, Control | Something kept; undo takes it back |
+| `song loop` | `song loop Announcements on` | Loop to First Slide: Next on the song's last slide goes back to the first. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
 | `search` | `search grace` | Songs with those words in their title or slides. | Computer, Control, Buttons, Room, Assistants | Nothing |
 | `song arrangements` | `song arrangements "Amazing Grace"` | A song's arrangements. | Computer, Control, Buttons, Room | Nothing |
 | `song arrangement` | `song arrangement "Amazing Grace" use Short` | The arrangement a song is sung in, or none. | Computer, Control, Room | Something kept; undo takes it back |
@@ -125,8 +125,8 @@ computer's alone anywhere else.
 | `slide style keys` | `slide style keys` | The settings slide style takes. | Computer, Control, Room | Nothing |
 | `slide frame` | `slide frame "Amazing Grace" 2 1 x=100 y=100 w=800 h=400` | Where an object sits, in the slide's pixels. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide add` | `slide add "Amazing Grace" "New words"` | A new slide, at the end unless after another. | Computer, Control, Room | Something kept; undo takes it back |
-| `slide add` | `slide add "Amazing Grace" after 2 --blank` | A new empty slide, laid out like the one before it. | Computer, Control | Something kept; undo takes it back |
-| `slide add` | `slide add Announcements --media "Welcome.png"` | A new slide that shows a picture or video from the media bin. | Computer, Control | Something kept; undo takes it back |
+| `slide add` | `slide add "Amazing Grace" after 2 --blank` | A new empty slide, laid out like the one before it. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
+| `slide add` | `slide add Announcements --media "Welcome.png"` | A new slide that shows a picture or video from the media bin. | Computer, Control, Room (at a Room box) | Something kept; undo takes it back |
 | `slide delete` | `slide delete "Amazing Grace" 2` | Delete slides: one, or several (1,3,5, 2-4, #IDs) found first, as one undo step. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
 | `slide duplicate` | `slide duplicate "Amazing Grace" 2` | Make a copy of slides: one, or several, the copies after the last of them. | Computer, Control, Room | Something kept; undo takes it back |
 | `slide move` | `slide move "Amazing Grace" 2 to 1` | Move slides to another place: one, or several together in their order. | Computer, Control, Room | Something kept; undo takes it back |
@@ -202,15 +202,15 @@ computer's alone anywhere else.
 | `video end` | `video end next` | What the video does at its end. | Computer, Control, Room (some shapes) | Something kept |
 | `video starts-at` | `video starts-at 5` | Where the video starts: here, a time, or its own start. | Computer, Control, Room | Something kept |
 | `video ends-at` | `video ends-at here` | Where the video ends: here, a time, or its own end. | Computer, Control, Room | Something kept |
-| `video level` | `video level` | Every video's level, from 0 to 100. | Computer, Control, Buttons, Assistants | Nothing |
-| `video level` | `video level 80` | Every video's level, on either layer, from 0 to 100. | Computer, Control, Buttons, Assistants | What is on screen or playing |
+| `video level` | `video level` | Every video's level, from 0 to 100. | Computer, Control, Buttons, Room (at a Room box), Assistants | Nothing |
+| `video level` | `video level 80` | Every video's level, on either layer, from 0 to 100. | Computer, Control, Buttons, Room (at a Room box), Assistants | What is on screen or playing |
 | `media next` | `media next` | The next picture or video behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media previous` | `media previous` | The picture or video before behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media set` | `media set 2 scaling=fill loop=on` | How a picture or video fills the screen, and whether it loops. | Computer, Control, Room | Something kept |
 | `media show` | `media show 2` | A picture or video of the media bin behind the words. | Computer, Control, Buttons, Room | What is on screen or playing |
 | `media add` | `media add sunrise.jpg` | Add pictures and videos to the media bin. | Computer | Adds something new |
 | `media samples` | `media samples` | Add the sample backgrounds to the media bin. | Computer | Adds something new |
-| `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room | Deletes, or takes out of a list; nothing takes it back |
+| `media delete` | `media delete 2 --yes` | Delete pictures or videos from the media bin: one, or several (1,3,5, 2-4, #IDs) found first. | Computer, Control, Room (at a Room box) | Deletes, or takes out of a list; nothing takes it back |
 | `media move` | `media move 2 earlier` | Move a picture or video earlier or later in the media bin. | Computer, Control, Room | Something kept |
 | `media move` | `media move 2 to 1` | Move a picture or video to a place in the media bin. | Computer, Control, Room | Something kept |
 | `inputs` | `inputs` | The video inputs to add: NDI sources on the network, this computer's cameras and capture cards, and AirPlay. | Computer, Control, Buttons, Room | Nothing |
@@ -241,10 +241,10 @@ computer's alone anywhere else.
 | `audio playlists` | `audio playlists` | The audio playlists. | Computer, Control, Buttons, Room, Read | Nothing |
 | `audio playlist new` | `audio playlist new Walk-in` | A new audio playlist. | Computer, Control, Room | Adds something new |
 | `audio playlist delete` | `audio playlist delete Walk-in` | Delete an audio playlist. | Computer, Control | Deletes, or takes out of a list; undo takes it back |
-| `audio playlist use` | `audio playlist use Walk-in` | The audio playlist the Audio tab shows, where Add puts tracks. | Computer, Control | Adds something new |
-| `audio playlist rename` | `audio playlist rename Walk-in to "Walk-in music"` | Rename an audio playlist. | Computer, Control | Something kept |
-| `audio track move` | `audio track move Prelude to 1` | Move a track of the audio playlist shown to another place. | Computer, Control | Something kept |
-| `audio track rename` | `audio track rename Prelude to "Prelude in G"` | Rename a track of the audio playlist shown. | Computer, Control | Something kept |
+| `audio playlist use` | `audio playlist use Walk-in` | The audio playlist the Audio tab shows, where Add puts tracks. | Computer, Control, Room (at a Room box) | Adds something new |
+| `audio playlist rename` | `audio playlist rename Walk-in to "Walk-in music"` | Rename an audio playlist. | Computer, Control, Room (at a Room box) | Something kept |
+| `audio track move` | `audio track move Prelude to 1` | Move a track of the audio playlist shown to another place. | Computer, Control, Room (at a Room box) | Something kept |
+| `audio track rename` | `audio track rename Prelude to "Prelude in G"` | Rename a track of the audio playlist shown. | Computer, Control, Room (at a Room box) | Something kept |
 | `audio track remove` | `audio track remove Prelude` | Take a track out of the audio playlist shown (the sound file stays). | Computer, Control | Deletes, or takes out of a list |
 | `media-playlist new` | `media-playlist new Loop` | A new media playlist. | Computer, Control, Room | Adds something new |
 | `media-playlist add` | `media-playlist add 2 3 to Loop` | Add pictures and videos to a media playlist. | Computer, Control, Room | Something kept |
@@ -586,8 +586,8 @@ computer's alone anywhere else.
 | `song reload` | `song reload "Amazing Grace"` | Read a song again from its file, if changed outside the app. | Computer, Control, Room | Something kept |
 | `song reload` | `song reload` | Read every song again from its file, and the songs put in the Songs folder. | Computer | Something kept |
 | `song keep` | `song keep "Amazing Grace"` | Save SoftPresenter's version over a file changed outside it. | Computer, Control, Room | Something kept; nothing takes it back |
-| `song export` | `song export "Amazing Grace" --to grace.sppack` | A song pack of songs, and a playlist, to open on another computer. | Computer | Adds something new |
-| `song import` | `song import grace.sppack --keep-both` | A song pack's songs; ones already here are skipped unless told. | Computer | Adds something new |
+| `song export` | `song export "Amazing Grace" --to grace.sppack` | A song pack of songs, and a playlist, to open on another computer; --without leaves songs out. | Computer | Adds something new |
+| `song import` | `song import grace.sppack --keep-both` | A song pack's songs; ones already here are skipped unless told, and --without leaves songs out. | Computer | Adds something new |
 | `job` | `job 1` | How a job is going, or how it went. | Computer, Control, Buttons, Room, Assistants | Nothing |
 | `song import` | `song import talk.pptx` | A presentation as editable slides, or as pictures of its slides. | Computer | Adds something new |
 

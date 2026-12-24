@@ -90,7 +90,7 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let command = command_of(parsed.spec.id);
     let planned = match command {
         "keys" => state.ok_or_else(not_ready).and_then(|state| keys::plan_on(state, &parsed.words)).map(Planned::Keys),
-        "mixer" => studio::plan_desk(&app.gear.mixer, &parsed.words).map(Planned::Mixer),
+        "mixer" => return desk(&app.gear.mixer, parsed, app.mcp_call),
         "atem" => studio::plan_switcher(&app.gear.atem, &parsed.words).map(Planned::Atem),
         "settings" => choices::plan_on(app, parsed.rest()).map(Planned::Choices),
         _ => services::plan_on(app, &parsed.words).map(Planned::Service),
@@ -98,6 +98,18 @@ fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     planned
         .map(|planned| Plan { id: parsed.spec.id, step: Step::Settings(planned) })
         .map_err(|text| Refusal::of(text, command))
+}
+
+/// The sound desk's plan. An assistant's is refused where it would move the microphone a camera's
+/// rule opens: the never-list's refusal (`mcp::grant`), known only with the rule in hand.
+pub(crate) fn desk(mixer: &crate::mixer::Connection, parsed: &Parsed, assistant: bool) -> Result<Plan, Refusal> {
+    let planned =
+        studio::plan_desk(mixer, &parsed.words).map_err(|text| Refusal::of(text, command_of(parsed.spec.id)))?;
+    if assistant && planned.moves_a_rules_microphone(mixer) {
+        let refused = crate::mcp::OPENS_A_MIC.to_owned();
+        return Err(Refusal(crate::control::Reply::refused(super::codes::Code::RefusedAssistant, refused)));
+    }
+    Ok(Plan { id: parsed.spec.id, step: Step::Settings(Planned::Mixer(planned)) })
 }
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {

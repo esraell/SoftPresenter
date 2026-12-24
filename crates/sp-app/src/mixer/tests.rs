@@ -642,25 +642,32 @@ fn a_refused_connection_says_so_and_keeps_trying() {
     let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = closed.local_addr().expect("address").port();
     drop(closed);
-    let mut mixer = mixer();
+    // Windows asks a closed port again for about two seconds before it says that it was refused, so a
+    // try has as long as for a real desk: one cut short is told as no answer.
+    let mut mixer = Connection::with(None, Timing { connect: Timing::DESK.connect, ..quick() });
     mixer.connect(Some(&format!("127.0.0.1:{port}"))).expect("connect");
     let mut seen = Vec::new();
     let tries = |seen: &[Heard]| {
         seen.iter().filter(|heard| matches!(heard, Heard::Status { status: Status::Refused, .. })).count()
     };
-    let end = Instant::now() + Duration::from_secs(5);
+    // (Long enough for three such tries on a busy computer.)
+    let end = Instant::now() + Duration::from_secs(60);
     while tries(&seen) < 3 && Instant::now() < end {
         seen.extend(mixer.tick());
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert!(tries(&seen) >= 3, "it keeps trying, waiting longer each time");
+    assert!(tries(&seen) >= 3, "it keeps trying: {:?}", mixer.status);
     assert!(matches!(mixer.status, Status::Refused | Status::Connecting), "{:?}", mixer.status);
     assert!(!mixer.holds());
     assert!(
         !seen.iter().any(|heard| matches!(heard, Heard::Status { status: Status::Connected | Status::Reading, .. }))
     );
     assert_eq!(mixer.values()["mixer"]["connected"], serde_json::json!(false));
-    assert!(until(&mut mixer, &mut seen, |mixer| mixer.status == Status::Refused));
+    while mixer.status != Status::Refused {
+        assert!(Instant::now() < end, "{:?}", mixer.status);
+        seen.extend(mixer.tick());
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(mixer.values()["mixer"]["status"], serde_json::json!("refused"));
     let reply = command(&mut mixer, &["mixer".to_owned()]).expect("status");
     assert!(reply.text.contains("refused the connection") && reply.text.contains("Companion"), "{}", reply.text);
@@ -1747,6 +1754,33 @@ fn a_plan_of_the_desks_setup_changes_nothing_and_does_what_the_command_does() {
         let refused = apply_desk(&mut planned, plan).expect_err("stale").0;
         assert_eq!((refused.code.as_deref(), planned.settings.ceiling_db), (Some("changed"), -3.0));
     });
+}
+
+/// An assistant links and parts no pair a camera's row names one of (the row would open another
+/// microphone than the one it was given), as it sets no such row; a person does, and any other
+/// pair is an assistant's to link.
+#[test]
+fn an_assistant_moves_no_microphone_a_cameras_row_names() {
+    let mut desk = mixer();
+    let planned = |desk: &Connection, typed: &str, assistant: bool| {
+        let parsed = crate::commands::resolve::resolve(&words(typed)).unwrap_or_else(|| panic!("{typed}"));
+        crate::commands::settings::desk(desk, &parsed, assistant)
+    };
+    let pairs = ["mixer link 1", "mixer link 2 off", "mixer link 7", "mixer link 8"];
+    for typed in pairs {
+        assert!(planned(&desk, typed, true).is_ok(), "{typed}: no rule");
+    }
+    command(&mut desk, &words("mixer follow 1 unmute 2 mute 8")).expect("a person's rule");
+    for typed in pairs {
+        assert!(planned(&desk, typed, false).is_ok(), "{typed}: a person");
+        let refused = planned(&desk, typed, true).err().unwrap_or_else(|| panic!("{typed}: an assistant"));
+        assert_eq!(refused.0.code.as_deref(), Some("refused_assistant"), "{typed}");
+        assert_eq!(refused.0.text, crate::mcp::OPENS_A_MIC, "{typed}");
+    }
+    for typed in ["mixer link 3", "mixer link out1", "mixer name 2 Pastor", "mixer follow 1 off"] {
+        assert!(planned(&desk, typed, true).is_ok(), "{typed}: names neither");
+    }
+    assert_eq!(desk.settings.follow.len(), 1, "a plan changes nothing: the person's rule stays");
 }
 
 /// `mixer connect` planned connects to nothing, says no address that wasn't typed, and leaves

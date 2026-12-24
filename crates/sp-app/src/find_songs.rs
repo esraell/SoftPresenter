@@ -19,7 +19,7 @@
 //! path, a songbook into a library of its name, with only its new songs.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,7 +40,8 @@ use crate::which_library;
 pub const MOST_DEPTH: usize = 8;
 /// How many files and folders a search looks at, at most.
 pub const MOST_ENTRIES: usize = 200_000;
-/// How long a search looks, at most.
+/// How long a search looks for more, at most. What it found by then is read to its end: only Stop cuts
+/// that short.
 pub const MOST_TIME: Duration = Duration::from_secs(90);
 /// How many bytes the playlists of all the libraries a search finds may hold together, at most.
 pub const MOST_LISTS: usize = 64 * 1024 * 1024;
@@ -175,9 +176,12 @@ pub enum Usual {
     Downloads,
     Desktop,
     SoftProjector,
+    /// OpenLP's folder of data: looked in only where there is one.
+    OpenLp,
 }
 
 impl Usual {
+    /// Those a search always names.
     pub const ALL: [Usual; 4] = [Usual::Documents, Usual::Downloads, Usual::Desktop, Usual::SoftProjector];
 
     /// Its name, as the card's chips and rows say it.
@@ -187,6 +191,7 @@ impl Usual {
             Usual::Downloads => t("settings.find.downloads", "Downloads"),
             Usual::Desktop => t("settings.find.desktop", "Desktop"),
             Usual::SoftProjector => t("settings.find.softprojector", "SoftProjector\u{2019}s folder"),
+            Usual::OpenLp => t("settings.find.openlp", "OpenLP\u{2019}s folder"),
         }
     }
 }
@@ -220,6 +225,7 @@ impl Where {
     pub fn words(&self) -> String {
         let first = match &self.place {
             PlaceName::Usual(Usual::SoftProjector) => "SoftProjector".to_owned(),
+            PlaceName::Usual(Usual::OpenLp) => "OpenLP".to_owned(),
             other => other.words(),
         };
         std::iter::once(first).chain(self.parts.iter().cloned()).collect::<Vec<_>>().join(" \u{203a} ")
@@ -233,7 +239,7 @@ pub enum Kind {
     Songbook,
     /// Another worship program's songs, kept in two databases side by side (`load::song_pair`).
     Database,
-    /// Another program's library that is a folder as a whole (`load::library`).
+    /// Another program's library that is a folder as a whole, or one file (`load::library`).
     Folder,
     /// A folder of song documents.
     Library,
@@ -272,8 +278,8 @@ impl Kind {
 pub enum Read {
     /// A songbook file: its songs of this songbook (`None`: those naming no songbook).
     Songbook { file: PathBuf, book: Option<String> },
-    /// The songs of another program's library, the file or folder at this place (`load::library`).
-    Library { at: PathBuf },
+    /// The songs of another program's library, the file or folder at this place, by its reader.
+    Library { at: PathBuf, kind: load::library::Kind },
     /// These song files, all in one folder.
     Files(Vec<PathBuf>),
     /// Nothing: a place that couldn't be looked in.
@@ -287,8 +293,10 @@ pub enum Is {
     New(u64),
     /// In the library already.
     Here,
-    /// A song before it in the source over again.
-    Twice,
+    /// A song before it in the source over again, by its import key's hash.
+    Twice(u64),
+    /// In a library of the source that is left out ([`Source::leave_out`]), and not in the app's.
+    Left(u64),
     /// It can't come, and why.
     Out(NoWords),
 }
@@ -298,6 +306,23 @@ pub enum Is {
 pub struct Listed {
     pub title: String,
     pub is: Is,
+    /// The library it is in there, when the source is another program's.
+    pub library: Option<Arc<str>>,
+}
+
+/// Which of the libraries in a source stay out: an old copy, say, or another group's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Libraries {
+    /// Those left out, by name.
+    pub out: HashSet<Arc<str>>,
+    /// The songs of those that come all the same, by their keys there, as a playlist chosen names
+    /// them: set for an import.
+    pub but: HashSet<String>,
+    /// The new songs its playlists name, each by its playlist's place, its hash, and the library the
+    /// playlist takes it from.
+    pub named: Vec<(usize, u64, Arc<str>)>,
+    /// How many songs of each come only with the playlists ticked, for its row.
+    pub with_lists: Vec<(Arc<str>, usize)>,
 }
 
 /// A songbook, library or folder of song files found, as its dry run read it.
@@ -307,6 +332,8 @@ pub struct Source {
     /// the place's, from `place`).
     pub name: String,
     pub kind: Kind,
+    /// What its songs are from, when that is said and `kind` doesn't tell.
+    pub from: Option<load::library::Origin>,
     /// Where it is (a place that couldn't be looked in: the place itself).
     pub place: Where,
     /// The file or folder it is.
@@ -316,6 +343,8 @@ pub struct Source {
     pub songs: usize,
     /// How many of them the library has already.
     pub here: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub by_name: usize,
     /// How many of them are in it twice over (or more): each such song comes in once.
     pub twice: usize,
     /// Why it couldn't be read: the importer's own reason, said when it is shown.
@@ -334,8 +363,10 @@ pub struct Source {
     /// Its songs new to the library, by their import key's hash, so songs new in two sources
     /// ticked together are counted once.
     pub new: Vec<u64>,
-    /// Every song in it, by title, with what it is to an import.
+    /// Every song in it, by its library there and its title, with what it is to an import.
     pub listed: Vec<Listed>,
+    /// Which of its libraries stay out.
+    pub libraries: Libraries,
     /// Its playlists, in its own order.
     pub playlists: Vec<playlists_in::Found>,
     /// What else is in it that doesn't come, a count of each kind.
@@ -353,7 +384,83 @@ impl Source {
                     .to_owned(),
             );
         }
+        if self.by_name > 0 {
+            all.push(by_name_words(self.by_name).trim_end_matches('.').to_owned());
+        }
+        if !self.libraries.out.is_empty() {
+            let mut out: Vec<&str> = self.libraries.out.iter().map(|name| &**name).collect();
+            out.sort_unstable();
+            all.push(tf("settings.find.libraries_out", "Left out: {names}", &[("names", &out.join(", "))]));
+        }
+        all.extend(self.libraries.with_lists.iter().map(|(library, songs)| {
+            tn(
+                "settings.find.with_lists",
+                *songs as u64,
+                "{n} song from {library} comes with your playlists",
+                "{n} songs from {library} come with your playlists",
+                &[("library", library)],
+            )
+        }));
         (!all.is_empty()).then(|| all.join(". "))
+    }
+
+    /// Its libraries, as its songs are listed, each with how many songs new to the app's; none when
+    /// there is only one.
+    pub fn library_counts(&self) -> Vec<(Arc<str>, usize)> {
+        let mut all: Vec<(Arc<str>, usize)> = Vec::new();
+        for song in &self.listed {
+            let Some(library) = &song.library else { continue };
+            let new = usize::from(matches!(song.is, Is::New(_) | Is::Left(_)));
+            match all.last_mut() {
+                Some((name, count)) if name == library => *count += new,
+                _ => all.push((library.clone(), new)),
+            }
+        }
+        if all.len() > 1 { all } else { Vec::new() }
+    }
+
+    /// Whether a song of this library in it (`None`: of none by name) is left out with it.
+    pub fn is_out(&self, library: Option<&str>) -> bool {
+        self.libraries.out.contains(library.unwrap_or(&self.name))
+    }
+
+    /// Whether an import passes over the song: its library is left out, and no playlist names it.
+    fn passes(&self, library: Option<&str>, key: &str) -> bool {
+        self.is_out(library) && !self.libraries.but.contains(key)
+    }
+
+    /// How many of its songs that can come are in libraries left out.
+    pub fn passed_over(&self) -> usize {
+        if self.libraries.out.is_empty() {
+            return 0;
+        }
+        let out = |song: &&Listed| !matches!(song.is, Is::Out(_)) && self.is_out(song.library.as_deref());
+        self.listed.iter().filter(out).count()
+    }
+
+    /// Leaves a library in it out, or takes it back in, and works out anew which songs are new: a
+    /// song that is in another library of it too comes from there.
+    pub fn leave_out(&mut self, library: &str, out: bool) {
+        if out {
+            self.libraries.out.insert(Arc::from(library));
+        } else {
+            self.libraries.out.remove(library);
+        }
+        self.new.clear();
+        self.twice = 0;
+        let mut seen = HashSet::new();
+        for song in &mut self.listed {
+            let (Is::New(hash) | Is::Twice(hash) | Is::Left(hash)) = song.is else { continue };
+            song.is = if song.library.as_ref().is_some_and(|library| self.libraries.out.contains(library)) {
+                Is::Left(hash)
+            } else if seen.insert(hash) {
+                self.new.push(hash);
+                Is::New(hash)
+            } else {
+                self.twice += 1;
+                Is::Twice(hash)
+            };
+        }
     }
 
     /// How many of its songs are new to the library.
@@ -366,10 +473,17 @@ impl Source {
         self.why.is_none() && !self.cloud && self.listed.len() > 1
     }
 
-    /// Whether it can be ticked: read, and with something new.
+    /// Whether it can be ticked: read, and with something new (in a library left out, too).
     pub fn can_import(&self) -> bool {
-        self.why.is_none() && !self.cloud && self.fresh() > 0
+        self.why.is_none() && !self.cloud && (self.fresh() > 0 || !self.libraries.out.is_empty())
     }
+}
+
+/// What was left out of a source, by library and by song ([`Card::ticks`]).
+#[derive(Debug)]
+pub struct Ticks {
+    out: HashSet<Arc<str>>,
+    without: HashSet<u64>,
 }
 
 /// What an import takes of one source.
@@ -398,6 +512,8 @@ pub fn new_in<'a>(sources: impl Iterator<Item = &'a Source>) -> usize {
 pub struct Library {
     pub songs: Vec<Arc<Presentation>>,
     pub ids: HashSet<Uuid>,
+    /// The files of its media bin.
+    pub bin: load::Bin,
 }
 
 /// The hash a song's import key is known by.
@@ -409,16 +525,15 @@ pub fn key_hash(key: &(String, String)) -> u64 {
 
 /// What the library has, as a dry run looks a song up.
 struct Known {
-    keys: HashSet<u64>,
+    /// (Changed as songs are looked up: those without words read before, and what their files hold.)
+    songs: RefCell<load::Lookup>,
     ids: HashSet<Uuid>,
 }
 
 impl Known {
     fn of(library: &Library) -> Known {
-        Known {
-            keys: library.songs.iter().map(|song| key_hash(&load::import_key(song))).collect(),
-            ids: library.ids.clone(),
-        }
+        let songs = library.songs.iter().cloned().enumerate();
+        Known { songs: RefCell::new(load::Lookup::new(songs, library.bin.clone())), ids: library.ids.clone() }
     }
 }
 
@@ -431,36 +546,53 @@ struct Counted {
     all: usize,
     here: usize,
     twice: usize,
+    /// How many are taken for the library's by the names of their files alone.
+    by_name: usize,
     seen: HashSet<u64>,
     new: Vec<u64>,
     listed: Vec<Listed>,
 }
 
 impl Counted {
-    /// Gives the hash the song is known by.
-    fn count(&mut self, song: Presentation, path: &Path, other_keys: &[(String, String)], known: &Known) -> u64 {
+    /// Counts a song with the files it shows. Gives the hash the song is known by.
+    fn count(
+        &mut self,
+        (song, files): (Presentation, load::Files),
+        path: &Path,
+        other_keys: &[(String, String)],
+        known: &Known,
+        until: &dyn Fn() -> bool,
+    ) -> u64 {
         let song = load::as_imported(song, path);
-        let hash = key_hash(&load::import_key(&song));
+        let mut songs = known.songs.borrow_mut();
+        let settled = songs.settle(&song, &files, until);
+        let hash = key_hash(&settled.key);
         self.all += 1;
         let others = || other_keys.iter().map(key_hash);
-        if known.keys.contains(&hash) || known.ids.contains(&song.id) || others().any(|key| known.keys.contains(&key)) {
+        if settled.at.is_some()
+            || known.ids.contains(&song.id)
+            || other_keys.iter().any(|key| songs.keys.contains_key(key))
+        {
             self.here += 1;
-            self.listed.push(Listed { title: song.title, is: Is::Here });
+            self.by_name += usize::from(settled.by_name);
+            self.listed.push(Listed { title: song.title, is: Is::Here, library: None });
         } else if others().any(|key| self.seen.contains(&key)) || !self.seen.insert(hash) {
             self.twice += 1;
-            self.listed.push(Listed { title: song.title, is: Is::Twice });
+            self.listed.push(Listed { title: song.title, is: Is::Twice(hash), library: None });
         } else {
             self.new.push(hash);
-            self.listed.push(Listed { title: song.title, is: Is::New(hash) });
+            self.listed.push(Listed { title: song.title, is: Is::New(hash), library: None });
         }
         hash
     }
 
-    /// The songs listed: those that can't come first, to be seen, then all by their titles, small
-    /// letters and capitals as one.
+    /// The songs listed, library by library when they are in several: those that can't come first,
+    /// to be seen, then all by their titles, small letters and capitals as one.
     fn by_title(&mut self) -> Vec<Listed> {
         let mut listed = std::mem::take(&mut self.listed);
-        listed.sort_by_cached_key(|song| (!matches!(song.is, Is::Out(_)), song.title.to_lowercase()));
+        listed.sort_by_cached_key(|song| {
+            (song.library.clone(), !matches!(song.is, Is::Out(_)), song.title.to_lowercase())
+        });
         listed
     }
 }
@@ -555,6 +687,10 @@ pub fn places(added: &[PathBuf]) -> Vec<Looked> {
             shallow: *usual == Usual::SoftProjector,
         })
         .collect();
+    let its: Vec<PathBuf> = home.iter().flat_map(|home| usual_folders(Usual::OpenLp, home)).collect();
+    if its.iter().any(|folder| folder.is_dir()) {
+        places.push(Looked { name: PlaceName::Usual(Usual::OpenLp), folders: its, shallow: false });
+    }
     places.extend(added.iter().map(|folder| Looked {
         name: PlaceName::Folder(folder_name(folder)),
         folders: vec![folder.clone()],
@@ -624,6 +760,7 @@ fn usual_folders(usual: Usual, home: &Path) -> Vec<PathBuf> {
             Usual::Downloads => home.join("Downloads"),
             Usual::Desktop => home.join("Desktop"),
             Usual::SoftProjector => home.join("SoftProjector"),
+            Usual::OpenLp => home.join("OpenLP"),
         }];
     }
     let own = |name: &str, xdg: &str| -> Vec<PathBuf> {
@@ -655,6 +792,13 @@ fn usual_folders(usual: Usual, home: &Path) -> Vec<PathBuf> {
         Usual::Downloads => own("Downloads", "XDG_DOWNLOAD_DIR"),
         Usual::Desktop => own("Desktop", "XDG_DESKTOP_DIR"),
         Usual::SoftProjector => softprojector_folders(home),
+        // Its folder of data is this one, or in it ("data" on Windows). Somebody who moved it adds it.
+        Usual::OpenLp if cfg!(windows) => {
+            let roaming = var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"));
+            vec![roaming.join("openlp")]
+        }
+        Usual::OpenLp if cfg!(target_os = "macos") => vec![home.join("Library/Application Support/openlp")],
+        Usual::OpenLp => vec![home.join(".local/share/openlp")],
     }
 }
 
@@ -819,11 +963,13 @@ struct Walk<'a> {
     wake: &'a dyn Fn(),
     began: Instant,
     limits: Limits,
+    /// The limit that kept it from looking at more; `Everywhere` when none did.
+    held: std::cell::Cell<Ended>,
     entries: usize,
     /// The folders looked in already (a folder added inside Documents is looked in once).
     walked: HashSet<PathBuf>,
-    /// The folders listed as one library, so a folder added inside one isn't listed again.
-    libraries: Vec<PathBuf>,
+    /// What the libraries listed have, so nothing of them is listed again.
+    libraries: load::library::Claimed,
     /// The room the playlists found so far take, over all the libraries.
     lists: RefCell<Room>,
     /// Each folder's look takes this much longer (`SOFTPRESENTER_FIND_SONGS_SLOW`).
@@ -866,9 +1012,10 @@ impl<'a> Walk<'a> {
             wake,
             began: Instant::now(),
             limits,
+            held: std::cell::Cell::default(),
             entries: 0,
             walked: HashSet::new(),
-            libraries: Vec::new(),
+            libraries: load::library::Claimed::default(),
             lists: RefCell::new(Room::for_lists(limits.lists)),
             slow: slow(),
             marks,
@@ -878,23 +1025,25 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Whether to look no further: stopped, or past a limit. Asked between files, and between
-    /// the songs of a file being read.
+    /// Whether to look no further: stopped, or past a limit. Asked before each place and folder, and
+    /// as a folder is listed. What a listed folder has is read to its end, however long that takes.
     fn cut(&self) -> bool {
+        if self.entries >= self.limits.entries {
+            self.held.set(Ended::TooMany);
+        } else if self.began.elapsed() >= self.limits.time {
+            self.held.set(Ended::TooLong);
+        }
         self.ended() != Ended::Everywhere
+    }
+
+    /// Whether the person stopped it. Asked between files, and between the songs of a file being read.
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
     /// How it has ended so far: `Everywhere` while it may go on.
     fn ended(&self) -> Ended {
-        if self.stop.load(Ordering::Relaxed) {
-            Ended::Stopped
-        } else if self.entries >= self.limits.entries {
-            Ended::TooMany
-        } else if self.began.elapsed() >= self.limits.time {
-            Ended::TooLong
-        } else {
-            Ended::Everywhere
-        }
+        if self.stopped() { Ended::Stopped } else { self.held.get() }
     }
 
     fn say(&self, found: Found) {
@@ -924,11 +1073,13 @@ impl<'a> Walk<'a> {
                 Err(e) => self.say(Found::Source(Box::new(Source {
                     name: String::new(),
                     kind: Kind::Place,
+                    from: None,
                     place: at,
                     path: folder.clone(),
                     read: Read::Nothing,
                     songs: 0,
                     here: 0,
+                    by_name: 0,
                     twice: 0,
                     why: Some(not_allowed(&e)),
                     caution: None,
@@ -938,6 +1089,7 @@ impl<'a> Walk<'a> {
                     listed: Vec::new(),
                     playlists: Vec::new(),
                     left: Vec::new(),
+                    libraries: Libraries::default(),
                 }))),
             }
         }
@@ -952,10 +1104,11 @@ impl<'a> Walk<'a> {
         });
     }
 
-    /// Whether a place's folder, or one in it, is one library as a whole. A usual place is not:
-    /// what else is in Documents would never be listed.
-    fn is_library(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> bool {
-        !shallow && (depth > 0 || matches!(at.place, PlaceName::Folder(_))) && load::library::is_folder(dir)
+    /// The libraries that a place's folder, or one in it, is as a whole. A usual place is none, but
+    /// for a program's own: what else is in Documents would never be listed.
+    fn libraries_of(&self, dir: &Path, at: &Where, depth: usize, shallow: bool) -> Vec<load::library::Kind> {
+        let may_be = matches!(at.place, PlaceName::Folder(_) | PlaceName::Usual(Usual::OpenLp));
+        if !shallow && (depth > 0 || may_be) { load::library::kinds(dir) } else { Vec::new() }
     }
 
     /// Looks in a folder: whether it is one library as a whole, and nothing in it is listed by
@@ -966,7 +1119,7 @@ impl<'a> Walk<'a> {
         if self.cut() || !self.walked.insert(dir.to_path_buf()) {
             return Ok(());
         }
-        if self.skip.iter().any(|skip| skip == dir) || self.libraries.iter().any(|library| dir.starts_with(library)) {
+        if self.skip.iter().any(|skip| skip == dir) || self.libraries.has(dir) {
             return Ok(());
         }
         if !self.slow.is_zero() {
@@ -990,21 +1143,20 @@ impl<'a> Walk<'a> {
         if entries.iter().any(|entry| marked(&entry.file_name().to_string_lossy())) {
             return Ok(());
         }
-        if self.is_library(dir, at, depth, shallow) {
-            let own = load::library::own_folders(dir);
-            if own.is_empty() {
-                self.libraries.push(dir.to_path_buf());
-            } else {
-                let its =
-                    |entry: &&std::fs::DirEntry| own.iter().any(|own| entry.file_name().eq_ignore_ascii_case(own));
-                self.libraries.extend(entries.iter().filter(its).map(std::fs::DirEntry::path));
+        let kinds = self.libraries.new_kinds(dir, self.libraries_of(dir, at, depth, shallow));
+        if !kinds.is_empty() {
+            // What its libraries have is listed by nobody else; what else is there is looked through as in
+            // any folder.
+            self.libraries.add(dir, &kinds);
+            for kind in kinds {
+                if let Ok(mut source) =
+                    library_source(dir, at, (Kind::Folder, kind), self.known, &self.lists, &|| self.stopped())
+                {
+                    self.say_older(&mut source, dir);
+                    self.say(Found::Source(Box::new(source)));
+                }
             }
-            if let Ok(mut source) = library_source(dir, at, Kind::Folder, self.known, &self.lists, &|| self.cut()) {
-                self.say_older(&mut source, dir);
-                self.say(Found::Source(Box::new(source)));
-            }
-            // What else is beside its own folders is looked through as in any folder.
-            if own.is_empty() {
+            if self.libraries.has(dir) {
                 return Ok(());
             }
         }
@@ -1014,7 +1166,7 @@ impl<'a> Walk<'a> {
         // many song files and whether a song document is among them.
         let (mut cloud_books, mut cloud_files, mut cloud_documents) = (Vec::new(), 0, false);
         for entry in &entries {
-            if self.cut() {
+            if self.stopped() {
                 return Ok(());
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -1041,6 +1193,9 @@ impl<'a> Walk<'a> {
             }
             // Only by its name first: the system is asked about the files that may hold songs.
             let Some(ending) = ending_of(&path, shallow) else { continue };
+            if self.libraries.has(&path) {
+                continue;
+            }
             let mut marks = (self.marks)(entry);
             if marks.hidden {
                 continue;
@@ -1061,7 +1216,12 @@ impl<'a> Walk<'a> {
             if marks.cloud {
                 match ending {
                     // A zip, or any program's database, may be no songbook: not said.
-                    Ending::Songbook if !has_ending(&path, "zip") && listed_unread(&path) => cloud_books.push(path),
+                    Ending::Songbook
+                        if !has_ending(&path, "zip")
+                            && (listed_unread(&path) || load::verse_library::is_named(&path)) =>
+                    {
+                        cloud_books.push(path);
+                    }
                     Ending::Document => (cloud_files, cloud_documents) = (cloud_files + 1, true),
                     Ending::Lyrics => cloud_files += 1,
                     // Text is a song only when its words read as one: not said.
@@ -1081,12 +1241,14 @@ impl<'a> Walk<'a> {
             let name = book.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
             self.say(Found::Source(Box::new(Source {
                 name,
-                kind: Kind::Songbook,
+                kind: if load::library::named_from(&book).is_some() { Kind::Folder } else { Kind::Songbook },
+                from: load::library::named_from(&book),
                 place: at.clone(),
                 path: book,
                 read: Read::Nothing,
                 songs: 0,
                 here: 0,
+                by_name: 0,
                 twice: 0,
                 why: None,
                 caution: None,
@@ -1096,11 +1258,11 @@ impl<'a> Walk<'a> {
                 listed: Vec::new(),
                 playlists: Vec::new(),
                 left: Vec::new(),
+                libraries: Libraries::default(),
             })));
         }
-        // A file being read when the search is stopped (or runs out of time) is left part way,
-        // and nothing of it is listed.
-        let until = || self.cut();
+        // A file being read when the search is stopped is left part way, and nothing of it is listed.
+        let until = || self.stopped();
         for book in books {
             let Ok(sources) = songbook_sources(&book, at, self.known, &self.lists, &until) else { return Ok(()) };
             for source in sources {
@@ -1146,7 +1308,7 @@ pub(crate) fn passed_over(name: &str) -> bool {
 /// What a file may hold, by its name alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ending {
-    /// `.sps`, `.sqlite` or `.zip`, or the `Songs.db` of a pair of databases.
+    /// `.sps`, `.sqlite`, `.zip` or `.qsp`, or the `Songs.db` of a pair of databases.
     Songbook,
     /// A song document (`.pro`).
     Document,
@@ -1158,7 +1320,9 @@ enum Ending {
 
 /// What a file may hold, by its name (`shallow`: songbooks only).
 fn ending_of(path: &Path, shallow: bool) -> Option<Ending> {
-    if ["sps", "sqlite", "zip"].iter().any(|ending| has_ending(path, ending)) || load::song_pair::is_library(path) {
+    if ["sps", "sqlite", "zip", load::SONG_PACK_ENDING].iter().any(|ending| has_ending(path, ending))
+        || load::song_pair::is_library(path)
+    {
         return Some(Ending::Songbook);
     }
     if shallow {
@@ -1273,7 +1437,7 @@ fn mac_dataless(flags: u32) -> bool {
     flags & SF_DATALESS != 0
 }
 
-/// Whether a file may be a songbook: `.sps`, `.sqlite` and zips that list one.
+/// Whether a file may be a songbook: `.sps`, `.sqlite`, zips that list one, and song packs.
 fn is_songbook_file(path: &Path) -> bool {
     let ending = path.extension().map(|ending| ending.to_string_lossy().to_lowercase()).unwrap_or_default();
     match ending.as_str() {
@@ -1281,6 +1445,7 @@ fn is_songbook_file(path: &Path) -> bool {
         "db" => load::song_pair::is_library(path),
         // Only a zip's list of names is read, and only for a zip small enough to be one.
         "zip" => load::is_songbook(path),
+        load::SONG_PACK_ENDING => !load::library::kinds(path).is_empty(),
         _ => false,
     }
 }
@@ -1303,7 +1468,11 @@ fn songbook_sources(
     until: &dyn Fn() -> bool,
 ) -> Result<Vec<Source>, Cut> {
     if load::song_pair::is_one(path) {
-        return library_source(path, place, Kind::Database, known, lists, until).map(|source| vec![source]);
+        let kind = (Kind::Database, load::library::Kind::PAIR);
+        return library_source(path, place, kind, known, lists, until).map(|source| vec![source]);
+    }
+    if let Some(kind) = load::library::kinds(path).first() {
+        return library_source(path, place, (Kind::Folder, *kind), known, lists, until).map(|source| vec![source]);
     }
     let file_name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     // Songs naming no songbook are named after the file: SoftProjector's own database's are its
@@ -1316,11 +1485,13 @@ fn songbook_sources(
     let base = |name: String, book: Option<String>| Source {
         name,
         kind: Kind::Songbook,
+        from: None,
         place: place.clone(),
         path: path.to_owned(),
         read: Read::Songbook { file: path.to_owned(), book },
         songs: 0,
         here: 0,
+        by_name: 0,
         twice: 0,
         why: None,
         caution: None,
@@ -1330,6 +1501,7 @@ fn songbook_sources(
         listed: Vec::new(),
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: Libraries::default(),
     };
     // Each songbook in it, in the order its songs come (looked up by name: a database may name
     // thousands), each song counted as it is made and let go, so the file's songs are never all
@@ -1341,7 +1513,7 @@ fn songbook_sources(
             books.push((name, Counted::default()));
             books.len() - 1
         });
-        books[at].1.count(song, path, &[], known);
+        books[at].1.count((song, load::Files::Untold), path, &[], known, until);
     });
     if until() {
         return Err(Cut);
@@ -1356,6 +1528,7 @@ fn songbook_sources(
                     listed: counted.by_title(),
                     songs: counted.all,
                     here: counted.here,
+                    by_name: counted.by_name,
                     twice: counted.twice,
                     new: counted.new,
                     caution,
@@ -1371,46 +1544,64 @@ fn songbook_sources(
     }
 }
 
-/// Another program's library, the file or folder at `path`, read as [`songbook_sources`] reads a
-/// songbook, with the songs that can't come and why. Its playlists are kept when `lists` has room
-/// for them all; when it hasn't, none is, and that is said.
+/// Another program's library, the file or folder at `path`, by the reader of its kind (`by`), read
+/// as [`songbook_sources`] reads a songbook, with the songs that can't come and why. Its playlists are
+/// kept when `lists` has room for them all; when it hasn't, none is, and that is said.
 fn library_source(
     path: &Path,
     place: &Where,
-    kind: Kind,
+    (kind, by): (Kind, load::library::Kind),
     known: &Known,
     lists: &RefCell<Room>,
     until: &dyn Fn() -> bool,
 ) -> Result<Source, Cut> {
     let mut counted = Counted::default();
+    let name = named_by_file(path, kind).unwrap_or_else(|| library_name(place, kind));
+    // As its songs come in: one in no library by name goes into the source's own.
+    let library_of = |library: Option<&str>| -> Option<Arc<str>> { Some(Arc::from(library.unwrap_or(&name))) };
     let (mut out, mut said) = (0, Vec::new());
     // Its songs by their keys there, for its playlists, which come after them.
-    let mut keys: HashMap<String, u64> = HashMap::new();
+    let mut keys: HashMap<String, (u64, Option<Arc<str>>)> = HashMap::new();
+    let mut named = Vec::new();
     let (mut playlists, mut left): (Vec<playlists_in::Found>, Vec<LeftBehind>) = Default::default();
     let (before, mut full) = (lists.borrow().held(), false);
-    let read = load::library::read_each(path, until, &mut |carried| match carried {
-        Carried::Song(stored) => match stored.song {
-            Ok(song) => {
-                let hash = counted.count(song, path, &[], known);
-                keys.insert(stored.key, hash);
+    let read = by.read_each(path, until, &mut |carried| match carried {
+        Carried::Song(stored) => {
+            stored.left.into_iter().for_each(|kind| load::add_left(&mut left, kind));
+            match stored.song {
+                Ok(song) => {
+                    let files = load::Files::Carried(&stored.behind, &stored.boxes);
+                    let hash = counted.count((song, files), path, &[], known, until);
+                    let library = library_of(stored.library.as_deref());
+                    if let Some(listed) = counted.listed.last_mut() {
+                        listed.library.clone_from(&library);
+                    }
+                    keys.insert(stored.key, (hash, library));
+                }
+                Err(why) => {
+                    out += 1;
+                    counted.listed.push(Listed {
+                        title: load::song_pair::title_words(&stored.title),
+                        is: Is::Out(why),
+                        library: library_of(stored.library.as_deref()),
+                    });
+                }
             }
-            Err(why) => {
-                out += 1;
-                counted.listed.push(Listed { title: load::song_pair::title_words(&stored.title), is: Is::Out(why) });
-            }
-        },
+        }
         Carried::Said(what) => said.push(what),
         Carried::Playlist(_) if full => {}
         Carried::Playlist(list) => {
-            let found = found_playlist(list, &keys, &counted);
-            if lists.borrow_mut().takes(playlists_in::held(&found)) {
+            let (found, from) = found_playlist(list, &keys, &counted);
+            let holds = playlists_in::held(&found) + from.len() * size_of::<(usize, u64, Arc<str>)>();
+            if lists.borrow_mut().takes(holds) {
+                named.extend(from.into_iter().map(|(song, library)| (playlists.len(), song, library)));
                 playlists.push(found);
             } else {
                 full = true;
-                playlists = Vec::new();
+                (playlists, named) = (Vec::new(), Vec::new());
             }
         }
-        Carried::Left(behind) => left.push(behind),
+        Carried::Left(behind) => load::add_left(&mut left, behind),
         // Not taken in yet: the report says how many there are.
         Carried::Media(file) => leave(&mut left, LeftKind::Media, file.name),
         Carried::Look(look) => leave(&mut left, LeftKind::Looks, look.name),
@@ -1421,7 +1612,7 @@ fn library_source(
     if full {
         lists.borrow_mut().back_to(before);
         let why = NotRead::Reader(sp_model::Reason::PlaylistsTooLarge);
-        said.push(Said::PlaylistsUnread { file: load::library::lists_file(path), why });
+        said.push(Said::PlaylistsUnread { file: by.lists_file(path), why });
     }
     let why = match read {
         Err(refused) => Some(refused.why),
@@ -1441,13 +1632,15 @@ fn library_source(
         )
     });
     Ok(Source {
-        name: library_name(place, kind),
+        name,
         kind,
+        from: by.from(),
         place: place.clone(),
         path: path.to_owned(),
-        read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned() } },
+        read: if why.is_some() { Read::Nothing } else { Read::Library { at: path.to_owned(), kind: by } },
         songs: counted.all,
         here: counted.here,
+        by_name: counted.by_name,
         twice: counted.twice,
         why,
         caution,
@@ -1457,25 +1650,32 @@ fn library_source(
         new: counted.new,
         playlists,
         left,
+        libraries: Libraries { named, ..Libraries::default() },
     })
 }
 
 /// A playlist as the look before knows it: which of its songs are new, and how many aren't there.
+/// With the new ones, each with the library the playlist takes it from.
 fn found_playlist(
     list: sp_model::carried::CarriedPlaylist,
-    keys: &HashMap<String, u64>,
+    keys: &HashMap<String, (u64, Option<Arc<str>>)>,
     counted: &Counted,
-) -> playlists_in::Found {
+) -> (playlists_in::Found, Vec<(u64, Arc<str>)>) {
     let (mut new, mut missing, mut had) = (Vec::new(), 0, HashSet::new());
+    let (mut from, mut taken) = (Vec::new(), HashSet::new());
     for item in &list.items {
         let sp_model::carried::CarriedItem::Song { key, .. } = item else { continue };
         match keys.get(key) {
-            Some(song) if counted.seen.contains(song) => new.extend(had.insert(*song).then_some(*song)),
+            Some((song, library)) if counted.seen.contains(song) => {
+                new.extend(had.insert(*song).then_some(*song));
+                let one = library.clone().map(|library| (*song, library));
+                from.extend(one.filter(|one| taken.insert(one.clone())));
+            }
             Some(_) => {}
             None => missing += 1,
         }
     }
-    playlists_in::Found { list: Arc::new(list), new, missing }
+    (playlists_in::Found { list: Arc::new(list), new, missing }, from)
 }
 
 /// One more thing of this kind that stays behind, by name the first few.
@@ -1494,17 +1694,27 @@ fn leave(left: &mut Vec<LeftBehind>, kind: LeftKind, name: String) {
 /// only say what is in them ("…\First Church\v6.1\Databases\Data" is First Church); Songs, as its
 /// file, when no folder says more. One that is itself a folder somebody added has that one's name.
 fn library_name(place: &Where, kind: Kind) -> String {
-    let says_nothing = |name: &&String| {
-        let lower = name.to_lowercase();
-        let version = lower.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-        version || ["data", "databases", "default", "songs"].contains(&lower.as_str())
-    };
     let itself = match &place.place {
-        PlaceName::Folder(name) if kind == Kind::Folder => Some(name),
+        PlaceName::Folder(name) if kind == Kind::Folder => Some(name.clone()),
+        PlaceName::Usual(Usual::OpenLp) => Some("OpenLP".to_owned()),
         _ => None,
     };
-    let named = place.parts.iter().rev().chain(itself).find(|name| !says_nothing(name));
+    let named = place.parts.iter().rev().chain(&itself).find(|name| !says_nothing(name));
     named.cloned().unwrap_or_else(|| "Songs".to_owned())
+}
+
+/// Whether a folder's or file's name only says what is in it, not whose it is.
+pub(crate) fn says_nothing(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let version = lower.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    version || ["data", "databases", "default", "songs"].contains(&lower.as_str())
+}
+
+/// The name a library that is one file has from it, when that says whose it is.
+fn named_by_file(path: &Path, kind: Kind) -> Option<String> {
+    let is_one = kind == Kind::Folder && path.is_file();
+    let name = path.file_stem().filter(|_| is_one)?.to_string_lossy().into_owned();
+    (!says_nothing(&name)).then_some(name)
 }
 
 /// What the log says of a songbook found that couldn't be read: its ending, size and what it
@@ -1608,7 +1818,8 @@ fn folder_source(
         };
         match read {
             Ok(read) => {
-                counted.count(read.song, &file, &read.other_keys, known);
+                let files = read.shown.as_ref().map_or(load::Files::Untold, load::Files::Document);
+                counted.count((read.song, files), &file, &read.other_keys, known, until);
                 readable.push(file);
             }
             Err(_) => refused.push(file),
@@ -1646,7 +1857,7 @@ fn folder_source(
     let cloud = readable.is_empty() && why.is_none();
     readable.append(&mut refused);
     let listed = counted.by_title();
-    let Counted { all: songs, here, twice, new, .. } = counted;
+    let Counted { all: songs, here, twice, by_name, new, .. } = counted;
     // A folder inside a place is named by itself, and is in the place's folders above it; a
     // place's own folder is named by the place and is in it.
     let (name, place) = match at.parts.split_last() {
@@ -1656,11 +1867,13 @@ fn folder_source(
     Ok(Some(Source {
         name,
         kind: if library { Kind::Library } else { Kind::SongFiles },
+        from: None,
         place,
         path: dir.to_owned(),
         read: Read::Files(readable),
         songs,
         here,
+        by_name,
         twice,
         why,
         caution,
@@ -1670,13 +1883,14 @@ fn folder_source(
         listed,
         playlists: Vec::new(),
         left: Vec::new(),
+        libraries: Libraries::default(),
     }))
 }
 
 /// Whether a `.txt` holds a song: small, and its words read as one (`load::reads_as_song`).
 fn text_reads_as_song(path: &Path) -> bool {
-    let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= LARGEST_TEXT);
-    small && std::fs::read(path).is_ok_and(|bytes| load::reads_as_song(&sp_model::decode_text(&bytes)))
+    crate::whole_file::read_most(path, LARGEST_TEXT)
+        .is_ok_and(|bytes| load::reads_as_song(&sp_model::decode_text(&bytes)))
 }
 
 /// A song read again to import: the song, the file it came from, and, for a song document of
@@ -1686,43 +1900,164 @@ pub type ReadSong = (load::ImportedFile, PathBuf);
 /// A song that couldn't come in: its title, and why.
 pub type LeftOut = (String, NoWords);
 
+/// Which of the songs read again an import brings in: those the library has already and those
+/// unticked one by one are let go as they are read, and take none of its room. Where a song let go
+/// is, is kept when a playlist names it.
+#[derive(Default)]
+pub(crate) struct Wanted {
+    /// The library's songs, by what an import knows them by and by id, with their places.
+    pub(crate) have: load::Lookup,
+    pub(crate) ids: HashMap<Uuid, usize>,
+    /// The songs unticked.
+    pub(crate) without: HashSet<u64>,
+    /// The songs the playlists of this source name, by their keys there: they come in whatever is
+    /// ticked.
+    pub(crate) named: HashSet<String>,
+    /// Nothing else of this source comes.
+    pub(crate) only_named: bool,
+    /// The songs handed over so far, of every source.
+    pub(crate) came: HashSet<u64>,
+    /// How many were in the library already.
+    pub(crate) here: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub(crate) by_name: usize,
+    /// Where the songs named are that weren't handed over, by their keys there.
+    pub(crate) there: Vec<(String, There)>,
+}
+
+/// Where a song is that an import didn't hand over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum There {
+    /// At this place among the app's songs.
+    At(usize),
+    /// Where the one of this hash comes in, which was handed over before it.
+    With(u64),
+}
+
+impl Wanted {
+    /// The hash a song read is known by ([`key_hash`]), if it is to come in.
+    fn look(&mut self, read: &mut load::ImportedFile, path: &Path, until: &dyn Fn() -> bool) -> Option<u64> {
+        let named = read.key.as_ref().is_some_and(|key| self.named.contains(key));
+        if self.only_named && !named {
+            return None;
+        }
+        let settled = self.have.settle_read(read, path, until);
+        let by_key = settled.at.or_else(|| read.other_keys.iter().find_map(|key| self.have.keys.get(key)).copied());
+        if let Some(at) = by_key.or_else(|| self.ids.get(&read.song.id).copied()) {
+            self.here += 1;
+            self.by_name += usize::from(settled.by_name);
+            self.note(read.key.as_ref(), There::At(at));
+            return None;
+        }
+        Some(key_hash(&settled.key)).filter(|song| named || !self.without.contains(song))
+    }
+
+    /// Keeps where a song that isn't handed over is, if a playlist names it.
+    fn note(&mut self, key: Option<&String>, there: There) {
+        if let Some(key) = key.filter(|key| self.named.contains(*key)) {
+            self.there.push((key.clone(), there));
+        }
+    }
+}
+
+/// Where the songs of an import are among the app's, those here before too: its playlists are made
+/// of them.
+#[derive(Default)]
+pub(crate) struct Landed {
+    /// By their source's place in the import and their key there.
+    keys: HashMap<(usize, String), There>,
+    /// Those handed over, by their hashes.
+    came: HashMap<u64, usize>,
+}
+
+impl Landed {
+    /// A song handed over is at this place now. (One of a songbook or a file has no key.)
+    pub(crate) fn came(&mut self, source: usize, key: Option<String>, hash: u64, at: usize) {
+        if let Some(key) = key {
+            self.keys.insert((source, key), There::At(at));
+        }
+        self.came.insert(hash, at);
+    }
+
+    /// Songs of this source that weren't handed over ([`Wanted::there`]).
+    pub(crate) fn there(&mut self, source: usize, songs: Vec<(String, There)>) {
+        self.keys.extend(songs.into_iter().map(|(key, there)| ((source, key), there)));
+    }
+
+    /// Where the song of this key in this source is.
+    pub(crate) fn place(&self, source: usize, key: &str) -> Option<usize> {
+        match self.keys.get(&(source, key.to_owned()))? {
+            There::At(at) => Some(*at),
+            There::With(hash) => self.came.get(hash).copied(),
+        }
+    }
+}
+
 /// Reads a source again to import it, through the import's own readers: its songs, each with
 /// the file it came from, and anything the operator should be told of it. The songs of another
-/// program's library that can't come go to `out`. `until`: stop part way. The sources of an import share
-/// `room`: a file it has no more room for is left out, a songbook or library is read as far as
-/// there is room, and once it is full the rest are passed over. `Room::said` names them.
+/// program's library that can't come go to `out`, and only those `wanted` are given. `until`: stop
+/// part way. The sources of an import share `room`: a file it has no more room for is left out, a
+/// songbook or library gives its songs as far as there is room, and once it is full the rest are
+/// passed over, but for a library whose playlists come: which of their songs are here already is
+/// still looked up. `Room::said` names them.
 pub(crate) fn read_within(
     source: &Source,
     until: &dyn Fn() -> bool,
     out: &mut Vec<LeftOut>,
+    wanted: &mut Wanted,
     room: &mut Room,
 ) -> (Vec<ReadSong>, Vec<String>) {
-    if room.is_full() {
+    if room.is_full() && wanted.named.is_empty() {
         room.leave_out(source.name.clone());
         return (Vec::new(), Vec::new());
     }
     if let Read::Files(files) = &source.read {
-        return read_files(files, until, room);
+        return read_files(files, until, wanted, room);
     }
     let before = room.held();
     let mut songs = Vec::new();
-    // Each song is counted as it is made: a small database can make gigabytes of them.
-    let full = std::cell::Cell::new(false);
-    let stop = || full.get() || until();
+    // Each song is counted as it is made: a small database can make gigabytes of them. Past the
+    // first there is no room for, none is kept: only how many there are, each once.
+    // (`new`: those of this source, with their places in `songs`.)
+    let (mut new, mut missing) = (HashMap::new(), HashSet::new());
+    // (Those alone that playlists name are read of a library of many files.)
+    let only = wanted.only_named.then(|| wanted.named.clone());
     let mut take = |mut read: load::ImportedFile, file: &Path| {
+        let Some(song) = wanted.look(&mut read, file, until) else { return };
         read.shrink_to_fit();
-        if !full.get() && room.takes(held(&read)) {
+        read.hash = song;
+        if missing.is_empty() && room.takes(held(&read)) {
+            if wanted.came.insert(song) {
+                new.insert(song, songs.len());
+            }
             songs.push((read, file.to_owned()));
+        } else if wanted.came.contains(&song) {
+            let out = |read: &load::ImportedFile| source.is_out(read.library.as_deref());
+            match new.get(&song).copied().and_then(|at: usize| songs.get_mut(at)) {
+                // Its copy of a library left out gives way to the one of a library that comes.
+                Some(have) if out(&have.0) && !out(&read) && room.swaps(held(&have.0), held(&read)) => {
+                    wanted.note(have.0.key.as_ref(), There::With(song));
+                    *have = (read, file.to_owned());
+                }
+                _ => wanted.note(read.key.as_ref(), There::With(song)),
+            }
         } else {
-            full.set(true);
+            wanted.note(read.key.as_ref(), There::With(song));
+            missing.insert(song);
         }
     };
+    let mut not_shown = 0;
     let read = match &source.read {
-        Read::Library { at } if let Some(files) = load::library::song_files(at, &stop) => files.map(|files| {
+        Read::Library { at, kind } if let Some(files) = kind.song_files(at, until) => files.map(|files| {
             let mut problems = Vec::new();
             for file in files {
-                if stop() {
+                if until() {
                     break;
+                }
+                if source.passes(file.library.as_deref(), &file.key)
+                    || only.as_ref().is_some_and(|named| !named.contains(&file.key))
+                {
+                    continue;
                 }
                 if file.cloud {
                     out.push((file.title, NoWords::InCloud));
@@ -1738,27 +2073,36 @@ pub(crate) fn read_within(
             }
             problems
         }),
-        Read::Library { at } => load::library::read_each(at, &stop, &mut |carried| match carried {
-            Carried::Song(stored) => match stored.song {
-                Ok(song) => {
-                    let read = load::ImportedFile {
-                        wordless: stored.wordless,
-                        library: stored.library,
-                        key: Some(stored.key),
-                        ..load::ImportedFile::words(song)
-                    };
-                    take(read, at);
-                }
-                Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
-            },
-            // On its row already (`Source::said`), and never here: what is told here goes into
-            // the log, and it names a song.
-            Carried::Said(_) => {}
-            // The look before has them (`Source::playlists`, `Source::left`).
-            Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
-        })
-        .map(|()| Vec::new()),
-        Read::Songbook { file, book } => load::read_songbook_file_each(file, &stop, &mut |song, name| {
+        Read::Library { at, kind } => kind
+            .read_each(at, until, &mut |carried| match carried {
+                Carried::Song(stored) if source.passes(stored.library.as_deref(), &stored.key) => {}
+                Carried::Song(stored) => match stored.song {
+                    Ok(song) => {
+                        // (No reader in the list hands over a picture or video. One that does needs them
+                        // here too, looked for as a song document's are: the song's key has them.)
+                        not_shown += stored.behind.len() + stored.boxes.len();
+                        let read = load::ImportedFile {
+                            wordless: stored.wordless,
+                            library: stored.library,
+                            key: Some(stored.key),
+                            ..load::ImportedFile::words(song)
+                        };
+                        take(read, at);
+                    }
+                    Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
+                },
+                // On its row already (`Source::said`), and never here: what is told here goes into
+                // the log, and it names a song.
+                Carried::Said(_) => {}
+                // The look before has them (`Source::playlists`, `Source::left`).
+                Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+            })
+            .map(|()| {
+                let not_shown = (not_shown > 0).then_some((LeftKind::Media.name(), not_shown));
+                let said = crate::import_report::also_there(not_shown.into_iter());
+                said.map(|said| format!("{}: {said}", source.name)).into_iter().collect()
+            }),
+        Read::Songbook { file, book } => load::read_songbook_file_each(file, until, &mut |song, name| {
             if name == *book {
                 take(load::ImportedFile::words(song), file);
             }
@@ -1768,23 +2112,30 @@ pub(crate) fn read_within(
     };
     match read {
         Ok(cautions) => {
-            if full.get() {
-                let missing = source.songs.saturating_sub(songs.len()).max(1);
-                room.read_partly(source.name.clone(), missing, before == 0);
+            if !missing.is_empty() {
+                room.read_partly(source.name.clone(), missing.len(), before == 0);
             }
             (songs, cautions)
         }
         // None of its songs come in, so they take no room.
         Err(refused) => {
             room.back_to(before);
+            for song in new.into_keys() {
+                wanted.came.remove(&song);
+            }
             (Vec::new(), vec![refused.said])
         }
     }
 }
 
 /// Reads song files again to import them, one after another, until `until`; `room` keeps the names
-/// of those it has no more room for.
-fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (Vec<ReadSong>, Vec<String>) {
+/// of those `wanted` it has no more room for.
+fn read_files(
+    files: &[PathBuf],
+    until: &dyn Fn() -> bool,
+    wanted: &mut Wanted,
+    room: &mut Room,
+) -> (Vec<ReadSong>, Vec<String>) {
     let mut songs = Vec::new();
     let mut problems = Vec::new();
     for file in files {
@@ -1799,10 +2150,13 @@ fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (
         };
         match song {
             Ok(mut read) => {
+                let Some(song) = wanted.look(&mut read, file, until) else { continue };
                 read.shrink_to_fit();
+                read.hash = song;
                 if room.takes(held(&read)) {
+                    wanted.came.insert(song);
                     songs.push((read, file.clone()));
-                } else {
+                } else if !wanted.came.contains(&song) {
                     room.leave_out(name);
                 }
             }
@@ -1810,6 +2164,20 @@ fn read_files(files: &[PathBuf], until: &dyn Fn() -> bool, room: &mut Room) -> (
         }
     }
     (songs, problems)
+}
+
+/// Where a source is, with what its songs are from, unless the place says it.
+fn from_words(source: &Source) -> String {
+    use load::library::Origin;
+    let place = source.place.words();
+    let at = [("where", place.as_str())];
+    match source.from {
+        Some(Origin::OpenLp) if source.place.place != PlaceName::Usual(Usual::OpenLp) => {
+            tf("settings.find.from_openlp_at", "from OpenLP \u{b7} {where}", &at)
+        }
+        Some(Origin::Quelea) => tf("settings.find.from_quelea_at", "from Quelea \u{b7} {where}", &at),
+        Some(Origin::OpenLp | Origin::Marks) | None => place,
+    }
 }
 
 /// A row's words, in the language set: its name, the line under it ("Library · from
@@ -1830,16 +2198,19 @@ pub fn row_words(source: &Source) -> (String, String, String) {
             "from EasyWorship \u{b7} {where}",
             &[("where", &source.place.words())],
         ),
-        _ => source.place.words(),
+        _ => from_words(source),
     };
+    // (A folder of files with marks is that to a person: song files.)
+    let of_marks = source.from == Some(load::library::Origin::Marks);
+    let what = if of_marks { Kind::SongFiles } else { source.kind }.name();
     let (name, line) = match source.kind {
         // A place that couldn't be looked in: the place, and its folder.
         Kind::Place => (place, source.path.display().to_string()),
-        kind if source.why.is_some() || source.cloud => (
+        _ if source.why.is_some() || source.cloud => (
             source.name.clone(),
-            tf("settings.find.line_unread", "{kind} \u{b7} {where}", &[("kind", kind.name()), ("where", &place)]),
+            tf("settings.find.line_unread", "{kind} \u{b7} {where}", &[("kind", what), ("where", &place)]),
         ),
-        kind => {
+        _ => {
             // A count and its word are never parted at a line's end.
             let songs =
                 tn("settings.find.songs", source.songs as u64, "{n} song", "{n} songs", &[]).replace(' ', "\u{a0}");
@@ -1848,7 +2219,7 @@ pub fn row_words(source: &Source) -> (String, String, String) {
                 tf(
                     "settings.find.line",
                     "{kind} \u{b7} {where} \u{b7} {songs}",
-                    &[("kind", kind.name()), ("where", &place), ("songs", &songs)],
+                    &[("kind", what), ("where", &place), ("songs", &songs)],
                 ),
             )
         }
@@ -1857,7 +2228,7 @@ pub fn row_words(source: &Source) -> (String, String, String) {
         tf("settings.find.unreadable", "Couldn\u{2019}t be read: {why}", &[("why", &why.words())])
     } else if source.cloud {
         t("settings.find.cloud", "In the cloud, not on this computer").to_owned()
-    } else if source.fresh() == 0 {
+    } else if !source.can_import() {
         t("settings.find.all_here", "Everything here is already in your library").to_owned()
     } else {
         let mut counts = tn("settings.find.new", source.fresh() as u64, "{n} new", "{n} new", &[]);
@@ -1881,6 +2252,17 @@ pub fn here_words(songs: usize) -> String {
         songs as u64,
         "{n} already in your library was left out.",
         "{n} already in your library were left out.",
+        &[],
+    )
+}
+
+/// How many presentations are taken for the library's by the names of their files alone.
+pub fn by_name_words(songs: usize) -> String {
+    tn(
+        "settings.import_report.by_name",
+        songs as u64,
+        "{n} presentation is taken for one you have, by the names of its pictures: their files can\u{2019}t be found.",
+        "{n} presentations are taken for ones you have, by the names of their pictures: their files can\u{2019}t be found.",
         &[],
     )
 }
@@ -2006,6 +2388,8 @@ pub struct Brought {
     pub from: Vec<(String, usize)>,
     /// The songs left out, the library having them already.
     pub left_out: usize,
+    /// How many of those are taken for the library's by the names of their files alone.
+    pub by_name: usize,
     /// The songs read again after one of them had come in (found in two of the sources, or
     /// twice in one): it came in once.
     pub twice: usize,
@@ -2034,6 +2418,19 @@ pub struct Choosing {
     /// The songs shown, by their places in the source's list, and the words they were found by.
     shown: Vec<usize>,
     shown_for: Option<String>,
+    /// The rows made of them ([`Card::choosing_rows`]), and the words and ticks they were made for.
+    rows: Vec<ChoosingRow>,
+    rows_for: Option<(String, u64)>,
+}
+
+/// A row of the songs to choose from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChoosingRow {
+    /// Over the songs of one of the source's libraries: its name, how many of its songs are new
+    /// and how many of those are ticked. One left out has none of its songs under it.
+    Library { name: Arc<str>, new: usize, ticked: usize },
+    /// A song, by its place in the source's list.
+    Song(usize),
 }
 
 impl Choosing {
@@ -2056,7 +2453,8 @@ impl Choosing {
         self.shown_of(lists.len(), |at| playlists_in::full_name(&lists[at].list).to_lowercase())
     }
 
-    fn shown_of(&mut self, all: usize, title: impl Fn(usize) -> String) -> &[usize] {
+    /// The same of any `all` things with a `title` in small letters.
+    pub fn shown_of(&mut self, all: usize, title: impl Fn(usize) -> String) -> &[usize] {
         if self.shown_for.as_ref() != Some(&self.query) {
             let words: Vec<String> = self.query.split_whitespace().map(str::to_lowercase).collect();
             let has = |at: usize| {
@@ -2154,6 +2552,14 @@ impl Card {
         (0..self.sources.len()).filter(|at| with_lists.contains(at) || self.songs_chosen(*at)).collect()
     }
 
+    /// Ticks a source, or unticks it.
+    pub fn tick(&mut self, at: usize, ticked: bool) {
+        if let Some(tick) = self.ticked.get_mut(at) {
+            *tick = ticked;
+        }
+        self.count_with_lists();
+    }
+
     /// Whether this source is ticked for its songs, and has something new.
     pub fn songs_chosen(&self, at: usize) -> bool {
         self.ticked.get(at).copied().unwrap_or(false)
@@ -2187,7 +2593,128 @@ impl Card {
                 self.lists.remove(&(source, *list));
             }
         }
+        self.count_with_lists();
         self.without_changed += 1;
+    }
+
+    /// Leaves a library of a source out, or takes it back in with every new song it has.
+    pub fn leave_library(&mut self, at: usize, library: &str, out: bool) {
+        let Some(source) = self.sources.get_mut(at) else { return };
+        source.leave_out(library, out);
+        if !out {
+            for song in source.listed.iter().filter(|song| song.library.as_deref() == Some(library)) {
+                if let Is::New(hash) = song.is {
+                    self.without.remove(&hash);
+                }
+            }
+        }
+        self.count_with_lists();
+        self.without_changed += 1;
+    }
+
+    /// Leaves out these libraries of a source, and no other.
+    pub fn leave_only(&mut self, at: usize, out: &HashSet<Arc<str>>) {
+        let Some(source) = self.sources.get(at) else { return };
+        let changed: Vec<(Arc<str>, bool)> = source
+            .library_counts()
+            .into_iter()
+            .map(|(name, _)| (out.contains(&name), name))
+            .filter(|(out, name)| *out != source.is_out(Some(name)))
+            .map(|(out, name)| (name, out))
+            .collect();
+        for (library, out) in changed {
+            self.leave_library(at, &library, out);
+        }
+    }
+
+    /// What is left out of a source, and the songs unticked, for [`Card::put_back`].
+    pub fn ticks(&self, at: usize) -> Ticks {
+        let out = self.sources.get(at).map(|source| source.libraries.out.clone()).unwrap_or_default();
+        Ticks { out, without: self.without.clone() }
+    }
+
+    /// The ticks as they were: a library taken back in has all its songs ticked, those unticked by
+    /// themselves before too.
+    pub fn put_back(&mut self, at: usize, ticks: Ticks) {
+        self.leave_only(at, &ticks.out);
+        self.without = ticks.without;
+        self.count_with_lists();
+        self.without_changed += 1;
+    }
+
+    /// Takes back in every library of a source that is left out.
+    pub fn take_libraries_back(&mut self, at: usize) {
+        let out: Vec<Arc<str>> =
+            self.sources.get(at).map(|source| source.libraries.out.iter().cloned().collect()).unwrap_or_default();
+        for library in out {
+            self.leave_library(at, &library, false);
+        }
+    }
+
+    /// Counts, for each source's row, the songs of its libraries left out that come all the same, as
+    /// playlists ticked name them there. Not one that a library that comes has too, unless it is
+    /// unticked, or its source is: only the playlists bring it then.
+    fn count_with_lists(&mut self) {
+        for at in 0..self.sources.len() {
+            if self.sources[at].libraries.out.is_empty() && self.sources[at].libraries.with_lists.is_empty() {
+                continue;
+            }
+            let (songs, source) = (self.songs_chosen(at), &self.sources[at]);
+            let mut comes: HashSet<u64> = HashSet::new();
+            if songs {
+                comes.extend(source.new.iter().filter(|song| !self.without.contains(song)));
+            }
+            let named = source.libraries.named.iter().filter(|(list, ..)| self.lists.contains(&(at, *list)));
+            let (out, kept): (Vec<_>, Vec<_>) = named.partition(|(_, _, library)| source.is_out(Some(library)));
+            comes.extend(kept.iter().map(|(_, song, _)| *song));
+            let mut with_lists: BTreeMap<Arc<str>, usize> = BTreeMap::new();
+            for (_, song, library) in out {
+                if comes.insert(*song) {
+                    *with_lists.entry(library.clone()).or_default() += 1;
+                }
+            }
+            self.sources[at].libraries.with_lists = with_lists.into_iter().collect();
+        }
+    }
+
+    /// The rows of the songs to choose from: those whose titles hold the words looked for, each
+    /// library's under its name when the source has several. Made again only when the words or the
+    /// ticks change.
+    pub fn choosing_rows<'a>(&self, choosing: &'a mut Choosing) -> &'a [ChoosingRow] {
+        let made = |(query, changed): &(String, u64)| *query == choosing.query && *changed == self.without_changed;
+        if choosing.rows_for.as_ref().is_some_and(made) {
+            return &choosing.rows;
+        }
+        let Some(source) = self.sources.get(choosing.source) else { return &[] };
+        let libraries = source.library_counts();
+        let mut ticked: HashMap<&str, usize> = HashMap::new();
+        if !libraries.is_empty() {
+            for song in &source.listed {
+                if let (Some(library), Is::New(hash)) = (&song.library, song.is)
+                    && !self.without.contains(&hash)
+                {
+                    *ticked.entry(library).or_default() += 1;
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        let mut last: Option<&str> = None;
+        for at in choosing.shown(&source.listed) {
+            let library = source.listed[*at].library.as_deref();
+            if last != library
+                && let Some((name, new)) = libraries.iter().find(|(name, _)| Some(&**name) == library)
+            {
+                let ticked = ticked.get(&**name).copied().unwrap_or(0);
+                rows.push(ChoosingRow::Library { name: name.clone(), new: *new, ticked });
+                last = library;
+            }
+            if !source.is_out(library) {
+                rows.push(ChoosingRow::Song(*at));
+            }
+        }
+        choosing.rows = rows;
+        choosing.rows_for = Some((choosing.query.clone(), self.without_changed));
+        &choosing.rows
     }
 
     /// How many of a source's new songs are ticked.
@@ -2207,6 +2734,7 @@ impl Card {
                 self.without.insert(*song);
             }
         }
+        self.count_with_lists();
         self.without_changed += 1;
     }
 
@@ -2313,6 +2841,11 @@ pub(crate) mod tests {
         let (found, ended) = listen(&search);
         assert_eq!(ended, Ended::Everywhere);
         found
+    }
+
+    /// What a search finds in the folder of this name in the tree.
+    pub(crate) fn search_folder(tree: &Tree, name: &str) -> Vec<Source> {
+        search(at(tree, &[name]), Library::default(), Vec::new())
     }
 
     /// What a search says until it ends, and how it ended.
@@ -2458,7 +2991,7 @@ pub(crate) mod tests {
             .collect();
         let hymn = load::import_file(&tree.0.join("Desktop/Hymns/River Song.txt")).unwrap();
         songs.push(Arc::new(load::as_imported(hymn, Path::new("River Song.txt"))));
-        let library = Library { ids: songs.iter().map(|song| song.id).collect(), songs };
+        let library = Library { ids: songs.iter().map(|song| song.id).collect(), songs, ..Library::default() };
         let found = search(at(&tree, &["Downloads", "Desktop"]), library, Vec::new());
         let book = found.iter().find(|source| source.name == "Zpěvník pro zkoušku").unwrap();
         assert_eq!((book.songs, book.here, book.fresh()), (7, 3, 4));
@@ -2471,7 +3004,7 @@ pub(crate) mod tests {
             .into_iter()
             .map(|(song, _)| Arc::new(load::as_imported(song, Path::new("Zkouška.sps"))))
             .collect();
-        let found = search(at(&tree, &["Downloads"]), Library { songs, ids: HashSet::new() }, Vec::new());
+        let found = search(at(&tree, &["Downloads"]), Library { songs, ..Library::default() }, Vec::new());
         let book = found.iter().find(|source| source.name == "Zpěvník pro zkoušku").unwrap();
         assert_eq!((book.here, book.fresh(), book.can_import()), (7, 0, false));
         let mut card = Card::default();
@@ -2498,7 +3031,7 @@ pub(crate) mod tests {
         let songs =
             [Arc::new(load::as_imported(written, &written_file)), Arc::new(load::as_imported(older, &older_file))];
         for (songs, expected) in [(vec![songs[0].clone()], 1), (vec![songs[1].clone()], 1), (songs.to_vec(), 2)] {
-            let library = Library { songs, ids: HashSet::new() };
+            let library = Library { songs, ..Library::default() };
             let found = search(at(&tree, &["Songs"]), library, Vec::new());
             let [source] = found.as_slice() else { panic!("one folder of songs: {found:?}") };
             assert_eq!((source.songs, source.here, source.fresh()), (2, expected, 2 - expected));
@@ -2532,7 +3065,7 @@ pub(crate) mod tests {
             &file,
         );
         here.id = sp_model::Uuid::new_v4();
-        let library = Library { songs: vec![Arc::new(here)], ids: HashSet::new() };
+        let library = Library { songs: vec![Arc::new(here)], ..Library::default() };
         let found = search(at(&tree, &["Documents"]), library, Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         assert_eq!((source.name.as_str(), source.kind), ("Worship Program", Kind::Database));
@@ -2548,7 +3081,7 @@ pub(crate) mod tests {
             [
                 ("Without Words", Is::Out(NoWords::Missing)),
                 ("Harbour Song", Is::New(source.new[1])),
-                ("Harbour Song", Is::Twice),
+                ("Harbour Song", Is::Twice(source.new[1])),
                 ("river song", Is::New(source.new[0])),
                 ("Zion Hill", Is::Here),
             ]
@@ -2562,6 +3095,109 @@ pub(crate) mod tests {
         let found = search(at(&tree, &["Documents"]), Library::default(), Vec::new());
         assert_eq!((found.len(), found[0].why.clone()), (1, Some(load::Why::OpenElsewhere)));
         assert!(!found[0].can_import() && !found[0].can_choose());
+    }
+
+    #[test]
+    fn a_library_in_one_file_and_its_programs_folder_of_data_are_found() {
+        use sp_model::{song_pack_example, verse_database_example};
+        let tree = Tree::new("file-libraries");
+        let songs = verse_database_example::small();
+        tree.write("OpenLP/data/songs/songs.sqlite", &songs);
+        tree.write("OpenLP/data/bibles/Old Bible.sqlite", b"");
+        tree.write("Copies/openlp/songs.sqlite", &songs);
+        tree.write("Copies/openlp/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n{end_of_verse}\n");
+        tree.write("Packs/Sunday.qsp", &song_pack_example::small());
+        tree.write("Packs/Empty.qsp", &song_pack_example::pack(&[("notes.txt", b"Buy lamps")]));
+        tree.write("Packs/No pack.qsp", b"Buy lamps");
+        tree.write("Packs/.hidden.qsp", &song_pack_example::small());
+        tree.write("Packs/Away (cloud).qsp", &song_pack_example::small());
+        tree.write("Packs/Copy (hidden).qsp", &song_pack_example::small());
+        tree.write("Packs/database_new/database_new.script", b"CREATE SCHEMA PUBLIC\n");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tree.0.join("Packs/Sunday.qsp"), tree.0.join("Packs/Link.qsp")).unwrap();
+        let its = Looked { name: PlaceName::Usual(Usual::OpenLp), ..at(&tree, &["OpenLP"]).remove(0) };
+        let places = [vec![its], at(&tree, &["Copies", "Packs"])].concat();
+        let found = search_marked(places);
+        let rows: Vec<(&str, String, Kind, usize, bool)> = found
+            .iter()
+            .map(|source| (source.name.as_str(), source.place.words(), source.kind, source.songs, source.can_import()))
+            .collect();
+        let row = |name: &'static str, place: &str, kind: Kind, songs: usize| {
+            (name, place.to_owned(), kind, songs, songs > 0)
+        };
+        assert_eq!(
+            rows,
+            [
+                row("OpenLP", "OpenLP \u{203a} data", Kind::Folder, 3),
+                row("openlp", "Copies \u{203a} openlp", Kind::Folder, 3),
+                // A song beside the database is found too, in the folder openlp of Copies: a row of files
+                // has its folder as its name, as everywhere.
+                row("openlp", "Copies", Kind::SongFiles, 1),
+                row("Away (cloud).qsp", "Packs", Kind::Folder, 0),
+                row("Empty", "Packs", Kind::Folder, 0),
+                row("Sunday", "Packs", Kind::Folder, 3),
+                row("database_new", "Packs \u{203a} database_new", Kind::Folder, 0),
+            ]
+        );
+        let lines: Vec<String> = [0, 1, 3, 5].iter().map(|at| row_words(&found[*at]).1).collect();
+        assert_eq!(
+            lines,
+            [
+                "Library \u{b7} OpenLP \u{203a} data \u{b7} 3\u{a0}songs",
+                "Library \u{b7} from OpenLP \u{b7} Copies \u{203a} openlp \u{b7} 3\u{a0}songs",
+                "Library \u{b7} from Quelea \u{b7} Packs",
+                "Library \u{b7} from Quelea \u{b7} Packs \u{b7} 3\u{a0}songs",
+            ]
+        );
+        let why: Vec<Option<load::Why>> = found.iter().map(|source| source.why.clone()).collect();
+        let (empty, refused) = (Some(load::Why::NoSongs), Some(load::Why::NotSongPack));
+        assert_eq!(why, [None, None, None, None, empty, None, refused]);
+        assert!(found[3].cloud, "it isn't opened");
+        assert!(found[0].left.iter().any(|left| left.kind == LeftKind::Bibles), "{:?}", found[0].left);
+        for source in [&found[0], &found[1], &found[5]] {
+            let (read, problems) = read_again(source, &|| false, &mut Vec::new());
+            let titles: Vec<&str> = read.iter().map(|(read, _)| read.song.title.as_str()).collect();
+            assert_eq!((titles, problems), (vec!["Harbour", "Lantern", "Meadow"], Vec::new()), "{}", source.name);
+        }
+    }
+
+    /// OpenLP's song database only in the cloud, by itself in a folder, is said and not opened.
+    #[test]
+    fn a_song_database_only_in_the_cloud_is_said() {
+        let tree = Tree::new("cloud-database");
+        tree.write("Copies/openlp/songs.sqlite", b"");
+        tree.write("Copies/openlp/other.sqlite", b"");
+        let begin = Begin {
+            id: 9,
+            places: at(&tree, &["Copies"]),
+            programs: which_library::Asked::default(),
+            library: Library::default(),
+            skip: Vec::new(),
+            limits: Limits::NORMAL,
+            after: None,
+            marks: |entry| Marks { hidden: false, cloud: entry.file_name().to_string_lossy().ends_with(".sqlite") },
+        };
+        let (found, _) = listen(&start_with(Arc::new(AtomicBool::new(false)), begin, || {}).unwrap());
+        let [source] = found.as_slice() else { panic!("one: {found:#?}") };
+        assert_eq!((source.name.as_str(), source.kind, source.cloud), ("songs.sqlite", Kind::Folder, true));
+    }
+
+    #[test]
+    fn a_folder_of_songs_with_marks_is_found_with_its_sets_as_playlists() {
+        let tree = Tree::new("marked-found");
+        let song = b"<song><title>Harbour</title><lyrics>[V1]\n Boats at rest\n</lyrics></song>";
+        tree.write("Documents/Worship/Songs/Harbour", song);
+        let set = b"<set><slide_groups><slide_group name=\"Harbour\" type=\"song\"/></slide_groups></set>";
+        tree.write("Documents/Worship/Sets/Sunday", set);
+        // What is beside the two folders is found by itself.
+        tree.write("Documents/Worship/Old/Hill.cho", b"{title: Hill}\n{start_of_verse}\nUp the hill\n");
+        let found = search(at(&tree, &["Documents"]), Library::default(), Vec::new());
+        let kinds: Vec<(&str, Kind)> = found.iter().map(|source| (source.name.as_str(), source.kind)).collect();
+        assert_eq!(kinds, [("Worship", Kind::Folder), ("Old", Kind::SongFiles)]);
+        assert_eq!(row_words(&found[0]).1, "Song files \u{b7} Documents \u{203a} Worship \u{b7} 1\u{a0}song");
+        let [list] = found[0].playlists.as_slice() else { panic!("one playlist: {found:#?}") };
+        assert_eq!((found[0].fresh(), list.new.len(), list.missing), (1, 1, 0));
+        assert_eq!(read_again(&found[0], &|| false, &mut Vec::new()).0.len(), 1);
     }
 
     #[test]
@@ -2581,7 +3217,17 @@ pub(crate) mod tests {
         let found = search(vec![documents], Library::default(), Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         assert_eq!((source.name.as_str(), source.kind, source.fresh()), ("Our Church", Kind::Folder, 2));
-        assert_eq!((source.listed[0].title.as_str(), source.listed[0].is), ("Lantern", Is::Out(NoWords::InCloud)));
+        // Library by library, in each those that can't come first: whatever order the disk gives.
+        let listed: Vec<(&str, &str, bool)> = source
+            .listed
+            .iter()
+            .map(|song| {
+                let away = song.is == Is::Out(NoWords::InCloud);
+                (song.library.as_deref().unwrap_or_default(), song.title.as_str(), away)
+            })
+            .collect();
+        let expected = [("Fast", "Harbour", false), ("Our Church", "Lantern", true), ("Our Church", "River", false)];
+        assert_eq!(listed, expected);
         assert!(source.caution.is_some(), "a song that can't come is said on the row");
         // Read again for the import, each song with the library it names.
         let mut out = Vec::new();
@@ -2609,12 +3255,13 @@ pub(crate) mod tests {
         let list = format!("River\nFast/Harbour\nHill\n{CLOUD}Lantern\n{sunday}\n{PLAYLIST}Evening|Hill");
         tree.write(&format!("Our Church/{LIST}"), list.as_bytes());
         let river = Arc::new(sp_model::parse_song_text("River", "[Verse 1]\nThe words of River"));
-        let have = Library { songs: vec![river], ids: HashSet::new() };
+        let have = Library { songs: vec![river], ..Library::default() };
         let found = search(at(&tree, &["Our Church"]), have, Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         let lists: Vec<(usize, usize)> = source.playlists.iter().map(|list| (list.new.len(), list.missing)).collect();
         assert_eq!((source.fresh(), lists), (2, vec![(1, 2), (1, 0)]), "River is here, two aren't there");
-        assert_eq!(source.left.len(), 2);
+        // Each playlist left its timer: one kind of thing, and both are counted.
+        assert_eq!(source.left, [LeftBehind { kind: LeftKind::Timers, count: 2, names: Vec::new() }]);
         let (songs, _) = read_again(source, &|| false, &mut Vec::new());
         let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
         assert_eq!(keys, [Some("River"), Some("Fast/Harbour"), Some("Hill")]);
@@ -2651,6 +3298,8 @@ pub(crate) mod tests {
         let source = &found[0];
         let [list] = source.playlists.as_slice() else { panic!("one playlist: {source:#?}") };
         assert_eq!((source.name.as_str(), source.fresh(), list.new.len(), list.missing), ("Church", 2, 2, 1));
+        let from: Vec<&str> = source.libraries.named.iter().map(|(_, _, library)| &**library).collect();
+        assert_eq!(from, ["Main", "Youth"], "where its playlist takes each song from");
         // The import has the songs by the same keys, each for the library it was in.
         let (songs, problems) = read_again(source, &|| false, &mut Vec::new());
         let songs: Vec<(String, String, String)> =
@@ -2712,6 +3361,134 @@ pub(crate) mod tests {
             );
             assert_eq!((source.fresh(), unread), (1, source.playlists.is_empty()), "its song comes all the same");
         }
+    }
+
+    /// A folder library of two: Main, with a song of its own and one that is in the old copy too,
+    /// and the old copy, with that one, one here already and one of its own that a playlist names.
+    pub(crate) fn two_libraries() -> Card {
+        let song =
+            |title: &str, library: &str, is| Listed { title: title.to_owned(), is, library: Some(library.into()) };
+        let list = sp_model::carried::CarriedPlaylist { name: "Sunday".to_owned(), ..Default::default() };
+        let tree = Tree::new("two-libraries");
+        let file = tree.write("Songs/One.cho", b"{title: One}\n{start_of_verse}\nA line\n");
+        let mut found = search(at(&tree, &["Songs"]), Library::default(), Vec::new());
+        let source = Source {
+            name: "Church".to_owned(),
+            read: Read::Files(vec![file]),
+            songs: 5,
+            here: 1,
+            twice: 1,
+            listed: vec![
+                song("Harbour", "Main", Is::Twice(1)),
+                song("River", "Main", Is::New(2)),
+                song("Harbour", "Old copy", Is::New(1)),
+                song("Lantern", "Old copy", Is::New(3)),
+                song("Morning", "Old copy", Is::Here),
+            ],
+            new: vec![1, 3, 2],
+            libraries: Libraries {
+                named: vec![(0, 1, "Old copy".into()), (0, 3, "Old copy".into())],
+                ..Libraries::default()
+            },
+            playlists: vec![playlists_in::Found { list: Arc::new(list), new: vec![1, 3], missing: 0 }],
+            ..found.remove(0)
+        };
+        let mut card = Card::default();
+        card.add(source);
+        card
+    }
+
+    #[test]
+    fn a_whole_library_is_left_out_and_what_another_has_too_comes_from_there() {
+        crate::i18n::with_language(crate::i18n::Language::English, || {
+            let mut card = two_libraries();
+            let counted = |name: &str, new: usize| (Arc::<str>::from(name), new);
+            assert_eq!(card.sources[0].library_counts(), [counted("Main", 1), counted("Old copy", 2)]);
+            card.leave_library(0, "Old copy", true);
+            let source = &card.sources[0];
+            assert_eq!((source.new.as_slice(), source.twice, source.passed_over()), (&[1, 2][..], 0, 3));
+            assert_eq!(source.listed[0].is, Is::New(1), "from the one that comes");
+            assert_eq!((card.new_ticked(), source.notes().as_deref()), (2, Some("Left out: Old copy")));
+            // A playlist's songs come all the same, and the row says from where: only the one
+            // that no library that comes has.
+            card.tick_lists(0, &[0], true);
+            assert_eq!(card.new_ticked(), 3);
+            assert_eq!(
+                card.sources[0].notes().unwrap(),
+                "Left out: Old copy. 1 song from Old copy comes with your playlists"
+            );
+            card.tick_lists(0, &[0], false);
+            // With both out nothing comes, and the row can still take them back.
+            card.leave_library(0, "Main", true);
+            assert_eq!((card.new_ticked(), card.songs_chosen(0), card.sources[0].can_import()), (0, false, true));
+            card.take_libraries_back(0);
+            assert_eq!((card.new_ticked(), card.sources[0].notes()), (3, None));
+        });
+    }
+
+    #[test]
+    fn a_song_unticked_where_it_would_come_from_is_said_to_come_with_the_playlist() {
+        let mut card = two_libraries();
+        card.leave_library(0, "Old copy", true);
+        card.tick_lists(0, &[0], true);
+        let from_old =
+            |card: &Card| card.sources[0].libraries.with_lists.iter().map(|(_, songs)| *songs).sum::<usize>();
+        assert_eq!(from_old(&card), 1, "Harbour comes from Main");
+        card.tick_songs(&[1], false);
+        assert_eq!(from_old(&card), 2, "unticked there, only the playlist brings it");
+        card.tick_songs(&[1], true);
+        assert_eq!(from_old(&card), 1);
+        card.tick(0, false);
+        assert_eq!((from_old(&card), card.new_ticked()), (2, 2), "nothing of Main comes");
+        // The playlist names the song in Main as well: it comes from there.
+        card.sources[0].libraries.named.push((0, 1, "Main".into()));
+        card.tick(0, false);
+        assert_eq!(from_old(&card), 1);
+        // With the old copy back in there is nothing to say.
+        card.leave_library(0, "Old copy", false);
+        assert_eq!(from_old(&card), 0);
+    }
+
+    #[test]
+    fn the_songs_to_choose_from_are_under_their_libraries_names() {
+        let mut card = two_libraries();
+        let mut choosing = Choosing::of(0);
+        let library = |name: &str, new, ticked| ChoosingRow::Library { name: name.into(), new, ticked };
+        let song = ChoosingRow::Song;
+        assert_eq!(
+            card.choosing_rows(&mut choosing),
+            [library("Main", 1, 1), song(0), song(1), library("Old copy", 2, 2), song(2), song(3), song(4)]
+        );
+        // Unticked by itself, the count says so; left out, the library is one row.
+        card.tick_songs(&[3], false);
+        assert!(card.choosing_rows(&mut choosing).contains(&library("Old copy", 2, 1)));
+        card.leave_library(0, "Old copy", true);
+        let rows = card.choosing_rows(&mut choosing);
+        assert_eq!(rows, [library("Main", 2, 2), song(0), song(1), library("Old copy", 2, 0)]);
+        // Only the names over what the words looked for find.
+        choosing.query = "river".to_owned();
+        assert_eq!(card.choosing_rows(&mut choosing), [library("Main", 2, 2), song(1)]);
+        // Back in, with every song it has.
+        card.leave_library(0, "Old copy", false);
+        assert!(card.without.is_empty());
+        // One library has no name over it.
+        let one = &mut card.sources[0];
+        one.listed.iter_mut().for_each(|song| song.library = Some("Main".into()));
+        assert!(one.library_counts().is_empty());
+    }
+
+    #[test]
+    fn an_import_passes_over_a_library_left_out_but_for_the_songs_its_playlists_name() {
+        let tree = load::pro_library::tests::library("pro-library-left-out");
+        let mut found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let source = &mut found[0];
+        source.leave_out("Youth", true);
+        let titles = |source: &Source| -> Vec<String> {
+            read_again(source, &|| false, &mut Vec::new()).0.into_iter().map(|(read, _)| read.song.title).collect()
+        };
+        assert_eq!((source.fresh(), titles(source)), (1, vec!["Lantern Song".to_owned()]));
+        source.libraries.but.insert("Youth/Harbour Lights.pro".to_owned());
+        assert_eq!(titles(source), ["Lantern Song", "Harbour Lights"]);
     }
 
     #[test]
@@ -3012,7 +3789,7 @@ pub(crate) mod tests {
     /// A source read again by itself, with all the room this computer has.
     fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftOut>) -> (Vec<ReadSong>, Vec<String>) {
         let mut room = Room::here();
-        let (songs, mut problems) = read_within(source, until, out, &mut room);
+        let (songs, mut problems) = read_within(source, until, out, &mut Wanted::default(), &mut room);
         problems.extend(room.said());
         (songs, problems)
     }
@@ -3042,15 +3819,280 @@ pub(crate) mod tests {
                 source.name
             );
             let mut room = Room::of(two);
-            let read = read_within(source, &|| false, &mut Vec::new(), &mut room);
+            let read = read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room);
             assert_eq!((read.0.len(), read.1.len()), (2, 0));
             assert_eq!((room.held(), room.said()), (two, vec![said.clone()]));
             // After other files, it may fit by itself.
             let mut room = Room::of(two + 1);
             assert!(room.takes(1));
-            assert_eq!(read_within(source, &|| false, &mut Vec::new(), &mut room).0.len(), 2);
+            assert_eq!(read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room).0.len(), 2);
             assert_eq!(room.said(), [format!("{said} Import it by itself.")]);
         }
+    }
+
+    /// A library brought in only in part goes on where it ended when it is imported again: the
+    /// songs here already, and those unticked, take no room and aren't said to be missing.
+    #[test]
+    fn a_library_imported_again_goes_on_where_there_was_no_more_room() {
+        use sp_model::song_database_example::{Song, files, rich_text};
+        let tree = Tree::new("room-library-again");
+        let words = || rich_text(&[("Verse 1", &["A line made up for this test"])]);
+        let titles = ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5", "Song 6"];
+        let (songs, words) = files(&titles.map(|title| Song::new(title, words())));
+        tree.write("Data/SongWords.db", &words);
+        tree.write("Data/Songs.db", &songs);
+        let found = search(at(&tree, &["Data"]), Library::default(), Vec::new());
+        let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let two: usize = whole[..2].iter().map(|(read, _)| held(read)).sum();
+        let key =
+            |(read, path): &ReadSong| load::import_key(&load::as_imported(read.song.clone(), path), &read.files());
+        let mut wanted = Wanted { without: HashSet::from([key_hash(&key(&whole[2]))]), ..Wanted::default() };
+        let import = |wanted: &mut Wanted| {
+            let mut room = Room::of(two);
+            let read = read_within(source, &|| false, &mut Vec::new(), wanted, &mut room).0;
+            wanted.have.keys.extend(read.iter().map(|song| (key(song), 0)));
+            let titles: Vec<String> = read.into_iter().map(|(read, _)| read.song.title).collect();
+            (titles, room.said())
+        };
+        let (first, said) = import(&mut wanted);
+        assert_eq!((first, wanted.here), (vec!["Song 1".to_owned(), "Song 2".to_owned()], 0));
+        assert!(said.len() == 1 && said[0].contains(": 3 songs were left out"), "{said:?}");
+        let (second, said) = import(&mut wanted);
+        assert_eq!((second, wanted.here), (vec!["Song 4".to_owned(), "Song 5".to_owned()], 2));
+        assert!(said.len() == 1 && said[0].contains(": 1 song was left out"), "{said:?}");
+        assert_eq!(import(&mut wanted), (vec!["Song 6".to_owned()], Vec::new()));
+    }
+
+    /// Of a library half here already, a playlist has both halves: the songs that come now, and those
+    /// that don't, as they are here or came in before. Unticked songs come when it names them.
+    #[test]
+    fn a_playlist_finds_the_songs_here_already_and_those_that_came_from_another_copy() {
+        use load::library::made_up::{LIST, PLAYLIST};
+        let tree = Tree::new("half-here");
+        let sunday = format!("{PLAYLIST}Sunday|River|New/Harbour|Hill|Old/Harbour|Gone");
+        let list = format!("River\nNew/Harbour\nHill\nValley\nMorning\nOld/Harbour\n{sunday}");
+        tree.write(&format!("Church/{LIST}"), list.as_bytes());
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let key = |at: usize| {
+            load::import_key(&load::as_imported(whole[at].0.song.clone(), &whole[at].1), &load::Files::Untold)
+        };
+        assert_eq!((whole.len(), key(1) == key(5)), (6, true), "Harbour is in both");
+        let all = || Wanted {
+            have: HashMap::from([(key(0), 7), (key(2), 3), (key(4), 5)]).into(),
+            without: HashSet::from([key_hash(&key(1)), key_hash(&key(3))]),
+            named: playlists_in::songs_of(&source.playlists),
+            ..Wanted::default()
+        };
+        // Room for one Harbour, not for both.
+        let mut room = Room::of(held(&whole[1].0));
+        let mut first = all();
+        let (songs, told) = read_within(source, &|| false, &mut Vec::new(), &mut first, &mut room);
+        let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
+        assert_eq!((keys, first.here, told, room.said()), (vec![Some("New/Harbour")], 3, Vec::new(), Vec::new()));
+        let mut landed = Landed::default();
+        for (read, _) in songs {
+            landed.came(0, read.key, read.hash, 10);
+        }
+        landed.there(0, std::mem::take(&mut first.there));
+        // Another copy of it in the same import: all of it is here or came, and nothing is missing.
+        assert!(room.is_full());
+        assert!(read_within(source, &|| false, &mut Vec::new(), &mut first, &mut room).0.is_empty());
+        assert!(room.said().is_empty(), "{:?}", room.said());
+        landed.there(1, first.there);
+        for copy in [0, 1] {
+            let places = ["River", "New/Harbour", "Hill", "Old/Harbour", "Gone"].map(|key| landed.place(copy, key));
+            assert_eq!(places, [Some(7), Some(10), Some(3), Some(10), None]);
+        }
+        // From a songbook, whose songs have no keys, it is found too.
+        let mut landed = Landed::default();
+        landed.came(0, None, key_hash(&key(1)), 10);
+        landed.there(1, vec![("Old/Harbour".to_owned(), There::With(key_hash(&key(5))))]);
+        assert_eq!((landed.place(1, "Old/Harbour"), landed.place(0, "Old/Harbour")), (Some(10), None));
+        // Read first from a library left out, for the playlist, it still comes from the one that comes.
+        let mut source = source.clone();
+        source.leave_out("New", true);
+        source.libraries.but = playlists_in::songs_of(&source.playlists);
+        let mut wanted = Wanted { without: HashSet::new(), ..all() };
+        wanted.have.keys.insert(key(3), 6);
+        let mut room = Room::of(held(&whole[1].0));
+        let songs = read_within(&source, &|| false, &mut Vec::new(), &mut wanted, &mut room).0;
+        assert_eq!((songs.len(), songs[0].0.library.as_deref()), (1, Some("Old")));
+        assert!(wanted.there.contains(&("New/Harbour".to_owned(), There::With(songs[0].0.hash))));
+        source.leave_out("New", false);
+        // With only its playlists ticked nothing else is looked at; a song without room is told of.
+        let mut lists = Wanted { only_named: true, ..all() };
+        let mut room = Room::of(0);
+        assert!(read_within(&source, &|| false, &mut Vec::new(), &mut lists, &mut room).0.is_empty());
+        assert_eq!((lists.here, lists.there.len()), (2, 4));
+        assert!(room.said().len() == 1 && room.said()[0].contains(": 1 song was left out"), "{:?}", room.said());
+    }
+
+    /// The same for a library that keeps each song in a document, and for a song the library knows
+    /// by its id alone, as its title was changed here.
+    #[test]
+    fn a_song_document_here_already_isnt_handed_over_and_its_playlist_finds_it() {
+        let tree = load::pro_library::tests::library("pro-library-half-here");
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let source = &found[0];
+        let whole = read_again(source, &|| false, &mut Vec::new()).0;
+        let key = load::import_key(&load::as_imported(whole[0].0.song.clone(), &whole[0].1), &load::Files::Untold);
+        let named = playlists_in::songs_of(&source.playlists);
+        let mut wanted = Wanted { have: HashMap::from([(key, 4)]).into(), named, ..Wanted::default() };
+        let (songs, _) = read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here());
+        let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
+        assert_eq!(keys, [Some("Youth/Harbour Lights.pro")]);
+        assert_eq!(wanted.there, [("Main/Lantern Song.pro".to_owned(), There::At(4))]);
+        let song = sp_model::parse_song_text("River", "[Verse 1]\nA line");
+        let mut read = load::ImportedFile { key: Some("River".to_owned()), ..load::ImportedFile::words(song) };
+        let ids = HashMap::from([(read.song.id, 2)]);
+        let mut wanted = Wanted { ids, named: HashSet::from(["River".to_owned()]), ..Wanted::default() };
+        assert_eq!(wanted.look(&mut read, Path::new("River.txt"), &|| false), None);
+        assert_eq!((wanted.here, wanted.there), (1, vec![("River".to_owned(), There::At(2))]));
+    }
+
+    /// Two presentations of pictures with one title, in two libraries of one folder, their pictures
+    /// of one name too; and a playlist that names the second.
+    fn two_welcomes(name: &str) -> Tree {
+        use sp_model::pro_example::{
+            PICTURE, field, item, number, presentation_of, slide_of, typed_media_action, uuid,
+        };
+        let tree = Tree::new(name);
+        for (library, picture) in [("Main", "the hall"), ("Youth", "the garden behind it")] {
+            let shows = [typed_media_action(&item("Slide1.png", PICTURE, &[]))];
+            let slides = [("a", slide_of("a", &[], [1920.0, 1080.0], &shows))];
+            let folder = format!("Church/Libraries/{library}");
+            tree.write(&format!("{folder}/Welcome.pro"), &presentation_of("Welcome", &slides));
+            tree.write(&format!("{folder}/Slide1.png"), picture.as_bytes());
+        }
+        let place = field(4, &[number(1, 10), field(2, b"Libraries/Youth/Welcome.pro")].concat());
+        let named = [field(1, &uuid("item")), field(2, b"Welcome"), field(4, &field(1, &place))].concat();
+        let list = [field(1, &uuid("sunday")), field(2, b"Sunday"), number(3, 1), field(13, &field(1, &named))];
+        let root = [field(1, &uuid("root")), number(3, 4), field(12, &field(1, &list.concat()))].concat();
+        tree.write("Church/Playlists/Library", &[field(1, b""), number(2, 1), field(3, &root)].concat());
+        tree
+    }
+
+    /// The first of them as version 1.0.1 saved it, its picture a copy of another name.
+    fn welcome_saved_by_1_0_1(tree: &Tree) -> Library {
+        let song = sp_model::from_json(
+            r#"{"format":"softpresenter-presentation","version":2,
+            "id":"00000000-0000-0000-0000-000000000001","title":"Welcome","groups":[{
+            "id":"00000000-0000-0000-0000-000000000002","name":"","color":{"r":1,"g":2,"b":3,"a":255},"slides":[{
+            "id":"00000000-0000-0000-0000-000000000003","objects":[],"enabled":true,
+            "actions":[{"do":"media","id":"00000000-0000-0000-0000-000000000004"}]}]}]}"#,
+        )
+        .unwrap();
+        let picture = crate::home::media_of(song.slide(0).unwrap().1).unwrap();
+        let copy = tree.write("Library/Media/Sunday morning 2.png", b"the hall");
+        Library {
+            ids: HashSet::from([song.id]),
+            songs: vec![Arc::new(song)],
+            bin: load::Bin::from([(picture, (String::new(), copy))]),
+        }
+    }
+
+    #[test]
+    fn presentations_of_pictures_with_one_title_are_known_by_what_they_show() {
+        let tree = two_welcomes("welcomes");
+        let counts = |library: &Library| {
+            let found = search(at(&tree, &["Church"]), library.clone(), Vec::new());
+            assert_eq!(found.len(), 1, "{found:#?}");
+            (found[0].songs, found[0].fresh(), found[0].here, found[0].twice)
+        };
+        assert_eq!(counts(&Library::default()), (2, 2, 0, 0), "they are two");
+        // The library an earlier version saved has the first of them, and it alone.
+        let library = welcome_saved_by_1_0_1(&tree);
+        assert_eq!(counts(&library), (2, 1, 1, 0));
+        let source = &search(at(&tree, &["Church"]), library.clone(), Vec::new())[0];
+        let mut wanted = Wanted {
+            have: load::Lookup::new([(7, library.songs[0].clone())], library.bin.clone()),
+            named: playlists_in::songs_of(&source.playlists),
+            ..Wanted::default()
+        };
+        let songs = read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0;
+        let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
+        assert_eq!((keys, wanted.here, wanted.by_name), (vec![Some("Youth/Welcome.pro")], 1, 0));
+        // Come in, both are found the next time, and the playlist's one is the second.
+        let (read, path) = &songs[0];
+        let second = load::import_key(&load::as_imported(read.song.clone(), path), &read.files());
+        wanted.have.keys.insert(second, 8);
+        assert!(read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0.is_empty());
+        assert_eq!(wanted.there, [("Youth/Welcome.pro".to_owned(), There::At(8))]);
+        // The next month's, of as many slides, shows another picture.
+        tree.write("Church/Libraries/Main/Slide1.png", b"the hall in winter");
+        assert_eq!(counts(&library), (2, 2, 0, 0));
+    }
+
+    /// Their pictures moved away since: the two are here by the names their copies have, and in a
+    /// library that has neither they are two all the same.
+    #[test]
+    fn presentations_whose_pictures_are_gone_are_here_by_their_names_and_two_when_they_are_not() {
+        let tree = two_welcomes("welcomes-gone");
+        for library in ["Main", "Youth"] {
+            std::fs::remove_file(tree.0.join(format!("Church/Libraries/{library}/Slide1.png"))).unwrap();
+        }
+        let counts = |library: Library| {
+            let found = search(at(&tree, &["Church"]), library, Vec::new());
+            (found[0].songs, found[0].fresh(), found[0].here, found[0].twice)
+        };
+        assert_eq!(counts(Library::default()), (2, 2, 0, 0));
+        let mut library = welcome_saved_by_1_0_1(&tree);
+        assert_eq!(counts(library.clone()), (2, 2, 0, 0), "its picture has another name");
+        library.bin.values_mut().for_each(|(name, _)| "Slide1.png".clone_into(name));
+        assert_eq!(counts(library.clone()), (2, 0, 2, 0));
+        // The row says so, and so does sp when nothing there is new.
+        let source = &search(at(&tree, &["Church"]), library.clone(), Vec::new())[0];
+        let known = "2 presentations are taken for ones you have, by the names of their pictures";
+        assert!(source.notes().is_some_and(|notes| notes.contains(known)), "{:?}", source.notes());
+        let said = crate::find_songs_cli::nothing_new("Church", source);
+        assert!(said.starts_with("Church: everything here is already in your library. 2 pres"), "{said}");
+        // The import counts them, to say so.
+        let source = &search(at(&tree, &["Church"]), Library::default(), Vec::new())[0];
+        let have = load::Lookup::new([(7, library.songs[0].clone())], library.bin.clone());
+        let mut wanted = Wanted { have, ..Wanted::default() };
+        assert!(read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0.is_empty());
+        assert_eq!((wanted.here, wanted.by_name), (2, 2));
+    }
+
+    /// Two with pictures as long as each other: the one unticked stays out and the other comes,
+    /// though the import doesn't read the library that Find read first.
+    #[test]
+    fn a_tick_stays_with_its_song_when_an_import_reads_less_than_the_search_did() {
+        let tree = two_welcomes("welcomes-ticked");
+        for (library, picture) in [("Main", b"10 June"), ("Youth", b"10 July")] {
+            tree.write(&format!("Church/Libraries/{library}/Slide1.png"), picture);
+        }
+        let mut source = search(at(&tree, &["Church"]), Library::default(), Vec::new()).remove(0);
+        let hash = |library: &str| {
+            let song = source.listed.iter().find(|song| song.library.as_deref() == Some(library)).unwrap();
+            let Is::New(hash) = song.is else { panic!("new: {song:?}") };
+            hash
+        };
+        let (main, youth) = (hash("Main"), hash("Youth"));
+        source.libraries.out.insert(Arc::from("Main"));
+        for (unticked, comes) in [(main, vec![Some("Youth/Welcome.pro")]), (youth, vec![])] {
+            let mut wanted = Wanted { without: HashSet::from([unticked]), ..Wanted::default() };
+            let songs = read_within(&source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).0;
+            assert_eq!(songs.iter().map(|(read, _)| read.key.as_deref()).collect::<Vec<_>>(), comes);
+        }
+    }
+
+    /// With only its playlists ticked, a document none of them names isn't opened.
+    #[test]
+    fn a_document_no_playlist_names_isnt_read_for_the_playlists_alone() {
+        let tree = load::pro_library::tests::library("only-named");
+        tree.write("Church/Libraries/Main/Torn.pro", b"no song document");
+        let found = search(at(&tree, &["Church"]), Library::default(), Vec::new());
+        let source = &found[0];
+        let told = |only_named: bool| {
+            let named = playlists_in::songs_of(&source.playlists);
+            let mut wanted = Wanted { named, only_named, ..Wanted::default() };
+            read_within(source, &|| false, &mut Vec::new(), &mut wanted, &mut Room::here()).1.len()
+        };
+        assert_eq!((told(false), told(true)), (1, 0));
     }
 
     /// Files that can't be read don't hide from the notice what there was no room for.
@@ -3072,20 +4114,24 @@ pub(crate) mod tests {
         assert_eq!(found.iter().map(|source| source.songs).collect::<Vec<_>>(), [2, 1]);
         let whole = read_again(&found[0], &|| false, &mut Vec::new()).0;
         let mut room = Room::of(whole.iter().map(|(read, _)| held(read)).sum());
-        let mut read = |source: &Source| read_within(source, &|| false, &mut Vec::new(), &mut room);
+        let mut read =
+            |source: &Source| read_within(source, &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room);
         let (first, second) = (read(&found[0]), read(&found[1]));
         assert_eq!((first.0.len(), first.1.len()), (2, 0));
         assert!(second.0.is_empty() && second.1.is_empty());
         // Once it is full the next source isn't read, whatever its kind.
         tree.write("Books/Hymns.sps", sp_model::songbook_examples::SONGBOOK);
         let books = search(at(&tree, &["Books"]), Library::default(), Vec::new());
-        assert!(read_within(&books[0], &|| false, &mut Vec::new(), &mut room).0.is_empty());
+        assert!(read_within(&books[0], &|| false, &mut Vec::new(), &mut Wanted::default(), &mut room).0.is_empty());
         let named = [&found[1].name, &books[0].name].map(|name| crate::import_ahead::too_large_together(name, 2));
         assert_eq!(room.said(), named);
         // Stopped between two files, the next isn't read.
         let times = std::cell::Cell::new(0);
         let until = || times.replace(times.get() + 1) >= 1;
-        assert_eq!(read_within(&found[0], &until, &mut Vec::new(), &mut Room::here()).0.len(), 1);
+        assert_eq!(
+            read_within(&found[0], &until, &mut Vec::new(), &mut Wanted::default(), &mut Room::here()).0.len(),
+            1
+        );
     }
 
     #[test]
@@ -3209,6 +4255,38 @@ pub(crate) mod tests {
             Ended::TooMany.words().unwrap(),
             "It stopped after looking at 200,000 files and folders, the most it looks at, before it had looked everywhere."
         );
+    }
+
+    /// The time ends the looking for more, never the reading of what was found: a library on a slow
+    /// share may take longer than that.
+    #[test]
+    fn what_was_found_is_read_to_its_end_when_the_time_is_over() {
+        const TIME: Duration = Duration::from_secs(3);
+        let tree = Tree::new("slow-library");
+        for (folder, title) in [("First", "Hill"), ("Second", "Tide")] {
+            tree.write(&format!("{folder}/{title}.cho"), song_text(title).as_bytes());
+        }
+        // (The system is asked about a file once its folder is listed.)
+        let begin = |places: &[&str]| Begin {
+            id: 9,
+            places: at(&tree, places),
+            programs: which_library::Asked::default(),
+            library: Library::default(),
+            skip: Vec::new(),
+            limits: Limits { time: TIME, ..Limits::NORMAL },
+            after: None,
+            marks: |_| {
+                std::thread::sleep(TIME);
+                Marks { hidden: false, cloud: false }
+            },
+        };
+        let start = |places: &[&str]| start_with(Arc::new(AtomicBool::new(false)), begin(places), || {}).unwrap();
+        let (two, one) = (start(&["First", "Second"]), start(&["First"]));
+        for (search, ended) in [(two, Ended::TooLong), (one, Ended::Everywhere)] {
+            let (found, how) = listen(&search);
+            let rows: Vec<(&str, usize)> = found.iter().map(|source| (source.name.as_str(), source.songs)).collect();
+            assert_eq!((rows, how), (vec![("First", 1)], ended));
+        }
     }
 
     #[test]

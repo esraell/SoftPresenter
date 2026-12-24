@@ -4,8 +4,9 @@
 // Served by the app, the page starts here (window.SP_REMOTE). In the prototype, ?remote=fixture plays the app's captured
 // samples through a stand-in socket, so the checks can run it without an app.
 //
-// Running the show works from here. Changing songs, playlists or settings is done at the computer for now: the app's Undo
-// doesn't cover changes from a page yet (step 2 of the API), and this page never changes the app's data behind its back.
+// Running the show works from here, and so does arranging the playlists; a song's words and the settings are changed at the
+// computer for now. Every change goes to the app through remoteChange, and this page shows it once the app has made it. The page
+// has no Undo of its own yet, so what takes something away asks first.
 
 const REMOTE_MODE = window.SP_REMOTE === true ? 'app' : window.SP_REMOTE === 'fixture' || new URLSearchParams(location.search).get('remote') === 'fixture' ? 'fixture' : null;
 const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode: null, socket: null, epoch: null, version: 0, parts: {}, you: null, offset: 0, nextId: 1, waiting: new Map(), overdue: new Set(), clock: null, heard: 0, since: 0, retry: 500,
@@ -17,9 +18,9 @@ const REMOTE = { uploads: [], queue: [], lastStep: 0, libs: {}, on: false, mode:
 // A connection that doesn't open within OPEN_WITHIN is tried again; one with nothing heard for SILENT_FOR is dead.
 const NO_ANSWER = 6000, LATE = 3000, OPEN_WITHIN = 10000, SILENT_FOR = 30000;
 const NO_ANSWER_SAID = 'Waiting for SoftPresenter to answer. Try again in a moment.';
-const AT_THE_COMPUTER = 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.';
+const AT_THE_COMPUTER = 'Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.';
 // Taking something off the screens is never refused for what else waits: the app refuses by its age one that comes too late.
-const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
+const takesOff = ([a, b, c]) => a === 'clear' || ((a === 'message' || a === 'prop' || a === 'words') && b === 'hide') || (a === 'stage' && b === 'message' && c === 'clear');
 const serverNow = () => Date.now() + REMOTE.offset;
 // The app's values are checked where they come in: ids are plain words (a Uuid, a hex rev), colours are #rrggbb. Anything
 // else is dropped, so nothing the app sends can change what an action's arguments are, or what a style does.
@@ -27,7 +28,7 @@ const ID = /^[\w-]{1,64}$/, okId = x => typeof x === 'string' && ID.test(x), okC
 const ANSWERS = new Set(['outside:reload', 'outside:keep', 'mirror:allow', 'mirror:deny']);
 // An id from a name, with nothing in it an action could split on (a name may hold a comma or a colon).
 const nameId = (p, name) => p + [...String(name)].reduce((h, c) => (Math.imul(h, 31) + c.codePointAt(0)) >>> 0, 2166136261).toString(36);
-const REASON = { edit: 'Changing songs, playlists and settings is done at the computer for now. Running the show works from here.', settings: 'Settings are changed at the computer.' };
+const REASON = { edit: AT_THE_COMPUTER, settings: 'Settings are changed at the computer.' };
 // The sample's names, kept for the checks: none may show once the app's state has come.
 const SAMPLE_NAMES = [...DOC.songs.map(x => x.title), ...DOC.playlists.map(x => x.name), ...DOC.libraries.map(x => x.name), ...DOC.media.map(x => x.name), ...DOC.timers.map(x => x.name), ...DOC.messages.map(x => x.name),
   ...DOC.props.map(x => x.name), ...DOC.macros.map(x => x.name), ...DOC.screens.map(x => x.name), ...DOC.stageLayouts.map(x => x.name), ...((DOC.voxlive || {}).screens || []).map(x => x.name)];
@@ -35,7 +36,7 @@ const SCREEN_LIKE = clone(DOC.screens.find(x => x.kind === 'Audience') || DOC.sc
 
 /* ───────── the socket ───────── */
 function remoteStart(mode = REMOTE_MODE) {
-  remoteSliders();
+  remoteSliders(); remoteMenus();
   REMOTE.mode = mode; REMOTE.on = true; REMOTE.status = 'connecting';
   emptyDoc(); render(); remoteConnect();      // only reads are sent until someone presses something
   clearInterval(REMOTE.watch); REMOTE.watch = setInterval(remoteWatch, 5000);
@@ -134,7 +135,7 @@ function remoteOnAudience() {
 }
 function remoteTake(m) {
   if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
-  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
+  if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true); remoteLevel();
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
   else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); if (m.parts && m.parts.live) remoteBand(); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
@@ -173,7 +174,10 @@ const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
 // `parts`: the parts of the state the press counts on, as this page shows them (docs/remote-api.md, `expect`): changed since, it is refused.
-function remoteSend(args, quiet, at = Date.now(), ask, parts) {
+// (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too, but remoteChange says what comes of it.
+const remoteSeen = parts => ({ version: REMOTE.version, epoch: REMOTE.epoch, parts });
+function remoteSend(args, how, at = Date.now(), ask, parts) {
+  const quiet = !!how && how !== 'change', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
@@ -184,15 +188,38 @@ function remoteSend(args, quiet, at = Date.now(), ask, parts) {
     if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(parts ? { expect: { version: REMOTE.version, epoch: REMOTE.epoch, parts } } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
-  }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(expect ? { expect } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
+  }).then(r => { const says = how ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
+// Every change to what is kept goes to the app through here, and nowhere else: a song, a playlist, a picture. Nothing on this
+// page changes until the app has changed it. `seen`: the parts the change counts on (see remoteSend); when somebody else has
+// changed one of them meanwhile, the app refuses and says so in its own words, and the page shows it as it is now. When the app
+// asks before it does it, its question is this page's sheet, and the same change goes again with the yes. One change at a time:
+// a second one pressed before the first is answered would count on what the first is about to change.
+// The answer is the app's reply; a question not answered with yes is { ok: false, no: true }.
+async function remoteChange(args, seen) {
+  if (pageRole() === 'buttons') { refuse(AT_THE_COMPUTER); return { ok: false }; }
+  if (REMOTE.changing) { refuse(NO_ANSWER_SAID); return { ok: false, busy: true }; }
+  const expect = Array.isArray(seen) ? remoteSeen(seen) : seen || null;
+  const send = async token => { REMOTE.changing = true; try { return await remoteSend(args, 'change', undefined, token, expect); } finally { REMOTE.changing = false; } };
+  let r = await send(); const ask = !r.ok && r.data && r.data.ask;
+  if (ask) {
+    const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
+    const yes = await new Promise(done => { remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'OK'), () => done(true)); state.sheet.shut = () => done(false); });
+    if (!yes) return { ok: false, no: true };
+    r = await send(ask.token);
+  }
+  const says = remoteSays(r); if (says) refuse(says);
+  return r;
+}
+// The same, for a change whose result isn't on view here: the app's own word of it goes in the notices.
+const remoteChangeSaid = (args, seen) => remoteChange(args, seen).then(r => { if (r.ok && r.text) toast(r.text); return r; });
 
 /* ───────── the app's state, as this page's ───────── */
 function emptyDoc() {      // never through clear(): only reads go to the app until someone presses something
   Object.assign(state, { live: null, on: null, mediaOn: null, mediaPl: null, propsOn: [], message: null, ann: null, vox: null, cue: null, heldDeck: null, heldBible: null }); undoStack = []; redoStack = [];
   Object.assign(DOC, { songs: [], libraries: [], playlists: [{ id: 'rpl:', name: 'Connecting…', items: [] }], media: [], mediaPlaylists: [], timers: [], messages: [], props: [], macros: [], audio: [], versions: [], groups: [], screens: [] });      // nothing of the sample shows on the real page
-  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
+  state.src = { type: 'pl', id: 'rpl:' }; state.openItem = null; REMOTE.lined = false; REMOTE.last = undefined; REMOTE.frontName = undefined; state.mode = 'show'; state.edit.target = null; state.mediaView = null; state.picked = { deck: null, set: [] }; state.songPick = []; state.mediaPick = []; state.itemPick = [];
   NOTES.length = 0;
 }
 const TEST_PATTERNS = { ColorBars: 'bars', Grid: 'grid', White: 'white' };
@@ -247,9 +274,9 @@ function remoteApply(all, changed = []) {
   // The typed message is the app's own kept one, marked `quick` in its list; the Messages plate shows it as its own, never among
   // the saved cards. An app that doesn't say (before dev.36) is read by that message's English name, as well as can be done.
   if (has('messages')) { const list = P.messages || [], says = list.some(m => typeof m.quick === 'boolean');
-    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: 'Band', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
+    DOC.messages = list.map(m => ({ id: nameId('rm', m.name), name: m.name, text: m.text || '', leaves: m.leaves_after || 0, look: '', showing: !!m.showing, quick: says ? m.quick === true : m.name === 'Quick message' })); }
   if (has('props')) DOC.props = (P.props || []).map(p => ({ id: nameId('rp', p.name), name: p.name, clears: p.clears_after || 0, objects: [], showing: !!p.showing }));
-  if (has('macros')) DOC.macros = (P.macros || []).map((m, n) => ({ id: nameId('rc', m.name), name: m.name, color: SWATCHES[2 + n % 6], atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
+  if (has('macros')) DOC.macros = (P.macros || []).map(m => ({ id: nameId('rc', m.name), name: m.name, color: okColour(m.color), atStart: !!m.startup, steps: [], appSteps: m.steps || [] }));
   if (has('versions')) DOC.versions = ((P.versions || {}).versions || []).filter(v => okId(v.id)).map(v => ({ id: v.id, name: v.name }));
   if (has('screens')) DOC.screens = ((P.screens || {}).screens || []).map((x, n) => ({ ...clone(SCREEN_LIKE), id: 'rs' + n, name: x.name, kind: x.kind === 'stage' ? 'Stage' : 'Audience', on: x.shown !== false, doing: x.doing || '', tone: x.tone }));
   if (all) remoteSend(['groups'], true).then(r => { if (r.ok && Array.isArray(r.data)) { DOC.groups = r.data.map(g => ({ name: g.group, color: okColour(g.color), key: g.key || '', names: g.names || [] })); render(); } });      // the groups' colours, for the dots under the slides
@@ -288,7 +315,8 @@ function remotePlaylists() {
   // A built-in playlist shows its label in the app's language ("Culto") while its stored name ("Service") keeps its id the
   // same through a language switch; commands name it by its number (the app refuses the stored name while it shows another)
   const shown = x => (typeof x.label === 'string' && x.label) || x.name;
-  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  DOC.playlists = (P.playlists || []).map(p => ({ id: nameId('rpl', p.name), name: shown(p), labelled: shown(p) !== p.name, num: p.number, rev: p.rev, orderRev: p.order_rev, front: !!p.front, items: p.front ? frontItems : [], count: !p.front && Number.isInteger(p.items) ? p.items : undefined }));      // count: for a playlist that is not open, what the app says is in it (headers counted too: the app sends one number); the open one counts its own rows
+  REMOTE.listNames = { ...REMOTE.listNames, ...Object.fromEntries(DOC.playlists.map(p => [p.id, p.name])) };      // one renamed or deleted since is still named to the app, which says what became of it
   DOC.songCount = Number.isInteger((P.library || {}).songs) ? P.library.songs : undefined;      // and how many songs the library has, however many the page has read
   if (!DOC.playlists.length) DOC.playlists = [{ id: nameId('rpl', front.name || ''), name: shown(front) || 'Playlist', front: true, items: frontItems }];
   const libSongs = remoteLibrarySongs();
@@ -381,7 +409,7 @@ function remoteLive() {
     state.live = deck ? { deck: deck.key, q: deck.seq ? deck.seq.indexOf(s) : s, s } : null;
     const was = state.on;
     state.on = { slide: sl ? clone(sl) : wordsSlideFrom({ words: on.words, group: '' }, L.thumb), songId: song ? song.id : null, kind: on.kind === 'passage' ? 'bible' : 'songs', raw: true, bg: '#000000',
-      title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
+      title: on.song || '', group: sl ? sl.group : '', n: on.slide, total: on.slides, hidden: !!L.words_hidden, tr: DOC.settings.transition, stamp: was && was.title === on.song && was.n === on.slide ? was.stamp : Date.now() };
     state.on.slide.img = L.thumb || state.on.slide.img;
   }
   const media = REMOTE.parts.media || {};
@@ -443,7 +471,7 @@ function remoteAudio() {
   if (a.track && at < 0 && !REMOTE.tracksAsked) { REMOTE.tracksAsked = true;
     remoteSend(['audio'], true).then(r => { REMOTE.tracksAsked = false; if (r.ok && Array.isArray(r.data)) { REMOTE.tracks = r.data.filter(x => typeof x === 'string'); remoteAudio(); render(); } }); }
   const list = names.length ? names : a.track ? [a.track] : [];
-  DOC.audio = [{ id: 'app', name: 'Audio', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
+  DOC.audio = [{ id: 'app', name: '', tracks: list.map(n => ({ name: n, length: n === a.track ? Math.round((a.length_ms || 0) / 1000) : 0 })) }];
   Object.assign(state.audio, { pl: 'app', track: Math.max(0, list.indexOf(a.track)), playing: !!a.playing && !a.paused, muted: !!a.mute, volume: a.volume == null ? state.audio.volume : a.volume,
     shuffle: !!a.shuffle, through: !!a.through, loop: !!a.loop, crossfade: a.crossfade || 0 });
   remoteAudioPlace();
@@ -473,14 +501,15 @@ function remoteSliders() { if (remoteSliders.done) return; remoteSliders.done = 
     settle('vseek', () => { if (item && item === state.mediaOn) remoteSend(['video', 'seek', String(to)]); });
   };
   const soundLevel = TYPED.soundLevel;
-  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); renderRight(); refuse('The volume videos play at is set at the computer for now.'); };      // the app has no command for it yet; the slider goes back
+  TYPED.soundLevel = (v, el) => { if (!REMOTE.on) return soundLevel(v, el); if (!atBox()) { renderRight(); return refuse('The volume videos play at is set at the computer for now.'); }      // the slider goes back
+    soundLevel(v, el); settle('soundLevel', () => remoteSend(['video', 'level', String(Math.round(+v))]).then(r => { if (!r.ok) remoteLevel(); })); };      // refused: back to the app's
   TYPED.volume = (v, el) => { volume(v, el); if (REMOTE.on) settle('volume', () => remoteSend(['audio', 'volume', String(Math.round(+v))])); };
   C.crossfade = v => REMOTE.on ? remoteSend(['audio', 'crossfade', String(+v)]) : cross(v); }
 
 // All Songs: the app's list, each song with its own id (asked for when All Songs is opened, and again when the library changes)
 function remoteFetchSongs() {
   const rev = (REMOTE.parts.library || {}).rev;
-  remoteSend(['songs'], true).then(r => {
+  return remoteSend(['songs'], true).then(r => {
     if (!r.ok || !Array.isArray(r.data)) return;
     REMOTE.library = { rev, songs: r.data.filter(x => x && okId(x.id)).map(x => ({ id: x.id, num: x.number, title: x.title })) };
     remotePlaylists(); fixState(); render();
@@ -566,11 +595,19 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
 // What the audience sees of the slides and pictures, as far as a step can change it
 const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id, (M.announcements || {}).item]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
+// Hide the Words and Show Again are the app's to carry out: what is hidden, and what a clear took off, only it knows. The page's
+// picture changes when the app says the words are hidden (remoteLive), and stays as it is when it says no (its why is shown, as for any press).
+const WORDS_KEYS = { hideWords: 'hide', showAgain: 'show' };
+remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; if (!word) return orig(does, e); if (e) e.preventDefault(); remoteSend(['words', word]); return true; });
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
 remoteWrap('showMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['media', 'show', REMOTE.mediaById ? m.id : m.num || m.name]); });
 remoteWrap('playMediaPlaylist', (orig, id) => { const mp = byId(DOC.mediaPlaylists, id); if (mp) remoteSend(['media-playlist', 'play', mp.name]); });
+// The announcements layer: a presentation, or a picture or video, by its own id
+remoteWrap('playAnnSong', (orig, id) => { const s = songById(id), n = s && (s.appId || s.num); if (n) remoteSend(['announce', n]); });
+remoteWrap('playAnnMedia', (orig, id) => { const m = mediaById(id); if (m) remoteSend(['announce', 'media', REMOTE.mediaById ? m.id : m.num || m.name]); });
+remoteWrap('versionKeep', (orig, keep) => remoteSend(['version', 'keep', keep ? 'on' : 'off']));
 remoteWrap('versionUse', (orig, id, keep) => remoteSend(id ? ['version', 'use', versionName(id), ...(keep ? ['--keep'] : [])] : ['version', 'off']));
 // A change is refused, and what the page would have said after it ("Added 2 songs…") is not said: in the same turn a
 // notice is dropped.
@@ -579,9 +616,13 @@ remoteWrap('toast', (orig, ...a) => { if (!REMOTE.refusedNow) return orig(...a);
 // A sheet that could only end in that sentence says it at once, instead of asking for a name first (14 December: the app's
 // test found the import sheet; these are its kin). None of them leads to anything the app is sent. The page's own
 // question, signing out, asks through the real one.
-const remoteConfirm = confirmDo;
-for (const name of ['ask', 'confirmDo', 'pickSong']) remoteWrap(name, () => refuse(AT_THE_COMPUTER));
+// One whose answer the app is sent says so itself (APP_KEEPS, its last argument).
+const remoteConfirm = confirmDo, remoteAsk = ask, appKeeps = a => !!a.length && !!a[a.length - 1] && a[a.length - 1].app === true;
+for (const name of ['ask', 'confirmDo']) remoteWrap(name, (orig, ...a) => appKeeps(a) && remoteMay('change') ? orig(...a) : refuse(AT_THE_COMPUTER));
+remoteWrap('pickSong', (orig, ...a) => { if (!appKeeps(a) || !remoteMay('change')) return refuse(AT_THE_COMPUTER); if (REMOTE.library) return orig(...a);      // every song of the library, read first if it wasn't yet
+  remoteFetchSongs().then(() => REMOTE.library ? orig(...a) : refuse('SoftPresenter said no.')); });
 remoteWrap('renameInPlace', () => { refuse(AT_THE_COMPUTER); return true; });      // a name is not opened for typing either (true: it was dealt with, so no sheet is asked for)
+remoteWrap('slideOp', () => refuse(AT_THE_COMPUTER));      // a slide's words aren't all here, so it isn't copied from here either
 remoteWrap('exportSheet', () => refuse('Exporting is done at the computer for now.'));
 remoteWrapA('mode', (orig, [m]) => REASON[m] ? refuse(REASON[m]) : orig([m]));      // Edit isn't on the page yet: a tap says so
 remoteWrapA('out', (orig, [k]) => remoteSend([k, state[k] ? 'off' : 'on']));
@@ -608,17 +649,117 @@ remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
 // A media tile's Delete… (16 December): the app takes the item out of the bin, and a file sent from a page with it; the
 // owner: "yes it should be able to remove and add media", the room's phone too. The app asks first, once, in its own words: what
 // still uses it, and whether its file goes too (23 December). It refuses what is on the screens, without a question.
-async function remoteDeleteMedia(m) {
-  const args = ['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name], said = r => { if (r.ok) { if (r.text) toast(r.text); } else refuse(r.text || 'SoftPresenter said no.'); };
-  const r = await remoteSend(args, true), ask = !r.ok && r.data && r.data.ask;
-  if (!ask) return said(r);
-  const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
-  remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'Delete'), () => remoteSend(args, true, undefined, ask.token).then(said));
-}
+const remoteDeleteMedia = m => remoteChangeSaid(['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name]);
 remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
-for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'newSong', 'importSheet', 'audioNew', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+for (const name of ['transSheet', 'messageEdit', 'timerEdit', 'propNew', 'macroNew', 'importSheet', 'macroStepDel', 'macroAtStart']) remoteWrapA(name, () => refuse(REASON.edit));
+/* ───────── the menus ───────── */
+// A menu here holds what the app takes from a page like this one, and nothing else. Its lines say so where they are written
+// (`app`, see openMenu). A heading, a rule or a line that leads to more goes when nothing is left under it.
+const remoteMay = who => who === 'show' || (!!who && pageRole() !== 'buttons' && (pageRole() !== 'room' || (who !== 'password' && (who !== 'box' || atBox()))));
+function remoteLines(items) {
+  const kept = [], out = [];
+  for (const it of items) { if (!it) continue;
+    if (it.sep || it.head || (it.app && remoteMay(it.app))) kept.push(it);
+    else if (!it.app && it.sub) { const sub = remoteLines(it.sub); if (sub.length) kept.push({ ...it, sub }); } }
+  kept.forEach((it, n) => { const next = kept[n + 1], bare = !next || next.sep || next.head;
+    if (it.head ? !bare : it.sep ? out.length && !out[out.length - 1].sep : true) out.push(it); });
+  while (out.length && out[out.length - 1].sep) out.pop();
+  return out;
+}
+// The things that have a menu here (their ⋯ shows). Of the others every line is done at the computer.
+const remoteHasMenu = kind => kind === 'media' || (kind === 'importMenu' ? atBox() : ['song', 'item', 'pl', 'addItem'].includes(kind) && pageRole() !== 'buttons');
+// (wrapped when the page starts as a remote: some are defined after this file)
+function remoteMenus() { if (remoteMenus.done) return; remoteMenus.done = true;
+  for (const kind of ['song', 'item', 'slide', 'pl', 'lib', 'addItem', 'media', 'mediaSrc', 'transAll', 'version', 'importMenu', 'track', 'audioPl', 'message', 'prop', 'timer', 'macro']) {
+    const orig = M[kind]; M[kind] = args => REMOTE.on ? remoteLines(orig(args)) : orig(args); } }
+/* ───────── the playlists ───────── */
+// What show.js does to a playlist is a command of the app's here. An item goes by its own id, so it is that item wherever it has
+// been moved to; a playlist by its name, or by its number and the order it was read in when the name wouldn't do (two share it, it is a number, or it
+// is the app's own name for it, shown in the app's language); a place is counted in
+// the playlist as this page shows it, and the app refuses it when that has changed.
+const remoteItem = id => { const it = byId((frontPl() || {}).items || [], id); return it ? it.uid || String(it.num) : /^ru/.test(id) ? id.slice(2) : ''; };
+const remoteItems = ids => ids.length === 1 ? [remoteItem(ids[0])] : ids.map(remoteItem).map(x => /^\d{1,5}$/.test(x) ? x : '#' + x);
+const remoteList = id => { const p = byId(DOC.playlists, id); if (!p) return { name: (REMOTE.listNames || {})[id] || '', rev: [] };      // gone since: the app says so
+  const byNumber = p.labelled || /^#?\d+$/.test(p.name.trim()) || DOC.playlists.filter(x => x.name.trim().toLowerCase() === p.name.trim().toLowerCase()).length > 1;
+  return byNumber && Number.isSafeInteger(p.num) && okId(p.orderRev) ? { name: String(p.num), rev: ['--rev', p.orderRev] } : { name: p.name, rev: [] }; };
+const remoteSongIds = songs => songs.map(id => songById(id)).map(s => s && (s.appId || s.num)).filter(Boolean).map(String);
+// A sheet that asked for a name stays, with what was typed, until the app has taken it (false: see ask).
+const remoteFromSheet = change => { const sheet = state.sheet; change.then(r => { if (r.ok && sheet && state.sheet === sheet) closeSheet(); }); return false; };
+remoteWrap('playlistNew', (orig, name) => remoteFromSheet(remoteChange(['playlist', 'new', name])));      // it isn't opened: that would put it in front at the computer too
+remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists, id), l = remoteList(id); if (p && p.name === name) return; return remoteFromSheet(remoteChange(['playlist', 'rename', l.name, 'to', name, ...l.rev], ['playlists'])); });
+remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
+  remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
+async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
+  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists']); if (!r.ok) break; if (r.text) said.push(r.text); }
+  if (said.length) toast(said.join(' ')); return r; }
+remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
+remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);
+  return remoteFromSheet(remoteChange(['playlist', 'new', name]).then(r => { if (r.ok) remoteSongsInto(() => { const p = DOC.playlists.find(x => x.name === name); return p ? remoteList(p.id) : { name, rev: [] }; }, ids); return r; })); });
+// Into the playlist in front, at its place; or, when another has been put in front while a sheet was open, at the end of the one meant
+remoteWrap('addItem', (orig, it, into = (playlist() || {}).id, at) => {
+  const f = frontPl() || {}, front = f.id === into, l = remoteList(into), where = front ? ['at', String((at == null ? afterOpen(f) : at) + 1)] : [], mp = it.mp && byId(DOC.mediaPlaylists, it.mp), m = it.media && mediaById(it.media);
+  const what = it.kind === 'song' ? ['add', ...remoteSongIds([it.song])] : it.kind === 'media' ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : it.kind === 'mediaPlaylist' ? ['media-playlist', mp && mp.id] : ['header', 'placeholder'].includes(it.kind) ? [it.kind, it.name] : [];
+  if (!what[1]) return refuse(AT_THE_COMPUTER);
+  return remoteFromSheet(remoteChange(['playlist', ...what, ...where, ...(front ? [] : [it.kind === 'song' ? 'to' : 'in', l.name, ...l.rev])], [front ? 'playlist' : 'playlists'])); });
+remoteWrap('moveItems', (orig, ids, to) => { remoteChange(['playlist', 'move', ...remoteItems(ids), 'to', String(to + 1)], ['playlist']); });
+remoteWrap('fillItem', (orig, id, { song, media }) => { const m = media && mediaById(media), what = media ? ['media', m && (REMOTE.mediaById ? m.id : String(m.num || m.name))] : remoteSongIds([song]);
+  if (!what[what.length - 1]) return refuse(AT_THE_COMPUTER); remoteChange(['playlist', 'fill', remoteItem(id), 'with', ...what], ['playlist']); });
+// The computer takes items out at once, since its Undo puts them back; here it is asked
+remoteWrap('removeItems', (orig, ids) => { if (!remoteMay('change')) return refuse(AT_THE_COMPUTER);
+  const rev = playlist().rev, seen = remoteSeen(['playlist']), gone = playlist().items.filter(i => ids.includes(i.id)), named = gone.map(i => (decks().find(d => d.key === i.id) || {}).title || i.name || ''); if (!gone.length) return;
+  remoteConfirm('Remove from Playlist', html`<span class="rm-content">${named.join(', ')}</span>`, 'Remove', () => { remoteChange(['playlist', 'remove', ...remoteItems(gone.map(i => i.id))], (frontPl() || {}).rev === rev ? ['playlist'] : seen); }); });
+// Only what these take can be dropped: items and songs, pictures and videos, in the playlists
+remoteWrap('dropFor', (orig, ...a) => { const t = orig(...a); if (!t || t.what === 'stay' || !remoteMay('change')) return null;
+  return ['moveItem', 'mediaAfterItem', 'mediaInSlot'].includes(t.what) || (t.what === 'songTo' && t.type === 'pl') || (['findToItem', 'findInSlot'].includes(t.what) && dragging.args[0] === 'song') ? t : null; });
+/* What a Room box takes from its phone, and from a page signed in with its password, though nobody is at its computer to do it: how loud
+   videos play, a song's theme, transition and loop, a new song and a new audio playlist. The app says which it is (you.room_box) and
+   decides; at an ordinary computer each still says where it is done. */
+const atBox = () => REMOTE.on && !!REMOTE.you && REMOTE.you.room_box === true && pageRole() !== 'buttons';
+// How loud videos play is in the state only while one plays, so it is asked for as the page connects
+function remoteLevel() { if (atBox()) remoteSend(['video', 'level'], true).then(r => { const v = r.ok && r.data && r.data.level; if (typeof v === 'number') { DOC.settings.sound.video.level = v; renderRight(); } }); }
+// The app's themes, by id and name; null, with why, when it doesn't say
+const remoteThemes = () => remoteSend(['themes', '--ids'], true).then(r => { if (!r.ok) { refuse(r.text || 'SoftPresenter said no.'); return null; }
+  return ((r.data && r.data.themes) || []).filter(t => t && okId(t.id) && t.name).map(t => ({ id: t.id, name: String(t.name) })); });
+// A song's theme, transition and loop aren't in the state: the menu opens at once with the three grey, and they are ticked as the app answers
+remoteWrap('songLook', (orig, s) => {
+  const id = s.appId || (s.passage ? null : s.num); if (!atBox() || !id) return orig(s);
+  const theme = { t: 'Theme', app: 'change', dim: true, sub: [] }, trans = { t: 'Transition', app: 'change', dim: true, sub: [] }, loop = { t: 'Loop to First Slide', app: 'change', dim: true }, set = (...a) => remoteChange(['song', a[0], id, ...a.slice(1)]);
+  remoteSend(['song', 'info', id], true).then(async r => {
+    if (!r.ok || !r.data) return refuse(r.text || 'SoftPresenter said no.');
+    const themes = await remoteThemes(), d = r.data, plain = k => String(k).replace(/[\s_]/g, '').toLowerCase(), was = d.transition; if (!themes) return;
+    theme.sub = [{ t: 'The songs theme', on: !themes.some(t => t.name === d.theme) && d.theme !== 'Blank', f: () => set('theme', 'main') }, ...themes.map(t => ({ t: t.name, on: t.name === d.theme, f: () => set('theme', t.id) }))];
+    // The seconds it has are kept when another kind is chosen, and the app keeps its direction
+    const secs = was && was.seconds > 0 ? Math.round(was.seconds * 100) / 100 : .7;
+    trans.sub = transitionSub(was && { kind: TRANSITIONS.find(k => plain(k) === plain(was.kind)) }, v => v ? set('transition', ...v.kind.toLowerCase().split(' '), String(v.kind === 'Cut' ? 0 : secs)) : set('transition', 'none'));
+    trans.sub[0].t = 'Usual';      // which one that is, this page isn't told
+    loop.on = !!d.loops; loop.f = () => set('loop', d.loops ? 'off' : 'on');
+    theme.dim = trans.dim = loop.dim = false;
+    if (state.menu && state.menu.stack.some(list => list.includes(loop))) renderMenu();
+  });
+  return [theme, trans, loop];
+});
+// New Presentation: the sheet with the app's themes. It stays open, with what was typed, until the app has made the song.
+remoteWrapA('newSong', orig => { if (!atBox()) return refuse(REASON.edit); remoteThemes().then(themes => { if (themes) { REMOTE.themes = themes; orig([]); } }); });
+remoteWrap('newSongMake', (orig, a) => {
+  const pl = state.src.type === 'pl' ? playlist() : null, lib = state.src.type === 'lib' && state.src.id !== 'all' ? byId(DOC.libraries, state.src.id) : null, has = a.words.trim();
+  const at = pl ? pl.items.findIndex(i => i.id === state.openItem) : -1, create = $('npCreate'); if (create) create.disabled = true;
+  remoteChangeSaid(['song', 'new', a.title, ...(a.start === 'blank' ? ['--blank'] : has ? ['--words', a.words] : []), ...(a.theme ? ['--theme', a.theme] : []),
+    ...(pl ? ['--playlist', remoteList(pl.id).name, ...(at < 0 ? [] : ['at', String(at + 2)])] : [])], pl ? ['playlist', 'playlists'] : null).then(async r => {      // right after the open item, as at the computer
+    const open = $('npCreate') === create; if (!r.ok) { if (open && create) create.disabled = false; return; }
+    if (open) closeSheet();
+    const id = r.data && r.data.id; if (!okId(id)) return;
+    if (has && (a.author || a.ccli)) await remoteChange(['song', 'info', id, ...(a.author ? ['author=' + a.author] : []), ...(a.ccli ? ['ccli=' + a.ccli] : [])]);
+    if (lib) await remoteChange(['library', 'add', id, 'to', lib.name]);
+  });
+  return false;
+});
+// A new audio playlist, by its name. Which one the page's list shows is still chosen at the computer.
+remoteWrapA('audioNew', () => { if (!atBox()) return refuse(REASON.edit);
+  remoteSend(['audio', 'playlists'], true).then(r => { if (!r.ok) return refuse(r.text || 'SoftPresenter said no.');
+    const have = (Array.isArray(r.data) ? r.data : []).map(n => ({ name: String(n).replace(/ \(\d+ tracks\)$/, '') }));
+    remoteAsk('New audio playlist', 'Name', freshName(have, 'Playlist'), name => { remoteChangeSaid(['audio', 'playlist', 'new', name]); }); }); });
 // The backdrop is set at the computer (the app keeps its command from pages: it can name a file on the computer), and a folder is imported there
 for (const name of ['bdSet', 'bdClear', 'bdChoose', 'bdFile', 'bdFit', 'bdKeep']) remoteWrapA(name, () => refuse('The backdrop is set at the computer for now: Settings › Screens.'));
 remoteWrapA('importFolder', () => refuse('Importing a folder of songs is done at the computer for now.'));

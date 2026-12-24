@@ -88,6 +88,8 @@ pub use pace::{Behind, PaceMinute, Taken, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
+#[cfg(any(target_os = "macos", test))]
+mod stand;
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`), so a switch left set on a church's computer
@@ -106,6 +108,20 @@ pub fn say_err(words: impl std::fmt::Display) {
 }
 
 pub mod sound;
+
+/// Does one pass's work of a thread, with what the system autoreleases meanwhile let go of at its
+/// end. For a thread that lives long and has no loop of the system's: macOS empties its pool only as
+/// the thread ends. What outlasts the pass is held by a count of its own. A pass ends before the
+/// thread waits for its next work. Windows and Linux have no such pools.
+#[cfg(target_os = "macos")]
+pub fn pass<R>(work: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| work())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn pass<R>(work: impl FnOnce() -> R) -> R {
+    work()
+}
 
 #[cfg(target_os = "macos")]
 pub use mac::{
@@ -1792,6 +1808,10 @@ impl Player {
         self.finish_opening();
         if self.engine.gave_picture() && self.engine.problem().is_none() {
             self.reached = Some(self.position());
+        }
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = &mut self.engine {
+            player.notice_standing(&self.path);
         }
         self.tell_fps();
         self.tick_pace(self.moving());

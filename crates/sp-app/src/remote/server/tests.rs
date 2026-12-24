@@ -1201,6 +1201,20 @@ fn a_clear_is_taken_whatever_else_of_the_page_waits() {
     });
 }
 
+/// Hide the Words takes something off the screens as a Clear does, in words or by its id; showing
+/// them again doesn't.
+#[test]
+fn hide_the_words_counts_as_a_clear_and_show_again_does_not() {
+    for (command, clears) in [
+        (serde_json::json!({"type": "command", "args": ["words", "hide"]}), true),
+        (serde_json::json!({"type": "command", "cmd": "words.hide"}), true),
+        (serde_json::json!({"type": "command", "args": ["words", "show"]}), false),
+        (serde_json::json!({"type": "command", "cmd": "words.show"}), false),
+    ] {
+        assert_eq!(is_clear(&command), clears, "{command}");
+    }
+}
+
 /// Nor is a Clear refused for how much was sent before it, by its page or by all of them
 /// together, in words or by its id; Next is, straight after. Clears have a limit of their own.
 #[test]
@@ -2829,6 +2843,14 @@ fn a_phone_joins_the_room_once_with_no_password_and_runs_only_what_room_may() {
         phone.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
         let snapshot = next_json(&mut phone).await;
         assert_eq!(snapshot["you"]["role"], "room");
+        // An ordinary computer, and a page connecting to a Room box is told that it is one.
+        assert_eq!(snapshot["you"]["room_box"], false);
+        test.shared.room_held_by_its_phone.store(true, std::sync::atomic::Ordering::Relaxed);
+        let mut at_a_box = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        at_a_box.send(tungstenite::Message::text(r#"{"type":"hello"}"#)).await.expect("sent");
+        assert_eq!(next_json(&mut at_a_box).await["you"]["room_box"], true);
+        test.shared.room_held_by_its_phone.store(false, std::sync::atomic::Ordering::Relaxed);
+        drop(at_a_box);
         // A library song shown, Next, a message typed onto the screens, a song edited and one
         // layer cleared by itself: they reach the app, as from Control.
         assert_eq!(test.command(&mut phone, 1, &["go", "River Song", "2"]).await["ok"], true);

@@ -57,6 +57,8 @@ pub enum Kind {
     Theme,
     /// The note of the theme in use and the order of the list (`themes-in-use.txt`).
     ThemesInUse,
+    /// The report of an import (`import_report`).
+    ImportReport,
     /// One of the small settings files.
     Settings(crate::whole_file::What),
 }
@@ -73,13 +75,14 @@ impl Kind {
             | Kind::MediaScaling
             | Kind::Theme
             | Kind::ThemesInUse
+            | Kind::ImportReport
             | Kind::Settings(_) => path.with_file_name(format!("{name}.part")),
         }
     }
 
     /// What a file of this kind is, if one that something else changed is kept before a save goes over
-    /// it. (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use and that of
-    /// the videos' scaling hold nothing anyone made.)
+    /// it. (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use, that of
+    /// the videos' scaling and an import's report hold nothing anyone made.)
     fn kept_if_changed(self) -> Option<crate::whole_file::What> {
         use crate::whole_file::What;
         match self {
@@ -87,7 +90,7 @@ impl Kind {
             Kind::Libraries => Some(What::Libraries),
             Kind::MediaList => Some(What::MediaList),
             Kind::Settings(what) => Some(what),
-            Kind::Song | Kind::Theme | Kind::ThemesInUse | Kind::MediaScaling => None,
+            Kind::Song | Kind::Theme | Kind::ThemesInUse | Kind::MediaScaling | Kind::ImportReport => None,
         }
     }
 
@@ -105,6 +108,7 @@ impl Kind {
             Kind::MediaScaling => crate::media::scaling_not_saved(error),
             Kind::Theme => crate::theme_store::not_saved(error),
             Kind::ThemesInUse => crate::theme_store::in_use_not_saved(error),
+            Kind::ImportReport => crate::import_report::not_saved(error),
             Kind::Settings(what) => what.not_saved(error),
         }
     }
@@ -138,12 +142,14 @@ pub struct Save {
     /// A folder the file as it was is copied into first (the library tidy's backup); the save is
     /// left undone if the copy can't be made.
     pub keep_old_in: Option<PathBuf>,
+    /// A song as an import brought it, not a change of the user's own ([`Slow::look`]).
+    pub import: bool,
     pub content: Content,
 }
 
 impl Save {
     pub fn new(path: PathBuf, kind: Kind, guard: Guard, content: impl FnOnce() -> Vec<u8> + Send + 'static) -> Save {
-        Save { path, kind, guard, make_folder: false, keep_old_in: None, content: Box::new(content) }
+        Save { path, kind, guard, make_folder: false, keep_old_in: None, import: false, content: Box::new(content) }
     }
 }
 
@@ -158,8 +164,9 @@ pub enum Done {
     /// aside, never saved over this run (`whole_file::refuses`).
     NotRead { path: PathBuf, seq: u64, kind: Kind },
     /// Couldn't be written. `keep_old_in` is the folder the file as it was was to be copied
-    /// into first (the library tidy's backup), for a save tried again to keep it too.
-    Failed { path: PathBuf, seq: u64, kind: Kind, error: std::io::Error, keep_old_in: Option<PathBuf> },
+    /// into first (the library tidy's backup), for a save tried again to keep it too; `import`,
+    /// whether it was an import's ([`Save::import`]).
+    Failed { path: PathBuf, seq: u64, kind: Kind, error: std::io::Error, keep_old_in: Option<PathBuf>, import: bool },
     /// A job handed over with [`Writer::delete`] is over: `gone` when the file is, and not when it
     /// is still there (it couldn't be deleted, or had changed outside).
     Deleted { path: PathBuf, seq: u64, gone: bool },
@@ -208,8 +215,9 @@ impl Task {
 #[derive(Default)]
 struct State {
     queue: VecDeque<Task>,
-    /// Something is being done now, out of the queue: the path, for a save.
-    busy: Option<Option<PathBuf>>,
+    /// Something is being done now, out of the queue: for a save, the path, and whether it is an
+    /// import's ([`Save::import`]).
+    busy: Option<Option<(PathBuf, bool)>>,
     done: Vec<Done>,
     /// The number given to the last save or [`Writer::delete`] handed over.
     seq: u64,
@@ -270,7 +278,8 @@ impl Writer {
 
     /// Hands a file over to be written, and returns the number it was given. A save of the same
     /// file waiting last in the queue is replaced by this one, which takes its number's place
-    /// (and, if that save went over anything, or kept the old file, so does this one), unless
+    /// (and, if that save went over anything, or kept the old file, so does this one; it is an import's
+    /// only if both are: a change made over an import's song is the user's, and stays so), unless
     /// this one may only go over the file as the app last saw it ([`Guard::Unchanged`]): the
     /// save waiting isn't the app's own then (a song pack's version written over a song in use),
     /// and this one must find what that one leaves, and be left undone.
@@ -298,6 +307,7 @@ impl Writer {
                 }
                 save.keep_old_in = save.keep_old_in.take().or(last.keep_old_in.take());
                 save.make_folder |= last.make_folder;
+                save.import &= last.import;
                 *last_seq = seq;
                 *last = save;
             }
@@ -412,14 +422,33 @@ impl Writer {
         state.busy.is_some().then_some(state.taken)
     }
 
-    /// The files handed over to be saved and not written yet: the one being written, then those waiting.
-    fn unwritten(&self) -> Vec<PathBuf> {
+    /// The file being written now, or else the first that waits to be.
+    fn at(&self) -> Option<PathBuf> {
         let state = self.shared.lock();
-        let waiting = state.queue.iter().filter_map(|task| match task {
+        let waiting = state.queue.iter().find_map(|task| match task {
             Task::Save { save, .. } => Some(&save.path),
             Task::Job { .. } => None,
         });
-        state.busy.iter().flatten().chain(waiting).cloned().collect()
+        state.busy.iter().flatten().map(|(path, _)| path).next().or(waiting).cloned()
+    }
+
+    /// The files handed over to be saved and not written yet, the one being written, then those waiting:
+    /// each once, those with a change of the user's own, and those only an import brought; of both the last
+    /// handed over first.
+    fn unwritten(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let state = self.shared.lock();
+        let waiting = state.queue.iter().filter_map(|task| match task {
+            Task::Save { save, .. } => Some((&save.path, save.import)),
+            Task::Job { .. } => None,
+        });
+        let all: Vec<(&PathBuf, bool)> =
+            state.busy.iter().flatten().map(|(path, import)| (path, *import)).chain(waiting).collect();
+        let mut seen = HashSet::new();
+        let mut of = |import: bool| -> Vec<PathBuf> {
+            let these = all.iter().rev().filter(|(_, is)| *is == import).map(|(path, _)| *path);
+            these.filter(|path| seen.insert(*path)).cloned().collect()
+        };
+        (of(false), of(true))
     }
 
     /// Writes a file's waiting saves before anything else, and waits for them (and for one of it
@@ -448,20 +477,33 @@ impl Writer {
             self.shared.changed.notify_all();
         }
         while self.thread.is_some()
-            && (state.queue.iter().any(names) || state.busy.as_ref().is_some_and(|busy| busy.as_deref() == Some(path)))
+            && (state.queue.iter().any(names) || state.busy.iter().flatten().any(|(busy, _)| busy == path))
         {
             state = self.shared.wait(state);
         }
     }
 }
 
-/// The files a quit has waited for longer than [`LEAVE_WITHIN`], the writer standing still, each named
-/// for the next start (`last_run::not_saved`), should the app be ended before it is written, until it is.
+/// The files a quit has waited for longer than [`LEAVE_WITHIN`], each named for the next start
+/// (`last_run::not_saved`), should the app be ended before it is written, until it is.
 #[derive(Default)]
 pub struct Slow {
+    /// Each with its name as the note has it (`last_run::in_a_line`), as those below.
     named: Vec<(PathBuf, String)>,
     /// Those that could be saved nowhere ([`Slow::lost`]).
     lost: Vec<(PathBuf, String)>,
+    /// Those of them there was no room to name.
+    unsaid: Vec<PathBuf>,
+    /// Some of the user's own changes that wait aren't named, as far as is known.
+    unnamed: bool,
+    /// The songs an import brought that could be saved nowhere and aren't named each.
+    lost_import: Vec<PathBuf>,
+    /// Some of an import's that wait aren't named, as far as is known.
+    import_waits: bool,
+    /// What the songs an import brought are called together, while there are some that aren't named each.
+    import: Option<&'static str>,
+    /// What the user's own changes are called together, while there are some that aren't named each.
+    others: Option<&'static str>,
     /// What the writer is doing ([`Writer::doing`]), and since when it is known to.
     standing: Option<(u64, Instant)>,
     looked: Option<Instant>,
@@ -473,48 +515,110 @@ impl Slow {
     /// How often it is looked which are written by now.
     const EVERY: Duration = Duration::from_secs(1);
 
-    /// Names what `writer` still holds of a quit that began at `since`, by `name`, while it stands still
-    /// (a long import that goes on names nothing), and takes back what is written by now. To be asked
-    /// each time the quit looks, and before what the writer did is taken in: a save that failed is kept
-    /// in "Not saved" there, or named ([`Slow::lost`]).
+    /// Names what `writer` still holds of a quit that began at `since`, by `name`, and takes back what is
+    /// written by now. The user's own changes come first, the last of them before the others, with one line
+    /// for those there is no room for. The songs an import brought are named one by one only while the
+    /// writer stands still and there is room for all; else as the one import. To be asked each time the
+    /// quit looks, and before what the writer did is taken in: a save that failed is kept in "Not saved"
+    /// there, or named ([`Slow::lost`]).
     pub fn look(&mut self, writer: &Writer, since: Instant, name: impl Fn(&Path) -> String) {
-        let doing = writer.doing();
+        let (now, doing) = (Instant::now(), writer.doing());
         if self.standing.map(|(at, _)| at) != doing {
-            self.standing = doing.map(|at| (at, Instant::now()));
+            self.standing = doing.map(|at| (at, now));
         }
         if since.elapsed() < LEAVE_WITHIN {
             return;
         }
         let idle = writer.is_idle();
-        if !idle && self.looked.is_some_and(|at| at.elapsed() < Slow::EVERY) {
+        if !idle && self.looked.is_some_and(|at| now.duration_since(at) < Slow::EVERY) {
             return;
         }
-        self.looked = Some(Instant::now());
-        let held = writer.unwritten();
-        let (named, written): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.named).into_iter().partition(|(path, _)| held.contains(path));
+        // (What is handed over once the writer had done everything is looked at right away.)
+        self.looked = (!idle).then_some(now);
+        let (own, imported) = writer.unwritten();
+        let (named, written): (Vec<_>, Vec<_>) = std::mem::take(&mut self.named)
+            .into_iter()
+            .partition(|(path, _)| own.contains(path) || imported.contains(path));
         let first = named.is_empty() && written.is_empty();
         self.named = named;
         for (_, name) in written {
             self.take_back(&name);
         }
-        if !self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY) {
-            return;
-        }
-        for path in held {
-            if self.named.len() >= Slow::MOST {
+        // The last handed over first: behind the many saves of a tidy, say, what was changed since is named.
+        // (No further than the first there is no room for: a shorter name behind it would be named and taken
+        // back at each look.)
+        for (place, path) in own.iter().enumerate().take(Slow::MOST) {
+            while !self.add(path, &name) && self.make_room(&own, place) {}
+            if !self.names(path) {
                 break;
             }
-            if !self.named.iter().any(|(named, _)| *named == path) {
-                let name = name(&path);
-                last_run::not_saved(&name);
-                self.named.push((path, name));
-            }
         }
-        if first && let Some((_, name)) = self.named.first() {
+        let some_left = |slow: &Slow, held: &[PathBuf]| !held.iter().all(|path| slow.names(path));
+        self.unnamed = some_left(self, &own);
+        if self.stands_still() && !self.unnamed && own.len() + imported.len() <= Slow::MOST {
+            imported.iter().for_each(|path| _ = self.add(path, &name));
+        }
+        self.import_waits = some_left(self, &imported);
+        self.say_import();
+        self.say_others();
+        if first
+            && !self.named.is_empty()
+            && let Some(at) = writer.at()
+        {
+            let name = name(&at);
             let more = writer.left().saturating_sub(1);
             crate::applog::problem("saving", &format!("quitting still waits for {name} and {more} more"));
         }
+    }
+
+    /// Whether the writer has been at one thing for a moment: a folder that is slow to answer, not only
+    /// much to write.
+    pub fn stands_still(&self) -> bool {
+        self.standing.is_some_and(|(_, since)| since.elapsed() >= Slow::EVERY)
+    }
+
+    /// Names "songs from an import" while there are some that aren't named, waiting or saved nowhere.
+    fn say_import(&mut self) {
+        let needed = self.import_waits || !self.lost_import.is_empty();
+        stand_for(&mut self.import, needed, lines_for_many()[0]);
+    }
+
+    /// Names "other changes" while there are some that aren't named, waiting or saved nowhere.
+    fn say_others(&mut self) {
+        let needed = self.unnamed || !self.unsaid.is_empty();
+        stand_for(&mut self.others, needed, lines_for_many()[1]);
+    }
+
+    /// Whether this file is named.
+    fn names(&self, path: &Path) -> bool {
+        self.named.iter().any(|(named, _)| named == path)
+    }
+
+    /// Names a file, if it isn't yet. `false`: there is no room for it.
+    fn add(&mut self, path: &Path, name: impl Fn(&Path) -> String) -> bool {
+        if self.names(path) {
+            return true;
+        }
+        if self.named.len() >= Slow::MOST {
+            return false;
+        }
+        let name = last_run::in_a_line(&name(path));
+        let fits = last_run::not_saved(&name);
+        if fits {
+            self.named.push((path.to_path_buf(), name));
+        }
+        fits
+    }
+
+    /// Takes one name back for the change at `place` of `own`: an import's song's, or the one furthest
+    /// behind it there. `false`: there is none.
+    fn make_room(&mut self, own: &[PathBuf], place: usize) -> bool {
+        let behind = |path: &PathBuf| own.iter().position(|own| own == path).unwrap_or(usize::MAX);
+        let last = self.named.iter().enumerate().map(|(at, (path, _))| (behind(path), at)).max();
+        let Some((_, at)) = last.filter(|(behind, _)| *behind > place) else { return false };
+        let (_, name) = self.named.remove(at);
+        self.take_back(&name);
+        true
     }
 
     /// Waits until `writer` has done everything, naming what it holds meanwhile ([`Slow::look`]);
@@ -535,21 +639,48 @@ impl Slow {
     }
 
     /// What was to be saved in `path` could be saved nowhere: named for the next start, and not taken
-    /// back, but where a later save of it comes through ([`Slow::settled`]).
-    pub fn lost(&mut self, path: &Path, name: &str) {
-        last_run::not_saved(name);
+    /// back, but where a later save of it comes through ([`Slow::settled`]). A song an import brought
+    /// (`import`) takes no room from the user's own changes: unless it is named already, it is one of
+    /// "songs from an import".
+    pub fn lost(&mut self, path: &Path, name: &str, import: bool) {
+        if import && !self.names(path) && !self.lost.iter().any(|(lost, _)| lost == path) {
+            if !self.lost_import.iter().any(|lost| lost == path) {
+                self.lost_import.push(path.to_path_buf());
+            }
+            self.say_import();
+            return;
+        }
+        self.lost_import.retain(|lost| lost != path);
+        self.say_import();
+        let name = last_run::in_a_line(name);
+        self.unsaid.retain(|unsaid| unsaid != path);
+        // What still waits makes room for it, "other changes" standing for that before it is taken back.
+        while !last_run::not_saved(&name) {
+            let waits = self.named.pop();
+            match &waits {
+                Some(_) => self.unnamed = true,
+                None => self.unsaid.push(path.to_path_buf()),
+            }
+            self.say_others();
+            let Some((_, waits)) = waits else { break };
+            self.take_back(&waits);
+        }
         self.named.retain(|(named, _)| named != path);
         if !self.lost.iter().any(|(lost, _)| lost == path) {
-            self.lost.push((path.to_path_buf(), name.to_owned()));
+            self.lost.push((path.to_path_buf(), name));
         }
     }
 
     /// What was to be saved in `path` is, as it is by now, there or in "Not saved".
     pub fn settled(&mut self, path: &Path) {
+        self.unsaid.retain(|unsaid| unsaid != path);
         if let Some(at) = self.lost.iter().position(|(lost, _)| lost == path) {
             let (_, name) = self.lost.remove(at);
             self.take_back(&name);
         }
+        self.lost_import.retain(|lost| lost != path);
+        self.say_import();
+        self.say_others();
     }
 
     /// Takes a name back, unless another file has it too: two songs may have one title.
@@ -562,6 +693,29 @@ impl Slow {
     /// The files named.
     pub fn files(&self) -> impl Iterator<Item = &Path> {
         self.named.iter().map(|(path, _)| path.as_path())
+    }
+}
+
+/// What stands for many changes in one line: an import's songs, and the user's own there is no room for.
+pub fn lines_for_many() -> [&'static str; 2] {
+    [
+        crate::i18n::t("notices.quit.import", "songs from an import"),
+        crate::i18n::t("notices.quit.others", "other changes"),
+    ]
+}
+
+/// Names a line that stands for many changes while it is `needed`, and takes it back.
+fn stand_for(line: &mut Option<&'static str>, needed: bool, words: &'static str) {
+    match (needed, *line) {
+        (true, None) => {
+            last_run::not_saved_always(words);
+            *line = Some(words);
+        }
+        (false, Some(said)) => {
+            last_run::saved(said);
+            *line = None;
+        }
+        _ => {}
     }
 }
 
@@ -666,13 +820,14 @@ pub struct Retries {
 
 /// A file whose save failed: how many saves of it have failed in a row, when the next try is due
 /// (`None` while one is on its way), what it is (which says how the app makes its save again),
-/// and the folder the file as it was is to be copied into first (the library tidy's backup),
-/// which every try keeps.
+/// the folder the file as it was is to be copied into first (the library tidy's backup),
+/// which every try keeps, and whether every save that failed was an import's.
 struct Retry {
     tries: u32,
     due: Option<Instant>,
     kind: Kind,
     keep_old_in: Option<PathBuf>,
+    import: bool,
 }
 
 /// A file whose next try is due ([`Retries::due`]).
@@ -681,18 +836,28 @@ pub struct Due {
     pub path: PathBuf,
     pub kind: Kind,
     pub keep_old_in: Option<PathBuf>,
+    pub import: bool,
 }
 
 impl Retries {
     /// A save of `path`, of this `kind`, failed at `now`: it is tried again later, keeping the
     /// file as it was in `keep_old_in` first if that save was to (and if an earlier one of the
-    /// run was). True the first time in a row, to tell the operator.
-    pub fn failed(&mut self, path: &Path, now: Instant, kind: Kind, keep_old_in: Option<PathBuf>) -> bool {
-        let retry =
-            self.files.entry(path.to_path_buf()).or_insert(Retry { tries: 0, due: None, kind, keep_old_in: None });
+    /// run was), and as an import's (`import`) until one of the user's own fails too. True the first
+    /// time in a row, to tell the operator.
+    pub fn failed(
+        &mut self,
+        path: &Path,
+        now: Instant,
+        kind: Kind,
+        keep_old_in: Option<PathBuf>,
+        import: bool,
+    ) -> bool {
+        let first = Retry { tries: 0, due: None, kind, keep_old_in: None, import };
+        let retry = self.files.entry(path.to_path_buf()).or_insert(first);
         retry.tries += 1;
         retry.due = Some(now + retry_after(retry.tries));
         retry.kind = kind;
+        retry.import &= import;
         if keep_old_in.is_some() {
             retry.keep_old_in = keep_old_in;
         }
@@ -716,6 +881,11 @@ impl Retries {
         !self.files.is_empty()
     }
 
+    /// The same of what the operator made: an import's report is nothing of theirs.
+    pub fn any_change(&self) -> bool {
+        self.files.values().any(|retry| retry.kind != Kind::ImportReport)
+    }
+
     /// The files whose next try is due at `now` (all of them, `at_once`, as a quit begins); each
     /// is counted as on its way until it is written or fails again.
     pub fn due(&mut self, now: Instant, at_once: bool) -> Vec<Due> {
@@ -723,7 +893,12 @@ impl Retries {
         for (path, retry) in &mut self.files {
             if retry.due.is_some_and(|at| at_once || at <= now) {
                 retry.due = None;
-                due.push(Due { path: path.clone(), kind: retry.kind, keep_old_in: retry.keep_old_in.clone() });
+                due.push(Due {
+                    path: path.clone(),
+                    kind: retry.kind,
+                    keep_old_in: retry.keep_old_in.clone(),
+                    import: retry.import,
+                });
             }
         }
         due.sort();
@@ -768,7 +943,7 @@ fn work(shared: &Shared, wake: &dyn Fn(), slow: Option<Duration>) {
                 if let Some(task) = state.queue.pop_front() {
                     state.taken += 1;
                     state.busy = Some(match &task {
-                        Task::Save { save, .. } => Some(save.path.clone()),
+                        Task::Save { save, .. } => Some((save.path.clone(), save.import)),
                         Task::Job { .. } => None,
                     });
                     break task;
@@ -860,7 +1035,7 @@ fn changed_outside(path: &Path, guard: &Guard, left: &HashMap<PathBuf, Left>) ->
 
 /// Writes one file, unless its guard says it changed outside the app.
 fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Option<Duration>) -> Done {
-    let Save { path, kind, guard, make_folder, keep_old_in, content } = save;
+    let Save { path, kind, guard, make_folder, keep_old_in, import, content } = save;
     if crate::whole_file::refuses(&path) {
         crate::applog::problem(
             "saving",
@@ -877,7 +1052,7 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         // It can't be read just now, so not whether it changed: tried again, as any failed save.
         Err(error) => {
             crate::applog::problem("saving", &format!("could not look at {}: {error}", path.display()));
-            return Done::Failed { path, seq, kind, error, keep_old_in };
+            return Done::Failed { path, seq, kind, error, keep_old_in, import };
         }
     }
     if let Some(slow) = slow {
@@ -924,7 +1099,7 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
             left.insert(path.clone(), Left::As(if outside::same(known, stamp) { known } else { stamp }));
             // `replace` took its half-written file away.
             crate::applog::problem("saving", &format!("could not write {}: {error}", path.display()));
-            Done::Failed { path, seq, kind, error, keep_old_in }
+            Done::Failed { path, seq, kind, error, keep_old_in, import }
         }
     }
 }
@@ -1005,6 +1180,7 @@ mod tests {
     /// whose save failed for good keeps its name.
     #[test]
     fn a_quit_names_what_the_writer_still_holds_until_it_is_written() {
+        let _alone = last_run::alone();
         let dir = TempDir::new("slow-quit");
         let [stuck, behind, fails] =
             ["slow-stuck", "slow-behind", "slow-fails"].map(|name| dir.0.join(format!("{name}.sppres")));
@@ -1045,7 +1221,7 @@ mod tests {
             });
         });
         assert!(since.elapsed() >= LEAVE_WITHIN);
-        assert_eq!(seen.into_inner(), ["slow-stuck", "slow-behind", "slow-fails"]);
+        assert_eq!(seen.into_inner(), ["slow-fails", "slow-behind", "slow-stuck"]);
         assert!(named().is_empty(), "all are done: {:?}", named());
         assert!(slow.files().next().is_none());
         assert_eq!(std::fs::read(&stuck).unwrap(), b"stuck");
@@ -1055,7 +1231,7 @@ mod tests {
         // another file of that name is written; until a later save of the file itself comes through.
         last_run::not_saved("slow-fails");
         slow.named.push((fails.clone(), "slow-fails".to_owned()));
-        slow.lost(&fails, "slow-fails");
+        slow.lost(&fails, "slow-fails", false);
         slow.named.push((dir.0.join("twin.sppres"), "slow-fails".to_owned()));
         slow.look(&writer, since, name);
         assert!(slow.files().next().is_none(), "the twin is written");
@@ -1065,25 +1241,291 @@ mod tests {
         slow.settled(&fails);
         assert!(named().is_empty());
 
-        // While the writer goes on, nothing is named, however long the quit takes: only once it has stood
-        // still at one file for a moment.
+        // An import's song isn't named by itself while the writer goes on, however long the quit takes:
+        // only once it has stood still at one file for a moment.
         let (answer, answers) = mpsc::channel::<()>();
         let (began, begins) = mpsc::channel::<()>();
-        writer.write(Save::new(stuck, Kind::Song, Guard::Any, move || {
+        let mut save = Save::new(stuck, Kind::Song, Guard::Any, move || {
             let _ = began.send(());
             let _ = answers.recv();
             b"stuck".to_vec()
-        }));
+        });
+        save.import = true;
+        writer.write(save);
         begins.recv().unwrap();
         slow.look(&writer, since, name);
-        let going_on = named();
+        let going_on = (named(), slow.import.is_some());
+        assert!(!slow.stands_still());
         std::thread::sleep(Slow::EVERY + Duration::from_millis(100));
         slow.look(&writer, since, name);
-        let standing = named();
+        let standing = (named(), slow.import.is_some());
+        assert!(slow.stands_still());
         drop(answer);
         writer.drain();
         slow.look(&writer, since, name);
-        assert_eq!((going_on, standing), (vec![], vec!["slow-stuck".to_owned()]));
+        assert_eq!(going_on, (vec![], true), "the import as a whole");
+        assert_eq!(standing, (vec!["slow-stuck".to_owned()], false), "each");
+        assert!(named().is_empty());
+    }
+
+    /// Behind a long import that is still being written, what the user changed is named all the same,
+    /// one of the import's own songs too; the import's songs only as the one import.
+    #[test]
+    fn a_quit_names_the_users_own_changes_behind_an_import_that_goes_on() {
+        let _alone = last_run::alone();
+        let dir = TempDir::new("own-behind");
+        let file = |name: &str| dir.0.join(format!("{name}.sppres"));
+        let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("behind-")).collect() };
+        // Fifteen seconds and more for all.
+        let writer = Writer::spawn(Box::new(|| {}), Some(Duration::from_millis(150)));
+        let since = Instant::now();
+        let mut slow = Slow::default();
+        for number in 0..100 {
+            let mut save = Save::new(file(&format!("behind-{number}")), Kind::Song, Guard::Any, || b"theirs".to_vec());
+            save.import = true;
+            writer.write(save);
+        }
+        writer.write(Save::new(file("behind-own"), Kind::Song, Guard::Any, || b"own".to_vec()));
+        writer.write(Save::new(file("behind-95"), Kind::Song, Guard::Any, || b"own".to_vec()));
+        slow.look(&writer, since, name);
+        assert!(named().is_empty(), "not before its limit");
+        std::thread::sleep(LEAVE_WITHIN.saturating_sub(since.elapsed()));
+        slow.look(&writer, since, name);
+        assert_eq!(named(), ["behind-95", "behind-own"]);
+        assert_eq!(slow.files().count(), 2);
+        assert!(slow.import.is_some(), "the import as a whole");
+        writer.drain();
+        slow.look(&writer, since, name);
+        assert!(named().is_empty() && slow.import.is_none() && slow.files().next().is_none());
+        assert_eq!(std::fs::read(file("behind-95")).unwrap(), b"own");
+    }
+
+    /// Behind the many saves of a tidy, say, which are as much the user's own, what was changed last is
+    /// named, also once all places are taken; one line stands for those there is no place for.
+    #[test]
+    fn a_quit_names_the_last_changes_behind_many_saves_and_the_rest_in_one_line() {
+        let _alone = last_run::alone();
+        let dir = TempDir::new("many-own");
+        let file = |name: &str| dir.0.join(format!("{name}.sppres"));
+        let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("bulk-")).collect() };
+        // It stands still at the first, so all the others wait, however busy the computer is.
+        let writer = quiet();
+        let (answer, answers) = mpsc::channel::<()>();
+        writer.write(Save::new(file("bulk-first"), Kind::Song, Guard::Any, move || {
+            let _ = answers.recv();
+            b"own".to_vec()
+        }));
+        let write = |name: &str| writer.write(Save::new(file(name), Kind::Song, Guard::Any, || b"own".to_vec()));
+        for number in 1..60 {
+            write(&format!("bulk-{number}"));
+        }
+        write("bulk-edit");
+        let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
+        let mut slow = Slow::default();
+        slow.look(&writer, since, name);
+        let (first, at) = (named(), writer.at());
+        let one_line = slow.others.is_some() && slow.import.is_none();
+        // Changed once all places are taken.
+        write("bulk-later");
+        std::thread::sleep(Slow::EVERY + Duration::from_millis(50));
+        slow.look(&writer, since, name);
+        let then = named();
+        drop(answer);
+        assert!(["bulk-later", "bulk-edit"].iter().all(|name| then.iter().any(|named| named == name)), "{then:?}");
+        assert_eq!((first.len(), first[0].as_str(), then.len()), (Slow::MOST, "bulk-edit", Slow::MOST));
+        assert!(one_line, "one line for the rest");
+        assert_eq!(at, Some(file("bulk-first")), "the log's line names what the disk stands still at");
+        writer.drain();
+        slow.look(&writer, since, name);
+        assert!(named().is_empty() && slow.others.is_none() && slow.files().next().is_none());
+    }
+
+    /// Titles so long that there is room for a dozen: the last changes are named, and stay so while the
+    /// writer stands still, with one line for the rest. Two titles alike as far as the note has them are
+    /// one name there, which stays until both files are written.
+    #[test]
+    fn a_quit_names_what_it_can_of_long_titles_and_one_name_for_two_until_both_are_written() {
+        let _alone = last_run::alone();
+        let dir = TempDir::new("long-titles");
+        let words = "Господь ".repeat(38);
+        let name = |path: &Path| match path.file_stem().unwrap().to_string_lossy().into_owned() {
+            // (Alike but for their ends.)
+            twin if twin.starts_with("twin") => format!("long-twin {words}{twin}"),
+            other => format!("long-{other} {words}"),
+        };
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("long-")).collect() };
+        let writer = quiet();
+        // A save that stands still until it is answered.
+        let still = |stem: &str| {
+            let ((answer, answers), (began, begins)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+            let path = dir.0.join(format!("{stem}.sppres"));
+            writer.write(Save::new(path.clone(), Kind::Song, Guard::Any, move || {
+                let _ = began.send(());
+                let _ = answers.recv();
+                b"own".to_vec()
+            }));
+            (path, answer, begins)
+        };
+        let (_, first, _begins) = still("first");
+        for number in 0..18 {
+            let path = dir.0.join(format!("{number}.sppres"));
+            writer.write(Save::new(path, Kind::Song, Guard::Any, || b"own".to_vec()));
+        }
+        let twin = dir.0.join("twin-1.sppres");
+        writer.write(Save::new(twin.clone(), Kind::Song, Guard::Any, || b"own".to_vec()));
+        let (other_twin, last, last_begins) = still("twin-2");
+        let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
+        let mut slow = Slow::default();
+        let mut looks = Vec::new();
+        for _ in 0..2 {
+            slow.look(&writer, since, name);
+            looks.push((named(), slow.others.is_some(), slow.names(&twin) && slow.names(&other_twin)));
+            std::thread::sleep(Slow::EVERY + Duration::from_millis(50));
+        }
+        // All but the other twin are written.
+        drop(first);
+        last_begins.recv().unwrap();
+        slow.look(&writer, since, name);
+        let (one_left, others) = (named(), slow.others.is_some());
+        drop(last);
+        writer.drain();
+        slow.look(&writer, since, name);
+        let twins = last_run::in_a_line(&name(&twin));
+        for (names, others, both) in &looks {
+            assert_eq!(names.first(), Some(&twins), "the last change");
+            assert!(names.len() > 5 && names.len() < 19 && *others && *both, "{names:?}");
+        }
+        // (One more may have found room, where another test's name went.)
+        assert!(looks[1].0.starts_with(&looks[0].0), "{looks:?}");
+        assert_eq!((one_left, others), (vec![twins], false), "the other twin still waits");
+        assert!(named().is_empty() && slow.others.is_none());
+    }
+
+    /// A change that could be saved nowhere takes the room of those that only wait: "other changes" stands
+    /// for them at once, and for those saved nowhere there is no room for either, until these are saved.
+    #[test]
+    fn a_change_saved_nowhere_is_named_before_those_that_wait_and_none_goes_unsaid() {
+        let _alone = last_run::alone();
+        let file = |number: usize| PathBuf::from(format!("{number}.sppres"));
+        let title = |number: usize| format!("long-{number} {}", "Господь ".repeat(38));
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("long-")).collect() };
+        let mut slow = Slow::default();
+        // Filled with long titles, then to the brim with short ones.
+        let mut waiting = 0;
+        for long in [true, false] {
+            while slow.add(&file(waiting), |_| if long { title(waiting) } else { format!("long-{waiting}") }) {
+                waiting += 1;
+            }
+        }
+        let full = (slow.others.is_none(), waiting < Slow::MOST);
+        slow.lost(&file(100), &title(100), false);
+        let (one, said) = (named(), slow.others.is_some());
+        for number in 101..120 {
+            slow.lost(&file(number), &title(number), false);
+        }
+        let unsaid = (slow.unsaid.len(), slow.named.len());
+        // Nothing waits any more; then each is saved after all.
+        let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
+        slow.look(&quiet(), since, |_| String::new());
+        let still_said = slow.others.is_some();
+        (100..120).for_each(|number| slow.settled(&file(number)));
+        assert_eq!(full, (true, true));
+        assert!(one.contains(&last_run::in_a_line(&title(100))) && said, "{one:?}");
+        assert!(unsaid.0 > 0 && unsaid.1 == 0 && still_said, "{unsaid:?}");
+        assert!(named().is_empty() && slow.others.is_none(), "without another look");
+    }
+
+    /// A change that takes the place of an import's save still waiting is the user's.
+    #[test]
+    fn a_change_over_an_imports_waiting_save_is_the_users() {
+        let dir = TempDir::new("own-over");
+        let [first, song] = ["first", "song"].map(|name| dir.0.join(format!("{name}.sppres")));
+        let writer = quiet();
+        let (answer, answers) = mpsc::channel::<()>();
+        let (began, begins) = mpsc::channel::<()>();
+        let import = |mut save: Save| {
+            save.import = true;
+            writer.write(save);
+        };
+        import(Save::new(first.clone(), Kind::Song, Guard::Any, move || {
+            let _ = began.send(());
+            let _ = answers.recv();
+            b"first".to_vec()
+        }));
+        begins.recv().unwrap();
+        import(Save::new(song.clone(), Kind::Song, Guard::Any, || b"theirs".to_vec()));
+        let before = writer.unwritten();
+        writer.write(Save::new(song.clone(), Kind::Song, Guard::Any, || b"own".to_vec()));
+        let (left, after) = (writer.left(), writer.unwritten());
+        drop(answer);
+        writer.drain();
+        assert_eq!(before, (vec![], vec![song.clone(), first.clone()]));
+        assert_eq!((left, after), (2, (vec![song.clone()], vec![first])));
+        assert_eq!(std::fs::read(song).unwrap(), b"own");
+    }
+
+    /// An import's song whose save failed is the import's still when it is tried again, behind what the
+    /// user changed; one the user has changed too is the user's, whichever save failed last. One that can
+    /// be saved nowhere is told as the import, and takes no name's room.
+    #[test]
+    fn an_imports_save_tried_again_is_still_the_imports() {
+        let _alone = last_run::alone();
+        let dir = TempDir::new("import-again");
+        let [first, song, changed, own] =
+            ["first", "song", "changed", "own"].map(|name| dir.0.join(format!("again-{name}.sppres")));
+        let writer = quiet();
+        let save = |file: &Path, import: bool| {
+            let mut save = Save::new(file.to_path_buf(), Kind::Song, Guard::Any, || b"song".to_vec());
+            save.import = import;
+            writer.write(save);
+        };
+        // (Folders are in their way.)
+        for file in [&song, &changed] {
+            std::fs::create_dir(file).unwrap();
+        }
+        for (file, import) in [(&song, true), (&changed, true), (&changed, false), (&changed, true)] {
+            save(file, import);
+            writer.drain();
+        }
+        let mut retries = Retries::default();
+        for done in writer.finished() {
+            let Done::Failed { path, kind, keep_old_in, import, .. } = done else { panic!("each failed") };
+            retries.failed(&path, Instant::now(), kind, keep_old_in, import);
+        }
+        let due = retries.due(Instant::now(), true);
+        assert_eq!(
+            due.iter().map(|due| (&due.path, due.import)).collect::<Vec<_>>(),
+            [(&changed, false), (&song, true)]
+        );
+
+        // As a quit hands them over: the user's change, then those tried again.
+        let hold = hold(&writer);
+        save(&own, false);
+        due.iter().for_each(|due| save(&due.path, due.import));
+        // (Over a change of the user's that waits, it stays the user's.)
+        save(&first, false);
+        save(&first, true);
+        let unwritten = writer.unwritten();
+        drop(hold);
+        writer.drain();
+        assert_eq!(unwritten, (vec![first, changed, own.clone()], vec![song.clone()]));
+
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("again-")).collect() };
+        let mut slow = Slow::default();
+        slow.lost(&song, "again-song", true);
+        slow.lost(&own, "again-own", false);
+        let told = (named(), slow.import.is_some());
+        slow.settled(&song);
+        let settled = slow.import.is_some();
+        slow.settled(&own);
+        assert_eq!((told, settled), ((vec!["again-own".to_owned()], true), false));
         assert!(named().is_empty());
     }
 
@@ -1177,10 +1619,15 @@ mod tests {
         let (song, theme) = (Path::new("/l/Songs/a.sppres"), Path::new("/l/Themes/b.sptheme"));
         let mut retries = Retries::default();
         let t0 = Instant::now();
+        let report = Path::new("/l/Imports/report.json");
+        retries.failed(report, t0, Kind::ImportReport, None, true);
+        assert!(retries.any() && !retries.any_change(), "an import's report is no change of the operator's");
+        retries.done(report);
         let backup = PathBuf::from("/l/Backup before tidying 2026-11-27");
         let due =
-            |path: &Path, kind: Kind, keep_old_in: Option<PathBuf>| Due { path: path.to_path_buf(), kind, keep_old_in };
-        assert!(retries.failed(song, t0, Kind::Song, Some(backup.clone())), "the first failure is told");
+            |path: &Path, kind: Kind, keep_old_in| Due { path: path.to_path_buf(), kind, keep_old_in, import: false };
+        assert!(retries.failed(song, t0, Kind::Song, Some(backup.clone()), false), "the first failure is told");
+        assert!(retries.any_change());
         assert_eq!(retries.next(), Some(t0 + Duration::from_secs(1)));
         assert!(retries.due(t0, false).is_empty(), "not yet");
         let at = t0 + Duration::from_secs(1);
@@ -1192,14 +1639,14 @@ mod tests {
         assert_eq!(retries.next(), None, "on its way, nothing else is due");
         assert!(retries.due(at + Duration::from_secs(5), false).is_empty(), "never twice at once");
         // It fails again: not told again, and it waits twice as long.
-        assert!(!retries.failed(song, at, Kind::Song, None));
+        assert!(!retries.failed(song, at, Kind::Song, None, false));
         assert_eq!(retries.next(), Some(at + Duration::from_secs(2)));
         // Another file fails meanwhile; a quit tries every file at once, whatever its wait.
         // A settings file too, which the app makes its save of again from what it has then.
         let timers = Path::new("/l/timers.json");
         let what = Kind::Settings(crate::whole_file::What::Timers);
-        assert!(retries.failed(theme, at, Kind::Theme, None));
-        assert!(retries.failed(timers, at, what, None));
+        assert!(retries.failed(theme, at, Kind::Theme, None, false));
+        assert!(retries.failed(timers, at, what, None, false));
         assert_eq!(
             retries.due(at, true),
             [due(song, Kind::Song, Some(backup)), due(theme, Kind::Theme, None), due(timers, what, None)],
@@ -1209,7 +1656,7 @@ mod tests {
         assert_eq!(retries.done(song), Some(2));
         assert_eq!(retries.done(song), None);
         // Failing again later starts from a second, and is told again.
-        assert!(retries.failed(song, at, Kind::Song, None));
+        assert!(retries.failed(song, at, Kind::Song, None, false));
         assert_eq!(retries.next(), Some(at + Duration::from_secs(1)));
         assert_eq!(retries.due(at + Duration::from_secs(1), false)[0], due(song, Kind::Song, None));
     }

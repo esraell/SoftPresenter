@@ -349,7 +349,7 @@ fn is_theme_file(path: &Path) -> bool {
 fn read(path: &Path) -> Read {
     if is_theme_file(path) {
         let there = stamp(path);
-        return match std::fs::read_to_string(path) {
+        return match crate::whole_file::read_text_most(path, crate::whole_file::LARGEST_OWN) {
             Ok(text) => {
                 let what = match sp_model::Theme::from_json(&text) {
                     Ok(theme) => What::Theme(Box::new(theme)),

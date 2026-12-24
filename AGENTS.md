@@ -96,7 +96,7 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_PICK=songs:0,2` | Pick out songs, media items (`media:0,1`) or the playlist's items (`items:1,3`) by place, as Command-clicks do |
 | `SOFTPRESENTER_DROP=<files>` | Drop files on the window (several separated as in PATH), as dragging from the Finder does |
 | `SOFTPRESENTER_IMPORT_FILES=<files>` | Supply the file chooser’s answer when Import is chosen (several paths separated as in PATH). Use with `sp menu Import` or the Import button |
-| `SOFTPRESENTER_IMPORT_PANIC=<file name>` | The thread making slides from, or opening a bundle of, a file of that name panics before it starts, as a fault nobody has found yet would. The import must still arrive: the file's failure is said in a notice that names it, and the rest of the import comes in. For a song pack of that name, the thread that compares it again, once songs came in since it was opened, panics |
+| `SOFTPRESENTER_IMPORT_PANIC=<file name>` | The thread making slides from, or opening a bundle of, a file of that name panics before it starts, as a fault nobody has found yet would. The import must still arrive: the file's failure is said in a notice that names it, and the rest of the import comes in. For a song pack of that name, the thread that compares it again, once songs came in since it was opened, panics, and so does the one that copies the songs it is to replace; with ` again` after the name, only when it copies songs changed since it first did, with some of the pack in already |
 | `SOFTPRESENTER_DROP_AT=X,Y` | Where in the window (points) the dropped files land; `none` says nothing of where, as Windows and X11 don't (pictures and videos alone then go into the media bin) |
 | `SOFTPRESENTER_HOVER=<files>` | Files held over the window, so the place they would land lights up |
 | `SOFTPRESENTER_OPEN_DIALOG=add-media` | A few frames in, open the media bin's Add window (the system's file window) as a click on the empty bin does, to see that the window, `sp` and the screens go on while it is open. The log says `[dialog] Add Media opened`, and once it is closed how long it was open, how many files were chosen and how many times the window was drawn meanwhile |
@@ -185,6 +185,8 @@ those it left alone (`[testing]`).
 | `SOFTPRESENTER_APPLICATIONS=<folder>[\|<folder>]` | In a test copy, the first folder stands in for the Mac's Applications folder and the second (else `~/Applications`) for the account's own: where the offer moves the app to, and where a copy counts as installed. So a test never writes in `/Applications`, where the owner's own copy may be |
 | `SOFTPRESENTER_HIDE_NDI=1` | Behave as on a computer without NDI installed |
 | `SOFTPRESENTER_VIDEO_BEHIND=<n>` | A test copy takes the screens to show only n of a playing video's pictures a second: the operator is told that this computer doesn't keep up with it, after 20 seconds of play |
+| `SOFTPRESENTER_COUNT_PLAYERS=1` | On a Mac, a test copy's log says (`[video] Testing aid:`), as each of the system's video players is made, how many have been made and how many of those are still in memory, to see that a player goes once its video has |
+| `SOFTPRESENTER_COUNT_AUTORELEASED=1` | On a Mac, a test copy's screens' thread leaves an object in its autorelease pool each time it looks for a video's picture, and the log says (`[output] Testing aid:`), every hundred looks, how many of them are still in memory: a few, unless nothing empties the pool |
 | `SOFTPRESENTER_SYSTEM_SAYS_PLAYS=1` | On a Mac, a test copy takes the system to say of every MP4 and MOV that its player can play it, so one it can't is opened with that player and gives no picture: FFmpeg then takes over at `SOFTPRESENTER_VIDEO_WAIT` |
 | `SOFTPRESENTER_NO_AV1=1` | A test copy behaves as on a computer whose graphics chip can't decode AV1: on a Mac the system's player says it can't play any video, and FFmpeg has only its own AV1 decoder, which needs the chip |
 | `SOFTPRESENTER_DECODE_SPEED="Name.mp4=0.7"` | A test copy takes that file to decode at so many times the speed it plays at (several apart by commas), in place of measuring it, for the notice that a video may stutter |
@@ -276,7 +278,9 @@ process, and nextest gives each test a process of its own). One test alone:
   `audio play` must hold up neither other commands nor the window),
   `SOFTPRESENTER_SONGBOOK_LOOK_UNTIL` (what is done while a songbook being removed is looked
   through), `SOFTPRESENTER_VIDEO_WAIT`
-  (the screens' wait for a video's first picture, shortened), `SOFTPRESENTER_SLOW_DRAWING` (each
+  (the screens' wait for a video's first picture, shortened), `SOFTPRESENTER_COUNT_PLAYERS`
+  (the system's video players still in memory, on a Mac), `SOFTPRESENTER_COUNT_AUTORELEASED`
+  (what the screens' thread was handed to be let go of later, on a Mac), `SOFTPRESENTER_SLOW_DRAWING` (each
   drawing of the window held back, so a change must reach a phone page without waiting for it,
   on every computer), `SOFTPRESENTER_SLOW_GL_PIPELINES` and `SOFTPRESENTER_PAINTERS_TOGETHER`
   (on Windows, with `WGPU_BACKEND=gl`: the start's painters made through one OpenGL context

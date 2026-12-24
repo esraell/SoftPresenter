@@ -139,15 +139,16 @@ fn read_folder(folder: &Path, options: TidyOptions) -> Folder {
         if !path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case(crate::load::PRO_ENDING)) {
             continue;
         }
-        let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= sp_model::LARGEST_PRO_FILE as u64);
         let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        let Some(document) = small.then(|| std::fs::read(&path).ok()).flatten().and_then(|bytes| {
-            let document = sp_model::read_pro_document(&bytes, &stem).ok()?;
-            let words = document.song.slides().any(|(_, slide)| {
-                slide.objects.iter().any(|object| object.as_text().is_some_and(|text| !text.trim().is_empty()))
-            });
-            words.then_some(document)
-        }) else {
+        let Some(document) =
+            crate::whole_file::read_most(&path, sp_model::LARGEST_PRO_FILE as u64).ok().and_then(|bytes| {
+                let document = sp_model::read_pro_document(&bytes, &stem).ok()?;
+                let words = document.song.slides().any(|(_, slide)| {
+                    slide.objects.iter().any(|object| object.as_text().is_some_and(|text| !text.trim().is_empty()))
+                });
+                words.then_some(document)
+            })
+        else {
             found.unread += 1;
             continue;
         };
@@ -446,7 +447,7 @@ impl crate::App {
             }
             made_backup |= had_a_file;
             self.unsaved.retain(|have| *have != at);
-            self.save_song_file(at, Some(backup.clone()));
+            self.save_song_file(at, Some(backup.clone()), false);
         }
         // Once for all: one of them may be on the screens, or come next on the stage's.
         self.refresh_output();
