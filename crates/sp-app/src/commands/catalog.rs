@@ -2288,7 +2288,7 @@ pub const CATALOG: &[Spec] = &[
         .touches(&[])
         .since(UNRELEASED)
         .says("Let the desk's control connection go, and stay off; its address is kept.")
-        .ex(&["mixer disconnect --yes"]).seen(Seen::Never),
+        .ex(&["mixer disconnect --yes"]),
     row("mixer.mute", Settings, &["mixer", "mute"], Live, Everyone)
         .params(&[STRIPS])
         .touches(&[])
@@ -2437,13 +2437,13 @@ pub const CATALOG: &[Spec] = &[
         .finishes(Connection)
         .since(UNRELEASED)
         .says("Connect to nothing, keeping its address, or connect again.")
-        .ex(&["atem off", "atem on"]).seen(Seen::Never),
+        .ex(&["atem off", "atem on"]),
     row("atem.disconnect", Settings, &["atem", "disconnect"], Configure, Computer)
         .runs(&SETTINGS_ROWS)
         .touches(&[])
         .since(UNRELEASED)
         .says("Disconnect from the switcher and forget its address.")
-        .ex(&["atem disconnect"]).seen(Seen::Never),
+        .ex(&["atem disconnect"]),
     row("atem.check", Settings, &["atem", "check"], Read, Admin)
         .since(UNRELEASED)
         .says("Whether the switcher's video standard and keyer suit SoftPresenter's fill and key.")
