@@ -434,7 +434,7 @@ fn the_pictures_of_a_screens_own_theme_are_looked_at() {
     let named = |file: &str| (format!("{file} in the theme Lower third"), goto);
     assert_eq!(looked_at(&state), [named("back.png"), named("logo.png")], "and not the layout nobody uses");
     state.screens[0].output = Output::Off;
-    assert_eq!(looked_at(&state), [], "a screen that is off shows none of them");
+    assert!(looked_at(&state).is_empty(), "a screen that is off shows none of them");
 }
 
 /// The same song twice has its faults once.
