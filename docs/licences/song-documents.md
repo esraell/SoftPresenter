@@ -47,6 +47,19 @@ the tests make their own bundles, in every layout, with words written for them. 
 takes out only the songs and the pictures and videos they show, names everything else it leaves
 out, and puts the one wrong number right as it reads.
 
+## Which library is there
+
+Find songs on this computer also says which ProPresenter libraries a computer or a folder holds
+(`crates/sp-app/src/which_library.rs`), agreed by the owner on 23 December 2026. It lists folders
+and looks at names and times only; it opens none of the files, and never the database version 22
+keeps its songs in. Where each version keeps its library, and what the folders in it are called, are
+facts learnt on 23 December 2026 from the maker's own support pages (Documents up to version 19;
+the place on Windows from version 20) and from the notes and code of open-source projects whose
+authors use the program: pro-crud (MIT) and propresenter-garage (GPL version 3; facts only) for the
+folders and for version 22, and Churchfront Screens (Apache-2.0), the only one found to name the
+place of versions 20 and 21 on a Mac. No code or text was copied from any of them. A place only one
+project names is said to be found, not confirmed.
+
 ProPresenter is a trademark of Renewed Vision, LLC. SoftPresenter is not affiliated with or
 endorsed by Renewed Vision, and names ProPresenter only to say which documents it can read.
 

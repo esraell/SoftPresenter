@@ -30,6 +30,7 @@ use sp_model::{NoWords, Presentation, Uuid};
 
 use crate::i18n::{count, t, tf, tn};
 use crate::load;
+use crate::which_library;
 
 /// How many folders deep a place is looked through.
 pub const MOST_DEPTH: usize = 8;
@@ -424,6 +425,8 @@ impl Counted {
 pub enum Found {
     /// It is looking in this place now.
     Looking(PlaceName),
+    /// Which libraries of ProPresenter's are there, said before the places are looked through.
+    Libraries(which_library::Survey),
     Source(Box<Source>),
     /// It has ended, and how.
     Done(Ended),
@@ -512,6 +515,29 @@ pub fn places(added: &[PathBuf]) -> Vec<Looked> {
         folders: vec![folder.clone()],
         shallow: false,
     }));
+    places
+}
+
+/// Where ProPresenter's libraries are looked for: its own places on this computer, under the same
+/// home folder as [`places`], and the folders added.
+pub fn program_places(added: &[PathBuf]) -> Vec<which_library::Place> {
+    let mut places = Vec::new();
+    // The program runs on a Mac and on Windows only; a folder added may be a copy, anywhere.
+    if cfg!(any(target_os = "macos", windows))
+        && let Some(home) = search_home()
+    {
+        let support = if cfg!(windows) {
+            let roaming = std::env::var_os("APPDATA").filter(|value| !value.is_empty() && !test_copy());
+            roaming.map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from)
+        } else {
+            home.join("Library").join("Application Support")
+        };
+        let documents = usual_folders(Usual::Documents, &home);
+        places = which_library::usual_places(&documents, Some(&support), cfg!(windows));
+    }
+    places.extend(
+        added.iter().map(|folder| which_library::Place { folder: folder.clone(), holds: which_library::Holds::Chosen }),
+    );
     places
 }
 
@@ -662,18 +688,19 @@ pub fn never_listed() -> Vec<PathBuf> {
     folders.into_iter().map(|folder| folder.canonicalize().unwrap_or(folder)).collect()
 }
 
-/// Starts a search on a thread of its own, once the thread of the search before (`after`, if
-/// it is still stopping) has ended. `wake` is called after each thing it says, so the app looks
-/// at once.
+/// Starts a search of these places on a thread of its own, once the thread of the search before
+/// (`after`, if it is still stopping) has ended. It says first which of ProPresenter's libraries
+/// are in `programs`. `wake` is called after each thing it says, so the app looks at once.
 pub fn start(
     id: u64,
     places: Vec<Looked>,
+    programs: Vec<which_library::Place>,
     library: Library,
     skip: Vec<PathBuf>,
     after: Option<std::thread::JoinHandle<()>>,
     wake: impl Fn() + Send + 'static,
 ) -> Result<Search, String> {
-    let search = Begin { id, places, library, skip, limits: Limits::NORMAL, after, marks };
+    let search = Begin { id, places, programs, library, skip, limits: Limits::NORMAL, after, marks };
     start_with(Arc::new(AtomicBool::new(false)), search, wake)
 }
 
@@ -681,6 +708,7 @@ pub fn start(
 struct Begin {
     id: u64,
     places: Vec<Looked>,
+    programs: Vec<which_library::Place>,
     library: Library,
     skip: Vec<PathBuf>,
     limits: Limits,
@@ -697,7 +725,7 @@ fn start_with(stop: Arc<AtomicBool>, begin: Begin, wake: impl Fn() + Send + 'sta
     let thread = std::thread::Builder::new()
         .name("find songs".to_owned())
         .spawn(move || {
-            let Begin { id, places, library, skip, limits, after, marks } = begin;
+            let Begin { id, places, programs, library, skip, limits, after, marks } = begin;
             // The search before has stopped looking, and its thread ends at once.
             if let Some(before) = after {
                 let _ = before.join();
@@ -706,9 +734,17 @@ fn start_with(stop: Arc<AtomicBool>, begin: Begin, wake: impl Fn() + Send + 'sta
             // the app, and never as if it had looked everywhere.
             let began = Instant::now();
             let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let until = || stopped.load(Ordering::Relaxed);
+                let now = std::time::SystemTime::now();
+                let survey = which_library::look(&programs, which_library::LIMITS, now, marks, &until);
+                if !survey.is_empty() {
+                    let _ = tx.send((id, Found::Libraries(survey.clone())));
+                    wake();
+                }
                 let known = Known::of(&library);
                 let mut walk = Walk::new(&stopped, &known, &skip, &tx, id, limits, &wake);
                 walk.marks = marks;
+                walk.survey = survey;
                 for place in &places {
                     walk.place(place);
                 }
@@ -746,6 +782,8 @@ struct Walk<'a> {
     /// Each folder's look takes this much longer (`SOFTPRESENTER_FIND_SONGS_SLOW`).
     slow: Duration,
     marks: fn(&std::fs::DirEntry) -> Marks,
+    /// The libraries of ProPresenter's found, so songs in one left behind say so.
+    survey: which_library::Survey,
     /// How many sources it has listed, and after how many it goes wrong
     /// (`SOFTPRESENTER_FIND_SONGS_FAIL`).
     listed: std::cell::Cell<usize>,
@@ -785,6 +823,7 @@ impl<'a> Walk<'a> {
             walked: HashSet::new(),
             slow: slow(),
             marks,
+            survey: which_library::Survey::default(),
             listed: std::cell::Cell::new(0),
             fail_after: fail_after(),
         }
@@ -975,7 +1014,16 @@ impl<'a> Walk<'a> {
         }
         let files = Files { documents, lyrics, texts, cloud: cloud_files, cloud_documents };
         let Ok(found) = folder_source(dir, at, files, self.known, &until) else { return Ok(()) };
-        if let Some(source) = found {
+        if let Some(mut source) = found {
+            // A library's songs with a newer library beside it: said first, as it matters most.
+            if source.kind == Kind::Library
+                && let Some(older) = self.survey.caution_for(dir)
+            {
+                source.caution = Some(match source.caution {
+                    Some(also) => format!("{older}. {also}"),
+                    None => older,
+                });
+            }
             self.say(Found::Source(Box::new(source)));
         }
         if depth < MOST_DEPTH {
@@ -999,7 +1047,7 @@ fn not_allowed(e: &std::io::Error) -> load::Why {
 }
 
 /// Whether a folder is passed over by its name: another program's store, a cache, or a bundle.
-fn passed_over(name: &str) -> bool {
+pub(crate) fn passed_over(name: &str) -> bool {
     if PASSED_OVER.iter().any(|over| over.eq_ignore_ascii_case(name)) {
         return true;
     }
@@ -1710,6 +1758,8 @@ pub struct Card {
     pub ended: Ended,
     /// The place being looked in.
     pub looking: Option<PlaceName>,
+    /// Which of ProPresenter's libraries the search found, for `sp songs find`.
+    pub libraries: which_library::Survey,
     pub sources: Vec<Source>,
     /// Which sources are ticked, in the same order.
     pub ticked: Vec<bool>,
@@ -1794,6 +1844,7 @@ impl Card {
 
     /// Lists nothing, for a new search.
     pub fn clear(&mut self) {
+        self.libraries = which_library::Survey::default();
         self.sources.clear();
         self.ticked.clear();
         self.without.clear();
@@ -1885,7 +1936,7 @@ pub(crate) mod tests {
 
     /// Runs a search through these places to its end and gives what it found.
     pub(crate) fn search(places: Vec<Looked>, library: Library, skip: Vec<PathBuf>) -> Vec<Source> {
-        let search = start(1, places, library, skip, None, || {}).unwrap();
+        let search = start(1, places, Vec::new(), library, skip, None, || {}).unwrap();
         let (found, ended) = listen(&search);
         assert_eq!(ended, Ended::Everywhere);
         found
@@ -1899,7 +1950,7 @@ pub(crate) mod tests {
             for said in search.said() {
                 match said {
                     Found::Source(source) => found.push(*source),
-                    Found::Looking(_) => {}
+                    Found::Looking(_) | Found::Libraries(_) => {}
                     Found::Done(ended) => return (found, ended),
                 }
             }
@@ -1915,7 +1966,16 @@ pub(crate) mod tests {
         limits: Limits,
         wake: impl Fn() + Send + 'static,
     ) -> Search {
-        let begin = Begin { id: 7, places, library: Library::default(), skip: Vec::new(), limits, after: None, marks };
+        let begin = Begin {
+            id: 7,
+            places,
+            programs: Vec::new(),
+            library: Library::default(),
+            skip: Vec::new(),
+            limits,
+            after: None,
+            marks,
+        };
         start_with(stop, begin, wake).unwrap()
     }
 
@@ -1931,6 +1991,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 9,
             places,
+            programs: Vec::new(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2440,6 +2501,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 10,
             places: at(&tree, &["Downloads"]),
+            programs: Vec::new(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2559,6 +2621,7 @@ pub(crate) mod tests {
         let begin = Begin {
             id: 8,
             places: at(&tree, &["Downloads"]),
+            programs: Vec::new(),
             library: Library::default(),
             skip: Vec::new(),
             limits: Limits::NORMAL,
@@ -2619,6 +2682,47 @@ pub(crate) mod tests {
                 ("Youth", Kind::Library, "Documents \u{203a} Libraries".to_owned())
             ]
         );
+    }
+
+    #[test]
+    fn songs_in_a_library_left_behind_say_that_a_newer_one_is_there() {
+        use crate::i18n::{Language, with_language};
+        let tree = Tree::new("left-behind");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        let song = tree.write("Documents/ProPresenter/Libraries/Main/Lantern.pro", &sp_model::pro_example::document());
+        std::fs::File::options().write(true).open(song).unwrap().set_modified(old).unwrap();
+        tree.write("Documents/Kept/Lantern.pro", &sp_model::pro_example::document());
+        tree.write("Support/RenewedVision/ProPresenter/Workspaces/registry-v1.sqlite3", b"never opened");
+        let programs =
+            which_library::usual_places(&[tree.0.join("Documents")], Some(&tree.0.join("Support")), cfg!(windows));
+        let search = start(1, at(&tree, &["Documents"]), programs, Library::default(), Vec::new(), None, || {});
+        let (mut found, mut libraries, mut ended) = (Vec::new(), Vec::new(), None);
+        let (search, began) = (search.unwrap(), Instant::now());
+        while ended.is_none() {
+            for said in search.said() {
+                match said {
+                    Found::Libraries(survey) => {
+                        assert!(found.is_empty(), "said before the songs");
+                        libraries = survey.libraries;
+                    }
+                    Found::Source(source) => found.push(*source),
+                    Found::Looking(_) => {}
+                    Found::Done(how) => ended = Some(how),
+                }
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "the search ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let kinds: Vec<which_library::Kind> = libraries.iter().map(|library| library.kind).collect();
+        assert_eq!(kinds, [which_library::Kind::Database, which_library::Kind::Folder]);
+        let caution = |name: &str| found.iter().find(|source| source.name == name).unwrap().caution.clone();
+        let newer = |survey: which_library::Survey| {
+            with_language(Language::English, || survey.caution_for(&survey.libraries[1].path))
+        };
+        let expected = newer(which_library::Survey { libraries, ..which_library::Survey::default() });
+        assert!(expected.as_ref().is_some_and(|said| said.contains("version 22")), "{expected:?}");
+        assert_eq!(caution("Main"), expected);
+        assert_eq!(caution("Kept"), None, "songs kept elsewhere say nothing of it");
     }
 
     #[cfg(unix)]

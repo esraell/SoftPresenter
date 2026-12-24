@@ -170,6 +170,7 @@ mod web_notices;
 mod went_back;
 mod whats_new;
 mod when;
+mod which_library;
 mod whole_file;
 mod window_plan;
 mod writer;

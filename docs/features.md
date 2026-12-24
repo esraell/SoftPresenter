@@ -576,6 +576,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ("2 new · 1 found twice"); what came in says those came in once ("7 found in more than one
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
+  Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
+  to version 22 leaves the old folder where it was; for version 22, which SoftPresenter can't
+  read, they say to export it to a folder first. `sp songs find` lists every such library with its
+  kind, when it was last changed and how much is in it (`which_library.rs`). It opens no file.
 - **Bringing a library across from ProPresenter 7.** Import Folder… (in the chooser under the
   left column's name, and File › Import Folder… on a Mac) opens its Libraries folder. Choose one
   library or the folder of all of them. Each folder becomes a library of the same name. Each song is named as its file is ("12 - Amazing Grace", hymn

@@ -179,9 +179,14 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
         } else if found > 0 {
             text.push_str("\nNothing here is new to your library.");
         }
+        for line in card.libraries.lines() {
+            text.push('\n');
+            text.push_str(&line);
+        }
         let data = serde_json::json!({
             "places": places,
             "sources": rows,
+            "propresenter": card.libraries.json(),
             "new": new,
             "stopped": ended != Ended::Everywhere,
             "ended": ended.english(),
@@ -220,6 +225,7 @@ impl crate::App {
         let Some(running) = self.running.as_ref() else { return Err("The window isn't open yet.".to_owned()) };
         let card = &running.home_state.find_songs;
         let places = find_songs::places(&card.added);
+        let programs = find_songs::program_places(&card.added);
         let library = find_songs::Library {
             songs: self.import_compares_with().into_iter().map(|(_, song)| song).collect(),
             ids: self.import_ids(),
@@ -234,7 +240,7 @@ impl crate::App {
         };
         let looked: Vec<find_songs::PlaceName> = places.iter().map(|place| place.name.clone()).collect();
         let after = self.finding.stopping.take();
-        let search = find_songs::start(id, places, library, find_songs::never_listed(), after, wake)
+        let search = find_songs::start(id, places, programs, library, find_songs::never_listed(), after, wake)
             .map_err(|e| tf("settings.find.not_started", "Couldn\u{2019}t start looking: {error}", &[("error", &e)]))?;
         crate::applog::event("find", &format!("looking for songs in {} places", looked.len()));
         self.finding.search = Some(search);
@@ -435,6 +441,7 @@ impl crate::App {
                 for found in said {
                     match found {
                         Found::Looking(place) => card.looking = Some(place),
+                        Found::Libraries(survey) => card.libraries = survey,
                         Found::Source(source) => card.add(*source),
                         Found::Done(how) => ended = Some(how),
                     }
