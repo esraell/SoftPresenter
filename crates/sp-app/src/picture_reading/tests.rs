@@ -142,6 +142,139 @@ fn a_picture_is_refused_for_what_it_costs() {
     assert!(asked(&interlaced, Header::system_need, share(4 * gb, true)).is_err());
 }
 
+/// A TIFF's header with these entries: a tag, its kind (3 for shorts, 4 for longs) and its values, kept
+/// elsewhere in the file when they don't fit.
+fn tiff_start(little: bool, entries: &[(u16, u16, &[u32])]) -> Vec<u8> {
+    let short = |value: u32| if little { (value as u16).to_le_bytes() } else { (value as u16).to_be_bytes() };
+    let long = |value: u32| if little { value.to_le_bytes() } else { value.to_be_bytes() };
+    let mut tiff = if little { b"II*\0".to_vec() } else { b"MM\0*".to_vec() };
+    tiff.extend(long(8));
+    tiff.extend(short(entries.len() as u32));
+    let elsewhere = 8 + 2 + 12 * entries.len() + 4;
+    let mut kept = Vec::new();
+    for (tag, kind, values) in entries {
+        tiff.extend(short((*tag).into()));
+        tiff.extend(short((*kind).into()));
+        tiff.extend(long(values.len() as u32));
+        let mut bytes: Vec<u8> = match kind {
+            3 => values.iter().flat_map(|value| short(*value)).collect(),
+            _ => values.iter().flat_map(|value| long(*value)).collect(),
+        };
+        if bytes.len() > 4 {
+            tiff.extend(long((elsewhere + kept.len()) as u32));
+            kept.extend(bytes);
+        } else {
+            bytes.resize(4, 0);
+            tiff.extend(bytes);
+        }
+    }
+    tiff.extend(long(0));
+    tiff.extend(kept);
+    tiff
+}
+
+/// What a Mac's own reader is let have for a kind only it reads: a TIFF in strips is shrunk as it is
+/// read, and one in tiles, kept colour by colour or in one piece may be held whole, as may a photo of an
+/// iPhone. Those get what any picture gets, and no more.
+#[test]
+fn a_kind_only_the_system_reads_is_bounded_as_any_other() {
+    type Entry<'a> = (u16, u16, &'a [u32]);
+    let gb = 1024 * MB;
+    let large = (32_000, 25_000);
+    let asked = |size, bytes: &[u8]| {
+        let strips = strips(&mut Cursor::new(bytes), size);
+        system_need_for(size, strips, 4, &bounds(MOST_PIXELS, share(4 * gb, true)))
+    };
+    let (wide, high): (Entry, Entry) = ((256, 4, &[32_000]), (257, 3, &[25_000]));
+    let (deep, plain, squeezed): (Entry, Entry, Entry) = ((258, 3, &[8, 8, 8]), (259, 3, &[1]), (259, 3, &[8]));
+    let (three, rows, together): (Entry, Entry, Entry) = ((277, 3, &[3]), (278, 3, &[100]), (284, 3, &[1]));
+    for little in [true, false] {
+        let strips = tiff_start(little, &[wide, high, deep, squeezed, three, rows, together]);
+        assert!(asked(large, &strips).unwrap() < 256 * MB);
+        assert!(asked((25_000, 32_000), &strips).unwrap() < 256 * MB, "turned by its camera");
+        let far = u32::MAX;
+        for (what, bytes) in [
+            ("in tiles", tiff_start(little, &[wide, high, deep, plain, three, (322, 3, &[256]), (323, 3, &[256])])),
+            ("colour by colour", tiff_start(little, &[wide, high, deep, plain, three, rows, (284, 3, &[2])])),
+            ("in one strip", tiff_start(little, &[wide, high, deep, plain, three, together])),
+            ("its rows given twice", tiff_start(little, &[wide, high, deep, plain, three, (278, 3, &[25_000]), rows])),
+            ("out of order", tiff_start(little, &[high, wide, deep, plain, three, rows])),
+            ("a small picture's", tiff_start(little, &[(256, 3, &[320]), (257, 3, &[250]), deep, plain, three, rows])),
+            ("no size", tiff_start(little, &[deep, plain, three, rows])),
+            ("bits past counting", tiff_start(little, &[wide, high, (258, 4, &[far]), plain, (277, 4, &[far]), rows])),
+            ("one value past them", tiff_start(little, &[wide, high, (258, 3, &[8, 8, 65]), plain, three, rows])),
+            ("no rows in a strip", tiff_start(little, &[wide, high, deep, plain, three, (278, 3, &[0])])),
+            ("another kind", b"\0\0\0\x18ftypheic\0\0\0\0".to_vec()),
+            ("cut short", strips[..40].to_vec()),
+        ] {
+            let refused = asked(large, &bytes).unwrap_err();
+            let Refused::TooLarge { fits, .. } = refused else { panic!("{what}: {refused:?}") };
+            asked(fits, &bytes).unwrap_or_else(|e| panic!("{what}: the size it names: {e:?}"));
+        }
+        // In one strip: twice in memory only if it is compressed.
+        let one = |how| {
+            let bytes = tiff_start(little, &[(256, 3, &[20_000]), (257, 3, &[20_000]), deep, how, three]);
+            asked((20_000, 20_000), &bytes)
+        };
+        assert!(one(plain).is_ok() && one(squeezed).is_err());
+        // Sixteen bits a value, kept elsewhere in the file: the deepest of them counts.
+        let deep = tiff_start(little, &[wide, high, (258, 3, &[8, 16, 16, 16]), plain, (277, 3, &[4]), rows]);
+        assert_eq!(super::strips(&mut Cursor::new(&deep), large), Some(Strips { rows: 100, pixel: 8, plain: true }));
+    }
+    // The most a header can say without its need going round.
+    let most = Some(Strips { rows: u32::MAX, pixel: 512, plain: false });
+    assert!(system_need_for((50_000, 40_000), most, 4, &bounds(MOST_PIXELS, u64::MAX)).unwrap() >= 2_048_000_000_000);
+    // A phone's largest, on the smallest Mac.
+    asked((16_320, 12_240), b"").unwrap();
+}
+
+/// Whatever is held whole has the one bound, on a Mac too: 800 megapixels take 3.2 GB, more than half of a
+/// computer with 6 GB.
+#[test]
+fn every_kind_held_whole_has_the_same_bound() {
+    let small = share(6 * 1024 * MB, true);
+    let mut bmp = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+    bmp.extend(32_000_i32.to_le_bytes());
+    bmp.extend(25_000_i32.to_le_bytes());
+    bmp.extend([1, 0, 24, 0]);
+    bmp.extend([0; 24]);
+    for (what, bytes) in [
+        ("an interlaced PNG", png_start(32_000, 25_000, 8, 2, 1)),
+        ("a BMP", bmp),
+        ("a GIF", gif_start(32_000, 25_000)),
+    ] {
+        let header = header(&mut Cursor::new(&bytes)).unwrap();
+        let refused = header.within(Header::system_need, small);
+        assert!(matches!(refused, Err(Refused::TooLarge { .. })), "{what}: {}", header.system_need());
+    }
+    // The kinds only the system reads: sixteen bits a value take twice as much, floats four times.
+    let depths = [Some(8), None, Some(10), Some(16), Some(32)];
+    assert_eq!(depths.map(|depth| whole_pixel(depth, false)), [4, 4, 8, 8, 16]);
+    assert_eq!((whole_pixel(Some(8), true), whole_pixel(Some(32), true)), (8, 16));
+}
+
+/// A GIF whose first picture says it is larger than the whole takes what that picture does.
+#[test]
+fn a_gif_is_reckoned_by_its_first_picture_too() {
+    let mut gif = gif_start(64, 64);
+    let at = gif.iter().position(|byte| *byte == 0x2C).unwrap();
+    assert_eq!(gif_first(&mut Cursor::new(&gif)), Some((64, 64)));
+    gif[at + 5..at + 9].copy_from_slice(&[0x00, 0x7D, 0xA8, 0x61]);
+    // Something said of it before, as a moving one has.
+    gif.splice(at..at, [0x21, 0xF9, 4, 0, 0, 0, 0, 0]);
+    assert_eq!(gif_first(&mut Cursor::new(&gif)), Some((32_000, 25_000)));
+    let header = header(&mut Cursor::new(&gif)).unwrap();
+    assert!(header.need(3840) > 3_200_000_000 && header.system_need() > 3_200_000_000);
+}
+
+/// Where the system and the reader here find two sizes in a file, the larger is reckoned with.
+#[test]
+fn a_file_with_two_sizes_is_reckoned_by_the_larger() {
+    assert_eq!(larger_if_other((640, 480), (32_000, 25_000)), Some((32_000, 25_000)));
+    assert_eq!(larger_if_other((32_000, 25_000), (640, 480)), Some((32_000, 25_000)));
+    assert_eq!(larger_if_other((4032, 3024), (3024, 4032)), None, "turned by its camera");
+}
+
 /// The size a refusal names is one that opens, whatever the picture and however little room.
 #[test]
 fn the_size_a_refusal_names_opens() {
@@ -165,7 +298,9 @@ fn the_size_a_refusal_names_opens() {
             }
         }
     }
-    let Err(Refused::TooLarge { fits, .. }) = system_need_for(40_000, 40_000, &bounds(MOST_PIXELS, 768 * MB)) else {
+    let Err(Refused::TooLarge { fits, .. }) =
+        system_need_for((40_000, 40_000), None, 4, &bounds(MOST_PIXELS, 768 * MB))
+    else {
         panic!("a Mac's reader might hold it whole");
     };
     assert_eq!(fits, (8000, 8000));

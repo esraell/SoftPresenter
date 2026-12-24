@@ -43,6 +43,9 @@ pub const MOST_PIXELS: u64 = 2_000_000_000;
 /// The most memory unpacking one picture may take, where the computer's own isn't known.
 const MOST_MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 
+/// One picture may take one part in this many of a Mac's or a Windows computer's memory ([`share`]).
+const ONE_IN: u64 = 2;
+
 /// The longest side a picture is reckoned for before the screens' size is known.
 const SCREEN: u32 = 3840;
 
@@ -131,7 +134,7 @@ impl Default for Bounds {
 /// memory out, and only get slow: half, which one read without that needs at most. Linux ends a
 /// program instead, so there the memory free now is looked at too ([`turn`]), and says no first.
 fn share(memory: u64, makes_room: bool) -> u64 {
-    let share = if makes_room { memory / 2 } else { memory / 4 * 3 };
+    let share = if makes_room { memory / ONE_IN } else { memory / 4 * 3 };
     share.max(768 * 1024 * 1024)
 }
 
@@ -229,18 +232,141 @@ fn smaller(width: u32, height: u32, opens: impl Fn(u32, u32) -> bool) -> (u32, u
 }
 
 /// What a Mac's own reader takes at most for a picture of a size it says itself (one not read
-/// here: a photo of an iPhone, a TIFF), or why it may not be asked. It shrinks most of them as it
-/// reads them (a TIFF of 420 megapixels took it no more than a small picture), but doesn't say
-/// which: so one may take as much as the Mac has, twice what one known to be held whole may.
-pub fn system_need_for(width: u32, height: u32, bounds: &Bounds) -> Result<u64, Refused> {
+/// here: a photo of an iPhone, a TIFF), or why it may not be asked. A TIFF in `strips` it shrinks as
+/// it reads it (one of 800 megapixels took it no more than a small picture); any other kind is
+/// reckoned as held whole, `whole` bytes a pixel.
+pub fn system_need_for(
+    (width, height): (u32, u32),
+    strips: Option<Strips>,
+    whole: u64,
+    bounds: &Bounds,
+) -> Result<u64, Refused> {
     check_size(width, height, bounds)?;
-    let need = |width: u32, height: u32| u64::from(width) * u64::from(height) * 4;
-    let room = bounds.memory.saturating_mul(2);
-    if need(width, height) > room {
-        let fits = smaller(width, height, |width, height| need(width, height) <= room);
+    let need = |across: u32, down: u32| {
+        let pixels = u64::from(across) * u64::from(down);
+        let Some(strips) = strips else { return pixels.saturating_mul(whole) };
+        let strip = (u64::from(strips.rows.min(down)) * u64::from(across)).saturating_mul(strips.pixel);
+        // Unpacked, and as the file has it if that is another way.
+        let strip = strip.saturating_mul(if strips.plain { 1 } else { 2 });
+        strip.saturating_add(u64::from(across) * 16 + pixels / 8)
+    };
+    if need(width, height) > bounds.memory {
+        let fits = smaller(width, height, |width, height| need(width, height) <= bounds.memory);
         return Err(Refused::TooLarge { width, height, fits });
     }
     Ok(need(width, height))
+}
+
+/// Bytes a pixel takes of a picture a Mac's own reader holds whole: four values, each as deep as the file
+/// has it (`depth` bits). One `misread` here may be of any kind, a JPEG in passes too: eight at least.
+pub fn whole_pixel(depth: Option<u32>, misread: bool) -> u64 {
+    let value = match depth.unwrap_or(8) {
+        0..=8 => 1,
+        9..=16 => 2,
+        _ => 4,
+    };
+    (value * 4).max(if misread { 8 } else { 4 })
+}
+
+/// The larger of the two sizes, if a Mac's own reader finds another in a file (`system`, of its first
+/// picture, the one it reads) than its header has as read here: what was reckoned is then of another
+/// picture. One turned by its camera is the same, whichever way up.
+pub fn sized_otherwise(path: &Path, system: (u32, u32)) -> Option<(u32, u32)> {
+    let header = open(path).and_then(|mut source| caught(|| header(&mut source))).ok()?;
+    larger_if_other((header.width, header.height), system)
+}
+
+fn larger_if_other(here: (u32, u32), system: (u32, u32)) -> Option<(u32, u32)> {
+    let pixels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+    (!same_sides(here, system)).then(|| if pixels(here) > pixels(system) { here } else { system })
+}
+
+fn same_sides((width, height): (u32, u32), other: (u32, u32)) -> bool {
+    other == (width, height) || other == (height, width)
+}
+
+/// How a TIFF keeps its picture, when that is in strips one below the other, each a number of whole rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strips {
+    rows: u32,
+    /// Bytes of a pixel, unpacked.
+    pixel: u64,
+    /// Not compressed.
+    plain: bool,
+}
+
+/// [`Strips`] of a file whose picture has this `size`, as the system says. `None`, and so reckoned as held
+/// whole, for any other kind, for a TIFF in tiles or colour by colour, and for one that says anything in
+/// a way that could be read otherwise. Only its header is read.
+pub fn strips_of(path: &Path, size: (u32, u32)) -> Option<Strips> {
+    strips(&mut open(path).ok()?, size)
+}
+
+fn strips<R: BufRead + Seek>(source: &mut R, size: (u32, u32)) -> Option<Strips> {
+    /// The most bits a value has, and the most values a pixel: no TIFF a person has says more.
+    const MOST: u32 = 64;
+    let mut start = [0; 8];
+    source.read_exact(&mut start).ok()?;
+    let little = start.starts_with(b"II*\0");
+    if !little && !start.starts_with(b"MM\0*") {
+        return None;
+    }
+    let short = |b: [u8; 2]| u32::from(if little { u16::from_le_bytes(b) } else { u16::from_be_bytes(b) });
+    let long = |b: [u8; 4]| if little { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) };
+    let [.., a, b, c, d] = start;
+    source.seek(SeekFrom::Start(long([a, b, c, d]).into())).ok()?;
+    let mut count = [0; 2];
+    source.read_exact(&mut count).ok()?;
+    let (mut width, mut height) = (0, 0);
+    // What it leaves out: one bit, one value a pixel, together, not compressed, and all of it one strip.
+    let (mut deep, mut values, mut rows, mut together, mut plain) = (1, 1, u32::MAX, true, true);
+    let (mut deep_at, mut last) = (None, 0);
+    for _ in 0..short(count) {
+        let mut entry = [0; 12];
+        source.read_exact(&mut entry).ok()?;
+        let [t0, t1, k0, k1, n0, n1, n2, n3, value @ ..] = entry;
+        // Each once, and in order: of one given twice, readers take one or the other.
+        let tag = short([t0, t1]);
+        if tag <= last {
+            return None;
+        }
+        last = tag;
+        let (kind, many) = (short([k0, k1]), long([n0, n1, n2, n3]));
+        let one = || match (kind, many) {
+            (3, 1) => Some(short([value[0], value[1]])),
+            (4, 1) => Some(long(value)),
+            _ => None,
+        };
+        match tag {
+            256 => width = one()?,
+            257 => height = one()?,
+            // Bits of each value of a pixel: here up to two, elsewhere in the file if more.
+            258 => match (kind, many) {
+                (3, 2) => deep = short([value[0], value[1]]).max(short([value[2], value[3]])),
+                (3, 3..=MOST) => deep_at = Some((long(value), many as usize)),
+                _ => deep = one()?,
+            },
+            259 => plain = one()? == 1,
+            277 => values = one()?,
+            278 => rows = one()?,
+            284 => together = one()? == 1,
+            // Tiles.
+            322..=325 => return None,
+            _ => {}
+        }
+    }
+    if let Some((at, many)) = deep_at {
+        source.seek(SeekFrom::Start(at.into())).ok()?;
+        let mut bits = vec![0; many * 2];
+        source.read_exact(&mut bits).ok()?;
+        deep = bits.as_chunks::<2>().0.iter().map(|bits| short(*bits)).max()?;
+    }
+    let plausible = (1..=MOST).contains(&deep) && (1..=MOST).contains(&values) && rows > 0;
+    if !plausible || !(together || values == 1) || !same_sides((width, height), size) {
+        return None;
+    }
+    let pixel = (u64::from(deep) * u64::from(values)).div_ceil(8).max(4);
+    Some(Strips { rows, pixel, plain })
 }
 
 /// What a Mac's own reader takes at most for a file whose size is read here, or why it may not
@@ -412,7 +538,7 @@ impl Header {
             return u64::from(self.width) * 16 + pixels / 8;
         }
         // (A JPEG in passes of 200 megapixels took it 1.1 GB, an interlaced PNG 0.7 GB.)
-        let beside = if self.format == ImageFormat::Jpeg { self.beside } else { 0 };
+        let beside = if matches!(self.format, ImageFormat::Jpeg | ImageFormat::Gif) { self.beside } else { 0 };
         (self.unpacked + beside).max(pixels * 4)
     }
 
@@ -566,13 +692,14 @@ fn header<R: BufRead + Seek>(source: &mut R) -> Result<Header, Refused> {
             Refused::Damaged
         }
     };
-    let mut decoder = decoder_for(source, format, HEADER_MEMORY).map_err(|e| match e {
+    let mut decoder = decoder_for(&mut *source, format, HEADER_MEMORY).map_err(|e| match e {
         image::ImageError::Limits(_) => too_large(),
         image::ImageError::Unsupported(_) => Refused::Unknown,
         e => unread(e),
     })?;
     let (width, height) = decoder.dimensions();
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let unpacked = decoder.total_bytes();
     let pixels = u64::from(width) * u64::from(height);
     let beside = match format {
         // One without its size where it is looked for: as the costliest there is.
@@ -583,8 +710,13 @@ fn header<R: BufRead + Seek>(source: &mut R) -> Result<Header, Refused> {
             let moving = start.get(12..16) == Some(b"VP8X") && start.get(20).is_some_and(|flags| flags & 2 != 0);
             pixels.saturating_mul(if moving { 8 } else { 5 })
         }
-        // Its first picture may be a part of it, unpacked beside.
-        ImageFormat::Gif => pixels.saturating_mul(4),
+        // Its first picture has a size of its own, a part of the whole or, in a file made so, more; it is
+        // unpacked beside.
+        ImageFormat::Gif => {
+            drop(decoder);
+            let (across, down) = gif_first(source).ok_or(Refused::Damaged)?;
+            pixels.max(u64::from(across) * u64::from(down)).saturating_mul(4)
+        }
         _ => u64::from(width) * 16,
     };
     Ok(Header {
@@ -592,10 +724,44 @@ fn header<R: BufRead + Seek>(source: &mut R) -> Result<Header, Refused> {
         width,
         height,
         orientation,
-        unpacked: decoder.total_bytes(),
+        unpacked,
         beside,
         in_rows: format == ImageFormat::Png && start.get(28) == Some(&0),
     })
+}
+
+/// The size of a GIF's first picture.
+fn gif_first<R: BufRead + Seek>(source: &mut R) -> Option<(u16, u16)> {
+    let table = |flags: u8| if flags & 0x80 == 0 { 0 } else { 3_i64 << ((flags & 7) + 1) };
+    source.seek(SeekFrom::Start(10)).ok()?;
+    let mut rest = [0; 3];
+    source.read_exact(&mut rest).ok()?;
+    source.seek_relative(table(rest[0])).ok()?;
+    loop {
+        let mut kind = [0];
+        source.read_exact(&mut kind).ok()?;
+        match kind[0] {
+            0x2C => {
+                let mut place = [0; 8];
+                source.read_exact(&mut place).ok()?;
+                let [_, _, _, _, a, b, c, d] = place;
+                return Some((u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])));
+            }
+            // Something said of it: what it is, then blocks, each after its length, up to an empty one.
+            0x21 => {
+                source.seek_relative(1).ok()?;
+                loop {
+                    let mut length = [0];
+                    source.read_exact(&mut length).ok()?;
+                    if length[0] == 0 {
+                        break;
+                    }
+                    source.seek_relative(length[0].into()).ok()?;
+                }
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// A JPEG's header, read marker by marker, as its decoder would first read the whole file into
