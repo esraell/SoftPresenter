@@ -1969,6 +1969,25 @@ pub struct Deck {
     pub making: DeckMaking,
 }
 
+/// The first translation of a passage made, told by its place in memory: one put in another's
+/// place is another.
+#[derive(Clone)]
+pub struct LeadBible(pub Arc<Bible>);
+
+impl PartialEq for LeadBible {
+    fn eq(&self, other: &LeadBible) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LeadBible {}
+
+impl std::fmt::Debug for LeadBible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.info.id)
+    }
+}
+
 /// What a [`Deck`] was made of, to make it again when it can be split another way.
 #[derive(Clone, Debug)]
 pub struct DeckMaking {
@@ -1978,9 +1997,9 @@ pub struct DeckMaking {
 }
 
 impl DeckMaking {
-    /// How its verses are numbered: as the first translation numbers them.
-    pub fn numbering(&self) -> Option<Numbering> {
-        self.making.rows.first().map(|lead| lead.bible.info.numbering)
+    /// The first translation: its verses are numbered as it numbers them.
+    pub fn lead(&self) -> Option<LeadBible> {
+        self.making.rows.first().map(|lead| LeadBible(lead.bible.clone()))
     }
 
     pub fn deck(&self, asking: &mut Asking) -> Deck {
