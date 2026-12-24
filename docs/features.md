@@ -2465,7 +2465,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   first picks it (the well and ring, beside the orange of the verse on screen), the second on the
   same verse puts it on, however long after, while it is still the one picked. A click on another
   verse only moves the ring, the click that brings the window to the front only picks, and two
-  clicks on the verse on screen do nothing more; the note at the page's foot says so. Slides, the
+  clicks on the verse on screen do nothing more (with its words hidden, the second brings them
+  back); the note at the page's foot says so. Slides, the
   keypad and the lists take two clicks in the same way. A click on a verse
   with none looks that verse up (Shift: the passage from the verse clicked before) and picks it,
   without putting anything on screen. Only the verses in view are drawn, so the longest psalm

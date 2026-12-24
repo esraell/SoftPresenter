@@ -1668,7 +1668,7 @@ fn draw_slides(
                 let verses = state.bible_view_now();
                 let does = plain.then(|| {
                     if verses {
-                        state.verse_click_does(ui.ctx(), show, here, response.id, response.double_clicked())
+                        state.verse_click_does(show, here)
                     } else {
                         click_does(state, &response, live.is_some(), live == Some(index))
                     }
@@ -1755,6 +1755,9 @@ fn draw_slides(
             None => !entry.again,
         };
         let cued = !is_live && picked_here && at_its_place;
+        // Its words hidden, a verse on screen can be picked by a click (`HomeState::pick`): it
+        // then has the ring with the orange.
+        let cued_live = is_live && picked_here && at_its_place;
         let picked =
             !cued && here.is_some_and(|here| state.selected_slide == Some(here) || state.picked_slides.contains(&here));
         // A slide of the passage asked for, among its chapter's on the Bible page: a fine faint
@@ -1846,6 +1849,9 @@ fn draw_slides(
                 }
                 if is_live {
                     ui.painter().rect_stroke(picture, ROUND, Stroke::new(3.0, TALLY), StrokeKind::Outside);
+                    if cued_live {
+                        ui.painter().rect_stroke(picture, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Inside);
+                    }
                 } else if cued {
                     ui.painter().rect_stroke(picture, ROUND, Stroke::new(2.0, TEXT), StrokeKind::Outside);
                 } else if picked {
@@ -1945,7 +1951,7 @@ fn draw_slides(
                 }
                 // The row that waits for Enter: the well, with a fine dim ring inside; a row of the
                 // passage among its chapter's, a fainter ring.
-                if cued {
+                if cued || cued_live {
                     ui.painter().rect_stroke(rect, ROUND, Stroke::new(1.5, TEXT_DIM), StrokeKind::Inside);
                 } else if ringed {
                     ui.painter().rect_stroke(rect, ROUND, Stroke::new(1.5, TEXT_FAINT), StrokeKind::Inside);

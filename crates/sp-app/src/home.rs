@@ -4437,8 +4437,8 @@ impl HomeState {
 
     /// The slide picked to go on screen next by Enter, while it still can be: in the view open
     /// now (in the Bible view, in the passage shown; in the Service view, in the song chosen), there
-    /// and switched on, and not on screen. A slide of its passage or song gone on screen since
-    /// it was picked (by Enter, a click or a key) has taken its place.
+    /// and switched on, and not on screen with its words. A slide of its passage or song gone on
+    /// screen since it was picked (by Enter, a click or a key) has taken its place.
     pub fn pick(&self, show: &Show) -> Option<SlideRef> {
         let picked = self.picked.as_ref()?;
         let at = picked.at;
@@ -4457,7 +4457,10 @@ impl HomeState {
             .live()
             .filter(|live| live.presentation == at.presentation)
             .is_some_and(|live| Some(live) != picked.live_then);
-        (in_view && there.is_some_and(|(_, slide)| slide.enabled) && !moved_on && show.live() != Some(at)).then_some(at)
+        // The slide on screen is no pick, but for a verse clicked while its words are hidden: the
+        // second click (or Enter) brings them back.
+        let up = show.live() == Some(at) && !(picked.by_click && show.words_hidden());
+        (in_view && there.is_some_and(|(_, slide)| slide.enabled) && !moved_on && !up).then_some(at)
     }
 
     /// Whether the arrows only move the pick: the Bible view open (no editor) and nothing on
@@ -5313,22 +5316,36 @@ impl HomeState {
     }
 
     /// What a plain click on the verse at `here` does in the Bible view, on the page or its slide's
-    /// tile (`id`; `double`, the second of a double-click), by Settings › Keys' Show a slide with
-    /// (`key_table::two_clicks_do`). While the words are hidden the verse on screen isn't seen: a
-    /// double-click on it brings them back.
-    pub fn verse_click_does(
-        &mut self,
-        ctx: &egui::Context,
-        show: &Show,
-        here: SlideRef,
-        id: egui::Id,
-        double: bool,
-    ) -> crate::key_table::ClickDoes {
-        let within = ctx.options(|options| options.input_options.max_double_click_delay);
-        let same = self.second_click_on(id, ctx.input(|input| input.time), within);
-        let (live, hidden) = (show.live() == Some(here), show.words_hidden());
-        let picked = self.clicked_pick(show) == Some(here) || (live && hidden && double && same);
-        crate::key_table::two_clicks_do(self.slide_click(), picked, live && !hidden)
+    /// tile, by Settings › Keys' Show a slide with (`key_table::two_clicks_do`). The verse on screen
+    /// takes no click, also made anew in the page's other place ([`verse_on_screen`]).
+    pub fn verse_click_does(&self, show: &Show, here: SlideRef) -> crate::key_table::ClickDoes {
+        let up = show
+            .presentations()
+            .get(here.presentation)
+            .and_then(|passage| passage.slide(here.slide))
+            .is_some_and(|made| verse_on_screen(show, made));
+        crate::key_table::two_clicks_do(self.slide_click(), self.clicked_pick(show) == Some(here), up)
+    }
+
+    /// Picks the verse a click in the Bible view has just looked up, as [`Self::pick_made_verse`]
+    /// does, for a second click on it to put on screen. Set to a double-click, one on screen
+    /// already isn't picked: put up again it would come with its transition and builds anew, for
+    /// nothing. Returns whether it was picked.
+    pub fn pick_clicked_verse(&mut self, show: &Show, slide: usize) -> bool {
+        let made = self.bible.pending.as_ref().and_then(|(_, passage)| passage.slide(slide));
+        if self.slide_click() == crate::key_table::SlideClick::Double
+            && made.is_some_and(|made| verse_on_screen(show, made))
+        {
+            self.picked = None;
+            // The page still goes to the verse looked up.
+            self.pick_scroll = 12;
+            return false;
+        }
+        let picked = self.pick_made_verse(show, slide);
+        if picked {
+            self.set_pick_clicked(true);
+        }
+        picked
     }
 
     /// The verse picked by a click in the Bible view, while it still is the one picked.
@@ -5369,6 +5386,24 @@ impl HomeState {
     pub fn dissolve_seconds(&self) -> f32 {
         self.transition.duration()
     }
+}
+
+/// Whether what is on screen, its words not hidden, is this very verse: a slide named as `made`'s
+/// group is and like it in everything but the ids, which each lookup gives anew.
+fn verse_on_screen(show: &Show, made: (&sp_model::Group, &Slide)) -> bool {
+    let live = show.live().filter(|_| !show.words_hidden());
+    let Some((group, slide)) =
+        live.and_then(|at| show.presentations().get(at.presentation).and_then(|passage| passage.slide(at.slide)))
+    else {
+        return false;
+    };
+    let plain = |slide: &Slide| {
+        let mut slide = slide.clone();
+        slide.id = sp_model::Uuid::nil();
+        slide.objects.iter_mut().for_each(|object| object.id = sp_model::Uuid::nil());
+        slide
+    };
+    group.name == made.0.name && plain(slide) == plain(made.1)
 }
 
 pub fn color32(c: Rgba) -> Color32 {
@@ -15267,6 +15302,43 @@ mod tests {
     }
 
     #[test]
+    fn set_to_a_double_click_the_verse_on_screen_clicked_again_in_the_lists_never_goes_up_anew() {
+        use crate::key_table::SlideClick;
+        for books in [BookPicker::Keypad, BookPicker::Lists] {
+            let (ctx, mut show, mut state) = bible_view_at(books, "JOH", 3);
+            state.media_hidden = true;
+            state.choose_slide_click(SlideClick::Double);
+            double_click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 1.0);
+            let live = show.live().expect("on screen");
+            assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:5"));
+            // Two slow clicks on it, then a quick double-click: what is on screen stays, though
+            // the page made the passage anew in its other place.
+            for (time, clicks) in [(3.0, 1), (5.0, 1), (7.0, 2)] {
+                clicks_on_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), time, clicks);
+                assert_eq!((show.live(), state.pick(&show)), (Some(live), None), "{books:?} at {time}");
+            }
+            let other = state.bible.slots.map(|slots| slots[state.bible.showing]).unwrap();
+            assert_ne!(other, live.presentation, "{books:?}: made in the other place");
+            // Nor by its orange row on the page.
+            for time in [9.0, 9.3, 11.0] {
+                let commands = click_id(&ctx, &mut show, &mut state, page_verse(5), time);
+                assert!(!goes_on_screen(&commands), "{books:?} at {time}: {commands:?}");
+                assert_eq!((show.live(), state.pick(&show)), (Some(live), None), "{books:?} at {time}");
+            }
+            assert_eq!(orange_and_ring(&ctx, &show, &mut state, 5, 12.0), (true, false), "{books:?}");
+            // Set to One Click it is picked, as ever, with no ring on the orange.
+            state.choose_slide_click(SlideClick::One);
+            click_list_row(&ctx, &mut show, &mut state, ("verse", 5u16), 14.0);
+            assert!(state.pick(&show).is_some(), "{books:?}");
+            frame_then_app(&ctx, &mut show, &mut state, vec![], 14.5);
+            assert_eq!(orange_and_ring(&ctx, &show, &mut state, 5, 15.0), (true, false), "{books:?}");
+            // Next goes on from the verse on screen.
+            show.apply(Command::Next);
+            assert_eq!(live_slide_name(&show).as_deref(), Some("От Иоанна 3:6"), "{books:?}");
+        }
+    }
+
+    #[test]
     fn quick_clicks_on_two_keys_are_two_clicks_and_put_nothing_on_screen() {
         // A double-click is two clicks on the same place: a chapter and then a verse, or a verse
         // and the one beside it, clicked quickly are each a click, and nothing goes on screen.
@@ -22768,6 +22840,35 @@ mod tests {
         egui::Id::unique(("bible page verse", verse))
     }
 
+    /// Whether a verse's row on the Bible page is drawn orange (on screen), and with the ring
+    /// (picked), in a frame at `time`.
+    fn orange_and_ring(ctx: &egui::Context, show: &Show, state: &mut HomeState, verse: u16, time: f64) -> (bool, bool) {
+        fn rects(shape: &egui::Shape, into: &mut Vec<egui::epaint::RectShape>) {
+            match shape {
+                egui::Shape::Rect(rect) => into.push(rect.clone()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| rects(shape, into)),
+                _ => {}
+            }
+        }
+        let raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
+            time: Some(time),
+            ..RawInput::default()
+        };
+        let output = ctx.run_ui(raw, |ui| {
+            home_ui(ui, show, state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+        });
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|shape| rects(&shape.shape, &mut drawn));
+        output.drop_without_applying_deltas();
+        let row = ctx.read_response(page_verse(verse)).expect("drawn").rect;
+        drawn.retain(|shape| shape.rect == row);
+        (
+            drawn.iter().any(|shape| shape.fill == crate::studio::TALLY.gamma_multiply(0.2)),
+            drawn.iter().any(|shape| shape.stroke == egui::Stroke::new(1.5, DIM)),
+        )
+    }
+
     /// Scrolls the Bible page back a little, as the operator would, to the verses before the
     /// one in view, and returns a verse in view that is not one of `not`.
     fn scroll_page_back(ctx: &egui::Context, show: &mut Show, state: &mut HomeState, from: u16, not: &[u16]) -> u16 {
@@ -22904,30 +23005,8 @@ mod tests {
         assert!(commands.is_empty(), "{commands:?}");
         assert_eq!((show.live(), state.pick(&show)), (Some(seventeen), Some(sixteen)));
         // The ring and the orange are both drawn, on two rows.
-        let raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0))),
-            time: Some(2.2),
-            ..RawInput::default()
-        };
-        let output = ctx.run_ui(raw, |ui| {
-            home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
-        });
-        fn rects(shape: &egui::Shape, into: &mut Vec<egui::epaint::RectShape>) {
-            match shape {
-                egui::Shape::Rect(rect) => into.push(rect.clone()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| rects(shape, into)),
-                _ => {}
-            }
-        }
-        let mut drawn = Vec::new();
-        output.shapes.iter().for_each(|shape| rects(&shape.shape, &mut drawn));
-        output.drop_without_applying_deltas();
-        let row = |verse| ctx.read_response(page_verse(verse)).expect("drawn").rect;
-        let on = |verse, look: &dyn Fn(&egui::epaint::RectShape) -> bool| {
-            drawn.iter().any(|shape| shape.rect == row(verse) && look(shape))
-        };
-        assert!(on(17, &|shape| shape.fill == crate::studio::TALLY.gamma_multiply(0.2)), "17 is orange");
-        assert!(on(16, &|shape| shape.stroke == egui::Stroke::new(1.5, DIM)), "16 has the ring");
+        assert_eq!(orange_and_ring(&ctx, &show, &mut state, 17, 2.2), (true, false));
+        assert_eq!(orange_and_ring(&ctx, &show, &mut state, 16, 2.3), (false, true));
         // A second click on it, long after the first, puts it on screen.
         let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), 5.0);
         assert_eq!(commands, vec![Command::GoTo(sixteen)]);
@@ -22937,6 +23016,14 @@ mod tests {
             let commands = click_id(&ctx, &mut show, &mut state, page_verse(16), time);
             assert!(commands.is_empty(), "{commands:?}");
         }
+        // With its words hidden the first click puts the ring on it, and the second, however
+        // slow, brings them back.
+        show.apply(Command::HideWords);
+        assert!(click_id(&ctx, &mut show, &mut state, page_verse(16), 8.6).is_empty());
+        assert_eq!((state.pick(&show), show.words_hidden()), (Some(sixteen), true));
+        assert_eq!(orange_and_ring(&ctx, &show, &mut state, 16, 8.8), (true, true));
+        assert_eq!(click_id(&ctx, &mut show, &mut state, page_verse(16), 9.5), vec![Command::GoTo(sixteen)]);
+        assert_eq!((show.live(), show.words_hidden(), state.pick(&show)), (Some(sixteen), false, None));
         // The click that brings the window to the front only picks, on the verse picked too.
         assert!(click_id(&ctx, &mut show, &mut state, page_verse(17), 10.0).is_empty());
         frame_then_app(&ctx, &mut show, &mut state, vec![Event::WindowFocused(false)], 11.0);
