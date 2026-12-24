@@ -673,9 +673,11 @@ impl Fault {
                 ),
                 name,
             ),
-            Fault::FileBroken { name } => {
-                named(tk("ready.file_broken", "{name} can't be opened. Add a good copy of the file."), name)
-            }
+            // As the media bin says it of one it can't show (`Unavailable::Unreadable`).
+            Fault::FileBroken { name } => named(
+                tk("ready.file_broken", "{name} can't be read, so it can't be shown. Add a good copy of the file."),
+                name,
+            ),
             // As its tile in the media bin says it.
             Fault::PictureCut { name } => Marks { cut: true, ..Marks::default() }.said(name),
             Fault::FileInCloud { name } => named(
@@ -868,8 +870,8 @@ impl Fault {
             Fault::FileBroken { name } => Some(tn(
                 "ready.many.file_broken",
                 n,
-                "{n} file can't be opened: {name}. Add a good copy.",
-                "{n} files can't be opened, {name} first. Add good copies.",
+                "{n} file can't be read: {name}. Add a good copy.",
+                "{n} files can't be read, {name} first. Add good copies.",
                 &[("name", &quoted(name))],
             )),
             Fault::PictureCut { name } => Some(tn(

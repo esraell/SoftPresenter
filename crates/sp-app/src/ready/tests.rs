@@ -532,6 +532,9 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     let dots = |x: u32, y: u32| image::Rgb([(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
     image::RgbImage::from_fn(400, 300, dots).save(&good).unwrap();
     let bytes = std::fs::read(&good).unwrap();
+    let good_photo = folder.join("good.jpg");
+    image::RgbImage::from_fn(400, 300, dots).save(&good_photo).unwrap();
+    let photo = std::fs::read(&good_photo).unwrap();
     let put = |name: &str, bytes: &[u8]| {
         std::fs::write(folder.join(name), bytes).unwrap();
         folder.join(name)
@@ -541,8 +544,19 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     let words = put("words.jpg", b"This is no picture at all, only words.");
     let video = put("video.mp4", b"some bytes of a video");
     assert_eq!(state_of(&good, FileKind::Picture), FileState::Good);
-    // Half of it is shown, as wherever pictures are; with not a row of it, nothing is.
-    assert_eq!(state_of(&cut, FileKind::Picture), FileState::Cut);
+    // Half a PNG is shown on a Mac, whose own reader draws what there is. The app's decoder, the only
+    // one elsewhere, refuses it: nothing of it is shown there, so it is broken and not only cut.
+    let half = if cfg!(target_os = "macos") { FileState::Cut } else { FileState::Broken };
+    assert_eq!(state_of(&cut, FileKind::Picture), half);
+    let ours = |path: &Path| crate::picture_reading::decode_file(path, 64, &Default::default()).is_ok();
+    assert!(ours(&good) && !ours(&cut), "the app's own decoder, on a Mac too");
+    // Half a JPEG is shown everywhere, and its file doesn't say that it is cut (many a good one has no
+    // end mark): neither this check nor the media bin can tell it from a whole one.
+    assert_eq!(state_of(&good_photo, FileKind::Picture), FileState::Good);
+    let cut_photo = put("cut.jpg", &photo[..photo.len() / 2]);
+    assert_eq!(state_of(&cut_photo, FileKind::Picture), FileState::Good);
+    assert!(ours(&cut_photo));
+    // With not a row of it, nothing is shown.
     assert_eq!(state_of(&put("head.png", &bytes[..40]), FileKind::Picture), FileState::Broken);
     assert_eq!(state_of(&words, FileKind::Picture), FileState::Broken);
     assert_eq!(state_of(&empty, FileKind::Video), FileState::Broken);
@@ -562,6 +576,21 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     assert_eq!(state_of(&folder.join("gone.png"), FileKind::Picture), FileState::Missing);
     assert_eq!(state_of(&folder, FileKind::Picture), FileState::Broken, "a folder in its place");
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Of a file that can't be shown, the check says what the media bin says when it is asked for, in every
+/// language: they differ only in what to do.
+#[test]
+fn a_file_that_cannot_be_read_is_told_of_as_in_the_media_bin() {
+    use crate::i18n::Language;
+    for language in Language::ALL {
+        crate::i18n::with_language(language, || {
+            let said = Fault::FileBroken { name: "Sea".to_owned() }.text();
+            let bin = crate::media::Unavailable::Unreadable.refusal("Sea");
+            let first = |words: &str| words.split_once(". ").expect("two sentences").0.to_owned();
+            assert_eq!(first(&said), first(&bin), "{language:?}");
+        });
+    }
 }
 
 /// A drive that never answers: the check ends at its limit and says so, and the next one doesn't
