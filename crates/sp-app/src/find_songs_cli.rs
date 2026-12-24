@@ -94,6 +94,8 @@ enum Taken {
     Songs(usize, Vec<find_songs::ReadSong>, Box<pack::Brought>),
     /// What the operator should be told of a source (a file that couldn't be read).
     Problems(Vec<String>),
+    /// What the import had no more room for: told before the other problems.
+    NoRoom(Vec<String>),
     /// Songs of a source that can't come in, each with why.
     Out(Vec<find_songs::LeftOut>),
     Done,
@@ -411,13 +413,13 @@ impl crate::App {
                         compare.iter().map(|(at, song)| (crate::load::import_key(song), *at)).collect();
                     let _ = tx.send(Taken::Have(have.clone()));
                     wake();
-                    let mut room = crate::import_ahead::Room::default();
+                    let mut room = crate::import_ahead::Room::here();
                     for (at, source) in reading.iter().enumerate() {
                         let mut out = Vec::new();
                         let until = || stopping.load(Ordering::Relaxed);
                         let (songs, problems) = find_songs::read_within(source, &until, &mut out, &mut room);
                         if until() {
-                            return;
+                            break;
                         }
                         if !problems.is_empty() {
                             let _ = tx.send(Taken::Problems(problems));
@@ -455,6 +457,10 @@ impl crate::App {
                             }
                             wake();
                         }
+                    }
+                    let left_out = room.said();
+                    if !left_out.is_empty() {
+                        let _ = tx.send(Taken::NoRoom(left_out));
                     }
                 }));
                 let _ = tx.send(if read.is_ok() { Taken::Done } else { Taken::Failed });
@@ -553,6 +559,7 @@ impl crate::App {
                 }
                 Ok(Taken::Songs(at, songs, brought)) => importing.queue.push_back((at, songs.into(), brought)),
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
+                Ok(Taken::NoRoom(said)) => find_songs::tell_first(&mut importing.problems, said),
                 Ok(Taken::Out(out)) => importing.out.extend(out),
                 Ok(Taken::Done) => importing.read_all = true,
                 Ok(Taken::Failed) => (importing.read_all, importing.failed) = (true, true),
