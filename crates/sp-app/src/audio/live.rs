@@ -212,6 +212,24 @@ impl Writer {
         self.push(rate, channels.into_iter(), Instant::now(), stamped, picture);
     }
 
+    /// The clock the stamps are put on was moved: they are this much later, in seconds; or, with
+    /// `None`, was begun again.
+    pub fn clock_moved(&mut self, by: Option<f64>) {
+        let Some(align) = &mut self.align else { return };
+        match by {
+            Some(by) => align.late.moved(by),
+            None => align.late.anew(),
+        }
+    }
+
+    /// Another sender's sound from now on: nothing of the last one's is played or known.
+    pub fn next_sender(&mut self) {
+        self.forget();
+        if let Some(align) = &mut self.align {
+            *align = Align::moving(align.heard_after);
+        }
+    }
+
     /// What waits to be played is not: its sender paused, or went elsewhere in its music.
     pub fn forget(&mut self) {
         let ring = &self.stream.ring;
@@ -221,6 +239,7 @@ impl Writer {
         (self.end, self.resampler) = ([0.0; 2], None);
         if let Some(align) = &mut self.align {
             (align.off, align.trim) = (None, Trim::default());
+            align.late.anew();
         }
     }
 
@@ -371,16 +390,9 @@ struct Align {
     /// Moved at once when far off; and the most sound kept waiting, in seconds.
     moves: bool,
     ceiling: f64,
-    /// The least kept waiting; and, of sound that is moved, the least that waited in the last
-    /// second or two and in this one, since when this one is, and how often it had run dry, and
-    /// when it last did or the floor was last let down.
+    /// The least kept waiting; and, of sound that is moved, what that follows from.
     floor: f64,
-    low: (f64, f64, Option<Instant>),
-    dry: u64,
-    dry_at: Option<Instant>,
-    /// How long without a gap lets the floor down a step, and whether the last change was that.
-    patience: Duration,
-    let_down: bool,
+    late: Late,
     /// How far the sound is from its picture, smoothed, in seconds (behind it when more than 0).
     off: Option<f64>,
     /// The last figures, for the trace: when the sound is heard after its stamp, when the
@@ -400,18 +412,21 @@ const FLOOR: f64 = 0.020;
 const CEILING: f64 = 0.150;
 /// The most kept waiting of sound held until its time.
 const HELD_CEILING: f64 = 2.8;
-/// The least kept waiting of sound that is moved, at its lowest in a second: its small packets and
-/// the card's blocks come and go at paces of their own, so the ring's level swings by a block. Each
-/// time it runs dry all the same (a busy computer, a poor network), that much more is kept, to a
-/// most: a few milliseconds later are not noticed, a gap is. After a while with none, it is a step
-/// less again, down to the least a steady link needs: one bad minute does not leave the sound late
-/// for the evening. Where that made it run dry again, the next try is twice as long in coming.
-const LOWEST: f64 = 0.010;
-const LOWEST_LEAST: f64 = 0.005;
-const LOWEST_MORE: f64 = 0.010;
-const LOWEST_MOST: f64 = 0.080;
-const LOWEST_LESS: Duration = Duration::from_mins(3);
-const LOWEST_LESS_MOST: Duration = Duration::from_hours(1);
+/// Of sound that is moved, the least kept waiting follows from how late its packets come ([`Late`]):
+/// this much above it, since the card takes its blocks at a pace of its own; and this much to begin
+/// with, before anything is known.
+const LOWEST: f64 = 0.005;
+const LOWEST_FIRST: f64 = 0.010;
+/// The worst of each of this many seconds is remembered. What came late once or twice in them is
+/// waited for when it was no later than `COVERED` (a gap is heard, sound a few hundredths of a
+/// second later is not); what came late more often than that, up to `COVERED_OFTEN`. Later still is
+/// not waited for however often: no wait in reason covers it, and it would only make all else late.
+const SECONDS: usize = 180;
+const NOT_OFTEN: usize = 2;
+const COVERED: f64 = 0.040;
+const COVERED_OFTEN: f64 = 0.075;
+/// Nothing for this long and then a packet that isn't late: the sender itself had nothing to send.
+const PAUSED: Duration = Duration::from_millis(100);
 /// How far off its picture sound is moved at once, in seconds; and the farthest it is held for
 /// (a stamp further ahead is no sound's of now).
 const FAR: f64 = 0.060;
@@ -432,6 +447,85 @@ enum Move {
     Wait(usize),
 }
 
+/// How late the packets of timed sound come, each against the soonest of the last second or two:
+/// what has to wait so that the card never runs dry is known from that before there is a gap, and
+/// from that alone, so the same network always gives the same wait.
+#[derive(Default)]
+struct Late {
+    /// When the present second began, and the soonest a packet came after its stamp in the one
+    /// before and in this one.
+    since: Option<Instant>,
+    soonest: (f64, f64),
+    /// The latest in this second, after the soonest.
+    latest: f64,
+    /// The least that waited in the second before and in this one, as if no packet were late.
+    level: (f64, f64),
+    /// How often the ring had run dry, and that it did in this second with no packet so late: the
+    /// card or the computer itself was. (Not when the sender sent nothing, or what waited was
+    /// thrown away: `last` is when a packet came last, `anew` the first second after that.)
+    dry: u64,
+    missed: bool,
+    last: Option<Instant>,
+    anew: bool,
+    /// The worst of each of the last seconds.
+    worst: std::collections::VecDeque<f64>,
+}
+
+impl Late {
+    /// A packet came `after` its stamp with `waits` before it, all in seconds: the least that waits,
+    /// and, once a second, what the least kept waiting is from now on (`floor` until now).
+    fn came(&mut self, after: f64, waits: f64, dry: u64, floor: f64, now: Instant) -> (f64, Option<f64>) {
+        let since = *self.since.get_or_insert_with(|| {
+            (self.soonest, self.latest, self.level) = ((after, after), 0.0, (waits, waits));
+            (self.missed, self.anew) = (false, true);
+            now
+        });
+        let paused = self.last.replace(now).is_some_and(|last| now.duration_since(last) > PAUSED);
+        self.soonest.1 = self.soonest.1.min(after);
+        let late = after - self.soonest.0.min(self.soonest.1);
+        self.latest = self.latest.max(late);
+        self.level.1 = self.level.1.min(waits + late);
+        if dry > self.dry {
+            self.dry = dry;
+            self.missed |= self.latest < floor && !paused && !self.anew;
+        }
+        let least = self.level.0.min(self.level.1);
+        if now.duration_since(since) < Duration::from_secs(1) {
+            return (least, None);
+        }
+        if self.worst.len() == SECONDS {
+            self.worst.pop_front();
+        }
+        self.worst.push_back(if self.missed { floor + LOWEST } else { self.latest });
+        (self.since, self.missed, self.anew) = (Some(now), false, false);
+        self.soonest = (self.soonest.1, after);
+        let late = after - self.soonest.0.min(after);
+        self.latest = late;
+        self.level = (self.level.1, waits + late);
+        (least, Some(LOWEST + self.covered()))
+    }
+
+    /// How late a packet may come and still be waited for.
+    fn covered(&self) -> f64 {
+        let mut worst: Vec<f64> = self.worst.iter().copied().filter(|late| *late <= COVERED_OFTEN).collect();
+        worst.sort_by(|a, b| b.total_cmp(a));
+        let often = worst.get(NOT_OFTEN).copied().unwrap_or(0.0);
+        worst.first().map_or(0.0, |most| most.min(COVERED).max(often))
+    }
+
+    /// The clock the stamps are put on was moved: they are this much later from now on (sooner,
+    /// below zero), and nothing came later for that.
+    fn moved(&mut self, by: f64) {
+        self.soonest = (self.soonest.0 - by, self.soonest.1 - by);
+    }
+
+    /// The stamps are another clock's from now on, or what waited was thrown away: how late the
+    /// packets were in the last seconds still says what this network is like.
+    fn anew(&mut self) {
+        self.since = None;
+    }
+}
+
 impl Align {
     fn new(heard_after: Duration) -> Align {
         let said = (0.0, 0.0, 0.0, 1.0);
@@ -440,11 +534,7 @@ impl Align {
             moves: false,
             ceiling: CEILING,
             floor: FLOOR,
-            low: (f64::MAX, f64::MAX, None),
-            dry: 0,
-            dry_at: None,
-            patience: LOWEST_LESS,
-            let_down: false,
+            late: Late::default(),
             off: None,
             said,
             trim: Trim::default(),
@@ -452,36 +542,18 @@ impl Align {
     }
 
     fn moving(heard_after: Duration) -> Align {
-        Align { moves: true, ceiling: HELD_CEILING, floor: LOWEST, ..Align::new(heard_after) }
+        Align { moves: true, ceiling: HELD_CEILING, floor: LOWEST_FIRST, ..Align::new(heard_after) }
     }
 
     /// The level the floor is held against, with `waits` seconds waiting now and `dry` the times
-    /// the ring has run dry.
-    fn level(&mut self, waits: f64, dry: u64, now: Instant) -> f64 {
+    /// the ring has run dry, for a packet that came `after` its stamp.
+    fn level(&mut self, waits: f64, dry: u64, after: Option<f64>, now: Instant) -> f64 {
         if !self.moves {
             return waits;
         }
-        if dry > self.dry {
-            self.dry = dry;
-            self.floor = (self.floor + LOWEST_MORE).min(LOWEST_MOST);
-            self.dry_at = Some(now);
-            if std::mem::take(&mut self.let_down) {
-                self.patience = (self.patience * 2).min(LOWEST_LESS_MOST);
-            }
-            // It fills up anew: what waited before that says nothing any more.
-            self.low = (waits, waits, Some(now));
-        }
-        if now.duration_since(*self.dry_at.get_or_insert(now)) >= self.patience {
-            self.dry_at = Some(now);
-            self.let_down |= self.floor > LOWEST_LEAST;
-            self.floor = (self.floor - LOWEST_MORE).max(LOWEST_LEAST);
-        }
-        let (before, this, since) = &mut self.low;
-        *this = this.min(waits);
-        if now.duration_since(*since.get_or_insert(now)) >= Duration::from_secs(1) {
-            (*before, *this, *since) = (*this, waits, Some(now));
-        }
-        before.min(*this)
+        let (least, floor) = self.late.came(after.unwrap_or(0.0), waits, dry, self.floor, now);
+        self.floor = floor.unwrap_or(self.floor);
+        least
     }
 
     /// Whether the sound is so far off its picture that it is moved at once, with `waiting` frames
@@ -520,7 +592,8 @@ impl Align {
     ) -> f64 {
         let seconds = |frames: usize| frames as f64 / f64::from(rate.max(1));
         let waits = seconds(waiting);
-        let low = self.level(waits, dry, now);
+        let after = stamped.map(|stamped| seconds_since(stamped, now));
+        let low = self.level(waits, dry, after, now);
         // The ring is kept between its floor and ceiling whatever else.
         let keep = if low < self.floor {
             GAIN * (low - self.floor)
@@ -534,9 +607,7 @@ impl Align {
             return 1.0 + keep.clamp(-MOST_TRIM, MOST_TRIM);
         };
         let heard = now + Duration::from_secs_f64(waits) + self.heard_after;
-        let behind = heard
-            .checked_duration_since(stamped)
-            .map_or_else(|| -stamped.duration_since(heard).as_secs_f64(), |behind| behind.as_secs_f64());
+        let behind = seconds_since(stamped, heard);
         let off_now = behind - picture.as_secs_f64();
         let weight = (seconds(block) / SMOOTH).min(1.0);
         let off = self.off.map_or(off_now, |off| off + weight * (off_now - off));
@@ -565,6 +636,12 @@ impl Align {
             (step - 1.0) * 1e6,
         )
     }
+}
+
+/// From `then` to `now`, in seconds; below zero when `then` is yet to come.
+fn seconds_since(then: Instant, now: Instant) -> f64 {
+    let ago = now.checked_duration_since(then).map(|ago| ago.as_secs_f64());
+    ago.unwrap_or_else(|| -then.duration_since(now).as_secs_f64())
 }
 
 /// Plays stereo frames a little faster or slower than they come (a step of 1.003 plays 1003
@@ -936,10 +1013,10 @@ mod tests {
         assert!(dry[0] > 0, "the test makes it run dry: {dry:?}");
         assert_eq!(dry[2], dry[5], "it goes on running dry: {dry:?}");
         assert!(writer.stream.ring.len() < 48 * 80, "and it stays close: {}", writer.stream.ring.len());
-        // Seven even minutes later it waits less again, and still never runs dry.
+        // Four even minutes later it waits less again, and still never runs dry.
         let floor = |writer: &Writer| writer.align.as_ref().unwrap().floor;
         let more = floor(&writer);
-        for n in 6000..48_000_u64 {
+        for n in 6000..30_000_u64 {
             let now = began + Duration::from_millis(n * 10);
             while (taken + 512) * 1000 <= n * 10 * 48_000 {
                 take(&mut deck, 512);
@@ -947,24 +1024,119 @@ mod tests {
             }
             writer.push(48_000, [&[0.5; 480][..], &[0.5; 480]].into_iter(), now, Some(now), Some(Duration::ZERO));
         }
-        assert!(floor(&writer) < more && more >= LOWEST, "{more} to {}", floor(&writer));
-        assert!(writer.stream.dry_runs.load(Ordering::Relaxed) <= dry[5] + 1);
+        assert!(more > 0.030 && floor(&writer) < 0.010, "{more} to {}", floor(&writer));
+        assert_eq!(writer.stream.dry_runs.load(Ordering::Relaxed), dry[5]);
     }
 
     #[test]
-    fn a_step_less_that_ran_dry_is_tried_again_only_after_twice_as_long() {
-        let mut align = Align::moving(Duration::ZERO);
+    fn a_long_hold_up_now_and_then_does_not_leave_the_sound_later_each_time() {
+        // Every two minutes nothing comes for 150 ms, then all of it at once: more than is ever kept
+        // waiting for, so waiting longer cures none of them.
+        let (mut live, mut deck) = rig(48_000);
+        let mut writer = live.start_in_step().unwrap().expect("open");
         let began = Instant::now();
-        let mut at = |minutes: u64, dry: u64| {
-            align.level(0.1, dry, began + Duration::from_mins(minutes));
-            (align.floor * 1000.0).round() as u32
-        };
-        // Steady from the start: the least. It runs dry there, and is tried again after six minutes.
-        assert_eq!([at(0, 0), at(2, 0), at(3, 0), at(60, 0)], [10, 10, 5, 5]);
-        assert_eq!([at(61, 1), at(64, 1), at(67, 1)], [15, 15, 5]);
-        assert_eq!([at(68, 2), at(79, 2), at(80, 2)], [15, 15, 5]);
-        // Many at once are one bad while: the next try is not put off for each.
-        assert_eq!([at(81, 3), at(81, 4), at(81, 5), at(104, 5), at(105, 5)], [15, 25, 35, 35, 25]);
+        let (mut taken, mut held, mut behind) = (0, 0, Vec::new());
+        for n in 0..120_000_u64 {
+            let now = began + Duration::from_millis(n * 10);
+            while (taken + 512) * 1000 <= n * 10 * 48_000 {
+                take(&mut deck, 512);
+                taken += 512;
+            }
+            held += 1;
+            if n % 12_000 > 11_984 {
+                continue;
+            }
+            for back in (0..std::mem::take(&mut held)).rev() {
+                let stamped = now - Duration::from_millis(back * 10);
+                let sound = [&[0.5; 480][..], &[0.5; 480]];
+                writer.push(48_000, sound.into_iter(), now, Some(stamped), Some(Duration::ZERO));
+            }
+            if n % 12_000 == 11_900 {
+                behind.push((writer.align.as_ref().unwrap().off.unwrap_or(f64::MAX) * 1000.0).round());
+            }
+        }
+        assert!(writer.stream.dry_runs.load(Ordering::Relaxed) >= 5, "the test holds it up");
+        assert!(behind.iter().all(|behind| *behind < 45.0), "ms behind its picture, every two minutes: {behind:?}");
+    }
+
+    /// Packets that come evenly, but one in each second named, that much later (in
+    /// milliseconds): what the least kept waiting is in the end, in milliseconds.
+    fn kept_for(seconds: u64, late: impl Fn(u64) -> Option<u64>) -> f64 {
+        let (mut align, began) = (Align::moving(Duration::ZERO), Instant::now());
+        for n in 0..=seconds * 100 {
+            let after = if n % 100 == 50 { late(n / 100).unwrap_or(0) } else { 0 };
+            let now = began + Duration::from_millis(n * 10);
+            align.level(1.0, 0, Some(0.030 + after as f64 / 1000.0), now);
+        }
+        align.floor * 1000.0
+    }
+
+    #[test]
+    fn how_much_waits_follows_from_how_late_the_packets_come_and_from_that_alone() {
+        let close = |kept: f64, wanted: f64| assert!((kept - wanted).abs() < 0.5, "{kept} ms, not {wanted}");
+        close(kept_for(300, |_| None), 5.0);
+        // Now and then: waited for up to forty, and no more for the later ones.
+        close(kept_for(300, |second| (second % 120 == 30).then_some(30)), 35.0);
+        close(kept_for(300, |second| (second % 120 == 30).then_some(70)), 45.0);
+        // Often: all of it. Far too late: not at all, however often.
+        close(kept_for(300, |second| (second % 20 == 5).then_some(70)), 75.0);
+        close(kept_for(300, |second| (second % 20 == 5).then_some(150)), 5.0);
+        // The same an hour later, and as before once it has been even for three minutes.
+        close(kept_for(3600, |second| (second % 20 == 5).then_some(70)), 75.0);
+        close(kept_for(400, |second| (second < 200 && second % 5 == 0).then_some(70)), 5.0);
+    }
+
+    #[test]
+    fn a_moved_clock_is_no_late_packet() {
+        let (mut align, began) = (Align::moving(Duration::ZERO), Instant::now());
+        for n in 0..3000_u64 {
+            // The stamps are put 80 ms sooner halfway.
+            if n == 1500 {
+                align.late.moved(-0.080);
+            }
+            let after = if n < 1500 { 0.020 } else { 0.100 };
+            align.level(1.0, 0, Some(after), began + Duration::from_millis(n * 10));
+        }
+        assert!(align.floor < 0.006, "{}", align.floor);
+    }
+
+    #[test]
+    fn a_gap_no_packet_was_late_for_is_waited_for_all_the_same() {
+        let (mut align, began) = (Align::moving(Duration::ZERO), Instant::now());
+        for n in 0..1000_u64 {
+            align.level(1.0, u64::from(n >= 550), Some(0.030), began + Duration::from_millis(n * 10));
+        }
+        assert!((align.floor - 0.015).abs() < 0.0005, "{}", align.floor);
+    }
+
+    #[test]
+    fn a_sender_that_pauses_is_waited_for_no_longer_afterwards() {
+        // Music stopped and begun again three times, half a second or a few seconds apart; once
+        // the sender says what waits is to be forgotten, and once it only stops sending.
+        for says in [true, false] {
+            let (mut live, mut deck) = rig(48_000);
+            let mut writer = live.start_in_step().unwrap().expect("open");
+            let began = Instant::now();
+            for n in 0..12_000_u64 {
+                let now = began + Duration::from_millis(n * 10);
+                take(&mut deck, 480);
+                match n % 3000 {
+                    2500 if says => writer.forget(),
+                    2500..2550 => {}
+                    2800..2999 => {}
+                    _ => writer.push(
+                        48_000,
+                        [&[0.5; 480][..], &[0.5; 480]].into_iter(),
+                        now,
+                        Some(now),
+                        Some(Duration::ZERO),
+                    ),
+                }
+            }
+            assert!(writer.stream.dry_runs.load(Ordering::Relaxed) >= 4, "the test runs it dry");
+            let floor = writer.align.as_ref().unwrap().floor;
+            assert!(floor < 0.006, "{floor}");
+        }
     }
 
     #[test]

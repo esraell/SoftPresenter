@@ -41,6 +41,10 @@ struct SenderClock {
     same: Option<(u64, Instant)>,
     /// How long after its time each of the last pictures was shown, in seconds.
     lately: VecDeque<f64>,
+    /// How far pictures have moved it, in seconds, and that it was begun again, since the sound
+    /// was last told.
+    moved: f64,
+    begun: bool,
 }
 
 impl SenderClock {
@@ -66,7 +70,18 @@ impl SenderClock {
     fn begin(&mut self, stamp: u64, now: Instant) -> Option<Instant> {
         let at = now.checked_sub(Duration::from_secs_f64(FIRST_AFTER))?;
         self.same = Some((stamp, at));
+        self.begun = true;
         Some(at)
+    }
+
+    /// Tells the sound what became of the clock.
+    fn tell(&mut self, writer: &mut Writer) {
+        if std::mem::take(&mut self.begun) {
+            writer.clock_moved(None);
+        } else if self.moved != 0.0 {
+            writer.clock_moved(Some(self.moved));
+        }
+        self.moved = 0.0;
     }
 
     /// When a piece of sound belongs. (`0`: the device did not say.)
@@ -104,6 +119,7 @@ impl SenderClock {
                 let at = if ahead >= 0.0 { at.checked_add(moved) } else { at.checked_sub(moved) }?;
                 if ahead != 0.0 {
                     self.same = Some((stamp, at));
+                    self.moved += ahead;
                     self.lately.iter_mut().for_each(|shown| *shown -= ahead);
                 }
                 (at, late - ahead)
@@ -179,7 +195,7 @@ impl DeviceSound {
             // heard stays as the app last said.
             let mut writer = now.writer.take();
             if let Some(writer) = &mut writer {
-                writer.forget();
+                writer.next_sender();
             }
             *now = Sounding { session, writer, ..Sounding::default() };
         }
@@ -188,7 +204,13 @@ impl DeviceSound {
 
     /// A picture is handed to the screens: when it belongs, on this computer's clock.
     pub fn picture(&self, session: u32, stamp: u64) -> Option<Instant> {
-        self.of(session)?.clock.picture(stamp, Instant::now())
+        let mut now = self.of(session)?;
+        let Sounding { clock, writer, .. } = &mut *now;
+        let at = clock.picture(stamp, Instant::now());
+        if let Some(writer) = writer {
+            clock.tell(writer);
+        }
+        at
     }
 
     /// A piece of sound came: 32-bit floats, left and right in turn; with none, what waits is to
@@ -205,6 +227,9 @@ impl DeviceSound {
         }
         let came = Instant::now();
         let at = clock.sound(stamp, came);
+        if let Some(writer) = writer {
+            clock.tell(writer);
+        }
         if sp_video::sync_tracing()
             && let Some((_, late)) = clock.at(stamp, came)
         {

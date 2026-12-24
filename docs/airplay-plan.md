@@ -501,6 +501,10 @@ needed, or a silence put in, with its edges faded. Where pictures are shown is t
 the last 31, so one picture held up moves nothing. Beyond two and a half seconds the sound is not
 held any longer. On a Room box the display itself says when a picture reached it.
 Where the picture is shown sooner than the sound card can play, the sound stays that much behind.
+How much sound waits, so that a late packet makes no gap, follows from how late the packets came in
+the last three minutes, each against the soonest around it: 5 ms more than the latest. One or two
+that came later than 40 ms are not waited for in full, and none later than 75 ms. It comes down
+again by itself, and the same network always gives the same wait.
 
 **Volume.** The volume keys on the phone change nothing here: the operator's volume and mute are
 the ones that count.
