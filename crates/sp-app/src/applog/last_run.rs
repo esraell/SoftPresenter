@@ -598,13 +598,29 @@ mod tests {
         This { version, now, sign_in: Some("one".to_owned()), quiet: false, may_try_software: true }
     }
 
+    /// One start in `folder` by `this`: its file held, and what the log said of the last run. The start
+    /// before let the file go, but a program another test starts at that moment has it too, until it
+    /// runs: its lock goes a moment later.
+    fn held(
+        folder: &Path,
+        this: &This<'_>,
+        computer_started: Option<i64>,
+        mut tell: impl FnMut(Told) -> bool,
+    ) -> (File, Option<String>) {
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match begin_in(folder, this, || computer_started, &mut tell) {
+                Begun::Held(file, said) => return (file, said),
+                Begun::InUse if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
+                Begun::InUse => panic!("the file was in use for 10 seconds"),
+                Begun::Failed => panic!("the file couldn't be made"),
+            }
+        }
+    }
+
     /// The start: the file held, and what the log said of the last run.
     fn start(folder: &Path, time: &str) -> (File, Option<String>) {
-        match begin_in(folder, &this("0.9.0-dev.7", at(time)), || None, |_| true) {
-            Begun::Held(file, said) => (file, said),
-            Begun::InUse => panic!("the file was in use"),
-            Begun::Failed => panic!("the file couldn't be made"),
-        }
+        held(folder, &this("0.9.0-dev.7", at(time)), None, |_| true)
     }
 
     /// What the log says of the run started at that time and left without quitting.
@@ -652,17 +668,10 @@ mod tests {
         let (_, file) = told_all(&folder, &run, None);
         end(file, &marker, &["Hill Road".to_owned(), "Молитва".to_owned()]);
         let mut told = None;
-        let Begun::Held(file, said) = begin_in(
-            &folder,
-            &run,
-            || None,
-            |now| {
-                told = Some(now);
-                true
-            },
-        ) else {
-            panic!("the file is there")
-        };
+        let (file, said) = held(&folder, &run, None, |now| {
+            told = Some(now);
+            true
+        });
         let told = told.expect("told");
         assert_eq!((told.unfinished, told.lost), (0, vec!["Hill Road".to_owned(), "Молитва".to_owned()]));
         let said = said.expect("said");
@@ -773,10 +782,7 @@ mod tests {
         drop(file);
         let started = at("2026-11-26T10:20:00+01:00");
         let next_day = started.checked_add(jiff::SignedDuration::from_hours(24)).unwrap();
-        let said = match begin_in(&folder, &this("0.9.0-dev.8", next_day.clone()), || None, |_| true) {
-            Begun::Held(_, said) => said.unwrap(),
-            _ => panic!("the file was taken"),
-        };
+        let said = held(&folder, &this("0.9.0-dev.8", next_day.clone()), None, |_| true).1.unwrap();
         assert_eq!(
             said,
             format!(
@@ -802,21 +808,12 @@ mod tests {
 
     /// The same, with whether it tries software graphics.
     fn told_all(folder: &Path, this: &This<'_>, computer_started: Option<i64>) -> (Told, File) {
-        // The start before let the file go, but a program another test starts at that moment has it
-        // too, until it runs: its lock goes a moment later.
-        let end = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let mut said = None;
-            let tell = |told| {
-                said = Some(told);
-                true
-            };
-            match begin_in(folder, this, || computer_started, tell) {
-                Begun::Held(file, _) => return (said.expect("told before the file is held"), file),
-                Begun::InUse if std::time::Instant::now() < end => std::thread::sleep(Duration::from_millis(5)),
-                _ => panic!("the file was taken"),
-            }
-        }
+        let mut said = None;
+        let (file, _) = held(folder, this, computer_started, |told| {
+            said = Some(told);
+            true
+        });
+        (said.expect("told before the file is held"), file)
     }
 
     /// Starts that never finish go from the computer's own graphics to software's and back, each
