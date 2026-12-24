@@ -666,7 +666,12 @@ mod tests {
                 }
                 for other in &others {
                     let said = named.contains(&file_name(other));
-                    assert!(!claimed.has(other) || said, "reader {at} has {} and says nothing", other.display());
+                    let through = claimed.through.iter().any(|(_, inside)| other.starts_with(inside));
+                    assert!(
+                        !(through || claimed.has(other)) || said,
+                        "reader {at} has {} and says nothing",
+                        other.display()
+                    );
                 }
             }
             for file in songs.into_iter().chain(others) {

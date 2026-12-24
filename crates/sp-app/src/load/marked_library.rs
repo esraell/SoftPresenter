@@ -18,13 +18,16 @@ use super::library_folder::{
     add, child, entries, files_in, is_folder, is_kind, may_be_library, no_words, still_there, unknown,
 };
 use super::marked_song::{self, LARGEST, read_whole, song_at, title_of};
-use super::{Refused, Why, file_name, is_taken_by_itself, unreadable};
+use super::{Refused, Why, file_name, is_importable_by_ending, is_song_file, is_taken_by_itself, unreadable};
 use crate::find_songs::{Marks, marks};
 
 const SONGS: &str = "Songs";
 const SETS: &str = "Sets";
 /// How many files, and folders in `Songs`, are looked into to tell what a folder is.
 const FIRST: usize = 20;
+/// How many files are gone through for those: songs of other kinds may come before them, told by their
+/// names.
+const MOST_PASSED: usize = 2_000;
 
 /// True for a `Songs` folder that has such a song among its first files, or those of the folders in
 /// it; and for the folder that has it, when `Sets` is there too. (Without it, a folder of all kinds
@@ -40,7 +43,9 @@ pub fn is_one(path: &Path) -> bool {
     let mut folders = vec![songs];
     let inside = entries(&folders[0]).filter(|entry| is_kind(entry, true)).take(FIRST);
     folders.extend(inside.filter(|entry| !marks(entry).cloud).map(|entry| entry.path()));
-    let mut files = folders.iter().flat_map(|folder| entries(folder)).filter(|entry| is_kind(entry, false)).take(FIRST);
+    let files = folders.iter().flat_map(|folder| entries(folder)).filter(|entry| is_kind(entry, false));
+    let of_others = |path: &Path| is_importable_by_ending(path) || is_song_file(path);
+    let mut files = files.take(MOST_PASSED).filter(|entry| !of_others(&entry.path())).take(FIRST);
     files.any(|entry| !marks(&entry).cloud && marked_song::is_one(&entry.path()))
 }
 
@@ -278,6 +283,18 @@ mod tests {
         let mut left = Vec::new();
         assert_eq!(files_in(&tree.0.join("Songs"), 2, &|| false, &mut left, &marks).unwrap().len(), 2);
         assert_eq!(left, [LeftBehind { kind: LeftKind::Cut, count: 3, names: Vec::new() }]);
+    }
+
+    /// Which file a folder gives first is the disk's to say.
+    #[test]
+    fn songs_of_other_kinds_before_them_dont_hide_its_songs() {
+        let tree = Tree::new("marked-library-among");
+        for n in 0..300 {
+            tree.write(&format!("Songs/Bay {n}.txt"), b"Buy lamps");
+        }
+        assert!(!is_one(&tree.0.join("Songs")));
+        tree.write("Songs/Tide", &song("Tide"));
+        assert!(is_one(&tree.0.join("Songs")));
     }
 
     #[test]
