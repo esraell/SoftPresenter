@@ -16,6 +16,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use sp_model::Uuid;
+
 /// How long the screens keep what they showed for a new video's first picture.
 ///
 /// On the Windows PC the first picture of a first video came 0.4 to 0.7 s after it was asked
@@ -131,6 +133,56 @@ impl FirstPicture {
             State::Came | State::CameLate => None,
         }
     }
+}
+
+/// A picture asked for on the Media layer that is still being read (or that this computer hadn't the
+/// memory for just then, and tries again). What is live there stays live, and in the operator's hands,
+/// until it is there: it goes up then, however late, unless something else was asked for or the layer
+/// was cleared meanwhile. The limit costs it only its silence: the operator is told once, a media
+/// playlist with others goes on to its next, and an ended video is taken off.
+///
+/// The one record of it (`HomeState::asked_picture`): there is one as long as the picture is to go up.
+/// Videos (live at once, held by `App::video_wait`), NDI sources (`App::ndi_show_kept`), the
+/// Announcements layer's pictures and the slides' own have waits of their own.
+#[derive(Clone, Debug)]
+pub struct AskedPicture {
+    /// The media bin's item.
+    pub id: Uuid,
+    pub wait: FirstPicture,
+    /// The video on the screens has come to its end since, and was to be taken off then: it is, if
+    /// this picture can't be read or is late.
+    pub clear_after: bool,
+    /// The media playlist that asked for it, as its next.
+    pub playlist: Option<Uuid>,
+}
+
+impl AskedPicture {
+    pub fn new(id: Uuid, clear_after: bool, playlist: Option<Uuid>) -> AskedPicture {
+        AskedPicture { id, wait: FirstPicture::new(Instant::now(), limit()), clear_after, playlist }
+    }
+
+    /// Whether it is waited for past the limit: the operator has been told.
+    pub fn late(&self) -> bool {
+        self.wait.overdue()
+    }
+
+    /// When the limit is up; none once it is (a reader says when the picture is there).
+    pub fn due(&self) -> Option<Instant> {
+        self.wait.due(Instant::now()).filter(|_| self.wait.keeps())
+    }
+}
+
+/// What the operator is told, naming the picture, when it is still being read after `limit`.
+pub fn not_read(name: &str, limit: Duration) -> String {
+    let seconds = limit.as_secs_f64().round().max(1.0) as u64;
+    let why = crate::i18n::tn(
+        "notices.media.picture_not_read",
+        seconds,
+        "this picture is still being read after {n} second. It will show as soon as it has been read.",
+        "this picture is still being read after {n} seconds. It will show as soon as it has been read.",
+        &[],
+    );
+    format!("{name}: {why}")
 }
 
 /// The wait for a web page box's first picture as it goes on the screens: VoxLive's captions,

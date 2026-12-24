@@ -110,7 +110,7 @@ pub(crate) fn named(name: &str, problem: &str) -> String {
 /// The reply to a command that shows a picture still being read, when it isn't waited for.
 pub(crate) fn being_read() -> Reply {
     Reply::with(
-        "The picture is still being read. It goes on the screens as soon as it has been.",
+        "The picture isn't shown yet: it is still being read. It goes on the screens as soon as it has been.",
         serde_json::json!({"media": "being_read"}),
     )
 }
@@ -155,11 +155,17 @@ impl crate::App {
     pub(crate) fn answer_adding(&mut self, quitting: bool) -> Option<Instant> {
         let now = Instant::now();
         let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.id);
-        let kept = self.picture_show_kept.as_ref().map(|kept| kept.id);
+        let asked = self.asked_picture().map(|asked| (asked.id, asked.late()));
         for held in std::mem::take(&mut self.held_adding) {
-            if held.shows.is_some_and(|id| live != Some(id) && kept != Some(id)) {
-                (held.send)(held.refused, Waited::LetGo);
-            } else if !held.waiting.iter().any(|id| self.bin_pictures.reading(*id)) {
+            // The picture asked for on the screens: up, waited for still (late, its reply says so), or let go.
+            let waited = held.shows.map(|id| match asked {
+                _ if live == Some(id) => Some(Waited::Read),
+                Some((asked, late)) if asked == id => late.then_some(Waited::TooLong),
+                _ => Some(Waited::LetGo),
+            });
+            if let Some(Some(waited)) = waited {
+                (held.send)(held.refused, waited);
+            } else if waited.is_none() && !held.waiting.iter().any(|id| self.bin_pictures.reading(*id)) {
                 (held.send)(held.refused, Waited::Read);
             } else if quitting || now >= held.until {
                 (held.send)(held.refused, Waited::TooLong);

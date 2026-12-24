@@ -755,11 +755,8 @@ pub struct HomeState {
     /// item, while it stays on: a video then does nothing more at its end than come off, as what
     /// it would go on to was asked for already (`App::step_aimed`).
     pub gone_on_from: Option<sp_model::Uuid>,
-    /// The picture asked for on the Media layer that is still being read (`App::picture_show_kept`).
-    pub picture_waited_for: Option<sp_model::Uuid>,
-    /// Pictures asked for there that weren't read in time (`App::give_up_on_picture`), while they are
-    /// still being read: Next goes past one that is open, until it is asked for again.
-    pub pictures_given_up: std::collections::HashSet<sp_model::Uuid>,
+    /// The picture asked for on the Media layer that is still being read, as long as it is to go up.
+    pub asked_picture: Option<crate::video_wait::AskedPicture>,
     /// When the item on the media layer will give way, in the playlist's own view.
     pub media_countdown: Option<crate::media::Countdown>,
     /// The last countdown wake set for a tile, keyed by its media id.
@@ -2656,8 +2653,7 @@ impl Default for HomeState {
             media_playing: None,
             words_cleared_over: None,
             gone_on_from: None,
-            picture_waited_for: None,
-            pictures_given_up: std::collections::HashSet::new(),
+            asked_picture: None,
             media_countdown: None,
             media_countdown_wake: None,
             media_turn: None,

@@ -151,6 +151,17 @@ fn slow_for_a_test(path: &Path) {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_SHORT_PICTURES=<times>:<part of a name> has the media bin's readers find no
+/// memory the first <times> times they read a file with that in its name.
+fn short_for_a_test(path: &Path) -> bool {
+    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SHORT_PICTURES") else { return false };
+    said.split_once(':').is_some_and(|(times, part)| {
+        path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
+            && TRIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < times.trim().parse().unwrap_or(0)
+    })
+}
+
 /// A reader: reads job after job until none is left, and says each is done.
 fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Read>, wake: &Wake) {
     loop {
@@ -170,6 +181,10 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         }
         // A decoder that panics on a strange file is a file that can't be read, not a reader lost.
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.want {
+            Want::Small if short_for_a_test(&job.path) => {
+                let said = format!("{}: there is no memory for it just now (a test's).", job.path.display());
+                Err(Unread { said, passing: true })
+            }
             Want::Small => crate::media::read_small(&job.path, first),
             Want::FullNow | Want::FullAhead => {
                 crate::media::read_for_screens(&job.path).map(|picture| (picture, false))
