@@ -147,7 +147,7 @@ function phEditDraw() {
   const items = playlist().items, nameOf = it => (decks().find(d => d.key === it.id) || {}).title || it.name || '';
   put('phEdit', html`<div class="ph-ed-h"><b class="rm-content">${playlist().name}</b>${state.phEditUndo ? html`<button class="btn" data-a="phEditUndo">Undo</button>` : ''}<button class="btn primary" data-a="phEdit">Done</button></div>
     ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
-      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
+      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span><b>Up</b></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span><b>Down</b></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
 }
 // (On a page that runs the app nothing here takes a change back, so there is no Undo and the app is asked before one is taken out.)
 const phEditDid = () => { if (!onApp()) state.phEditUndo = (state.phEditUndo || 0) + 1; };

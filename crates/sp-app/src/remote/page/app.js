@@ -1394,6 +1394,7 @@ const srcName = () => state.src.type === 'pl' ? playlist().name : state.src.type
 const librarySongs = () => state.src.id === 'all' ? DOC.songs.filter(s => !s.notInLibrary) : byId(DOC.libraries, state.src.id).songs.map(songById).filter(Boolean);
 const voxReady = () => DOC.voxlive.connected && DOC.voxlive.screens.length > 0;
 
+const canMake = () => !onApp() || atBox();      // a new presentation: at a Room box a page may make one, elsewhere it is done at the computer and the key isn't there
 function renderShowLeft() {
   const f = state.filter.trim().toLowerCase(), hit = t => !f || t.toLowerCase().includes(f);
   const dots = (kind, id) => !hasMenu(kind) ? '' : html`<button class="iconbtn sh-dots" data-a="menu:${kind},${id}" aria-label="More">${I.more}</button>`;
@@ -1405,11 +1406,11 @@ function renderShowLeft() {
   const panel = html`<div class="sh-panel ${state.srcMenu ? '' : 'closed'}">
     <div class="sect-h"><span class="cap">Playlists</span><span class="sh-what">a service, in order</span><button class="iconbtn" data-a="newPlaylist" title="New playlist">${I.plus}<span class="ph-word">New</span></button></div>
     ${DOC.playlists.map(p => src('pl', p.id, p.name, plural(Number.isInteger(p.count) ? p.count : p.items.filter(i => i.kind !== 'header').length, 'item'), dots('pl', p.id)))}
-    <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span><button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button></div>
+    <div class="sect-h sh-second"><span class="cap">Song libraries</span><span class="sh-what">every song you keep</span>${onApp() ? '' : html`<button class="iconbtn" data-a="newLibrary" title="New library">${I.plus}<span class="ph-word">New</span></button>`}</div>
     ${src('lib', 'all', 'All Songs', plural(Number.isInteger(DOC.songCount) ? DOC.songCount : DOC.songs.length, 'song'))}
     ${DOC.libraries.map(l => src('lib', l.id, l.name, l.count === null ? '' : plural(Number.isInteger(l.count) ? l.count : l.songs.length, 'song'), dots('lib', l.id)))}
     ${catOn() ? html`<div class="sect-h sh-second"><span class="cap">Song catalog</span><span class="sh-what">free songs to find</span></div>${src('cat', 'wla', CATALOG.name, `${fmtN(catCount())} songs`)}` : ''}
-    ${state.getOld ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
+    ${state.getOld || onApp() ? '' : html`<div class="sect-h sh-second"><span class="cap">Add songs</span></div>
     <div class="sh-get">${[['importFolder', 'Import Folder…', 'Folders become libraries', html`<path d="M1.75 12V4.4c0-.6.5-1.1 1.100-1.100h2.900l1.500 1.600h5.900c.6 0 1.100.5 1.100 1.100V12c0 .6-.5 1.100-1.100 1.100H2.850c-.6 0-1.100-.5-1.100-1.100z"/><path d="M8 7.200v3.600M6.300 9.200 8 10.900l1.700-1.700"/>`],
       ['freeSongbooks', 'Free Songbooks…', 'Shared by churches', html`<path d="M4.200 2.250h7.600c.6 0 1.100.5 1.100 1.100v9.300c0 .6-.5 1.100-1.100 1.100H4.600c-.8 0-1.500-.7-1.500-1.500V3.350c0-.6.5-1.100 1.100-1.100zM5.700 2.250v11.500"/><path d="M9.300 5.700v3.800M7.700 8l1.600 1.600L10.900 8"/>`]].map(([a, t, sub, d]) =>
       html`<button class="sh-getb" data-a="${a}"><span class="sh-mark"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${d}</svg></span><span class="sh-nm"><span class="t">${t}</span><span class="meta">${sub}</span></span></button>`)}</div>`}</div>`;
@@ -1440,7 +1441,7 @@ function renderShowLeft() {
     rows = listed.length ? listed.map(s =>
       html`<div class="item ${state.live && state.live.deck === 'lib-' + s.id && state.on ? 'live' : ''}"><button class="rowbtn ${state.openSong === s.id ? 'on' : ''} ${state.songPick.includes(s.id) ? 'pickd' : ''}" data-a="openSong:${s.id}" data-m="song:${s.id}" draggable="true" data-drag="song:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span>${state.changedOutside === s.id ? html`<i class="sh-slot sh-chg">changed</i>` : ''}${state.src.id === 'all' && inLib(s.id) ? html`<i class="sh-slot">${inLib(s.id)}</i>` : ''}</span><span class="meta mono">${s.slides.length || ''}</span>${hasMenu('song') ? html`<span class="sh-rowmore" data-a="menu:song,${s.id}" title="More">${I.more}</span>` : ''}</button></div>`)
       : html`<div class="sh-none">${f ? 'No songs match' : 'No songs here yet. Make one, import some, or drag songs onto this library’s name.'}</div>`;
-    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div><button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>`;
+    add = html`<div class="sh-order"><span class="cap">Order</span>${seg([['listed', 'As listed'], ['az', 'A–Z'], ['slides', 'Longest']], order, 'songOrder')}</div>${canMake() ? html`<button class="btn sh-add" data-a="newSong" title="New Presentation: from words, blank slides or files">${I.plus} New</button>` : ''}`;
   } else if (state.src.type === 'cat') ({ rows, add } = catLeft(hit));
   else rows = html`<div class="sh-none">The church’s VoxLive screens, one slide each. Click one to put its live captions on the screens.</div>`;
   put('left', html`<div class="sect items"><div class="sect-h"><span class="cap">${state.src.type === 'pl' ? 'Playlist' : state.src.type === 'vox' ? 'Integration' : state.src.type === 'cat' ? 'Song catalog' : 'Library'}</span>${hasMenu('importMenu') ? html`<button class="iconbtn" data-a="menu:importMenu" title="Import songs or slides">${svg('M6.500 2v6.500M4 6l2.500 2.500L9 6M2.500 10.500h8')}</button>` : ''}</div>
@@ -1567,7 +1568,7 @@ const touchSay = (click, tap) => matchMedia('(hover: none)').matches ? tap : cli
 const verTool = d => !DOC.versions.length || !d.item ? '' : html`<button class="iconbtn ${d.item.version ? 'vset' : ''} ${verLive(d) ? 'vlive' : ''}" data-a="menu:itemVersion,${d.key}" title="${d.item.version ? `Shows with the ${versionName(d.item.version)} version${d.item.versionKeep ? ', kept after it' : ''}. Click to change` : 'Show this with a theme version, such as ' + DOC.versions[0].name}" aria-label="Theme version">${I.theme}</button>`;
 const pickable = () => onApp() ? DOC.songs.filter(s => s.appId && !s.notInLibrary) : DOC.songs;
 const pickRows = () => { const f = state.sheet.filter.trim().toLowerCase(), list = pickable().filter(s => !f || s.title.toLowerCase().includes(f)), here = state.src.type === 'pl' ? playlist().items : [];
-  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song === s.id) ? 'In this playlist · ' : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
+  return list.length ? list.map(s => html`<button class="rowbtn" data-a="pickSongRow:${s.id}"><span class="ico">${I.song}</span><span class="t"><span class="tt">${s.title}</span></span><span class="meta mono">${here.some(x => x.song && (x.song === s.id || (s.appId && (songById(x.song) || {}).appId === s.appId))) ? html`<span>In this playlist</span>${onApp() ? '' : ' · '}` : ''}${onApp() ? '' : `${s.slides.length} slides`}</span></button>`) : html`<div class="sh-none">No songs match</div>`; };
 function pickSong(title, done) {
   openSheet({ title, filter: '', done, body: html`<input class="search" placeholder="Filter" data-i="pickFilter"><div class="ui-list" id="pickList"></div>`, buttons: [{ t: 'Cancel' }] });
   put('pickList', pickRows());
@@ -1912,7 +1913,7 @@ function renderShowCentre() {
   put('slides', ds.length ? [ds.map(deckHTML), html`<i class="sh-tail" aria-hidden="true"></i>`] : state.src.type === 'pl'
     ? html`<div class="sh-empty"><b>${playlist().name} is empty</b><span>A playlist is the running order of a service: songs, Bible passages, pictures and videos, in the order they come.</span>
         ${!hasMenu('addItem') ? '' : html`<div><button class="btn primary" data-a="emptyAdd:song">${I.plus} Add a song</button>${onApp() ? '' : html`<button class="btn" data-a="emptyAdd:passage">Add a Bible passage</button>`}<button class="btn" data-a="emptyAdd:header">Add a header</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div>`}</div>`
-    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div><button class="btn primary" data-a="newSong">${I.plus} New song</button>${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
+    : html`<div class="sh-empty"><b>No song is open</b><span>${librarySongs().length ? 'Pick a song on the left to see its slides.' : 'This library has no songs yet.'}</span><div>${canMake() ? html`<button class="btn primary" data-a="newSong">${I.plus} New song</button>` : ''}${onApp() ? '' : html`<button class="btn" data-a="importSheet">Import…</button>`}</div></div>`);
   sizeTail();
   if (state.mediaLook === 3) put('foot', '');
   else if (state.mediaLook === 2) put('foot', html`<button class="mh-key mh-pick" data-a="menu:transAll" aria-haspopup="menu" title="How slides and media go on screen"><span>Transitions</span>${I.chev}</button>
@@ -6099,6 +6100,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Neu"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Neu"
      ]
     ],
     "else": "Neuer Timer"
@@ -6527,7 +6532,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
    "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf.",
    "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut.",
-   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück."
+   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück.",
+   "The usual look": "Das übliche Aussehen",
+   "Up": "Hoch",
+   "Down": "Runter",
+   "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
+   "Show the screens in": "Bildschirme zeigen in",
+   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
    {
@@ -7055,6 +7066,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Nueva"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Nueva"
      ]
     ],
     "else": "Temporizador nuevo"
@@ -7483,7 +7498,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
    "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar.",
    "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
-   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio."
+   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio.",
+   "The usual look": "El aspecto habitual",
+   "Up": "Arriba",
+   "Down": "Abajo",
+   "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
+   "Show the screens in": "Mostrar las pantallas en",
+   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
    {
@@ -8011,6 +8032,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Создать"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новый"
      ]
     ],
     "else": "Новый таймер"
@@ -8439,7 +8464,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
    "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список.",
    "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
-   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере."
+   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере.",
+   "The usual look": "Обычный вид",
+   "Up": "Вверх",
+   "Down": "Вниз",
+   "Keep It Until Switched Back": "Оставить до возврата",
+   "Show the screens in": "Показывать экраны в варианте",
+   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
    {
@@ -8967,6 +8998,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Створити"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новий"
      ]
     ],
     "else": "Новий таймер"
@@ -9395,7 +9430,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
    "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список.",
    "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
-   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері."
+   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері.",
+   "The usual look": "Звичайний вигляд",
+   "Up": "Вгору",
+   "Down": "Вниз",
+   "Keep It Until Switched Back": "Залишити, доки не повернете назад",
+   "Show the screens in": "Показувати екрани у версії",
+   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
    {
@@ -10807,7 +10848,7 @@ function phEditDraw() {
   const items = playlist().items, nameOf = it => (decks().find(d => d.key === it.id) || {}).title || it.name || '';
   put('phEdit', html`<div class="ph-ed-h"><b class="rm-content">${playlist().name}</b>${state.phEditUndo ? html`<button class="btn" data-a="phEditUndo">Undo</button>` : ''}<button class="btn primary" data-a="phEdit">Done</button></div>
     ${items.length ? items.map((it, n) => html`<div class="ph-ed-row ${it.kind === 'header' ? 'head' : ''}"><span class="t rm-content">${nameOf(it)}</span>
-      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
+      <button data-a="phMove:${it.id},-1" aria-label="Move up" ${{ disabled: n === 0 }}><span aria-hidden="true">↑</span><b>Up</b></button><button class="dn" data-a="phMove:${it.id},1" aria-label="Move down" ${{ disabled: n === items.length - 1 }}><span aria-hidden="true">↓</span><b>Down</b></button><button class="rm" data-a="phRemove:${it.id}">Remove</button></div>`) : html`<p class="ui-p">Nothing in this service yet.</p>`}`);
 }
 // (On a page that runs the app nothing here takes a change back, so there is no Undo and the app is asked before one is taken out.)
 const phEditDid = () => { if (!onApp()) state.phEditUndo = (state.phEditUndo || 0) + 1; };

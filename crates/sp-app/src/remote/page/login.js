@@ -298,6 +298,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Neu"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Neu"
      ]
     ],
     "else": "Neuer Timer"
@@ -726,7 +730,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
    "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf.",
    "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut.",
-   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück."
+   "Undo at the computer puts this back.": "„Rückgängig“ am Computer holt es zurück.",
+   "The usual look": "Das übliche Aussehen",
+   "Up": "Hoch",
+   "Down": "Runter",
+   "Keep It Until Switched Back": "Beibehalten, bis zurückgeschaltet wird",
+   "Show the screens in": "Bildschirme zeigen in",
+   "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
    {
@@ -1254,6 +1264,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Nueva"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Nueva"
      ]
     ],
     "else": "Temporizador nuevo"
@@ -1682,7 +1696,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
    "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar.",
    "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo.",
-   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio."
+   "Undo at the computer puts this back.": "Con Deshacer, en el ordenador, vuelve a su sitio.",
+   "The usual look": "El aspecto habitual",
+   "Up": "Arriba",
+   "Down": "Abajo",
+   "Keep It Until Switched Back": "Mantenerla hasta volver atrás",
+   "Show the screens in": "Mostrar las pantallas en",
+   "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
    {
@@ -2210,6 +2230,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Создать"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новый"
      ]
     ],
     "else": "Новый таймер"
@@ -2638,7 +2662,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
    "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список.",
    "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова.",
-   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере."
+   "Undo at the computer puts this back.": "Вернуть можно командой «Отменить» на компьютере.",
+   "The usual look": "Обычный вид",
+   "Up": "Вверх",
+   "Down": "Вниз",
+   "Keep It Until Switched Back": "Оставить до возврата",
+   "Show the screens in": "Показывать экраны в варианте",
+   "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
    {
@@ -3166,6 +3196,10 @@ const REMOTE_WORDS = {
      [
       ".sh-add",
       "Створити"
+     ],
+     [
+      "[data-a=\"newPlaylist\"]",
+      "Новий"
      ]
     ],
     "else": "Новий таймер"
@@ -3594,7 +3628,13 @@ const REMOTE_WORDS = {
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
    "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список.",
    "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову.",
-   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері."
+   "Undo at the computer puts this back.": "Повернути можна командою «Скасувати» на компʼютері.",
+   "The usual look": "Звичайний вигляд",
+   "Up": "Вгору",
+   "Down": "Вниз",
+   "Keep It Until Switched Back": "Залишити, доки не повернете назад",
+   "Show the screens in": "Показувати екрани у версії",
+   "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
    {
