@@ -12633,8 +12633,8 @@ mod tests {
         assert!(looks <= 400 / 8 + 2, "{looks} looks in 0.4 s");
     }
 
-    /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture is
-    /// made of the slide, which would be a new one each time. A slide that stands still is kept
+    /// Words that scroll or build over a playing video are drawn whole at every refresh: no texture of
+    /// the slide is kept, which would be another each time. A slide that stands still is kept
     /// from the drawing it cuts in with.
     #[test]
     fn words_that_scroll_or_build_over_a_video_are_not_kept_in_a_texture() {
@@ -12665,7 +12665,7 @@ mod tests {
                 output.draw(false);
             }
             assert_eq!(output.steady.len(), 0, "{what}: a whole drawing keeps none");
-            assert!(output.painter.moving_pictures() <= textures, "{what}: no texture is made for a refresh");
+            assert!(output.painter.moving_pictures() <= textures, "{what}: no more textures are kept");
         }
     }
 
