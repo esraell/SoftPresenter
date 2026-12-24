@@ -72,11 +72,18 @@ impl Kind {
         }
     }
 
-    /// Whether a file of this kind that something else changed is kept before a save goes over it.
-    /// (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use holds
+    /// What a file of this kind is, if one that something else changed is kept before a save goes over
+    /// it. (A song's or a theme's isn't gone over: [`Guard`]. The note of the theme in use holds
     /// nothing anyone made.)
-    fn kept_if_changed(self) -> bool {
-        matches!(self, Kind::Playlists | Kind::Libraries | Kind::MediaList | Kind::Settings(_))
+    fn kept_if_changed(self) -> Option<crate::whole_file::What> {
+        use crate::whole_file::What;
+        match self {
+            Kind::Playlists => Some(What::Playlists),
+            Kind::Libraries => Some(What::Libraries),
+            Kind::MediaList => Some(What::MediaList),
+            Kind::Settings(what) => Some(what),
+            Kind::Song | Kind::Theme | Kind::ThemesInUse => None,
+        }
     }
 
     /// What the window says when a file of this kind couldn't be written.
@@ -650,8 +657,8 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         if make_folder && let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        if kind.kept_if_changed() {
-            crate::whole_file::keep_changed_elsewhere(&path, &bytes);
+        if let Some(what) = kind.kept_if_changed() {
+            crate::whole_file::keep_changed_elsewhere(&path, what, &bytes);
         }
         crate::whole_file::replace(&path, &temporary, &bytes)
     })();
@@ -660,7 +667,7 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
         Ok(()) => {
             // A song or theme with what this thread wrote, so a change made straight after it is told
             // apart. (The other files aren't watched, only looked at before the next save.)
-            if kind.kept_if_changed() {
+            if kind.kept_if_changed().is_some() {
                 crate::whole_file::note_written(&path, stamp, &bytes);
             }
             let watched = matches!(kind, Kind::Song | Kind::Theme);

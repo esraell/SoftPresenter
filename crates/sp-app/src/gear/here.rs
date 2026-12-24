@@ -288,7 +288,7 @@ impl To {
     /// Saves the settings; an error is a sentence.
     fn save_settings(&self, bytes: &[u8]) -> Result<(), String> {
         // Another computer with the library may have changed them since.
-        whole_file::keep_changed_elsewhere(&self.settings, bytes);
+        whole_file::keep_changed_elsewhere(&self.settings, self.what, bytes);
         (self.write)(self.settings.parent().unwrap_or(Path::new("")), bytes).map_err(|error| {
             self.failed(&error);
             self.what.not_saved(&error)

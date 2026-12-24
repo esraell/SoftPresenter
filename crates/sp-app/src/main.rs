@@ -18729,6 +18729,7 @@ impl App {
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
+        whole_file::keep_untold();
         self.canva.shut_down();
         self.remove_replaced_canva_videos();
         self.mirror.quit();
@@ -19302,6 +19303,10 @@ impl App {
                 // A settings file that couldn't be read was kept aside and the start went on with
                 // the usual settings: said once, in the language just set.
                 whole_file::tell(&mut running.home_state.notices, self.unread.drain(..));
+                // What the last saves of the run before had to tell, when no window was left.
+                for said in whole_file::untold() {
+                    running.home_state.notices.trouble(said);
+                }
                 // The studio's gear of a library synced from another computer is off here.
                 for said in self.gear.take_never_here() {
                     running.home_state.notices.info(said);
@@ -20231,6 +20236,7 @@ impl App {
             // What the writer did meanwhile: a song or theme whose save failed is kept in Not
             // saved (after the app's Quit), never left unread.
             self.finish_saves();
+            whole_file::keep_untold();
         } else {
             self.leave_at_once();
         }

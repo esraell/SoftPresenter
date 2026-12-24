@@ -200,8 +200,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   library in a synced or shared folder, a person or a script saves the playlists, the libraries,
   the media bin or a settings file (the live values' sources and the outputs too) while the app
   runs, the app's next save of that file first keeps the other version beside it, as
-  `services (changed elsewhere 2026-12-23 23.20.05).json`, the newest five of each file. The
-  notices say so once a run for each file, with where it is; the log has each. The app goes on
+  `services (changed elsewhere 2026-12-23 23.20.05).json`: the newest five of each file, the
+  others for 30 days, 50 at most. One that can't be copied gets that name itself. The
+  notices say so once a run for each file, with where it is (one found as the app quits, at the
+  next start, from `not-told.json` beside `video-decoding.txt`); the log has each. The app goes on
   with its own version: nothing is asked or put together, and nothing stops the save. A file a
   sync program only touched, or copied again as it was, says nothing. The sound desk's and the
   switcher's settings are each computer's own already.
