@@ -5211,6 +5211,17 @@ fn assert_same(what: &str, one: &[u8], other: &[u8]) {
     assert!(same_picture(one, other), "{what}: {far} pixels more than 2 apart, by up to {most}");
 }
 
+/// Where two pictures `w` wide are more than a rounding apart, with both colours: the first 40.
+fn places_apart(one: &[u8], other: &[u8], w: u32) -> String {
+    let pairs = one.chunks(4).zip(other.chunks(4)).enumerate();
+    let far = pairs.filter(|(_, (a, b))| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 2));
+    let said = far.take(40).map(|(at, (a, b))| {
+        let at = at as u32;
+        format!("({}, {}) {:?} for {:?}", at % w, at / w, &a[..3], &b[..3])
+    });
+    said.collect::<Vec<_>>().join("; ")
+}
+
 /// With `SP_WALL_PICTURES=<folder>`, keeps what a wall test drew, to look at.
 fn keep_picture(name: &str, pixels: &[u8], (w, h): (u32, u32)) {
     if let Some(folder) = std::env::var_os("SP_WALL_PICTURES") {
@@ -5238,6 +5249,8 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
         backdrop: Some(sp_model::Rgba::rgb(0, 60, 120)),
         ..Default::default()
     };
+    // (Every wall is drawn before the test says no, so one run shows them all.)
+    let mut wrong = Vec::new();
     for (size, covering, middle) in WALLS {
         let whole = paint_layers(&layers, &theme, covering.0, covering.1);
         for keep in Keep::ALL {
@@ -5251,7 +5264,13 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
             let name = format!("wall-{}x{}-fill-{keep:?}", size.0, size.1).to_lowercase();
             keep_picture(&name, &filled, size);
             let expected = cut_out(&whole, covering.0, (middle.0 * times, middle.1 * times), size);
-            assert_same(&name, &filled, &expected);
+            keep_picture(&format!("{name}-expected"), &expected, size);
+            let (far, most) = far_apart(&filled, &expected);
+            eprintln!("{name}: {far} pixels of {} more than 2 apart, by {most} at most", filled.len() / 4);
+            if !same_picture(&filled, &expected) {
+                let places = places_apart(&filled, &expected, size.0);
+                wrong.push(format!("{name}: {far} pixels more than 2 apart, by up to {most}: {places}"));
+            }
             // (One row or column out of place is seen.)
             let beside = (middle.0 * times).abs_diff(u32::from(middle.0 > 0));
             let below = (middle.1 * times).abs_diff(u32::from(middle.1 > 0));
@@ -5261,6 +5280,7 @@ fn a_filled_wall_shows_the_part_of_the_slide_that_is_kept() {
         let plain = paint_layers(&layers, &theme, size.0, size.1);
         keep_picture(&format!("wall-{}x{}-whole", size.0, size.1), &plain, size);
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// A background made for the wall shows whole on it, to the very edge, pixel for pixel: as
