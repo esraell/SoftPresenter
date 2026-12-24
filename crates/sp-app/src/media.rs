@@ -759,18 +759,15 @@ fn list_to_save_at(path: PathBuf, list: &List) -> crate::writer::Save {
     save
 }
 
-/// Whether 1.0.1 and before drew a video at the size it is stored in here, whatever its file says of
-/// turning it: one filmed upright lay squashed on the screen, all of it, whichever scaling it had.
-/// (A Mac's own player didn't turn it either: it lay on its side there, not squashed.)
-pub const SQUASHED_BEFORE: bool = cfg!(not(target_os = "macos"));
-
 /// Whether an item was last saved by 1.0.1 or before with the scaling every item had, and hasn't had
 /// one decided or chosen since (`settled`: 1.0.1 leaves out what it doesn't know as it saves).
 pub fn from_before(entry: &Entry, settled: &HashSet<sp_model::Uuid>) -> bool {
     entry.fit_by_shape.is_none() && entry.fit == filled() && is_video(&entry.path) && !settled.contains(&entry.id)
 }
 
-/// Whether a video is upright as it is shown and was squashed by 1.0.1, where [`SQUASHED_BEFORE`].
+/// Whether a video is upright as it is shown and all of it was on the screens with 1.0.1 and before, which
+/// drew a video as it is stored, whatever its file says of turning it: one filmed upright was squashed on
+/// Windows and Linux, and lay on its side on a Mac.
 /// One stored upright too was cropped there as here, and could be fitted: it keeps what it has.
 /// `None` for an upright one whose stored size isn't known: it can't be said yet.
 pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {

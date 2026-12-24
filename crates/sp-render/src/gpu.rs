@@ -25,6 +25,8 @@ pub struct Painter {
     /// Copies a BGRA texture that is already on the GPU into a moving picture's: made the first
     /// time one is shown, or by [`Painter::prepare_texture_copy`].
     swizzle: Option<Swizzle>,
+    /// The same for a picture that is turned on the way: made the first time one is shown.
+    turning: Option<Turning>,
     /// Turns a video's planes into a moving picture's pixels: made the first time a video
     /// is shown that way, or by [`Painter::prepare_video`].
     to_colours: Option<ToColours>,
@@ -75,6 +77,91 @@ impl Swizzle {
             cache: None,
         });
         Swizzle { pipeline }
+    }
+}
+
+/// How a picture's pixels are turned or mirrored on their way into a moving picture's texture: a
+/// quarter turn at a time, either side out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The shown picture's rows are the source's columns: its width and height change places.
+    pub swapped: bool,
+    /// The source's columns are taken from its right.
+    pub from_right: bool,
+    /// The source's rows are taken from its bottom.
+    pub from_bottom: bool,
+}
+
+/// [`Swizzle`] for a picture that is turned as it is copied, in the one pass. It is a pass of its own,
+/// so that every other picture's stays as it is.
+struct Turning {
+    pipeline: wgpu::ComputePipeline,
+    uniform: wgpu::Buffer,
+    written: Option<Turn>,
+}
+
+const TURNING_SHADER: &str = "
+struct Turn {
+    swapped: u32,
+    from_right: u32,
+    from_bottom: u32,
+    unused: u32,
+}
+
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var dest: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(2) var<uniform> turn: Turn;
+
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(source);
+    var at = id.xy;
+    if (turn.swapped != 0u) {
+        at = id.yx;
+    }
+    if (at.x >= size.x || at.y >= size.y) {
+        return;
+    }
+    if (turn.from_right != 0u) {
+        at.x = size.x - 1u - at.x;
+    }
+    if (turn.from_bottom != 0u) {
+        at.y = size.y - 1u - at.y;
+    }
+    textureStore(dest, id.xy, textureLoad(source, at, 0).bgra);
+}
+";
+
+impl Turning {
+    fn new(device: &wgpu::Device) -> Turning {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sp-render texture turn"),
+            source: wgpu::ShaderSource::Wgsl(TURNING_SHADER.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("sp-render texture turn"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sp-render texture turn"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Turning { pipeline, uniform, written: None }
+    }
+
+    /// Has the next pass turn its picture so.
+    fn set(&mut self, queue: &wgpu::Queue, turn: Turn) {
+        if self.written.replace(turn) != Some(turn) {
+            let words = [turn.swapped, turn.from_right, turn.from_bottom, false];
+            let bytes: Vec<u8> = words.into_iter().flat_map(|word| u32::from(word).to_ne_bytes()).collect();
+            queue.write_buffer(&self.uniform, 0, &bytes);
+        }
     }
 }
 
@@ -232,6 +319,18 @@ pub fn early_stages_on_processor(graphics: &wgpu::AdapterInfo) -> bool {
     }
 }
 
+/// A picture of a texture nothing writes to any more, its bytes in this order: every painter of the
+/// device draws it.
+fn shared_picture(device: &wgpu::Device, texture: wgpu::Texture, order: PixelOrder) -> Option<Picture> {
+    let (width, height) = (texture.width(), texture.height());
+    let pixels = Arc::new(SharedFramePixels { clear: clear_pixels(width, height)?, id: OnceLock::new() });
+    let data = Blob::new(pixels.clone());
+    let id = *pixels.id.get_or_init(|| data.id());
+    crate::pictures::timed_lock(FRAME_TEXTURES.get_or_init(Mutex::default)).ok()?.insert(id, (device.clone(), texture));
+    let image = ImageData { data, format: order.format(), alpha_type: ImageAlphaType::Alpha, width, height };
+    Some(Picture { image })
+}
+
 /// Runs `make`, which builds GPU pipelines, and says what the graphics refused while it ran:
 /// the graphics library hands such an error to whoever listens for the device's errors, long
 /// after, and gives back a pipeline that can never be used, so without this a painter whose
@@ -313,6 +412,7 @@ impl Painter {
                 moving: Vec::new(),
                 paints: 0,
                 swizzle: None,
+                turning: None,
                 to_colours: None,
                 in_flight: VecDeque::new(),
             })
@@ -408,6 +508,9 @@ impl Painter {
     /// from now on shows them. False, with nothing changed, when the texture isn't of that
     /// kind.
     ///
+    /// With a `turn`, the pixels are turned so in the same pass, and the moving picture has the
+    /// turned size. False too when the graphics refuse that pass.
+    ///
     /// The painter keeps `source` until the GPU says it has finished with it, however soon the
     /// caller would have let it go, so whatever memory the texture stands for isn't used
     /// again early.
@@ -417,31 +520,63 @@ impl Painter {
         queue: &wgpu::Queue,
         moving: &MovingPicture,
         source: wgpu::Texture,
+        turn: Option<Turn>,
     ) -> bool {
         let (width, height) = (moving.picture.width(), moving.picture.height());
+        let swapped = turn.is_some_and(|turn| turn.swapped);
         if source.format() != wgpu::TextureFormat::Bgra8Unorm
-            || (source.width(), source.height()) != (width, height)
+            || (source.width(), source.height()) != if swapped { (height, width) } else { (width, height) }
             || !source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
             || moving.picture.image.format != PixelOrder::Bgra.format()
         {
             return false;
         }
+        if !self.copy_texture(device, queue, source, &moving.texture, turn) {
+            return false;
+        }
+        self.renderer.mark_override_image_dirty(&moving.picture.image);
+        true
+    }
+
+    /// The pass that copies a BGRA texture's pixels into `dest`, turned on the way with a `turn`:
+    /// `dest` has the size the picture has then. False when the graphics refuse the pass. `source` is
+    /// kept until the GPU has finished with it (see [`Painter::show_texture`]).
+    fn copy_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: wgpu::Texture,
+        dest: &wgpu::Texture,
+        turn: Option<Turn>,
+    ) -> bool {
+        let (width, height) = (dest.width(), dest.height());
         self.retire_finished();
-        let swizzle = self.swizzle.get_or_insert_with(|| Swizzle::new(device));
+        let (pipeline, uniform) = if let Some(turn) = turn {
+            if self.turning.is_none() {
+                self.turning = refused(device, || Turning::new(device)).ok();
+            }
+            let Some(turning) = self.turning.as_mut() else { return false };
+            turning.set(queue, turn);
+            (&turning.pipeline, Some(&turning.uniform))
+        } else {
+            (&self.swizzle.get_or_insert_with(|| Swizzle::new(device)).pipeline, None)
+        };
         let from = source.create_view(&wgpu::TextureViewDescriptor::default());
-        let to = moving.texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let to = dest.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&to) },
+        ];
+        entries.extend(uniform.map(|turn| wgpu::BindGroupEntry { binding: 2, resource: turn.as_entire_binding() }));
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sp-render texture copy"),
-            layout: &swizzle.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&to) },
-            ],
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            pass.set_pipeline(&swizzle.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
@@ -453,7 +588,6 @@ impl Painter {
         if self.in_flight.len() > MOST_IN_FLIGHT {
             self.in_flight.pop_front();
         }
-        self.renderer.mark_override_image_dirty(&moving.picture.image);
         true
     }
 
@@ -499,15 +633,28 @@ impl Painter {
         if !to_colours.convert(device, queue, planes, &texture) {
             return None;
         }
-        let pixels = Arc::new(SharedFramePixels { clear: clear_pixels(width, height)?, id: OnceLock::new() });
-        let data = Blob::new(pixels.clone());
-        let id = *pixels.id.get_or_init(|| data.id());
-        crate::pictures::timed_lock(FRAME_TEXTURES.get_or_init(Mutex::default))
-            .ok()?
-            .insert(id, (device.clone(), texture));
-        let image =
-            ImageData { data, format: PixelOrder::Rgba.format(), alpha_type: ImageAlphaType::Alpha, width, height };
-        Some(Picture { image })
+        shared_picture(device, texture, PixelOrder::Rgba)
+    }
+
+    /// The same of a BGRA texture that is already on the GPU, turned (see [`Painter::show_texture`]).
+    /// `None` when it isn't of that kind, or the graphics refuse the pass.
+    pub fn picture_from_texture(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        source: wgpu::Texture,
+        turn: Turn,
+    ) -> Option<Picture> {
+        if source.format() != wgpu::TextureFormat::Bgra8Unorm
+            || !source.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        {
+            return None;
+        }
+        let (width, height) = (source.width(), source.height());
+        let (width, height) = if turn.swapped { (height, width) } else { (width, height) };
+        let texture = target_texture(device, width, height);
+        self.copy_texture(device, queue, source, &texture, Some(turn)).then_some(())?;
+        shared_picture(device, texture, PixelOrder::Bgra)
     }
 
     /// Where the time went the last time [`Painter::show_planes`] sent a picture (nothing
@@ -575,6 +722,10 @@ impl Painter {
     pub fn prepare_texture_copy(&mut self, device: &wgpu::Device) -> Result<(), String> {
         if self.swizzle.is_none() {
             self.swizzle = Some(refused(device, || Swizzle::new(device))?);
+        }
+        // Only a turned picture needs this one, and it has another way: refused, it fails nothing here.
+        if self.turning.is_none() {
+            self.turning = refused(device, || Turning::new(device)).ok();
         }
         Ok(())
     }
@@ -1134,13 +1285,13 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_compute_shader_for_intel_graphics_is_written_without_the_workgroup_attribute() {
-        for shader in [SWIZZLE_SHADER, "@compute @workgroup_size(1) fn main() {}"] {
+        for shader in [SWIZZLE_SHADER, TURNING_SHADER, "@compute @workgroup_size(1) fn main() {}"] {
             let with = metal_text(shader, true);
             let without = metal_text(shader, false);
             assert_eq!(with.matches("max_total_threads_per_threadgroup").count(), 1, "{with}");
             assert!(!without.contains("max_total_threads_per_threadgroup"), "{without}");
             // Nothing else changes: taking the attribute out of the one gives the other.
-            let attribute = if shader == SWIZZLE_SHADER { 64 } else { 1 };
+            let attribute = if shader.contains("workgroup_size(8, 8)") { 64 } else { 1 };
             assert_eq!(with.replace(&format!("[[max_total_threads_per_threadgroup({attribute})]] "), ""), without);
         }
     }

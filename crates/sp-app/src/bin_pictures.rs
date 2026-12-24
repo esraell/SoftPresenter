@@ -76,8 +76,8 @@ struct Read {
     gone: bool,
     /// For a small copy, the file as it was before it was read.
     file: Option<Stamp>,
-    /// For a video's small copy, the size its pictures are stored in, where that matters
-    /// (`media::SQUASHED_BEFORE`).
+    /// For the small copy of a video that is shown upright, the size its pictures are stored in
+    /// (`media::squashed_upright`).
     stored: Option<(u32, u32)>,
 }
 
@@ -247,9 +247,9 @@ fn read_all(queue: &Mutex<(VecDeque<Job>, usize)>, first: bool, done: &Sender<Re
         // Whether a small copy refused is a file that isn't there at all (a drive not plugged
         // in, a cloud file not on this computer): asked here, as it can take a while.
         let gone = job.want == Want::Small && result.is_err() && !matches!(job.path.try_exists(), Ok(true));
-        let stored = (crate::media::SQUASHED_BEFORE && job.want == Want::Small && result.is_ok())
-            .then(|| crate::media::is_video(&job.path).then(|| sp_video::stored_size(&job.path)).flatten())
-            .flatten();
+        // (Asked only of one that is upright as it is shown: it means opening the file once more.)
+        let upright = job.want == Want::Small && result.as_ref().is_ok_and(|(still, _)| still.height() > still.width());
+        let stored = (upright && crate::media::is_video(&job.path)).then(|| sp_video::stored_size(&job.path)).flatten();
         let read = Read { id: job.id, want: job.want, stamp: job.stamp.at, result, length, gone, file, stored };
         if together_for_a_test(&job.path, read).into_iter().any(|read| done.send(read).is_err()) {
             if let Ok(mut queue) = queue.lock() {
@@ -365,7 +365,7 @@ impl BinPictures {
         self.small.get(&id)
     }
 
-    /// The size a video's pictures are stored in, once its small copy is there.
+    /// The size an upright video's pictures are stored in, once its small copy is there.
     pub fn stored(&self, id: Uuid) -> Option<(u32, u32)> {
         self.stored.get(&id).copied()
     }

@@ -1767,10 +1767,6 @@ fn a_settings_file_whose_save_fails_is_tried_again_and_kept_in_not_saved_at_quit
 /// the list is: else a scaling whose list was lost would count as decided.
 #[test]
 fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
-    // Not kept on a Mac (`media::SQUASHED_BEFORE`).
-    if cfg!(target_os = "macos") {
-        return;
-    }
     let Some(run) = Run::new("a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again") else { return };
     let videos = ["First.mp4", "Second.mp4"].map(|name| run.file(name));
     for video in &videos {
@@ -4566,16 +4562,16 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
         saved["entries"].as_array_mut().expect("the entries").push(entry);
     }
     std::fs::write(&list, saved.to_string()).expect("the list from before");
-    // At the next start each is as it was left. Those from before keep filling the screen on a Mac, where they
-    // did; elsewhere 1.0.1 squashed the turned ones, and they are shown whole now.
+    // At the next start each is as it was left. Of those from before, the turned ones are shown whole now:
+    // 1.0.1 had all of them on the screen, squashed or, on a Mac, on their side.
     let copy = run.start(&[]);
     bin_read(&run);
     std::thread::sleep(Duration::from_secs(1));
     let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
     assert!(looping("phone").contains("filling the screen"), "{}", run.context());
     assert!(looping("tall.mp4").contains("fitted inside the screen"), "{}", run.context());
-    let whole_now = if cfg!(target_os = "macos") { "filling the screen" } else { "fitted inside the screen" };
-    for (old, how) in [("old set", whole_now), ("old.mp4", whole_now), ("old stored", "filling the screen")] {
+    let whole = "fitted inside the screen";
+    for (old, how) in [("old set", whole), ("old.mp4", whole), ("old stored", "filling the screen")] {
         wait_until(&run, "the old ones' sizes to be known", Duration::from_secs(20), || {
             !looping(old).contains("isn't known yet")
         });
@@ -4593,12 +4589,9 @@ fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
     bin_read(&run);
     std::thread::sleep(Duration::from_secs(1));
     let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
-    for (item, how) in [
-        ("old set", "filling the screen"),
-        ("phone", "filling the screen"),
-        ("old.mp4", whole_now),
-        ("tall.mp4", "fitted inside the screen"),
-    ] {
+    for (item, how) in
+        [("old set", "filling the screen"), ("phone", "filling the screen"), ("old.mp4", whole), ("tall.mp4", whole)]
+    {
         assert!(looping(item).contains(how), "{item}{}", run.context());
     }
     copy.quit().assert_clean(&run);
@@ -4659,6 +4652,165 @@ fn an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_pic
     std::thread::sleep(Duration::from_secs(14));
     assert_eq!((saved_fit(&run, "/Slow phone.mp4"), saved_fit(&run, "/Slow set.mp4")), ("fit".into(), "fill".into()));
     copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// FFmpeg's words for a minute of red and green over blue and yellow. The middle turns white after three
+/// seconds, which no still has.
+fn four_corners() -> String {
+    let quarter = |colour: &str| format!("color={colour}:s=160x90:r=30:d=60");
+    format!(
+        "{}[a];{}[b];{}[c];{}[d];[a][b]hstack[t];[c][d]hstack[u];\
+         [t][u]vstack,drawbox=x=148:y=78:w=24:h=24:color=white:t=fill:enable='gte(t,3)'",
+        quarter("red"),
+        quarter("lime"),
+        quarter("blue"),
+        quarter("yellow")
+    )
+}
+
+/// The colours in a picture so far to each side of a place, above it, then below, and at it.
+fn corners_around(picture: &image::RgbImage, (x, y): (u32, u32), across: u32, up: u32) -> String {
+    [(x - across, y - up), (x + across, y - up), (x - across, y + up), (x + across, y + up), (x, y)]
+        .map(|(x, y)| match picture.get_pixel(x, y).0.map(|part| part > 128) {
+            [true, false, false] => 'R',
+            [false, true, false] => 'G',
+            [false, false, true] => 'B',
+            [true, true, false] => 'Y',
+            [true, true, true] => 'W',
+            _ => '?',
+        })
+        .iter()
+        .collect()
+}
+
+/// A video filed on its side, upside down or mirrored, as a phone files one, is the right way up on the
+/// screens: behind the words, after another of the same size, and in a box on a slide, each of the eight
+/// ways a file can say.
+#[test]
+fn a_turned_video_is_the_right_way_up_behind_the_words_and_in_a_box() {
+    use sp_model::pro_example::{VIDEO, filled_element, item, presentation_of, slide_of, video_playing};
+    let name = "a_turned_video_is_the_right_way_up_behind_the_words_and_in_a_box";
+    let corners = four_corners();
+    // What a file says, and the colours of its corners as it is shown: along the top, then the bottom.
+    let ways: [(&str, &[&str], &str); 8] = [
+        ("Flat", &["-display_rotation:v:0", "0"], "RGBY"),
+        ("Left", &["-display_rotation:v:0", "90"], "GYRB"),
+        ("Right", &["-display_rotation:v:0", "-90"], "BRYG"),
+        ("Over", &["-display_rotation:v:0", "180"], "YBGR"),
+        ("Mirrored", &["-display_hflip:v:0"], "GRYB"),
+        ("MirroredOver", &["-display_vflip:v:0"], "BYRG"),
+        ("MirroredLeft", &["-display_rotation:v:0", "90", "-display_hflip:v:0"], "YGBR"),
+        ("MirroredRight", &["-display_rotation:v:0", "-90", "-display_hflip:v:0"], "RBGY"),
+    ];
+    // Testing aid: SOFTPRESENTER_VIDEO_COPY has a Mac's videos copied by the processor, as those it
+    // can't hand to the GPU are.
+    for (road, before, behind, switches) in
+        [("as usual", "Flat", 3, &[][..]), ("copied", "Left", 6, &[("SOFTPRESENTER_VIDEO_COPY", "1")][..])]
+    {
+        let Some(run) = Run::new(name) else { return };
+        let filed = run.file("filed.mp4");
+        let coded = ["-f", "lavfi", "-i", &corners, "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+        if !made_with_ffmpeg(name, &filed, &coded) {
+            return;
+        }
+        let filed = filed.to_string_lossy().into_owned();
+        let mut boxes = Vec::new();
+        let middle = |at: usize| (200 + at as u32 * 217, 540);
+        for (at, (file, says, _)) in ways.iter().enumerate() {
+            let video = run.file(&format!("{file}.mp4"));
+            if !made_with_ffmpeg(name, &video, &[says, &["-i", &filed, "-c", "copy"][..]].concat()) {
+                return;
+            }
+            // The box's own copy, so that the one behind the words plays by itself.
+            let boxed = format!("Box{file}.mp4");
+            std::fs::copy(&video, run.file(&boxed)).expect("a copy");
+            let (x, y) = middle(at);
+            let place = [f64::from(x) - 100.0, f64::from(y) - 100.0, 200.0, 200.0];
+            boxes.push(filled_element(&item(&boxed, VIDEO, &video_playing(true)), Some(place)));
+        }
+        let document = presentation_of("Phones", &[("a", slide_of("a", &boxes, [1920.0, 1080.0], &[]))]);
+        let song = run.file("Phones.pro");
+        std::fs::write(&song, document).expect("the document");
+        let on_screen = run.file("on-screen.png");
+        let on_screen_name = on_screen.to_string_lossy().into_owned();
+        // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture so long after the
+        // screens first drew.
+        let mut with = vec![
+            ("SOFTPRESENTER_CAPTURE_OUTPUT", on_screen_name.as_str()),
+            ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+        ];
+        with.extend(switches);
+        let copy = run.start(&with);
+        copy.ok(&["song", "import", &song.to_string_lossy()]);
+        let (shown, _, colours) = ways[behind];
+        for file in [before, shown] {
+            copy.ok(&["media", "add", &run.file(&format!("{file}.mp4")).to_string_lossy()]);
+            copy.ok(&["media", "set", &format!("{file}.mp4"), "loop=on"]);
+        }
+        copy.ok(&["media", "show", &format!("{before}.mp4")]);
+        copy.ok(&["go", "Phones", "1"]);
+        std::thread::sleep(Duration::from_secs(2));
+        copy.ok(&["media", "show", &format!("{shown}.mp4")]);
+        wait_until(&run, "the screen's picture", Duration::from_secs(40), || on_screen.exists());
+        std::thread::sleep(Duration::from_millis(500));
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        assert_eq!(picture.dimensions(), (1920, 1080));
+        let mut seen = vec![(
+            format!("{shown} behind the words"),
+            corners_around(&picture, (960, 540), 150, 340),
+            format!("{colours}W"),
+        )];
+        for (at, (file, _, colours)) in ways.iter().enumerate() {
+            seen.push((
+                format!("{file} in a box"),
+                corners_around(&picture, middle(at), 25, 25),
+                format!("{colours}W"),
+            ));
+        }
+        let wrong: Vec<_> = seen.iter().filter(|(_, seen, right)| seen != right).collect();
+        assert!(wrong.is_empty(), "{road}: seen and expected: {wrong:?}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// One the system's player gives no picture of goes to FFmpeg, which turns its pictures itself: they
+/// aren't turned twice.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_turned_video_that_goes_over_to_ffmpeg_is_the_right_way_up() {
+    let name = "a_turned_video_that_goes_over_to_ffmpeg_is_the_right_way_up";
+    let Some(run) = Run::new(name) else { return };
+    let (filed, video) = (run.file("filed.mov"), run.file("Phone.mov"));
+    if !made_with_ffmpeg(name, &filed, &["-f", "lavfi", "-i", &four_corners(), "-pix_fmt", "yuv420p", "-c:v", "ffv1"])
+        || !made_with_ffmpeg(
+            name,
+            &video,
+            &["-display_rotation:v:0", "90", "-i", &filed.to_string_lossy(), "-c", "copy"],
+        )
+    {
+        return;
+    }
+    let on_screen = run.file("on-screen.png");
+    // Testing aids: SOFTPRESENTER_SYSTEM_SAYS_PLAYS takes the system to say it can play it,
+    // SOFTPRESENTER_VIDEO_WAIT waits 2 s for a first picture, and SOFTPRESENTER_CAPTURE_OUTPUT saves the
+    // first screen's picture so long after the screens first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SYSTEM_SAYS_PLAYS", "1"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "2000"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "set", "phone", "loop=on"]);
+    copy.ok(&["media", "show", "phone"]);
+    wait_until(&run, "FFmpeg to take over", Duration::from_secs(10), || {
+        run.log().contains("Phone.mov with FFmpeg instead")
+    });
+    wait_until(&run, "the screen's picture", Duration::from_secs(40), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(500));
+    let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+    assert_eq!(corners_around(&picture, (960, 540), 150, 340), "GYRBW", "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
