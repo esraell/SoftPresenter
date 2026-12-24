@@ -46,7 +46,7 @@
 //! A copy holds what the settings files hold and has their protection: only this user may read it
 //! on a Mac and Linux.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -832,6 +832,10 @@ fn finish_putting_back(library: &Path) -> Option<Made<bool>> {
 /// and those `to` hasn't are taken away. Only what another copy has is ever replaced or taken
 /// away: a file that is neither `from`'s nor `to`'s (changed meanwhile, from a synced folder, say)
 /// stays. Doing it again after a stop does what is left.
+///
+/// Which file a name leads to is asked of the disk, never told from its letters: on most Macs and
+/// Windows computers "foo" and "Foo" are one file, on Linux two. One renamed only in its capitals
+/// since the copy is the copy's file still.
 fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Changed> {
     let mut changed = Changed::default();
     let mut writes = Vec::new();
@@ -843,15 +847,26 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     let left = |name: &str| {
         crate::applog::event("safety copy", &format!("{name} was changed meanwhile: it stays as it is"));
     };
-    for (name, file) in to {
-        // Where it is a link, the file it leads to, as every save does.
+    // The file itself: where the name is a link, the one it leads to, as every save does.
+    let led_to = |name: &str| {
         let path = library.join(name);
-        let path = std::fs::canonicalize(&path).unwrap_or(path);
+        std::fs::canonicalize(&path).unwrap_or(path)
+    };
+    let others: Vec<(PathBuf, &String, &Held)> = from
+        .iter()
+        .filter(|(name, _)| !to.contains_key(*name))
+        .map(|(name, file)| (led_to(name), name, file))
+        .collect();
+    let mut kept = HashSet::new();
+    for (name, file) in to {
+        let path = led_to(name);
+        kept.insert(path.clone());
         let now = read_now(&path, name)?;
         if now.as_ref() == Some(&file.bytes) {
             continue;
         }
-        if now.is_some() && now.as_ref() != from.get(name).map(|file| &file.bytes) {
+        let renamed = || others.iter().find(|(other, ..)| *other == path).map(|(_, _, file)| *file);
+        if now.is_some() && now.as_ref() != from.get(name).or_else(renamed).map(|file| &file.bytes) {
             left(name);
             changed.left += 1;
             continue;
@@ -860,7 +875,7 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     }
     write_all(library, &writes, gate)?;
     changed.written = writes.len();
-    for (name, file) in from.iter().filter(|(name, _)| !to.contains_key(*name)) {
+    for (_, name, file) in others.iter().filter(|(path, ..)| !kept.contains(path)) {
         let path = library.join(name);
         match read_now(&path, name)? {
             None => {}
