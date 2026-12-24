@@ -806,6 +806,30 @@ pub(crate) fn read_again_named(shelf: &mut impl Shelf, parsed: &Parsed, found: &
 
 pub(crate) const ARRANGEMENT_USAGE: &str = "song arrangement SONG use NAME|none | song arrangement SONG set NAME GROUP… | song arrangement SONG delete NAME | song arrangement SONG chorus-after";
 
+/// What to say when words changed as text put slides of the song together: what the later ones had
+/// that went (`Presentation::reflowed_saying`), and that Undo brings it back. `None` when nothing
+/// did. Said alike of what is planned and of what is done.
+pub(crate) fn left_out_said(title: &str, what: impl IntoIterator<Item = sp_model::LeftOut>) -> Option<String> {
+    use sp_model::LeftOut;
+    let named = |what: LeftOut| match what {
+        LeftOut::Picture => t("notices.words.left_out.picture", "picture"),
+        LeftOut::Boxes => t("notices.words.left_out.boxes", "text boxes and shapes"),
+        LeftOut::Look => t("notices.words.left_out.look", "look"),
+        LeftOut::Transition => t("notices.words.left_out.transition", "transition"),
+        LeftOut::Timing => t("notices.words.left_out.timing", "timing"),
+        LeftOut::Label => t("notices.words.left_out.label", "label"),
+        LeftOut::HotKey => t("notices.words.left_out.hot_key", "hot key"),
+    };
+    let things: Vec<&str> = what.into_iter().map(named).collect();
+    (!things.is_empty()).then(|| {
+        tf(
+            "notices.words.left_out",
+            "Slides of {name} are put together as one. Left out from the later one: {things}. Undo brings it back.",
+            &[("name", &crate::i18n::quoted(title)), ("things", &things.join(", "))],
+        )
+    })
+}
+
 /// An edit worked out from the song as it is (`song`, at `at`), as its handler worked it out:
 /// what the window's change would make of it, the words for a person, and the reply. The
 /// handler's refusals for what it found in the song.
@@ -928,7 +952,7 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
             let given = sp_model::decode_html_references(text);
             // The slides without words stay whatever the words given, so those are counted alone.
             let none = sp_model::parse_song_text(&title, &given).slide_count() == 0;
-            let mut changed = song.reflowed(&given);
+            let (mut changed, left_out) = song.reflowed_saying(&given);
             // Words replaced as text: the chorus is sung after each verse, as Edit Words does.
             changed.follow_parts_as_text(&crate::home::chorus_after_name());
             let count = changed.slide_count();
@@ -969,6 +993,10 @@ fn build(shelf: &impl Shelf, at: usize, song: &Arc<Presentation>, edit: &Edit) -
             let words = match screens {
                 Some(screens) => format!("{words} {}", screens.said()),
                 None => words,
+            };
+            let (words, reply) = match left_out_said(&title, left_out) {
+                Some(said) => (format!("{words} {said}"), format!("{reply} {said}")),
+                None => (words, reply),
             };
             let after = Arc::new(changed);
             Built {
@@ -1742,6 +1770,28 @@ mod tests {
         assert!(apply_on(&mut bench, planned, "song").is_ok());
         let draft = bench.state.editing.as_ref().map(|draft| (draft.at.slide, draft.slide.clone()));
         assert_eq!(draft, open.map(|slide| (1, slide)));
+    }
+
+    /// Two verses put together as one slide: the plan and the reply name what the second had that
+    /// goes, and Undo; nothing is said when it had nothing of its own.
+    #[test]
+    fn verses_put_together_say_what_is_left_out() {
+        for own in [false, true] {
+            let mut bench = a_bench();
+            if own {
+                let mut river = song(&bench, RIVER).clone();
+                let second = &mut river.groups[1].slides[0];
+                (second.advance, second.label) = (Some(8.0), Some("Loud".to_owned()));
+                bench.show.put_presentation(RIVER, Arc::new(river));
+            }
+            let together = "[Verse 1]\nOne\nTwo\n\n[Verse 2]\nThree";
+            let planned = plan_on(&bench, &parsed(&["song", "words", "River", together])).expect("planned");
+            let words = planned.words();
+            let Ok(reply) = apply_on(&mut bench, planned, "song") else { panic!("refused") };
+            let left = "Left out from the later one: timing, label. Undo brings it back.";
+            assert_eq!((words.contains(left), reply.text.contains(left)), (own, own), "{words:?} {:?}", reply.text);
+            assert_eq!(song(&bench, RIVER).slide_count(), 2);
+        }
     }
 
     /// The slide on screen stays through a verse put in before it, and Next goes on from it; taken

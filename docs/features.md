@@ -3009,7 +3009,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   are, with its look, pictures, label, notes, actions, macros, hot key and timing: a verse put in
   before it, moved or corrected takes nothing from it. A verse parted in two is two slides that
   look the same, the first with the label, notes, actions, macros and hot key; two put together
-  are one slide with the look of the first and the notes, actions and macros of both. A slide
+  are one slide with the look of the first and the notes, actions and macros of both, on if
+  either was; when the second had a picture, text boxes, a look, a transition, timing, a label or a
+  hot key of its own that goes, a notice names it, and Undo brings it back. A slide
   without words (a picture, a page of an imported deck) isn't in the text and is never taken
   away by it: it stays between the same slides. A song with a verse and a chorus sings the chorus after each verse (see
   Arrangements). Cancel, or

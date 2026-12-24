@@ -742,6 +742,36 @@ fn next_goes_on_past_a_slide_deleted_while_it_was_on_screen() {
     assert_eq!((s.live(), s.cursor()), (None, None));
 }
 
+/// Previous after that puts on the slide before the one deleted, as it did while that one was up,
+/// not the slide before that; the two read-outs of Previous say the same.
+#[test]
+fn previous_goes_back_to_the_slide_before_one_deleted() {
+    for cleared in [false, true] {
+        let mut s = Show::new(vec![Arc::new(parse_song_text("One", "A\n\nB\n\nC\n\nD\n"))]);
+        s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+        if cleared {
+            s.apply(Command::ClearAll);
+        }
+        delete(&mut s, 0, 2);
+        assert_eq!((s.preceding(), s.previous_on_screen()), (at(0, 1), at(0, 1)), "cleared {cleared}");
+        // Another slide deleted meanwhile leaves it so.
+        delete(&mut s, 0, 0);
+        s.apply(Command::Previous);
+        assert_eq!(s.live(), at(0, 0), "B, cleared {cleared}");
+        // A clear after that is as ever: back from B is A, and B is the first now.
+        s.apply(Command::ClearAll);
+        assert_eq!(s.preceding(), None);
+    }
+    // The slide before is switched off: the one before that.
+    let mut song = parse_song_text("One", "A\n\nB\n\nC\n\nD\n");
+    song.groups[0].slides[1].enabled = false;
+    let mut s = Show::new(vec![Arc::new(song)]);
+    s.apply(Command::GoTo(SlideRef { presentation: 0, slide: 2 }));
+    delete(&mut s, 0, 2);
+    s.apply(Command::Previous);
+    assert_eq!(s.live(), at(0, 0));
+}
+
 /// The same in an arrangement: what was sung before the slide says where Next goes on.
 #[test]
 fn next_goes_on_in_the_order_sung_past_a_slide_deleted() {

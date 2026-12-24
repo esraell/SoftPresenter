@@ -8,7 +8,8 @@
 //! 2. The same words anywhere: a verse moved.
 //! 3. A slide's words parted over several slides, or several slides' words put on one. Parted, the
 //!    first is the slide, and each after it is a copy that looks the same but does nothing of its
-//!    own when it goes on screen. Put together, it is the first of them, and does what each did.
+//!    own when it goes on screen. Put together, it is the first of them, and does what each did;
+//!    what the others had that one slide can't have twice goes, and is said ([`LeftOut`]).
 //! 4. Words that are alike: a verse corrected, or given a translation.
 //! 5. The place: other words between the same two slides.
 //!
@@ -17,12 +18,12 @@
 //! nobody took it out, so it stays, between the slides it was between.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use uuid::Uuid;
 
-use crate::types::{Group, Presentation, Role, Slide};
+use crate::types::{Group, Object, ObjectKind, Presentation, Role, Slide};
 use crate::{ShowAction, clean_box_text};
 
 /// The most pairs of slides looked at one by one: 2,000 slides against 2,000. A longer text has its
@@ -31,6 +32,23 @@ const MOST_PAIRS: usize = 4_000_000;
 
 /// How much alike two slides' words are to be the same slide, out of 1,000: half of their words.
 const ALIKE: usize = 500;
+
+/// What a slide had of its own that went when its words were put on the slide before it, which has
+/// its own or can't have this one's: for telling whoever changed the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LeftOut {
+    /// A picture or video, on the slide or behind it.
+    Picture,
+    /// Text boxes, shapes, web pages and the like, besides its words.
+    Boxes,
+    /// Its template, or how its words' box looked.
+    Look,
+    Transition,
+    /// Going on by itself after a time.
+    Timing,
+    Label,
+    HotKey,
+}
 
 /// A slide's words as the text shows them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -336,8 +354,11 @@ impl Slide {
     }
 
     /// Takes on what another slide has, whose words are now on this one: its notes, its hot key if
-    /// this one has none, its macros, and its actions but for a second picture behind the words.
-    fn take_on(&mut self, other: &Slide) {
+    /// this one has none, its macros, and its actions but for a second picture behind the words. The
+    /// slide is on if either was. What the other had besides goes, and is put in `left_out`.
+    fn take_on(&mut self, other: &Slide, left_out: &mut BTreeSet<LeftOut>) {
+        left_out.extend(self.gone_from(other));
+        self.enabled |= other.enabled;
         self.notes = match (self.notes.take(), &other.notes) {
             (Some(mine), Some(theirs)) if mine != *theirs => Some(format!("{mine}\n{theirs}")),
             (mine, theirs) => mine.or_else(|| theirs.clone()),
@@ -355,6 +376,71 @@ impl Slide {
             self.add_macro(*id);
         }
     }
+
+    /// What of its own `other` loses as this slide takes it on (`take_on`, before it has).
+    fn gone_from(&self, other: &Slide) -> Vec<LeftOut> {
+        fn own<T: PartialEq>(theirs: &Option<T>, mine: &Option<T>) -> bool {
+            theirs.is_some() && theirs != mine
+        }
+        let mut gone = Vec::new();
+        let words = [Role::primary(), Role::translation()];
+        let box_of = |slide: &Slide, role: &Role| {
+            slide.objects.iter().position(|object| object.role.as_ref() == Some(role) && object.as_text().is_some())
+        };
+        let boxes = words.clone().map(|role| box_of(other, &role));
+        for (_, theirs) in other.objects.iter().enumerate().filter(|(at, _)| !boxes.contains(&Some(*at))) {
+            let alike = |mine: &Object| *mine == Object { id: mine.id, name: mine.name.clone(), ..theirs.clone() };
+            if !self.objects.iter().any(alike) {
+                let picture = matches!(theirs.kind, ObjectKind::Image { .. });
+                gone.push(if picture { LeftOut::Picture } else { LeftOut::Boxes });
+            }
+        }
+        for (role, at) in words.into_iter().zip(boxes) {
+            let Some(theirs) = at.map(|at| &other.objects[at]) else { continue };
+            let plain = Object::text(role.clone(), String::new());
+            let mine = box_of(self, &role).map_or(&plain, |at| &self.objects[at]);
+            if theirs.as_text().is_some_and(|words| !words.is_empty()) && !theirs.looks_as(mine) {
+                gone.push(LeftOut::Look);
+            }
+        }
+        let media = |action: &&ShowAction| matches!(action, ShowAction::Media { .. });
+        if self.actions.iter().any(|action| media(&action))
+            && other.actions.iter().filter(media).any(|action| !self.actions.contains(action))
+        {
+            gone.push(LeftOut::Picture);
+        }
+        let rest = [
+            (own(&other.template, &self.template), LeftOut::Look),
+            (own(&other.transition, &self.transition), LeftOut::Transition),
+            (own(&other.advance, &self.advance), LeftOut::Timing),
+            (own(&other.label, &self.label), LeftOut::Label),
+            (self.hot_key.is_some() && own(&other.hot_key, &self.hot_key), LeftOut::HotKey),
+        ];
+        gone.extend(rest.into_iter().filter(|(own, _)| *own).map(|(_, what)| what));
+        gone
+    }
+}
+
+impl Object {
+    /// Whether a text box looks as another does, whatever words the two have. Words that look
+    /// different from the rest of their box are a look of its own, but for one look all over.
+    fn looks_as(&self, other: &Object) -> bool {
+        // The box with no words, and the look all its words have over the box's.
+        let bare = |object: &Object| {
+            let mut bare = Object { id: other.id, name: String::new(), ..object.clone() };
+            let ObjectKind::Text { text, spans, .. } = &mut bare.kind else { return None };
+            let over = match spans.as_slice() {
+                [] => None,
+                [all] if all.start == 0 && all.end >= text.chars().count() => Some(all.style.clone()),
+                _ => return None,
+            };
+            text.clear();
+            spans.clear();
+            Some((bare, over))
+        };
+        let mine = bare(self);
+        mine.is_some() && mine == bare(other)
+    }
 }
 
 impl Presentation {
@@ -365,6 +451,12 @@ impl Presentation {
     /// keeps its id and colour. The automatic arrangement follows the new groups (see
     /// [`Presentation::follow_parts_as_text`] for the one a song edited as text is given).
     pub fn reflowed(&self, text: &str) -> Presentation {
+        self.reflowed_saying(text).0
+    }
+
+    /// The same, with what went of slides whose words were put on the slide before them.
+    pub fn reflowed_saying(&self, text: &str) -> (Presentation, BTreeSet<LeftOut>) {
+        let mut left_out = BTreeSet::new();
         let mut groups = crate::parse_song_text(&self.title, text).groups;
         let slides: Vec<(usize, &Slide)> =
             self.groups.iter().enumerate().flat_map(|(at, group)| group.slides.iter().map(move |s| (at, s))).collect();
@@ -386,7 +478,7 @@ impl Presentation {
                 kept.set_words(&typed[now].main, &typed[now].translation);
             }
             for other in &shown[old.start + 1..old.end] {
-                kept.take_on(slides[*other].1);
+                kept.take_on(slides[*other].1, &mut left_out);
             }
             *slide = kept;
         }
@@ -413,7 +505,7 @@ impl Presentation {
             catalog: self.catalog.clone(),
         };
         rebuilt.follow_parts_from(self);
-        rebuilt
+        (rebuilt, left_out)
     }
 
     /// Gives each group of the text the id of a group of the song with its name, so arrangements

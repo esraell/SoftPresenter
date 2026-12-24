@@ -138,6 +138,55 @@ fn two_slides_made_one_do_what_both_did() {
     assert_eq!(slide(&edited, 2), slide(&song, 2));
 }
 
+const TWO: &str = "[Verse 1]\nOne\n\nTwo\n";
+const JOINED: &str = "[Verse 1]\nOne\nTwo\n";
+
+#[test]
+fn two_slides_made_one_are_on_if_either_was() {
+    for (first, second) in [(false, true), (true, false), (true, true), (false, false)] {
+        let mut song = parse_song_text("Song", TWO);
+        for (slide, on) in song.groups[0].slides.iter_mut().zip([first, second]) {
+            slide.enabled = on;
+        }
+        let edited = song.reflowed(JOINED);
+        assert_eq!((edited.slide_count(), slide(&edited, 0).enabled), (1, first || second), "{first} {second}");
+    }
+}
+
+/// What the second of two slides made one had that went, each by itself; and nothing said of what
+/// the slide has, or of slides that are not put together.
+#[test]
+fn two_slides_made_one_say_what_went_of_the_second() {
+    let said = |change: &dyn Fn(&mut [Slide])| -> Vec<LeftOut> {
+        let mut song = parse_song_text("Song", TWO);
+        change(&mut song.groups[0].slides);
+        assert!(song.reflowed_saying(&format!("{TWO}\nThree\n")).1.is_empty(), "nothing put together");
+        song.reflowed_saying(JOINED).1.into_iter().collect()
+    };
+    let media = |id: u128| ShowAction::Media { id: Uuid::from_u128(id) };
+    let image = || Object::image("a.png".to_owned(), "a.png".to_owned(), 1920, 1080);
+    assert_eq!(said(&|_| {}), []);
+    assert_eq!(said(&|slides| slides[1].objects.push(image())), [LeftOut::Picture]);
+    assert_eq!(said(&|slides| slides.iter_mut().for_each(|slide| slide.objects.push(image()))), [], "the same picture");
+    let caption = || Object::text(Role("caption".to_owned()), "Psalm 1".to_owned());
+    assert_eq!(said(&|slides| slides[1].objects.push(caption())), [LeftOut::Boxes]);
+    assert_eq!(said(&|slides| slides[1].template = Some(Uuid::from_u128(1))), [LeftOut::Look]);
+    assert_eq!(said(&|slides| slides[1].objects[0].opacity = 0.5), [LeftOut::Look], "its words' box");
+    assert_eq!(said(&|slides| slides.iter_mut().for_each(|slide| slide.objects[0].opacity = 0.5)), []);
+    assert_eq!(said(&|slides| slides[1].advance = Some(4.0)), [LeftOut::Timing]);
+    assert_eq!(said(&|slides| slides[1].label = Some("Loud".to_owned())), [LeftOut::Label]);
+    assert_eq!(said(&|slides| slides[1].transition = Some(crate::Transition::default())), [LeftOut::Transition]);
+    // One hot key goes on the slide, one action with a picture too; of two, the second goes.
+    assert_eq!(said(&|slides| slides[1].hot_key = Some('B')), []);
+    assert_eq!(said(&|slides| (slides[0].hot_key, slides[1].hot_key) = (Some('A'), Some('B'))), [LeftOut::HotKey]);
+    assert_eq!(said(&|slides| slides[1].actions.push(media(2))), []);
+    let both = |slides: &mut [Slide]| {
+        slides[0].actions.push(media(1));
+        slides[1].actions.push(media(2));
+    };
+    assert_eq!(said(&both), [LeftOut::Picture]);
+}
+
 #[test]
 fn a_group_of_slides_without_words_stays_after_the_group_it_was_after() {
     let mut song = parse_song_text("Song", "[Verse 1]\nOne\n\n[Pictures]\nx\n\n[Verse 2]\nTwo\n");

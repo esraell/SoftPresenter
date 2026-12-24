@@ -12414,10 +12414,16 @@ impl App {
     /// Rebuilds a song from words typed in Edit Words.
     fn put_words(&mut self, index: usize, text: &str) {
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
-        let mut rebuilt = song.reflowed(text);
+        let (mut rebuilt, left_out) = song.reflowed_saying(text);
         // Words edited as text: the chorus is sung after each verse (`chorus_after.rs`).
         rebuilt.follow_parts_as_text(&home::chorus_after_name());
         self.put_own_song(&Change::new(index, rebuilt, Kind::EditWords));
+        if let Some(said) = commands::songs::left_out_said(&song.title, left_out)
+            && let Some(running) = self.running.as_mut()
+        {
+            running.home_state.notices.info(said);
+            running.home_window.request_redraw();
+        }
     }
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,

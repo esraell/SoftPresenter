@@ -64,6 +64,7 @@ pub use reading::{PartNames, decode_unicode, decode_xml};
 #[doc(hidden)]
 pub use reason::one_of_each as reasons_one_of_each;
 pub use reason::{Damage, Reason};
+pub use reflow::LeftOut;
 pub use rtf::rtf_to_text;
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
