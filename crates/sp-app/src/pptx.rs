@@ -661,7 +661,7 @@ struct Reader<'p> {
     themes: RefCell<HashMap<String, Option<Doc<'p>>>>,
     bases: RefCell<HashMap<String, Option<Rc<Base<'p>>>>>,
     /// Pictures already kept, by part name and crop, so one used on every slide is kept once.
-    pictures: RefCell<HashMap<String, HashMap<Option<[u32; 4]>, Option<Kept>>>>,
+    pictures: RefCell<HashMap<String, Crops>>,
 }
 
 impl<'p> Reader<'p> {
@@ -950,6 +950,8 @@ fn base_object(name: &str, frame: SlideRect) -> Object {
 
 /// A picture kept: its name, and its size.
 type Kept = (String, u32, u32);
+/// What was kept of one picture, by the part of it shown (`None` when it can't be kept).
+type Crops = HashMap<Option<[u32; 4]>, Option<Kept>>;
 
 type Save<'a> = dyn FnMut(&[u8], &str, Option<[f32; 4]>) -> Result<Kept, String> + 'a;
 
@@ -2418,7 +2420,8 @@ mod tests {
         assert_eq!(read.unwrap().slides.len(), 5);
         let (read, _) = read_counted(&sample(), held, &on);
         assert_eq!(read.unwrap().slides.len(), 5, "as much as is allowed: {held:?}");
-        let amounts: [(&str, fn(&mut Amounts) -> &mut usize); 6] = [
+        type Amount = fn(&mut Amounts) -> &mut usize;
+        let amounts: [(&str, Amount); 6] = [
             ("nodes", |now| &mut now.nodes),
             ("kept", |now| &mut now.kept),
             ("again", |now| &mut now.again),
