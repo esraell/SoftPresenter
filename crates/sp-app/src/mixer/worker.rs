@@ -451,6 +451,8 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
         say(Status::Connecting, epoch);
         let status = match open(&target, timing.connect) {
             Err(status) => status,
+            // Let go meanwhile: the desk's one connection isn't kept from whoever asks next.
+            Ok(_) if wires.stop.load(Ordering::SeqCst) => break,
             Ok(stream) => {
                 epoch += 1;
                 // Nothing read on another connection is kept into this one.

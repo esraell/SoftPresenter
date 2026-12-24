@@ -44,14 +44,26 @@ struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
+/// How long the window waits for a worker to end. One that holds the desk's connection, or waits
+/// to try again, ends in a moment, and the desk is let go of before anything else connects to it.
+const ENDS_WITHIN: Duration = Duration::from_millis(50);
+
 impl Drop for Worker {
     fn drop(&mut self) {
         // Set first, then said: the worker sleeps until something comes.
         self.stop.store(true, Ordering::SeqCst);
         let _ = self.jobs.send(Input::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let Some(thread) = self.thread.take() else { return };
+        // One still looking for the desk may take seconds: it is left to end by itself, sends
+        // nothing more, and what it says goes nowhere.
+        let until = Instant::now() + ENDS_WITHIN;
+        while !thread.is_finished() {
+            if Instant::now() >= until {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
+        let _ = thread.join();
     }
 }
 
@@ -588,5 +600,37 @@ pub fn value_words(value: Value) -> String {
         Value::Pan(0) => "centre".to_owned(),
         Value::Pan(at) if at < 0 => format!("{}% left", -i16::from(at)),
         Value::Pan(at) => format!("{at}% right"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Letting go of a mixer that is still being looked for (a name looked up, an address that
+    /// never answers) doesn't hold the window up until the try ends.
+    #[test]
+    fn a_worker_looking_for_the_desk_is_not_waited_for() {
+        let (jobs, inputs) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (let_go, looking) = channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // As one in the middle of connecting: it hears nothing until that ends.
+            let _ = looking.recv_timeout(Duration::from_secs(5));
+            drop(inputs);
+        });
+        let worker = Worker {
+            jobs,
+            heard: Told::default(),
+            bytes: BytesWaiting::default(),
+            stop: stop.clone(),
+            wakes: Arc::default(),
+            thread: Some(thread),
+        };
+        let asked = Instant::now();
+        drop(worker);
+        assert!(asked.elapsed() < Duration::from_secs(1), "waited {:?}", asked.elapsed());
+        assert!(stop.load(Ordering::SeqCst), "it is told to end");
+        let _ = let_go.send(());
     }
 }
