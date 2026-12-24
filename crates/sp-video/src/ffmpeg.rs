@@ -2570,6 +2570,8 @@ struct SoundSource {
     asked: Option<Instant>,
     /// Which video's sound it is ([`Frames::feed`]).
     feed: u64,
+    /// Whoever shows pictures by itself (a Room box's displays), asked in `starts_in_step`.
+    display: Option<Arc<dyn crate::PictureSink>>,
     /// Before the start, on a Room box (see `starts_in_step`): when this was made; how many
     /// frames of silence the card has taken from it; how long after `made` the card would have
     /// taken the first of them, smoothed over the blocks; since when the sound might start;
@@ -2612,7 +2614,8 @@ impl SoundSource {
             heard_block: None,
             asked: None,
             feed: 0,
-            made: Instant::now(),
+            display: crate::room::sink().cloned(),
+            made: crate::sound::now(),
             silent: 0,
             silent_from: None,
             might_since: None,
@@ -2624,7 +2627,7 @@ impl SoundSource {
     /// begins taking a block with it. When each block is taken says when the card would have
     /// taken the first frame, smoothed as `note_block` smooths it after the start.
     fn note_silence(&mut self) -> bool {
-        let now = Instant::now();
+        let now = crate::sound::now();
         let begins = self.asked.replace(now).is_none_or(|last| now.duration_since(last) > BLOCK_PAUSE);
         if begins {
             let from = now.duration_since(self.made).as_secs_f64() - self.silent as f64 / f64::from(self.sound.rate);
@@ -2652,6 +2655,9 @@ impl SoundSource {
     /// still putting the first one on its plane were shown up to two and a half refreshes
     /// late, until some were passed over.)
     ///
+    /// A display another thread is busy with says "not yet" too, and is asked again with the
+    /// next block: the refresh it starts with is worked out as it is told, however late that is.
+    ///
     /// It doesn't wait where the screens paint the video's pictures, nor longer than
     /// [`SOUND_WAITS_FOR_DISPLAY`]; and a display whose last refresh is long past says no time.
     /// The card's delay isn't known elsewhere, and nothing waits there.
@@ -2663,9 +2669,9 @@ impl SoundSource {
         }
         // (Looked at as the card begins a block: a hundred times a second.)
         let (true, Some(from)) = (block_begins, self.silent_from) else { return false };
-        let now = Instant::now();
+        let now = crate::sound::now();
         let since = *self.might_since.get_or_insert(now);
-        let shown = crate::room::sink().map(|sink| sink.shown(self.feed));
+        let shown = self.display.as_ref().map(|display| display.shown(self.feed));
         let refreshes = match shown {
             Some(Some(refreshes)) => refreshes,
             Some(None)
@@ -2919,7 +2925,7 @@ impl Iterator for SoundSource {
                     // the first.
                     if let Some(from) = self.silent_from {
                         let taken = from + self.silent.saturating_sub(1) as f64 / f64::from(self.sound.rate);
-                        let behind = taken - self.made.elapsed().as_secs_f64();
+                        let behind = taken - crate::sound::now().duration_since(self.made).as_secs_f64();
                         self.sound.clock.handed_behind.store((behind * 1e6) as i64, Ordering::Relaxed);
                         self.sound.clock.handed_known.store(true, Ordering::Relaxed);
                     }
@@ -9932,6 +9938,60 @@ pub(crate) mod tests {
         taken.pass(1, 0);
         let behind = taken.sound.clock.handed_behind().expect("measured");
         assert!(behind.abs() < 0.0001, "{behind:.4} s");
+    }
+
+    /// On a Room box a video's sound starts with one of its display's refreshes, the one its first
+    /// picture is timed for, also where the display is busy the first times it is asked; one that
+    /// never says keeps it waiting no longer than before.
+    #[test]
+    fn a_video_whose_display_is_busy_for_several_blocks_starts_in_step_with_its_picture() {
+        const HEARD: Duration = Duration::from_millis(43);
+        // (What `live.rs`'s own test sets too, for the same process.)
+        const LEAD: Duration = Duration::from_micros(12_500);
+        const PERIOD: f64 = 1001.0 / 24_000.0;
+        struct Display {
+            busy: u32,
+            asked: AtomicU32,
+            refreshed: Instant,
+        }
+        impl crate::PictureSink for Display {
+            fn put_out(&self, _: u64, _: usize, _: (u32, u32), _: Instant) -> bool {
+                false
+            }
+            fn shown(&self, _: u64) -> Option<Option<crate::Refreshes>> {
+                let busy = self.asked.fetch_add(1, Ordering::Relaxed) < self.busy;
+                let period = Duration::from_secs_f64(PERIOD);
+                (!busy).then_some(Some(crate::Refreshes { last: self.refreshed, period, lead: LEAD }))
+            }
+        }
+        for busy in [0, 1, 7, 30, u32::MAX] {
+            let mut taken = Taken::new(false);
+            taken.source.heard_block = Some(HEARD);
+            taken.source.display =
+                Some(Arc::new(Display { busy, asked: AtomicU32::new(0), refreshed: crate::sound::now() }));
+            // (Looked at in the very block it begins in: what is measured later smooths over it.)
+            let begins = (0..70).find_map(|_| {
+                taken.pass(10, 0);
+                taken.heard.iter().position(|loud| *loud > 0.0)
+            });
+            let begins = begins.expect("it is heard");
+            if busy == u32::MAX {
+                assert_eq!(begins, 40 * Taken::BLOCK, "400 ms after it was first asked");
+                continue;
+            }
+            let answered = busy as usize * Taken::BLOCK;
+            assert!((answered..=answered + 2002).contains(&begins), "busy {busy} times: after {begins} frames");
+            // (The first block is taken 10 ms in.)
+            let heard = 0.01 + begins as f64 / 48_000.0 + HEARD.as_secs_f64();
+            let off = heard - (heard / PERIOD).round() * PERIOD;
+            assert!(off.abs() < 0.0001, "busy {busy} times: heard {off:.4} s from a refresh");
+            // The picture of the sound's first instant reaches the display as that is heard.
+            let clock = &taken.sound.clock;
+            let (wait, known) = clock.picture_timing(Some(HEARD), Some(LEAD));
+            let started = taken.time as f64 / 1000.0 - clock.elapsed().unwrap();
+            let seen = started + wait + LEAD.as_secs_f64();
+            assert!(known && (seen - heard).abs() < 0.0001, "busy {busy} times: seen {seen:.4} s, heard {heard:.4} s");
+        }
     }
 
     /// On a Room box's Pi, played on before FFmpeg has more sound, how far the clock is past the sound

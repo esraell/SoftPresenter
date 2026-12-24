@@ -96,7 +96,8 @@ pub trait PictureSink: Send + Sync {
     /// Whether a display has a picture of the video `feed` on it that it shows by itself;
     /// and, with that, its refreshes, where they are known closely enough to say when the
     /// next ones come. For the video's sound, which starts with a refresh ([`crate::Frames`]'s
-    /// player). It must not wait.
+    /// player). It must not wait: the sound card's thread asks, so while a display is busy the
+    /// answer is `None`, and it asks again a block later.
     fn shown(&self, _feed: u64) -> Option<Option<Refreshes>> {
         None
     }

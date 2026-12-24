@@ -20,7 +20,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, TryLockError};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use sp_kms::plan::LOOK_SOON;
@@ -184,6 +185,29 @@ static TAPS: Mutex<Vec<sp_kms::VideoTap>> = Mutex::new(Vec::new());
 /// whatever the screens' thread is doing.
 struct ToDisplays(&'static VideoRooms);
 
+/// What the first of these screens that shows the video `feed` by itself says of it
+/// (`sp_kms::VideoTap::shown`). For the sound card's thread, which plays all other sound too, so
+/// it never waits: while another thread has the screens, or the one asked, the answer is "not
+/// yet" (`None`), and it asks again with its next block. A player's thread has both while it
+/// hands a picture to the graphics driver ([`ToDisplays::put_out`]).
+pub(crate) fn shown_by(taps: &Mutex<Vec<sp_kms::VideoTap>>, feed: u64) -> Option<Option<(Instant, Duration)>> {
+    let taps = match taps.try_lock() {
+        Ok(taps) => taps,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    for tap in taps.iter() {
+        match tap.shown(feed) {
+            Poll::Ready(None) => {}
+            Poll::Ready(shown) => return shown,
+            // (Not the next one's answer: which screen the sound goes by would then depend on
+            // which was busy.)
+            Poll::Pending => return None,
+        }
+    }
+    None
+}
+
 impl sp_video::PictureSink for ToDisplays {
     fn put_out(&self, feed: u64, room: usize, size: (u32, u32), due: Instant) -> bool {
         let Some((buffer, shown)) = self.0.shown(room) else { return false };
@@ -198,8 +222,7 @@ impl sp_video::PictureSink for ToDisplays {
     }
 
     fn shown(&self, feed: u64) -> Option<Option<sp_video::Refreshes>> {
-        let shown = TAPS.lock().unwrap_or_else(PoisonError::into_inner).iter().find_map(|tap| tap.shown(feed))?;
-        Some(shown.map(|(last, period)| {
+        Some(shown_by(&TAPS, feed)?.map(|(last, period)| {
             let lead = std::time::Duration::from_secs_f64(sp_kms::plan::Lead::first(period.as_secs_f64()));
             sp_video::Refreshes { last, period, lead }
         }))
