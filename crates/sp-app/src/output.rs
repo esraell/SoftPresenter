@@ -1269,8 +1269,8 @@ fn waiting_goes_on(stage: bool, window: bool, sent_out: bool, for_another: bool)
 }
 
 /// Whether two screens show the same picture at the same size: one screen, or two that both
-/// show the show as it is. `own_way` says a screen shows it its own way (a stage screen, one
-/// being identified, one with a look or a theme of its own).
+/// show the show as it is. `own_way` says a screen shows it its own way
+/// (`ScreenMotion::has_own_picture`).
 fn same_picture(one: Uuid, other: Uuid, own_way: impl Fn(Uuid) -> bool) -> bool {
     one == other || (!own_way(one) && !own_way(other))
 }
@@ -1297,8 +1297,8 @@ fn next_ndi_due(due: Option<Instant>, now: Instant, frame: Duration) -> Instant 
 }
 
 /// One NDI source as a drawing finds it: whether a picture is wanted for it, and whether it
-/// shows the show its own way (a stage screen, one being identified, one with a look or a
-/// theme of its own, one whose key another source sends) and so needs a picture of its own.
+/// shows the show its own way (`ScreenMotion::has_own_picture`, or one whose key another source
+/// sends) and so needs a picture of its own.
 #[derive(Clone, Copy, Debug)]
 struct NdiSeen {
     id: Uuid,
@@ -3965,6 +3965,17 @@ impl ScreenMotion<'_> {
             announced,
         };
         changes_with_video(&look, look.see_through.is_some(), playing)
+    }
+
+    /// Whether the screen has a picture of its own, never the one drawn once for all that show the
+    /// show as it is.
+    fn has_own_picture(&self, id: Uuid) -> bool {
+        // Switched off, it is black.
+        self.dark.contains(&id)
+            || self.stage.iter().any(|(have, _)| *have == id)
+            || self.identify.iter().any(|(have, ..)| *have == id)
+            || self.looks.iter().any(|(have, _)| *have == id)
+            || self.themes.iter().any(|(have, _)| *have == id)
     }
 
     /// Whether a stage screen's layout shows a picture of a screen whose window is fading.
@@ -7672,20 +7683,15 @@ impl Output {
 
     /// Each NDI source as a drawing finds it now.
     fn ndi_seen(&self) -> Vec<NdiSeen> {
-        // The show is drawn once for every source that shows it as it is; a screen being
-        // identified, a stage screen or one with its own look gets its own picture.
+        // The show is drawn once for every source that shows it as it is; any other gets its own
+        // picture, and so does one whose key another sends.
         // The NDI sources that send another's key, and whose.
         let keys: Vec<(Uuid, Uuid)> = (self.ndi.iter().map(|(id, _)| *id))
             .chain(self.decklink.iter().map(|(id, _)| *id))
             .filter_map(|id| self.ndi_fill(id).map(|fill| (id, fill)))
             .collect();
-        let alone = |id: &Uuid| {
-            self.identify.iter().any(|(have, ..)| have == id)
-                || self.is_stage(*id)
-                || self.looks.iter().any(|(have, _)| have == id)
-                || self.themes.iter().any(|(have, _)| have == id)
-                || keys.iter().any(|(_, fill)| fill == id)
-        };
+        let motion = self.screen_motion();
+        let alone = |id: &Uuid| motion.has_own_picture(*id) || keys.iter().any(|(_, fill)| fill == id);
         let ndi = self.ndi.iter().map(|(id, ndi)| NdiSeen {
             id: *id,
             // Read before the count: receivers that come in between are drawn for twice,
@@ -9855,12 +9861,8 @@ impl Output {
     /// as it is when `of` does too.
     fn window_is_ndi_picture(&self, index: usize, of: Uuid) -> bool {
         let Some(target) = self.targets.get(index) else { return false };
-        let own_way = |id: Uuid| {
-            self.is_stage(id)
-                || self.identify.iter().any(|(have, ..)| *have == id)
-                || self.looks.iter().any(|(have, _)| *have == id)
-                || self.themes.iter().any(|(have, _)| *have == id)
-        };
+        let motion = self.screen_motion();
+        let own_way = |id: Uuid| motion.has_own_picture(id);
         // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
         // on planes may have its picture in no texture: its NDI picture is painted.)
         self.waiting.is_none()
@@ -9895,8 +9897,9 @@ impl Output {
         let (w, h) = NDI_SIZE;
         for group in ndi_groups(&self.ndi_seen()) {
             let of = group.of;
-            // The people on stage need the words now; a key with no fill to follow is black.
-            if self.is_stage(of) || self.key_of(of).is_some() {
+            // The people on stage need the words now; a key with no fill to follow is black, and
+            // so is a screen switched off, at once: nothing fades in it.
+            if self.is_stage(of) || self.key_of(of).is_some() || self.dark.contains(&of) {
                 continue;
             }
             let Some(at) = self.ndi_shown.iter().position(|(have, _)| *have == of) else { continue };
@@ -15228,6 +15231,55 @@ mod tests {
         picture[24..].copy_from_slice(&[100, 100, 100, 255, 200, 200, 200, 255]);
         let sample = NdiSample(vec![[0, 0, 2, 1], [2, 1, 2, 1], [0, 0, 4, 2], [9, 9, 1, 1]]);
         assert_eq!(sample.means(&picture, 4), [255.0, 150.0, 101.25, 0.0]);
+    }
+
+    /// Screens of the ordinary look, some switched off: one that was off counted among those that
+    /// share a picture. The others went black with it, or it went on sending the slides, and a
+    /// window of NDI's size that was on lent it the steps of its fades.
+    #[test]
+    fn a_screen_switched_off_shares_its_picture_with_no_output_and_no_window() {
+        let show = sp_engine::Show::new(Vec::new());
+        let frame = frame_of(&show, sp_model::Transition::default());
+        let (first, second, third) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let on = ScreenMotion {
+            frame: &frame,
+            dark: &[],
+            stage: &[],
+            stage_on: true,
+            test_pattern: false,
+            identify: &[],
+            looks: &[],
+            themes: &[],
+            has_video_picture: false,
+            announcement: None,
+            props: &[],
+            targets: &[],
+            ndi_fades: &[],
+            held_still: &[],
+            changed: None,
+        };
+        let pictures = |motion: &ScreenMotion<'_>| {
+            let sources = [first, second, third].map(|id| NdiSeen { id, ..seen(true, motion.has_own_picture(id)) });
+            fills(&ndi_groups(&sources))
+        };
+        assert_eq!(pictures(&on), vec![vec![first, second, third]], "all on: one picture");
+        let (first_off, second_off) = ([first], [second]);
+        let first_off = ScreenMotion { dark: &first_off, ..on };
+        assert_eq!(pictures(&first_off), vec![vec![first], vec![second, third]]);
+        let second_off = ScreenMotion { dark: &second_off, ..on };
+        assert_eq!(pictures(&second_off), vec![vec![second], vec![first, third]]);
+        let two = [first, second];
+        let two_off = ScreenMotion { dark: &two, ..on };
+        assert_eq!(pictures(&two_off), vec![vec![first], vec![second], vec![third]]);
+        // The window of a screen that is on, for the output of one that is on, and of one off.
+        let window = Uuid::new_v4();
+        assert!(same_picture(window, first, |id| on.has_own_picture(id)));
+        assert!(!same_picture(window, first, |id| first_off.has_own_picture(id)));
+        assert!(same_picture(window, second, |id| first_off.has_own_picture(id)));
+        // A key whose fill is off, or that is off itself, is in no other's picture either.
+        let looks = [(second, crate::screens::Look { key_of: Some(first), ..Default::default() })];
+        let keyed = ScreenMotion { looks: &looks, ..first_off };
+        assert_eq!(pictures(&keyed), vec![vec![first], vec![second], vec![third]]);
     }
 
     #[test]

@@ -12006,6 +12006,92 @@ fn first_slide_goes_on(
     (nothing, first)
 }
 
+/// A screen on a stand-in for NDI and one on a pretend DeckLink output, both of the ordinary
+/// look, with the room's in a window; `off` is switched off. It is sent black, through the
+/// others' fades too, and the other goes on being sent the slides. Then it is switched off, and on
+/// again, in the middle of a fade: the right picture comes, with nothing of the old one left.
+/// (Where the room's window of 960 x 540 points is 1920 x 1080 pixels, as on a Retina display,
+/// its fades' steps are what NDI and DeckLink are sent.)
+fn one_of_ndi_and_decklink_is_switched_off(name: &'static str, off: &str) {
+    let Some(run) = Run::new(name) else { return };
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Card",
+         "output":{"decklink":{"device":"Pretend DeckLink (1)","mode":"1080p29.97"}}},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e23","name":"Network","output":{"ndi":"Stream"}}]}"#;
+    std::fs::create_dir_all(&run.data).expect("the copy's data folder");
+    std::fs::write(run.data.join("screens.json"), screens).expect("the screens' file");
+    let (card, network) = ("6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22", "6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e23");
+    let (off_id, on_id, output) = if off == "Card" {
+        (card, network, "output=decklink:Pretend DeckLink (1)")
+    } else {
+        (network, card, "output=ndi:Stream")
+    };
+    let file = run.file("Brighter.txt");
+    std::fs::write(&file, song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM\nMMMMMM")])).expect("the song");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
+        ("SOFTPRESENTER_PRETEND_NDI", "2"),
+        ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+    ]);
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", "transition=cut"]);
+    let (_, dim) = first_slide_goes_on(&run, &copy);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    let bright = sent_leaves(&run, from, &dim, "the second slide");
+    // What each is sent with one off: that one black, the other the slide.
+    let with_one_off = |slide: &std::collections::BTreeMap<String, f64>| {
+        std::collections::BTreeMap::from([(off_id.to_owned(), 0.0), (on_id.to_owned(), slide[on_id])])
+    };
+    let still_black = |from: usize, what: &str| {
+        let sent = sent_pictures(run.log().get(from..).unwrap_or_default());
+        assert!(
+            sent.iter().all(|(id, mean)| id != off_id || *mean < 0.3),
+            "{what}: {off}, switched off, was sent more than black: {sent:?}{}",
+            run.context()
+        );
+    };
+
+    let from = run.log().len();
+    copy.ok(&["screen", "set", off, "output=off"]);
+    sent_comes_to(&run, from, &with_one_off(&bright), "one switched off");
+    copy.ok(&["settings", "set", "transition=dissolve:1"]);
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    sent_comes_to(&run, from, &with_one_off(&dim), "a fade with one off");
+    still_black(from, "a fade with one off");
+    let from = run.log().len();
+    copy.ok(&["screen", "set", off, output]);
+    sent_comes_to(&run, from, &dim, "switched on again");
+
+    copy.ok(&["settings", "set", "transition=dissolve:3"]);
+    let from = run.log().len();
+    copy.ok(&["next"]);
+    std::thread::sleep(Duration::from_millis(700));
+    copy.ok(&["screen", "set", off, "output=off"]);
+    sent_comes_to(&run, from, &with_one_off(&bright), "switched off in the middle of a fade");
+    let from = run.log().len();
+    copy.ok(&["previous"]);
+    std::thread::sleep(Duration::from_millis(700));
+    still_black(from, "a fade, before it is switched on again");
+    copy.ok(&["screen", "set", off, output]);
+    sent_comes_to(&run, from, &dim, "switched on again in the middle of a fade");
+    copy.quit().assert_clean(&run);
+}
+
+#[test]
+fn an_ndi_screen_switched_off_is_black_and_leaves_decklink_its_slides() {
+    let name = "an_ndi_screen_switched_off_is_black_and_leaves_decklink_its_slides";
+    one_of_ndi_and_decklink_is_switched_off(name, "Network");
+}
+
+#[test]
+fn a_decklink_screen_switched_off_is_black_and_leaves_ndi_its_slides() {
+    let name = "a_decklink_screen_switched_off_is_black_and_leaves_ndi_its_slides";
+    one_of_ndi_and_decklink_is_switched_off(name, "Card");
+}
+
 /// Waits until the copy's log, from a place on, has these words, and says where they begin.
 fn wait_for_log(run: &Run, from: usize, words: &str, within: Duration) -> usize {
     let began = Instant::now();
