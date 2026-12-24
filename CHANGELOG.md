@@ -44,6 +44,9 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
 - **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
 - **Updates.** If you chose Update When I Quit and the computer was shut down or SoftPresenter crashed or was forced to quit, it forgot your choice. Nothing is put in at such a moment, but your choice is now kept: the next time it runs, SoftPresenter checks the version again, says that it is ready, and puts it in when you quit.
+- **Renaming in the lists on the left.** If a phone or another program changed the list while you typed the name of a header, a placeholder, a playlist or a library, the field could lose the keyboard. The next keys then went to the show, so Space could change the slide on the screens. The name now keeps the keyboard.
+- **A new name goes to the right song.** If a phone or another program opened another song or playlist while you typed a song's title or a header's name, the name could go to the wrong one. It now stays with the one you were naming.
+- **Typing a name that is taken away.** If a phone or another program deleted a header, an audio track or a picture while you typed its name, or opened another song while you typed a title, the next keys went to the show and could change the slide on the screens. Those keys now do nothing until you stop typing for a second, or for four seconds at most. Page Up, Page Down, Escape and the F keys always work.
 
 ## 1.0.1 — 23 December 2026
 

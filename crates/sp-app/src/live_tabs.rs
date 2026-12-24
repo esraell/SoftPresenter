@@ -2529,6 +2529,7 @@ fn audio_name_field(
     }
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let edited = kit::edit_field(&mut child, rect, field, current, "");
+    crate::studio::name_typed(&edited.response);
     if starting {
         edited.response.scroll_to_me(None);
     }
