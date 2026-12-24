@@ -4178,12 +4178,12 @@ struct UiTarget<'a> {
 }
 
 /// Draws one frame of the interface in a window and returns what was drawn, for a capture.
-/// Also says where the time went (for `repaints`).
+/// Also says where the time went (for `repaints`), and whether the frame was shown.
 fn paint_ui(
     gpu: &Gpu,
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
-) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
+) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes, bool) {
     // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost::aid`).
     graphics_lost::aid(&gpu.device, graphics_lost::Place::Window);
     let mut times = repaints::PaintTimes::default();
@@ -4196,14 +4196,15 @@ fn paint_ui(
     };
     // With the graphics device lost nothing is handed over or drawn, and one lost meanwhile ends
     // the drawing where it is (see `graphics_lost`).
-    sp_render::unless_lost(|| draw_ui(gpu, target, &jobs, &screen, &full.textures_delta, &mut times));
+    let presented = sp_render::unless_lost(|| draw_ui(gpu, target, &jobs, &screen, &full.textures_delta, &mut times))
+        .unwrap_or(false);
     // The toolkit insists on being told its texture changes were applied.
     full.textures_delta.clear();
-    (jobs, screen, times)
+    (jobs, screen, times, presented)
 }
 
 /// Hands a frame of the interface to the GPU, and draws it in the window if that gives a
-/// picture to draw into.
+/// picture to draw into. True when the picture was shown: handed to the window system.
 fn draw_ui(
     gpu: &Gpu,
     target: UiTarget<'_>,
@@ -4211,7 +4212,7 @@ fn draw_ui(
     screen: &egui_wgpu::ScreenDescriptor,
     textures: &egui::TexturesDelta,
     times: &mut repaints::PaintTimes,
-) {
+) -> bool {
     let UiTarget { next: pictures, set_up, renderer, ctx: _, label, offscreen, shown, captured } = target;
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -4315,6 +4316,7 @@ fn draw_ui(
             None
         }
     };
+    let presented = frame.is_some();
     if let Some(frame) = frame {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         {
@@ -4357,6 +4359,7 @@ fn draw_ui(
     // screens' thread, which shares this device and asks too); thumbnails and previews are
     // painted here even while the screens are still.
     let _ = gpu.device.poll(wgpu::PollType::Poll);
+    presented
 }
 
 /// Everything that exists once the windows are open.
@@ -4385,6 +4388,8 @@ struct Running {
     home_parts: Option<HomeParts>,
     /// Holds the operator's window to its display's pace where its pictures don't wait for it.
     home_paced: surface_setup::Paced,
+    /// Has a picture of it that came after a rest followed by one more, on an Intel Mac.
+    home_paired: surface_setup::Paired,
     /// A new size for the home window while its edge is being dragged, and when it last changed.
     /// Setting a window's drawing surface to a new size waits for everything the GPU is doing,
     /// the screens' pictures included, so it is done once the size has settled, never on each
@@ -5814,6 +5819,7 @@ impl App {
             home_occluded: false,
             home_parts,
             home_paced: surface_setup::Paced::default(),
+            home_paired: surface_setup::Paired::default(),
             home_resize: None,
             home_resize_held_back: false,
             home_resize_since: None,
@@ -17642,7 +17648,7 @@ impl App {
             shown: matches!(showing, surface_setup::Showing::Now | surface_setup::Showing::ThenRest),
             captured: self.options.capture_home.is_some(),
         };
-        let (jobs, screen, times) = paint_ui(gpu, target, full);
+        let (jobs, screen, times, presented) = paint_ui(gpu, target, full);
         // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
         if home_next.waiting() {
             running.home_paced.at_once();
@@ -17679,6 +17685,12 @@ impl App {
         // "Covered", asked for before the window was shown again: asked afresh.
         if home_next.asks_afresh() {
             repaints::wake_at(&mut running.next_repaint, Instant::now() + FRAME, repaints::Timer::NotShown);
+        }
+        // A picture shown after a rest has the window drawn once more (see `surface_setup::Paired`),
+        // whatever this drawing set the next one to.
+        let (here, waiting) = (surface_setup::pairs_here(), home_next.waiting());
+        if let Some(at) = running.home_paired.drawing_done(here, presented, waiting, laying_out, Instant::now()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Second);
         }
         // A surface left alone because the window isn't being shown has the window drawn again
         // when it is next asked for a picture, so the window is up to date once it is shown.
