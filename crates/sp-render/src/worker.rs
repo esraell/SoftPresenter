@@ -671,6 +671,48 @@ mod tests {
         assert!(worker.finished(shown_key).is_none(), "the asker's own picture was never asked for");
     }
 
+    /// What is wanted now is painted before what is painted ahead, whenever it was asked for: a
+    /// Clear and then a slide, while the next slide waits for each of three screens. So is one
+    /// that already waits as painted ahead, once it is wanted now.
+    #[test]
+    fn what_is_wanted_now_goes_before_what_is_painted_ahead() {
+        // The thread is held in its wake after each picture until it is let on.
+        let (woken, wakes) = mpsc::channel();
+        let (on, held) = mpsc::channel::<()>();
+        let (woken, held) = (Mutex::new(woken), Mutex::new(held));
+        let worker = Worker::start(move || {
+            let _ = woken.lock().unwrap_or_else(PoisonError::into_inner).send(());
+            let _ = held.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        })
+        .expect("a thread");
+        let scenes: Vec<Scene> = (0..6u8).map(|n| square(100 + n, 10.0)).collect();
+        let keys: Vec<Key> = scenes.iter().map(|scene| key_of(scene, 64, 48, false, &[])).collect();
+        let ask = |at: usize, ahead: bool| {
+            assert!(!worker.ask(keys[at], (64, 48, false), ahead, || (scenes[at].clone(), Vec::new())));
+        };
+        let wake = || wakes.recv_timeout(Duration::from_secs(20)).expect("woken");
+        // The slide on screen is painted, then the next for three screens is asked for ahead.
+        ask(0, false);
+        wake();
+        worker.anew(true);
+        (1..=3).for_each(|at| ask(at, true));
+        // The screens as they are cleared, two of them, and with them the last one painted ahead.
+        worker.anew(false);
+        [4, 5, 3].into_iter().for_each(|at| ask(at, false));
+        // (Asked for again while it waits, it keeps its place.)
+        ask(4, false);
+        let mut order = Vec::new();
+        for _ in 0..5 {
+            on.send(()).expect("the thread is there");
+            wake();
+            let finished = (1..6).filter(|&at| worker.finished(keys[at]).is_some());
+            let new: Vec<usize> = finished.filter(|at| !order.contains(at)).collect();
+            order.extend(new);
+        }
+        assert_eq!(order, [4, 5, 3, 1, 2]);
+        drop(on);
+    }
+
     /// With the screens still, what nobody asked for in the newest askings goes.
     #[test]
     fn at_rest_only_what_was_asked_for_lately_is_kept() {
