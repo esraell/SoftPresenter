@@ -251,10 +251,16 @@ struct Minute {
     since: Option<Instant>,
     drawings: u64,
     presented: u64,
+    /// When a frame was last presented (kept from minute to minute), and the longest time
+    /// between two in this minute: how long the window showed the same picture.
+    last_presented: Option<Instant>,
+    longest_gap: Duration,
     occlusion_events: u64,
     occluded_since: Option<Instant>,
     occluded_for: Duration,
     total: Duration,
+    /// How long each drawing took, for the minute's 99 in 100 and longest.
+    took: Vec<Duration>,
     times: Times,
     asked: BTreeMap<Why, u64>,
     /// Each time the loop went to sleep: which of its clocks was the soonest.
@@ -387,7 +393,12 @@ pub fn painted(times: PaintTimes) {
 /// A frame was presented to the operator's window surface.
 pub fn presented() {
     if on() {
-        book().minute.presented += 1;
+        let now = Instant::now();
+        let minute = &mut book().minute;
+        minute.presented += 1;
+        if let Some(last) = minute.last_presented.replace(now) {
+            minute.longest_gap = minute.longest_gap.max(now.duration_since(last));
+        }
     }
 }
 
@@ -439,6 +450,7 @@ pub fn drawn(took: Duration) {
     minute.since.get_or_insert_with(Instant::now);
     minute.drawings += 1;
     minute.total += took;
+    minute.took.push(took);
     minute.times.layout += times.layout;
     let paint = &mut minute.times.paint;
     paint.tessellate += times.paint.tessellate;
@@ -510,6 +522,14 @@ pub fn sleeping(soonest: Option<&'static str>, past: bool) {
     }
 }
 
+/// The time that many in a hundred of these took at most (nought for none).
+fn within(took: &[Duration], in_a_hundred: usize) -> Duration {
+    let mut sorted = took.to_vec();
+    sorted.sort_unstable();
+    let at = (sorted.len() * in_a_hundred).div_ceil(100).max(1) - 1;
+    sorted.get(at).copied().unwrap_or_default()
+}
+
 impl Minute {
     fn occlusion_changed(&mut self, occluded: bool, now: Instant) {
         self.since.get_or_insert(now);
@@ -523,7 +543,12 @@ impl Minute {
 
     fn next(&self, now: Instant) -> Self {
         // The window can stay occluded across reports without sending another event.
-        Self { since: Some(now), occluded_since: self.occluded_since.map(|_| now), ..Self::default() }
+        Self {
+            since: Some(now),
+            occluded_since: self.occluded_since.map(|_| now),
+            last_presented: self.last_presented,
+            ..Self::default()
+        }
     }
 
     fn visibility_words(&self, now: Instant) -> String {
@@ -531,11 +556,12 @@ impl Minute {
             self.occluded_for + self.occluded_since.map_or(Duration::ZERO, |since| now.duration_since(since));
         let elapsed = now.duration_since(self.since.unwrap_or(now));
         format!(
-            "window visibility: {} Occluded events, {}/{} ms occluded, {} frames presented",
+            "window visibility: {} Occluded events, {}/{} ms occluded, {} frames presented, {} ms at most between two",
             self.occlusion_events,
             occluded.as_millis(),
             elapsed.as_millis(),
             self.presented,
+            self.longest_gap.as_millis(),
         )
     }
 
@@ -550,12 +576,15 @@ impl Minute {
         asked.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
         let asked: Vec<String> = asked.iter().map(|(why, count)| format!("{count} {}", why.words())).collect();
         format!(
-            "{} drawings of the operator's window in {seconds:.0}s ({:.1}/s), {:.1} ms each (laying out {:.1}, \
+            "{} drawings of the operator's window in {seconds:.0}s ({:.1}/s), {:.1} ms each, 99 in 100 within {:.1} ms, \
+             the longest {:.1} ms (laying out {:.1}, \
              tessellating {:.1}, handing over textures and triangles {:.1}, waiting for the window's picture {:.1}, \
              recording and submitting {:.1}, presenting {:.1}, the rest {:.1}); asked for by {}",
             self.drawings,
             self.drawings as f64 / seconds.max(0.001),
             each(self.total),
+            within(&self.took, 99).as_secs_f64() * 1000.0,
+            within(&self.took, 100).as_secs_f64() * 1000.0,
             each(self.times.layout),
             each(paint.tessellate),
             each(paint.upload),
@@ -700,8 +729,19 @@ mod tests {
     }
 
     #[test]
+    fn the_time_most_drawings_took_at_most() {
+        let ms = Duration::from_millis;
+        let took: Vec<Duration> = (1..=200).map(ms).collect();
+        assert_eq!(within(&took, 99), ms(198));
+        assert_eq!(within(&took, 100), ms(200));
+        assert_eq!(within(&took[..1], 99), ms(1));
+        assert_eq!(within(&[], 99), Duration::ZERO);
+    }
+
+    #[test]
     fn a_minute_says_what_asked_most_first_and_where_the_time_went() {
         let mut minute = Minute { drawings: 4, total: Duration::from_millis(40), ..Minute::default() };
+        minute.took = [4, 6, 8, 22].map(Duration::from_millis).to_vec();
         minute.times.layout = Duration::from_millis(20);
         minute.times.paint.acquire = Duration::from_millis(8);
         minute.times.paint.present = Duration::from_millis(4);
@@ -710,7 +750,8 @@ mod tests {
         minute.asked.insert(Why::Told("CursorMoved".to_owned()), 1);
         assert_eq!(
             minute.drawings_words(Duration::from_secs(60)),
-            "4 drawings of the operator's window in 60s (0.1/s), 10.0 ms each (laying out 5.0, tessellating 0.0, \
+            "4 drawings of the operator's window in 60s (0.1/s), 10.0 ms each, 99 in 100 within 22.0 ms, the longest \
+             22.0 ms (laying out 5.0, tessellating 0.0, \
              handing over textures and triangles 0.0, waiting for the window's picture 2.0, recording and \
              submitting 0.0, presenting 1.0, the rest 2.0); asked for by 3 the toolkit for \
              sp-app/src/studio.rs:1221, 1 a new Program preview picture, 1 told CursorMoved"
@@ -750,18 +791,18 @@ mod tests {
         minute.occlusion_changed(true, at(20));
         assert_eq!(
             minute.visibility_words(at(60)),
-            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented"
+            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented, 0 ms at most between two"
         );
 
         let mut minute = minute.next(at(60));
         assert_eq!(
             minute.visibility_words(at(120)),
-            "window visibility: 0 Occluded events, 60000/60000 ms occluded, 0 frames presented"
+            "window visibility: 0 Occluded events, 60000/60000 ms occluded, 0 frames presented, 0 ms at most between two"
         );
         minute.occlusion_changed(false, at(100));
         assert_eq!(
             minute.visibility_words(at(120)),
-            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented"
+            "window visibility: 1 Occluded events, 40000/60000 ms occluded, 0 frames presented, 0 ms at most between two"
         );
     }
 

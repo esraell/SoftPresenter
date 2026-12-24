@@ -48,6 +48,37 @@
 //! ([`SetUp::came_at_once`]); one that waits before that goes on from where the waits had got
 //! to.
 //!
+//! A picture can be late without the window being hidden, and on Windows and Linux the window's
+//! thread doesn't stand still for it. A drawing waits for the picture [`WINDOW_WAIT`] at most:
+//! longer than a refresh of the slowest display, so a window shown at its display's pace is
+//! drawn as it always was. One that hasn't come by then is left to come: that drawing is laid
+//! out and not drawn (nothing is handed to the GPU for it), and the thread looks for the picture
+//! again every [`LOOK_AGAIN`] without waiting ([`Pictures::look_again`]), with the keys, `sp` and
+//! the phone remote answered between, and draws the window when it has come. A second after the
+//! first look the surface is said to have given none, as when the thread stood in that wait.
+//! Only the first picture is waited for as long as it takes, so that a window opens with the app
+//! in it.
+//!
+//! Each look ends with nothing taken from the window system, or with the picture. That takes a
+//! change in our copy of the graphics library's lowest layer, which otherwise waits a second
+//! whoever asks (`third_party/wgpu-hal`, `patience.rs`). On OpenGL nothing waits here, but as a
+//! picture is shown, which this doesn't change.
+//!
+//! No other thread asks for the picture. On Windows, with every picture of the operator's window
+//! made to come 600 ms late and asked for on a thread of its own, minimising and restoring the
+//! window while one was on its way left the window's thread stuck for good, outside the app's own
+//! code, and the audience's window without pictures from that moment (Intel UHD 770, Vulkan and
+//! DirectX 12, 22 December 2026); with the same pictures as late but waited for on the window's
+//! thread it went on. What it is stuck in is not known, so no picture is left on its way there.
+//!
+//! On a Mac the drawing waits for as long as it takes, as it did everywhere: Metal's wait can't be
+//! made shorter.
+//!
+//! The window still shows the picture before for as long as its next one is late: that is not
+//! cured, only kept from everything else. So it is said ([`came_late`]), and counted in the
+//! reports as the slow frame it is for whoever looks at the window. A window nobody can see
+//! (covered, minimised) is owed no picture: none is looked for then.
+//!
 //! The same on every system. The window library can keep a Wayland window from being told to
 //! draw until the desktop has taken its last picture (`pre_present_notify`), which would spare
 //! even those askings; it was tried and left out, because on a desktop with no display at all
@@ -57,8 +88,11 @@
 //! A surface can be no larger than the device's largest texture. A window larger than that has
 //! its surface set up at that size, laid out for it, and the system stretches the picture.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
+
+use crate::output::next_picture::{Look, Next, NextPicture};
 
 use sp_render::wgpu;
 
@@ -332,22 +366,398 @@ pub(crate) fn asked(set_up: &mut SetUp, timed_out: bool, took: Duration, now: In
     }
 }
 
+/// How long a drawing of the operator's window waits for the window's next picture, when it
+/// asks for it: longer than a refresh of the slowest display (a television at 24 Hz refreshes
+/// every 42 ms), so the wait paces a window that is drawn all the time to its display, as it
+/// always did; and short enough that a key, `sp` or the phone remote is never kept long by a
+/// picture that is late.
+pub(crate) const WINDOW_WAIT: Duration = Duration::from_millis(50);
+
+/// The operator's window's next picture as its thread gives it: what the surface said (`None`
+/// when it isn't set up, see `output::next_texture`), and how long it took to say it.
+pub(crate) type WindowPicture = (Option<wgpu::CurrentSurfaceTexture>, Duration);
+
+/// The operator's window's surface, and its next picture.
+pub(crate) type WindowPictures = Pictures<wgpu::Surface<'static>, WindowPicture>;
+
+/// A window's pictures ([`NextPicture`]), for a window drawn on the thread that also sets its
+/// surface up. It adds what that needs: a picture that came late can be looked for without
+/// being taken, so it is let go only when the surface is set up at once, and drawn otherwise;
+/// and how long the window, while it could be seen, has waited for one is known.
+pub(crate) struct Pictures<S, P> {
+    // Declared before `next`, so let go before the surface, as a picture must be (see
+    // `NextPicture`).
+    /// One that came while a drawing looked whether the surface may be set up, not yet drawn
+    /// nor let go.
+    kept: Option<P>,
+    next: NextPicture<S, P>,
+    /// The surface has answered once, if only that the window is covered (as a Mac may before the
+    /// window is up): only that first answer is waited for as long as it takes.
+    answered: bool,
+    /// Nobody can see the window: a picture that doesn't come is not late.
+    hidden: bool,
+    /// Since when the window, seen, has waited for a picture a drawing didn't get in its wait.
+    late_since: Option<Instant>,
+    /// When a picture the window's thread looks for itself was last looked for.
+    looked: Option<Instant>,
+}
+
+impl<S: Send + Sync + 'static, P: Send + 'static> Pictures<S, P> {
+    pub(crate) fn new(next: NextPicture<S, P>) -> Self {
+        Pictures { kept: None, next, answered: false, hidden: false, late_since: None, looked: None }
+    }
+
+    /// The surface the window is drawn on.
+    pub(crate) fn surface(&self) -> &S {
+        self.next.surface()
+    }
+
+    /// True while a picture asked for hasn't come.
+    pub(crate) fn waiting(&self) -> bool {
+        self.kept.is_none() && self.next.waiting()
+    }
+
+    /// Notes whether anybody can see the window. The wait of one shown again begins then: what was
+    /// asked before is forgotten, and so is an answer kept that is no picture (`picture` says which
+    /// is one). Otherwise a window minimised while its picture was late showed the picture before
+    /// for a second more when it came back, taken for one that isn't being shown.
+    pub(crate) fn hidden(&mut self, hidden: bool, picture: impl FnOnce(&P) -> bool) {
+        if hidden == self.hidden {
+            return;
+        }
+        self.hidden = hidden;
+        self.late_since = None;
+        self.next.forget();
+        if self.kept.as_ref().is_some_and(|kept| !picture(kept)) {
+            self.kept = None;
+        }
+    }
+
+    /// Looks, without waiting, for a picture asked for before, and keeps it. Says whether it
+    /// has come.
+    fn look(&mut self) -> bool {
+        match self.next.take(Duration::ZERO) {
+            Next::Came(came) => {
+                self.kept = Some(came);
+                true
+            }
+            Next::NotYet => false,
+        }
+    }
+
+    /// For a picture this thread looks for itself, called each time the thread is about to
+    /// wait: looks for it once every [`LOOK_AGAIN`]. Nothing is laid out for a look. Nobody
+    /// looks for a window that can't be seen: it is asked for when it is next drawn.
+    pub(crate) fn look_again(&mut self, now: Instant) -> LookedAgain {
+        if !self.waiting() || self.hidden {
+            return LookedAgain::NotNeeded;
+        }
+        let due = self.looked.and_then(|looked| looked.checked_add(LOOK_AGAIN)).filter(|due| *due > now);
+        if let Some(due) = due {
+            return LookedAgain::NotYet(due);
+        }
+        self.looked = Some(now);
+        if self.look() { LookedAgain::Came } else { LookedAgain::NotYet(now + LOOK_AGAIN) }
+    }
+
+    /// The picture that came and was kept, to let go just before the surface is set up. One still
+    /// to come is given up too: it is of the set-up before.
+    ///
+    /// Only there. A picture let go with no set-up after it is not given back to the window
+    /// system on every graphics backend, and a window that lost two or so that way was left with
+    /// none to draw into until its size changed. A new size does not always bring a set-up (the
+    /// same size again, as a window restored has; a drag held back).
+    pub(crate) fn let_go(&mut self) -> Option<P> {
+        self.next.forget();
+        self.kept.take()
+    }
+
+    /// The window's next picture: the one kept, or asked for now unless one is asked for
+    /// already. Waited for [`WINDOW_WAIT`] at most when it is asked for now, not at all when it
+    /// was at a drawing before (it has the window drawn again when it comes), and as long as it
+    /// takes when it is the first.
+    pub(crate) fn take(&mut self, now: Instant) -> Next<P> {
+        let wait = window_wait(self.waiting(), self.answered);
+        let came = match self.kept.take() {
+            Some(kept) => Next::Came(kept),
+            None => self.next.take(wait),
+        };
+        self.looked = Some(now);
+        match came {
+            Next::Came(_) => self.answered = true,
+            Next::NotYet if !self.hidden && self.late_since.is_none() => self.late_since = Some(now),
+            Next::NotYet => {}
+        }
+        came
+    }
+
+    /// How long the window, seen, waited for the picture that has come, if a drawing didn't get
+    /// it in its wait. Said once.
+    pub(crate) fn was_late(&mut self, now: Instant) -> Option<Duration> {
+        self.late_since.take().map(|since| now.saturating_duration_since(since))
+    }
+}
+
+/// Whether what came for the window is a picture to draw into.
+pub(crate) fn is_picture((came, _): &WindowPicture) -> bool {
+    use wgpu::CurrentSurfaceTexture::{Suboptimal, Success};
+    matches!(came, Some(Success(_) | Suboptimal(_)))
+}
+
+/// What came of [`Pictures::look_again`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LookedAgain {
+    /// No picture is looked for on this thread.
+    NotNeeded,
+    /// It came: the window is to be drawn.
+    Came,
+    /// Look again then.
+    NotYet(Instant),
+}
+
+/// How often the window's thread looks for a picture that is late, where it looks itself.
+const LOOK_AGAIN: Duration = Duration::from_millis(8);
+
+/// How long after the first look for it a picture is said not to have come: as long as the
+/// graphics library waits for one.
+const GIVEN_UP_AFTER: Duration = Duration::from_secs(1);
+
+/// The operator's window's pictures, asked for by each drawing itself ([`asks`]).
+pub(crate) fn window_pictures(surface: wgpu::Surface<'static>) -> WindowPictures {
+    let ask = |surface: &wgpu::Surface<'static>| {
+        let asking = Instant::now();
+        // Testing aids: SOFTPRESENTER_WINDOW_PICTURE_LATE (see `late_aid`) and
+        // SOFTPRESENTER_WINDOW_NOT_SHOWN (see `not_shown_aid`).
+        std::thread::sleep(late_aid());
+        late_fence_aid();
+        let got = if not_shown_aid() {
+            std::thread::sleep(Duration::from_secs(1));
+            Some(wgpu::CurrentSurfaceTexture::Timeout)
+        } else {
+            crate::output::next_texture(surface)
+        };
+        (got, asking.elapsed())
+    };
+    let surface = Arc::new(surface);
+    Pictures::new(match asks() {
+        Asks::HereForAsLong => NextPicture::asked_here(surface, ask),
+        Asks::HereBriefly => {
+            let late = std::sync::Mutex::new(Duration::ZERO);
+            NextPicture::looked_for_here(surface, move |surface, look| {
+                let mut late = late.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if look.first {
+                    // The same testing aids, played by the same rules: no look waits longer than
+                    // it may.
+                    *late = if not_shown_aid() { Duration::MAX } else { late_aid() };
+                    late_fence_aid();
+                }
+                look_here(look, *late, |patience| ask_with(patience, surface))
+            })
+        }
+    })
+}
+
+/// How long the graphics library may wait for a window's next picture, and whether DirectX 12
+/// then goes on with it all the same, as it does unasked (our copy's `wgpu_hal::patience`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Patience {
+    most: Duration,
+    go_on: bool,
+}
+
+/// Asks the surface for its next picture with this patience.
+fn ask_with(patience: Patience, surface: &wgpu::Surface<'static>) -> Option<wgpu::CurrentSurfaceTexture> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let Patience { most, go_on } = patience;
+        wgpu::hal::patience::with(wgpu::hal::patience::Patience { most, go_on }, || {
+            crate::output::next_texture(surface)
+        })
+    }
+    // Metal's wait can't be shortened: this way is only for the tests there.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = patience;
+        crate::output::next_texture(surface)
+    }
+}
+
+/// One look for the window's next picture on the window's own thread: no longer than it may
+/// wait, `None` when it hasn't come. The look that reaches [`GIVEN_UP_AFTER`] ends it, with a
+/// timeout if there is none (on DirectX 12 with the picture, as unasked). `late` is how long a
+/// testing aid keeps the picture back.
+fn look_here(
+    look: Look,
+    late: Duration,
+    ask: impl FnOnce(Patience) -> Option<wgpu::CurrentSurfaceTexture>,
+) -> Option<WindowPicture> {
+    let left = GIVEN_UP_AFTER.saturating_sub(look.since);
+    let last = look.wait >= left;
+    let wait = look.wait.min(left);
+    let held = late.saturating_sub(look.since);
+    let looking = Instant::now();
+    if held > wait {
+        std::thread::sleep(wait);
+        return last.then(|| (Some(wgpu::CurrentSurfaceTexture::Timeout), look.since + looking.elapsed()));
+    }
+    std::thread::sleep(held);
+    let got = ask(Patience { most: wait.saturating_sub(held), go_on: last });
+    if !last && matches!(got, Some(wgpu::CurrentSurfaceTexture::Timeout)) {
+        return None;
+    }
+    Some((got, look.since + looking.elapsed()))
+}
+
+/// Says in the log that the operator's window, seen, waited this long for its next picture, and
+/// counts it in the reports as a frame that took that long, which is what it was to whoever
+/// looked at the window (and what it was counted as while the window's thread did the waiting).
+/// At most one line a second, the next saying how many more there were.
+pub(crate) fn came_late(waited: Duration, now: Instant) {
+    static SAID: std::sync::Mutex<crate::applog::Sparing> =
+        std::sync::Mutex::new(crate::applog::Sparing::new(Duration::from_secs(1)));
+    let paint = crate::repaints::PaintTimes { acquire: waited, ..Default::default() };
+    let steps = crate::reports::drawing::Steps { paint, ..Default::default() };
+    crate::reports::stats::ui_frame(waited, &steps);
+    let Ok(mut said) = SAID.lock() else { return };
+    if let Some(unsaid) = said.told(now) {
+        crate::applog::event("window", &came_late_words(waited, unsaid));
+    }
+}
+
+/// The log's line for [`came_late`]; `unsaid` is how many more came late since the last line.
+fn came_late_words(waited: Duration, unsaid: u32) -> String {
+    let more = if unsaid > 0 { format!(" ({unsaid} more late since the last such line)") } else { String::new() };
+    format!(
+        "The operator's window was given its next picture after {:.0} ms{more}. It showed the picture before \
+         until then; nothing else waited for it.",
+        waited.as_secs_f64() * 1000.0
+    )
+}
+
+/// How long a drawing waits now for the window's next picture: [`WINDOW_WAIT`] for one it asks
+/// for, not at all for one asked for at a drawing before (`waiting`), and as long as it takes
+/// for a surface that has never `answered`, as the window is shown with its first picture in it.
+fn window_wait(waiting: bool, answered: bool) -> Duration {
+    match (answered, waiting) {
+        // Longer than the graphics library waits where it stops waiting at all (a second).
+        (false, _) => Duration::from_secs(60),
+        (true, false) => WINDOW_WAIT,
+        (true, true) => Duration::ZERO,
+    }
+}
+
+/// How long a drawing waits for the operator's window's next picture, on the window's own thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asks {
+    /// [`WINDOW_WAIT`] at most, looking again until it comes.
+    HereBriefly,
+    /// For as long as it takes, up to a second: as it once was everywhere, with the keys, `sp` and
+    /// the screens' next slide behind it.
+    HereForAsLong,
+}
+
+/// How this copy asks: briefly, but on a Mac for as long as it takes (see the top of this file).
+/// SOFTPRESENTER_WINDOW_WAITS says otherwise, with no new build, to compare the two on one
+/// computer: `brief`, or `1` for as long as it takes. Read once as the app starts.
+fn asks() -> Asks {
+    static ASKS: std::sync::OnceLock<Asks> = std::sync::OnceLock::new();
+    *ASKS.get_or_init(|| {
+        asks_as_told(std::env::var("SOFTPRESENTER_WINDOW_WAITS").ok().as_deref(), cfg!(target_os = "macos"))
+    })
+}
+
+fn asks_as_told(told: Option<&str>, mac: bool) -> Asks {
+    match told.map(|told| told.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") if mac => Asks::HereForAsLong,
+        None | Some("" | "brief") => Asks::HereBriefly,
+        Some(_) => Asks::HereForAsLong,
+    }
+}
+
+/// Testing aid: SOFTPRESENTER_WINDOW_PICTURE_LATE=<ms> or <ms>@<seconds> has the operator's
+/// window's next picture come that many milliseconds late, every time it is asked for, or with
+/// seconds only the first one asked for after each that many seconds: as when the window
+/// system, the driver or a busy GPU keeps a window's picture back for a moment, time after
+/// time, though the window is shown. It works in a quiet run. What is held is the asking
+/// itself, wherever it is done. How long the one asked for now is held.
+fn late_aid() -> Duration {
+    static AID: LateAid = LateAid::new("SOFTPRESENTER_WINDOW_PICTURE_LATE");
+    AID.now()
+}
+
+/// Testing aid: SOFTPRESENTER_LATE_FENCE=<ms> or <ms>@<seconds> has the same pictures late inside
+/// the graphics library, on Windows only: through Vulkan the picture is taken and its fence hasn't
+/// come, through DirectX 12 the wait for it hasn't ended. That is what a real late picture does to
+/// the library, which the aid above never reaches.
+fn late_fence_aid() {
+    #[cfg(windows)]
+    {
+        static AID: LateAid = LateAid::new("SOFTPRESENTER_LATE_FENCE");
+        let late = AID.now();
+        if !late.is_zero() {
+            wgpu::hal::patience::next_picture_late(late);
+        }
+    }
+}
+
+/// A testing aid that has pictures come late ([`late_picture`]), and when it last did.
+struct LateAid {
+    name: &'static str,
+    asked: std::sync::OnceLock<Option<(Duration, Option<Duration>)>>,
+    last: std::sync::Mutex<Option<Instant>>,
+}
+
+impl LateAid {
+    const fn new(name: &'static str) -> Self {
+        LateAid { name, asked: std::sync::OnceLock::new(), last: std::sync::Mutex::new(None) }
+    }
+
+    /// How late the picture asked for now is to be.
+    fn now(&self) -> Duration {
+        let asked = self.asked.get_or_init(|| late_picture(&crate::testing_aids::var(self.name)?));
+        let Some((late, every)) = *asked else { return Duration::ZERO };
+        if let Some(every) = every {
+            let Ok(mut last) = self.last.lock() else { return Duration::ZERO };
+            let now = Instant::now();
+            // The first of them one such while after the start, not as the window opens.
+            let since = *last.get_or_insert(now);
+            if now.saturating_duration_since(since) < every {
+                return Duration::ZERO;
+            }
+            *last = Some(now);
+        }
+        late
+    }
+}
+
+/// What SOFTPRESENTER_WINDOW_PICTURE_LATE asks for: how late, and how far apart (`None` for
+/// every picture). `None` for anything but milliseconds over nought, and seconds over nought.
+fn late_picture(asked: &str) -> Option<(Duration, Option<Duration>)> {
+    let (late, every) = match asked.split_once('@') {
+        Some((late, every)) => (late, Some(every)),
+        None => (asked, None),
+    };
+    let late = Duration::from_millis(late.trim().parse().ok()?);
+    let every = match every {
+        Some(every) => {
+            Some(Duration::try_from_secs_f32(every.trim().parse().ok()?).ok().filter(|every| !every.is_zero())?)
+        }
+        None => None,
+    };
+    (!late.is_zero()).then_some((late, every))
+}
+
 /// Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN=<seconds> has the operator's window's surface
 /// give no picture from that many seconds after the start: each time it is asked it waits a
 /// second and gives none, as a Linux Wayland desktop does for a window it shows nowhere.
-/// True when this asking is one of those (the second has
-/// been waited then).
+/// True when this asking is one of those; whoever asks waits the second.
 pub(crate) fn not_shown_aid() -> bool {
     static FROM: std::sync::OnceLock<Option<Instant>> = std::sync::OnceLock::new();
     let from = FROM.get_or_init(|| {
         let after = crate::testing_aids::var("SOFTPRESENTER_WINDOW_NOT_SHOWN")?.trim().parse::<f32>().ok()?;
         Instant::now().checked_add(Duration::try_from_secs_f32(after).ok()?)
     });
-    if from.is_none_or(|from| Instant::now() < from) {
-        return false;
-    }
-    std::thread::sleep(Duration::from_secs(1));
-    true
+    from.is_some_and(|from| Instant::now() >= from)
 }
 
 /// Sets up the surface of a window drawn with the interface toolkit, saying whether that worked.
@@ -409,6 +819,24 @@ pub(crate) fn race_aid_start(window: (u32, u32)) -> (u32, u32) {
     );
     half
 }
+
+/// Testing aid: notes, for SOFTPRESENTER_RESIZE_AID, when a frame was last drawn into the
+/// operator's window's surface and at what size (see `resize_testing_aid`).
+pub(crate) fn resize_aid_drew(size: [u32; 2]) {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ASKED.get_or_init(|| crate::testing_aids::var("SOFTPRESENTER_RESIZE_AID").is_some())
+        && let Ok(mut drawn) = RESIZE_AID_DRAWN.lock()
+    {
+        *drawn = Some((Instant::now(), size));
+    }
+}
+
+/// Testing aid: what [`resize_aid_drew`] noted last.
+pub(crate) fn resize_aid_drawn() -> Option<(Instant, [u32; 2])> {
+    RESIZE_AID_DRAWN.lock().ok().and_then(|drawn| *drawn)
+}
+
+static RESIZE_AID_DRAWN: std::sync::Mutex<Option<(Instant, [u32; 2])>> = std::sync::Mutex::new(None);
 
 /// Testing aid: says once, for SOFTPRESENTER_SURFACE_RACE, that a frame was drawn into the
 /// operator's window's surface after its lost set-ups, and at what size, so a test knows the
@@ -718,6 +1146,262 @@ pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawing_waits_for_the_picture_it_asks_for_and_only_looks_for_one_asked_before() {
+        assert_eq!(window_wait(false, true), WINDOW_WAIT);
+        assert_eq!(window_wait(true, true), Duration::ZERO);
+        // Longer than a refresh of the slowest display, so a shown window is paced as before.
+        assert!(WINDOW_WAIT > Duration::from_millis(42));
+        // The first past the second the graphics library waits at most where it stops at all.
+        assert!(window_wait(false, false) > Duration::from_secs(1));
+    }
+
+    /// Nowhere but on a Mac does a drawing wait for as long as it takes, unless that is asked for.
+    #[test]
+    fn only_a_mac_waits_for_its_windows_picture_as_long_as_it_takes() {
+        for unsaid in [None, Some(""), Some(" ")] {
+            assert_eq!(asks_as_told(unsaid, true), Asks::HereForAsLong);
+            assert_eq!(asks_as_told(unsaid, false), Asks::HereBriefly);
+        }
+        for mac in [true, false] {
+            assert_eq!(asks_as_told(Some("1"), mac), Asks::HereForAsLong);
+            assert_eq!(asks_as_told(Some("on"), mac), Asks::HereForAsLong);
+            assert_eq!(asks_as_told(Some("Brief"), mac), Asks::HereBriefly);
+        }
+    }
+
+    /// Pictures looked for on this thread, each ready `late` after the first look for it, and
+    /// numbered.
+    fn looked_for(late: Duration) -> Pictures<(), u32> {
+        let count = AtomicU32::new(0);
+        Pictures::new(NextPicture::looked_for_here(Arc::new(()), move |(): &(), look: Look| {
+            let left = late.saturating_sub(look.since);
+            std::thread::sleep(left.min(look.wait));
+            (left <= look.wait).then(|| count.fetch_add(1, Ordering::SeqCst) + 1)
+        }))
+    }
+
+    /// Where the window's thread looks for the picture itself, one that is late holds it a short
+    /// while too, once, and it is found between the thread's other work, with nothing on its way
+    /// on another thread meanwhile.
+    #[test]
+    fn a_late_picture_looked_for_on_the_windows_thread_holds_it_a_short_while_too() {
+        const LATE: Duration = Duration::from_millis(400);
+        let mut pictures = looked_for(LATE);
+        assert_eq!(pictures.look_again(Instant::now()), LookedAgain::NotNeeded, "none was asked for");
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(1)), "the first is waited for");
+        let asked = Instant::now();
+        assert!(matches!(pictures.take(asked), Next::NotYet));
+        assert!(asked.elapsed() < LATE / 2, "the drawing that asked was held {:?}", asked.elapsed());
+        let (mut looks, mut longest) = (0, Duration::ZERO);
+        loop {
+            let looking = Instant::now();
+            let said = pictures.look_again(looking);
+            longest = longest.max(looking.elapsed());
+            match said {
+                LookedAgain::Came => break,
+                LookedAgain::NotYet(at) => {
+                    assert!(at > looking && at <= looking + LOOK_AGAIN);
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                }
+                LookedAgain::NotNeeded => panic!("it is still to come"),
+            }
+            looks += 1;
+            assert!(asked.elapsed() < Duration::from_secs(10), "it came");
+        }
+        assert!(asked.elapsed() >= LATE);
+        assert!(looks > 1 && longest < WINDOW_WAIT, "{looks} looks, the longest {longest:?}");
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(2)), "kept until the window is drawn");
+        assert!(pictures.was_late(Instant::now()).is_some_and(|late| late >= LATE));
+        // One nobody can see is not looked for, and a set-up doesn't wait for one.
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet));
+        pictures.hidden(true, |_| true);
+        assert_eq!(pictures.look_again(Instant::now()), LookedAgain::NotNeeded);
+        pictures.hidden(false, |_| true);
+        assert!(!pictures.waiting() && pictures.let_go().is_none());
+    }
+
+    /// Hidden while its picture is late, a window begins anew when it is shown: the time it was
+    /// hidden doesn't count as waiting, and "none came" from before isn't taken for an answer.
+    /// Before, the first drawing after it was given up at once, and the old picture stayed.
+    #[test]
+    fn a_window_shown_again_asks_for_its_picture_anew() {
+        const LATE: Duration = Duration::from_millis(300);
+        let first_looks = Arc::new(AtomicU32::new(0));
+        let look = {
+            let first_looks = first_looks.clone();
+            move |(): &(), look: Look| {
+                first_looks.fetch_add(u32::from(look.first), Ordering::SeqCst);
+                (look.since >= LATE || look.wait >= LATE).then_some(false)
+            }
+        };
+        let mut pictures = Pictures::new(NextPicture::looked_for_here(Arc::new(()), look));
+        let is_one = |came: &bool| *came;
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(false)));
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet));
+        pictures.hidden(true, is_one);
+        std::thread::sleep(LATE);
+        pictures.hidden(false, is_one);
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet), "a new asking, not the end of the old one");
+        assert_eq!(first_looks.load(Ordering::SeqCst), 3);
+        // Kept, and not a picture: dropped as the window is hidden. One that is, stays.
+        for (picture, kept) in [(false, false), (true, true)] {
+            pictures.kept = Some(picture);
+            pictures.hidden(true, is_one);
+            assert_eq!(pictures.kept.is_some(), kept);
+            pictures.hidden(false, is_one);
+            pictures.kept = None;
+        }
+    }
+
+    /// A computer whose every picture takes longer than a drawing waits still has every one of
+    /// them drawn: the window is slow, never frozen. Ten pictures 130 ms late come in about the
+    /// time ten such pictures take, and none is skipped.
+    #[test]
+    fn a_slow_computers_window_is_given_every_picture() {
+        const LATE: Duration = Duration::from_millis(130);
+        let mut pictures = looked_for(LATE);
+        let began = Instant::now();
+        for wanted in 1..=10 {
+            loop {
+                match pictures.take(Instant::now()) {
+                    Next::Came(came) => {
+                        assert_eq!(came, wanted);
+                        break;
+                    }
+                    Next::NotYet => {
+                        while let LookedAgain::NotYet(at) = pictures.look_again(Instant::now()) {
+                            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                        }
+                    }
+                }
+            }
+        }
+        let took = began.elapsed();
+        assert!(took >= LATE * 10 && took < LATE * 20, "ten pictures took {took:?}");
+    }
+
+    /// What one look asks of the graphics library, and what it makes of the answer.
+    #[test]
+    fn a_look_waits_no_longer_than_it_may_and_the_last_ends_it() {
+        let timeout = || Some(wgpu::CurrentSurfaceTexture::Timeout);
+        let ms = Duration::from_millis;
+        let look = |since: u64, wait: u64| Look { first: since == 0, since: ms(since), wait: ms(wait) };
+        let asked = std::cell::Cell::new(None);
+        let ask = |patience| {
+            asked.set(Some(patience));
+            timeout()
+        };
+        assert!(look_here(look(0, 50), ms(0), ask).is_none(), "not yet");
+        assert_eq!(asked.take(), Some(Patience { most: ms(50), go_on: false }));
+        assert!(look_here(look(400, 0), ms(0), ask).is_none());
+        assert_eq!(asked.take(), Some(Patience { most: ms(0), go_on: false }));
+        // A second after the first look, and for a window's first picture, it ends as it did.
+        let (got, took) = look_here(look(1000, 0), ms(0), ask).expect("given up");
+        assert!(matches!(got, Some(wgpu::CurrentSurfaceTexture::Timeout)) && took >= ms(1000));
+        assert_eq!(asked.take(), Some(Patience { most: ms(0), go_on: true }));
+        assert!(look_here(look(0, 60_000), ms(0), ask).is_some());
+        assert_eq!(asked.take(), Some(Patience { most: ms(1000), go_on: true }));
+        // Anything else it says is passed on at once: no picture is waited for that won't come.
+        let covered = look_here(look(0, 50), ms(0), |_| Some(wgpu::CurrentSurfaceTexture::Occluded));
+        assert!(matches!(covered, Some((Some(wgpu::CurrentSurfaceTexture::Occluded), _))));
+        // Held back by the testing aid: not asked before its time.
+        assert!(look_here(look(0, 20), ms(600), ask).is_none() && asked.take().is_none());
+        assert!(look_here(look(990, 20), Duration::MAX, ask).is_some() && asked.take().is_none());
+    }
+
+    /// Asked for where the drawing is: on the same thread, waited for to the end however late,
+    /// and never left on its way, so that nothing about the window can change meanwhile.
+    #[test]
+    fn a_picture_asked_for_by_the_drawing_itself_is_never_left_on_its_way() {
+        const LATE: Duration = Duration::from_millis(3 * WINDOW_WAIT.as_millis() as u64);
+        let ask = |(): &()| {
+            std::thread::sleep(LATE);
+            std::thread::current().id()
+        };
+        let mut pictures = Pictures::new(NextPicture::asked_here(Arc::new(()), ask));
+        for _ in 0..3 {
+            let drawing = Instant::now();
+            let Next::Came(on) = pictures.take(drawing) else { panic!("waited for to the end") };
+            assert_eq!(on, std::thread::current().id());
+            assert!(drawing.elapsed() >= LATE);
+            assert!(!pictures.waiting());
+            assert_eq!(pictures.was_late(Instant::now()), None, "the drawing's own time says it");
+        }
+    }
+
+    #[test]
+    fn a_late_picture_is_let_go_only_before_a_set_up_and_drawn_otherwise() {
+        let mut pictures = looked_for(Duration::from_millis(150));
+        let come = |pictures: &mut Pictures<(), u32>| {
+            while let LookedAgain::NotYet(at) = pictures.look_again(Instant::now()) {
+                std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            }
+        };
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(1)));
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet));
+        assert!(pictures.waiting());
+        come(&mut pictures);
+        assert!(!pictures.waiting());
+        assert!(matches!(pictures.take(Instant::now()), Next::Came(2)), "the kept picture, not another");
+        // And one that came before a set-up: let go by the set-up, once, and asked for anew.
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet));
+        come(&mut pictures);
+        assert_eq!(pictures.let_go(), Some(3));
+        assert!(pictures.let_go().is_none() && !pictures.waiting());
+        assert!(matches!(pictures.take(Instant::now()), Next::NotYet));
+    }
+
+    #[test]
+    fn a_picture_kept_and_never_drawn_goes_before_its_surface() {
+        use std::sync::atomic::AtomicBool;
+        struct Surface(Arc<AtomicBool>);
+        impl Drop for Surface {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        struct Picture(Arc<AtomicBool>, Arc<AtomicU32>);
+        impl Drop for Picture {
+            fn drop(&mut self) {
+                self.1.fetch_add(if self.0.load(Ordering::SeqCst) { 100 } else { 1 }, Ordering::SeqCst);
+            }
+        }
+        let (gone, let_go) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+        let ask = {
+            let let_go = let_go.clone();
+            move |surface: &Surface| Picture(surface.0.clone(), let_go.clone())
+        };
+        let next = NextPicture::asked_here(Arc::new(Surface(gone.clone())), ask);
+        let mut pictures = Pictures::new(next);
+        let Next::Came(picture) = pictures.take(Instant::now()) else { panic!("asked for here") };
+        pictures.kept = Some(picture);
+        drop(pictures);
+        assert_eq!(let_go.load(Ordering::SeqCst), 1, "let go once, while its surface was there");
+        assert!(gone.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_picture_that_came_late_is_said_with_how_long_it_took() {
+        assert_eq!(
+            came_late_words(Duration::from_millis(612), 0),
+            "The operator's window was given its next picture after 612 ms. It showed the picture before until \
+             then; nothing else waited for it."
+        );
+        assert!(came_late_words(Duration::from_millis(80), 3).contains("after 80 ms (3 more late since the last"));
+    }
+
+    #[test]
+    fn the_late_picture_aid_takes_milliseconds_and_how_far_apart() {
+        let (ms, s) = (Duration::from_millis, Duration::from_secs);
+        assert_eq!(late_picture("600"), Some((ms(600), None)));
+        assert_eq!(late_picture(" 250 @ 5 "), Some((ms(250), Some(s(5)))));
+        assert_eq!(late_picture("250@0.5"), Some((ms(250), Some(ms(500)))));
+        for wrong in ["", "0", "late", "250@", "250@0", "250@-1", "-5"] {
+            assert_eq!(late_picture(wrong), None, "{wrong:?}");
+        }
+    }
 
     #[test]
     fn auto_vsync_becomes_relaxed_vsync_wherever_it_is_offered() {

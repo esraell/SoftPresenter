@@ -205,6 +205,7 @@ use crate::displays::{DisplayInfo, choose_output};
 use crate::editor::EditDraft;
 use crate::home::{HomeState, ThumbOf, home_ui};
 use crate::key_table::{ActionGroup, KeyAction, KeyTable, Pressed, ShowKey};
+use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
 use crate::screens::Placed;
 use crate::thumbs::Thumbs;
@@ -3586,7 +3587,9 @@ fn says_window_in_use(event: &WindowEvent) -> bool {
 
 /// A window drawn with the interface toolkit, and what is needed to draw one frame in it.
 struct UiTarget<'a> {
-    surface: &'a wgpu::Surface<'static>,
+    /// The window's surface, and its next picture, asked for on a thread of the window's own
+    /// (see `surface_setup`).
+    next: &'a mut surface_setup::WindowPictures,
     /// How the surface is set up. A frame is drawn only while it is set up at the size the
     /// frame is made for (see `surface_setup`).
     set_up: &'a mut surface_setup::SetUp,
@@ -3609,7 +3612,7 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { surface, set_up, renderer, ctx, label, offscreen, captured } = target;
+    let UiTarget { next: pictures, set_up, renderer, ctx, label, offscreen, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -3635,17 +3638,42 @@ fn paint_ui(
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
     let ask = offscreen.is_none() && set_up.drawable() && set_up.may_ask(Instant::now());
+    // On Windows and Linux the window's next picture is waited for a short while at most
+    // (`surface_setup::Pictures::take`): whatever keeps it, the keys, `sp`, the phone remote and
+    // the screens' next slide don't wait behind it. One that hasn't come is looked for at each
+    // later drawing without waiting, and by this thread between its other work
+    // (`Pictures::look_again`), and the window is drawn again when it comes.
+    let next = ask.then(|| {
+        slow_drawing_testing_aid(true);
+        match pictures.take(Instant::now()) {
+            Next::Came((next, took)) => {
+                let timed_out = matches!(next, Some(wgpu::CurrentSurfaceTexture::Timeout));
+                surface_setup::asked(set_up, timed_out, took, Instant::now());
+                // Longer than a drawing waits, and not this thread's wait any more: said, so
+                // the log still tells how long the window stood still.
+                if let Some(late) = pictures.was_late(Instant::now()).filter(|_| !timed_out) {
+                    surface_setup::came_late(late, Instant::now());
+                }
+                Some(next)
+            }
+            Next::NotYet => None,
+        }
+    });
+    lap(&mut times.acquire);
+    // Asked for and still to come: this drawing is laid out and not drawn.
+    let still_to_come = matches!(next, Some(None));
+    let next = next.flatten();
     // What the frame is drawn with (its triangles) goes to the GPU only for a frame that may be
-    // drawn: into the window, when its surface is asked, or into a capture's picture. A surface
-    // asked for its next picture waits until the GPU has got through the pictures before it,
-    // which keeps a window's drawings to the pace of the GPU; a surface left alone waits for
-    // nothing, and its window may still be drawn many times a second. Handed over at each of
-    // those drawings, the triangles piled up on a computer that draws with its processor
-    // (Windows' WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window
-    // drawn all the time, in front of the screens' own work on the same GPU; and quitting,
-    // which lets the window's surface go only once the GPU is done, took more than three
-    // minutes.
-    let hand_over = ask || captured;
+    // drawn: into the window, when its surface gave a picture or said why there is none, or
+    // into a capture's picture. A surface asked for its next picture waits until the GPU has
+    // got through the pictures before it, which keeps a window's drawings to the pace of the
+    // GPU; a surface left alone waits for nothing, nor does a drawing whose picture is still to
+    // come, and the window may still be laid out many times a second. Handed over at each of
+    // those, the triangles piled up on a computer that draws with its processor (Windows'
+    // WARP) faster than it got through them, 1.6 GB more in 15 seconds of a window drawn all
+    // the time, in front of the screens' own work on the same GPU; and quitting, which lets
+    // the window's surface go only once the GPU is done, took more than three minutes.
+    let hand_over = (ask && !still_to_come) || captured;
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
     let extra = if hand_over {
         renderer.update_buffers(&gpu.device, &gpu.queue, &mut encoder, &jobs, &screen)
@@ -3653,22 +3681,9 @@ fn paint_ui(
         Vec::new()
     };
     lap(&mut times.upload);
-    let next = ask.then(|| {
-        slow_drawing_testing_aid(true);
-        // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
-        if surface_setup::not_shown_aid() {
-            Some(wgpu::CurrentSurfaceTexture::Timeout)
-        } else {
-            output::next_texture(surface)
-        }
-    });
-    lap(&mut times.acquire);
-    if ask {
-        let timed_out = matches!(next, Some(Some(wgpu::CurrentSurfaceTexture::Timeout)));
-        surface_setup::asked(set_up, timed_out, times.acquire, Instant::now());
-    }
     let frame = match next {
-        // Drawn off the window (only into the capture's own picture), or not set up.
+        // Drawn off the window (only into the capture's own picture), not set up, left alone
+        // for now, or its picture still to come.
         None => None,
         Some(Some(wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame))) => {
             set_up.answered();
@@ -3721,6 +3736,7 @@ fn paint_ui(
         repaints::presented();
         start_steps::first_frame();
         surface_setup::race_aid_drew(screen.size_in_pixels);
+        surface_setup::resize_aid_drew(screen.size_in_pixels);
     } else if hand_over || !full.textures_delta.set.is_empty() {
         // No frame to draw into (the window is hidden or covered). The interface's data for
         // this frame, or its textures' changes, have already been handed to the GPU queue, and
@@ -3741,11 +3757,12 @@ fn paint_ui(
 }
 
 /// Everything that exists once the windows are open.
-/// The operator's window's own parts, which a screens-only copy has none of: its surface, how
-/// that is set up (see `surface_setup`), and what the interface toolkit keeps of the window (its
-/// input, and the clipboard, which on a Wayland desktop has a thread of its own).
+/// The operator's window's own parts, which a screens-only copy has none of: its surface with
+/// its next picture, how that surface is set up (see `surface_setup`), and what the interface
+/// toolkit keeps of the window (its input, and the clipboard, which on a Wayland desktop has a
+/// thread of its own).
 struct HomeParts {
-    surface: wgpu::Surface<'static>,
+    next: surface_setup::WindowPictures,
     set_up: surface_setup::SetUp,
     egui_state: egui_winit::State,
 }
@@ -4819,6 +4836,12 @@ impl App {
         // Windows' OpenGL: a wait for its one context longer than a second goes in the log.
         #[cfg(windows)]
         wgpu::hal::gles::tell_long_context_waits(long_context_wait);
+        #[cfg(any(windows, target_os = "linux"))]
+        wgpu::hal::patience::tell_left_behind(|| {
+            let what = "A window was closed while its next picture was still to come: what it was drawn with is \
+                        left until SoftPresenter quits";
+            applog::event("gpu", what);
+        });
         let software_first = self.software_first;
         let mut context = if software_first { RenderContext::software_first() } else { RenderContext::new() };
         start_steps::mark("graphics instance made");
@@ -5033,6 +5056,9 @@ impl App {
                 let set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
                     surface_setup::set_up(&gpu.device, &surface, config)
                 });
+                // The window's pictures are asked for through this from here on (see
+                // `surface_setup`).
+                let next = surface_setup::window_pictures(surface);
                 start_steps::mark("window's surface configured");
                 let egui_state = egui_winit::State::new(
                     egui_ctx.clone(),
@@ -5042,7 +5068,7 @@ impl App {
                     None,
                     Some(gpu.device.limits().max_texture_dimension_2d as usize),
                 );
-                Some(HomeParts { surface, set_up, egui_state })
+                Some(HomeParts { next, set_up, egui_state })
             }
             _ => None,
         };
@@ -16293,6 +16319,7 @@ impl App {
             drawn: u32,
             matching: u32,
             rounds_done: u32,
+            drew_said: bool,
         }
         static AID: std::sync::Mutex<Option<Aid>> = std::sync::Mutex::new(None);
         let Some(asked) = testing_aids::var("SOFTPRESENTER_RESIZE_AID") else { return };
@@ -16305,8 +16332,29 @@ impl App {
         let config = parts.set_up.size();
         let Ok(mut guard) = AID.lock() else { return };
         // Starts after the first few frames, once the window has settled.
-        let aid = guard.get_or_insert(Aid { step: 0, at: Instant::now(), drawn: 0, matching: 0, rounds_done: 0 });
+        let aid = guard.get_or_insert(Aid {
+            step: 0,
+            at: Instant::now(),
+            drawn: 0,
+            matching: 0,
+            rounds_done: 0,
+            drew_said: false,
+        });
         if wanted.stays.is_some_and(|(rounds, _)| aid.rounds_done >= rounds) {
+            // Said once, when a frame has been drawn into the window at its size after the
+            // last resize, so a test knows the window is still given pictures and draws them.
+            if !aid.drew_said
+                && let Some((at, size)) = surface_setup::resize_aid_drawn()
+                && at > aid.at
+                && size == [inner.width, inner.height]
+            {
+                aid.drew_said = true;
+                let said = format!(
+                    "Testing aid: the operator's window was drawn at its window's size after its resizes, {}x{}",
+                    size[0], size[1]
+                );
+                applog::event("window", &said);
+            }
             return;
         }
         if frames < 10 || wanted.stays.is_some_and(|(_, after)| applog::since_start() < after) {
@@ -16494,7 +16542,7 @@ impl App {
         } = running;
         // A screens-only copy has no window to lay out and draw: what is above is all it does
         // (`windowless_pass`).
-        let (Some(window), Some(HomeParts { surface: home_surface, set_up: home_set_up, egui_state })) =
+        let (Some(window), Some(HomeParts { next: home_next, set_up: home_set_up, egui_state })) =
             (home_window.window(), home_parts.as_mut())
         else {
             return Vec::new();
@@ -16535,6 +16583,8 @@ impl App {
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
             *home_resize = Some((inner, Instant::now().checked_sub(SETTLE).unwrap_or_else(Instant::now)));
         }
+        let hidden = running.home_occluded || window.is_minimized() == Some(true);
+        home_next.hidden(hidden, surface_setup::is_picture);
         if let Some((size, changed)) = *home_resize {
             let settled = changed.elapsed() >= SETTLE;
             let size = (size.width, size.height);
@@ -16542,8 +16592,22 @@ impl App {
                 let configuring = Instant::now();
                 // Not yet its turn after a failure: kept, and looked at again at the next drawing.
                 if !home_set_up.behind(size) || home_set_up.due(size, configuring) {
-                    home_set_up
-                        .follow(size, configuring, |config| surface_setup::set_up(&gpu.device, home_surface, config));
+                    let mut let_go = None;
+                    home_set_up.follow(size, configuring, |config| {
+                        // A picture that came late, or is still to come, is of the set-up before:
+                        // let go here, just before the set-up that makes that safe, as the
+                        // screens' thread does.
+                        let_go = home_next
+                            .let_go()
+                            .map(|(next, took)| (matches!(next, Some(wgpu::CurrentSurfaceTexture::Timeout)), took));
+                        surface_setup::set_up(&gpu.device, home_next.surface(), config)
+                    });
+                    if let Some((timed_out, took)) = let_go {
+                        surface_setup::asked(home_set_up, timed_out, took, configuring);
+                        if let Some(late) = home_next.was_late(configuring).filter(|_| !timed_out) {
+                            surface_setup::came_late(late, configuring);
+                        }
+                    }
                     if settled {
                         *home_resize_held_back = false;
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
@@ -16745,11 +16809,13 @@ impl App {
         // a second while the preview fades.
         let delay = delay.max(FRAME);
         // Testing aid: redraw continuously, to check that memory stays flat under load.
-        let delay = if testing_aids::set("SOFTPRESENTER_STRESS") { Duration::ZERO } else { delay };
+        // (Not while the window's picture is still to come: nothing paces the drawings then.)
+        let delay =
+            if testing_aids::set("SOFTPRESENTER_STRESS") && !home_next.waiting() { Duration::ZERO } else { delay };
         repaints::wake_after(&mut running.next_repaint, delay, why);
 
         let target = UiTarget {
-            surface: home_surface,
+            next: home_next,
             set_up: home_set_up,
             renderer: egui_renderer,
             ctx: egui_ctx,
@@ -16758,6 +16824,10 @@ impl App {
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times) = paint_ui(gpu, target, full);
+        // Nothing was shown: the drawing made when the picture comes needn't wait for a refresh.
+        if home_next.waiting() {
+            running.home_paced.at_once();
+        }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.
         if let Some(at) = home_set_up.next_try(window_size, Instant::now()) {
@@ -20236,6 +20306,9 @@ impl App {
         if let WindowEvent::Occluded(occluded) = &event {
             repaints::occlusion_changed(*occluded);
             running.home_occluded = *occluded;
+            if let Some(parts) = running.home_parts.as_mut() {
+                parts.next.hidden(*occluded, surface_setup::is_picture);
+            }
             if *occluded && let Some(output) = &running.output {
                 output.show_preview_in_window(false);
             }
@@ -20657,6 +20730,20 @@ impl App {
             running.next_repaint = None;
             running.home_window.request_redraw_for(|| repaints::Why::Timer(repaints::timer()));
         }
+        // Where the window's thread looks for the window's late picture itself, it looks again
+        // here, and the window is drawn once it has come.
+        let looked = running
+            .home_parts
+            .as_mut()
+            .map_or(surface_setup::LookedAgain::NotNeeded, |parts| parts.next.look_again(Instant::now()));
+        let picture_at = match looked {
+            surface_setup::LookedAgain::NotNeeded => None,
+            surface_setup::LookedAgain::Came => {
+                running.home_window.request_redraw();
+                None
+            }
+            surface_setup::LookedAgain::NotYet(at) => Some(at),
+        };
         // Once thumbnails and previews have stopped being drawn, their painter gives back the
         // GPU memory a heavy slide made it take.
         let thumbs_rest_at = running.thumbs.rest_when_settled(Instant::now());
@@ -20666,6 +20753,7 @@ impl App {
         let wake = [
             (running.next_repaint, "the window's next drawing"),
             (pass_at, "the work of the window's drawing, with no window"),
+            (picture_at, "the window's late picture"),
             (thumbs_rest_at, "the thumbnails' painter resting"),
             (save_at, "saving"),
             (values_at, "live values"),
