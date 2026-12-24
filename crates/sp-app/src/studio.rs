@@ -6695,6 +6695,7 @@ struct PreviewRoom {
 
 impl PreviewRoom {
     /// The block with all its room, as in any window high enough.
+    #[cfg(test)]
     fn whole(block: Rect) -> Self {
         Self { block, rows_less: 0.0 }
     }
@@ -9052,6 +9053,9 @@ fn add_media_place(
     (painter, if hot { TEXT } else { TEXT_DIM })
 }
 
+/// The least room on each side of the words of a key beside the empty media bin's place.
+const SIDE_KEY_PAD: f32 = 12.0;
+
 /// The empty media bin: a big place to click for the file picker (or to drop files on), and beside
 /// it a key that adds an NDI source and, while the sample backgrounds are not in it, one that adds
 /// them.
@@ -9064,7 +9068,12 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let ndi_words = t("inputs.add_tile", "Add Video Input");
     let word_width = |label: &str| ui.painter().layout_no_wrap(label.to_owned(), semibold(13.0), TEXT).size().x;
     let samples_width = if samples { word_width(words) } else { 0.0 };
-    let beside = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    // The keys beside it are as wide as their words want, but leave the place to click more than
+    // half of a narrow strip (a small window), so its words are never cut off: the sample
+    // backgrounds' words wrap then. Never narrower than the video input's key needs.
+    let wanted = word_width(ndi_words).max(samples_width) + 2.0 * pad + apart;
+    let least = word_width(ndi_words) + 2.0 * SIDE_KEY_PAD + apart;
+    let beside = wanted.min((whole.width() * 0.45).max(least));
     let place = Rect::from_min_max(whole.min, pos2((whole.max.x - beside).max(whole.min.x), whole.max.y));
     let response = ui.interact(place, ui.scope_id().with("add media place"), Sense::click());
     let (painter, ink) =
@@ -9127,7 +9136,12 @@ fn empty_media_place(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, add_
     let painter = ui.painter();
     painter.rect_filled(button, RADIUS_CARD, if hot { CARD } else { PANEL });
     dashed_rect(painter, button.shrink(1.0), RADIUS_CARD - 1.0, Stroke::new(1.5, if hot { TEXT_DIM } else { LINE }));
-    painter.text(button.center(), Align2::CENTER_CENTER, words, semibold(13.0), if hot { TEXT } else { TEXT_DIM });
+    let ink = if hot { TEXT } else { TEXT_DIM };
+    let mut job =
+        egui::text::LayoutJob::simple(words.to_owned(), semibold(13.0), ink, button.width() - 2.0 * SIDE_KEY_PAD);
+    job.halign = Align::Center;
+    let line = painter.layout_job(job);
+    painter.galley(pos2(button.center().x, button.center().y - line.size().y / 2.0), line, ink);
     if response
         .hint(t(
             "media.samples.hint",

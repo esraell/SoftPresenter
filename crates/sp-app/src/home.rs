@@ -16574,7 +16574,7 @@ mod tests {
 
     /// The columns drawn in a window laid out `laid_out` large, from the left: a column's plate
     /// begins under the top bar; the slides' one ends where the media section begins.
-    fn columns_in(shapes: &[egui::epaint::ClippedShape], laid_out: egui::Vec2) -> Vec<Rect> {
+    fn column_plates_in(shapes: &[egui::epaint::ClippedShape], laid_out: egui::Vec2) -> Vec<Rect> {
         let mut columns: Vec<Rect> = shapes
             .iter()
             .filter_map(|clipped| match &clipped.shape {
@@ -16618,7 +16618,7 @@ mod tests {
                         let output = ctx.run_ui(raw, |ui| {
                             home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
                         });
-                        columns = columns_in(&output.shapes, laid_out);
+                        columns = column_plates_in(&output.shapes, laid_out);
                         texts.clear();
                         output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
                         output.drop_without_applying_deltas();
@@ -16743,7 +16743,7 @@ mod tests {
                         let output = ctx.run_ui(raw, |ui| {
                             home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
                         });
-                        panels = columns_in(&output.shapes, laid_out);
+                        panels = column_plates_in(&output.shapes, laid_out);
                         texts.clear();
                         output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
                         output.drop_without_applying_deltas();
