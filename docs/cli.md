@@ -929,7 +929,7 @@ is the whole guide.
 | `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
 | `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
 | `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
-| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing |
+| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
 | `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck

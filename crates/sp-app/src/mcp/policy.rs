@@ -809,6 +809,7 @@ mod tests {
             (&["song", "new", "River"], Counts::No),
             (&["playlist", "move", "1", "to", "2"], Counts::No),
             (&["playlist", "move", "1", "to", "2", "--rev", "0123456789abcdef"], Counts::No),
+            (&["source", "pause", "feed"], Counts::Yes),
             (&["status"], Counts::No),
         ] {
             let args = words(line);

@@ -1609,8 +1609,8 @@ pub const CATALOG: &[Spec] = &[
         .params(&[SOURCE])
         .touches(&[])
         .since(UNRELEASED)
-        .says("Pause a source; its values keep what they last showed.")
-        .ex(&["source pause feed"]).seen(Seen::Never),
+        .says("Pause a source: its values change no more, and one set to hide or change once stale does so.")
+        .ex(&["source pause feed"]).seen(Seen::Always),
     row("source.resume", Values, &["source", "resume"], Configure, Admin)
         .runs(&VALUE_ROWS)
         .logs_only(1)
