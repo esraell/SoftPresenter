@@ -753,7 +753,7 @@ fn list_to_save_at(path: PathBuf, list: &List) -> crate::writer::Save {
 
 /// Whether 1.0.1 and before drew a video at the size it is stored in here, whatever its file says of
 /// turning it: one filmed upright lay squashed on the screen, all of it, whichever scaling it had.
-/// (A Mac's own player turned it, and cropped it to fill the screen.)
+/// (A Mac's own player didn't turn it either: it lay on its side there, not squashed.)
 pub const SQUASHED_BEFORE: bool = cfg!(not(target_os = "macos"));
 
 /// Whether an item was last saved by 1.0.1 or before with the scaling every item had, and hasn't had
@@ -764,8 +764,12 @@ pub fn from_before(entry: &Entry, settled: &HashSet<sp_model::Uuid>) -> bool {
 
 /// Whether a video is upright as it is shown and was squashed by 1.0.1, where [`SQUASHED_BEFORE`].
 /// One stored upright too was cropped there as here, and could be fitted: it keeps what it has.
-pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> bool {
-    shown.1 > shown.0 && stored.is_some_and(|(width, height)| width >= height)
+/// `None` for an upright one whose stored size isn't known: it can't be said yet.
+pub fn squashed_upright(shown: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
+    if shown.1 <= shown.0 {
+        return Some(false);
+    }
+    stored.map(|(width, height)| width >= height)
 }
 
 /// The videos whose scaling was decided or chosen, by id. In a file of its own, which 1.0.1 leaves
@@ -786,7 +790,7 @@ pub fn settled_in(list: &List) -> HashSet<sp_model::Uuid> {
 
 pub fn settled_to_save(settled: &HashSet<sp_model::Uuid>) -> Option<crate::writer::Save> {
     let text = serde_json::to_string(settled).ok()?;
-    let kind = crate::writer::Kind::MediaList;
+    let kind = crate::writer::Kind::MediaScaling;
     let mut save =
         crate::writer::Save::new(settled_file()?, kind, crate::writer::Guard::Any, move || text.into_bytes());
     save.make_folder = true;
@@ -796,6 +800,12 @@ pub fn settled_to_save(settled: &HashSet<sp_model::Uuid>) -> Option<crate::write
 /// What the window says when the media bin couldn't be written.
 pub fn list_not_saved(error: &std::io::Error) -> String {
     crate::whole_file::What::MediaList.not_saved(error)
+}
+
+/// The same for which videos' scaling was decided or chosen.
+pub fn scaling_not_saved(error: &std::io::Error) -> String {
+    let error = crate::notices::write_problem(error);
+    crate::i18n::tf("media.scaling_not_saved", "Could not save the videos' scaling: {error}", &[("error", &error)])
 }
 
 /// Videos by their names. macOS's own player plays MP4 and MOV; FFmpeg plays the rest (and any
@@ -1887,10 +1897,12 @@ mod tests {
 
     #[test]
     fn only_an_upright_video_that_was_squashed_changes() {
-        assert!(squashed_upright((1080, 1920), Some((1920, 1080))), "filmed upright on a phone");
-        assert!(!squashed_upright((1080, 1920), Some((1080, 1920))), "stored upright: cropped before too");
-        assert!(!squashed_upright((1920, 1080), Some((1080, 1920))), "lying");
-        assert!(!squashed_upright((1080, 1920), None), "not known");
+        let (upright, lying) = ((1080, 1920), (1920, 1080));
+        assert_eq!(squashed_upright(upright, Some(lying)), Some(true), "filmed upright on a phone");
+        assert_eq!(squashed_upright(upright, Some(upright)), Some(false), "stored upright: cropped before too");
+        assert_eq!(squashed_upright(lying, Some(upright)), Some(false), "lying");
+        assert_eq!(squashed_upright(lying, None), Some(false), "lying, however it is stored");
+        assert_eq!(squashed_upright(upright, None), None, "not decided until its stored size is known");
     }
 
     #[test]

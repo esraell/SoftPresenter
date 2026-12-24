@@ -47,6 +47,8 @@ pub enum Kind {
     Playlists,
     Libraries,
     MediaList,
+    /// Which videos' scaling was decided or chosen (`media-scaling.json`).
+    MediaScaling,
     /// A theme's file in the Themes folder.
     Theme,
     /// The note of the theme in use and the order of the list (`themes-in-use.txt`).
@@ -64,6 +66,7 @@ impl Kind {
             Kind::Playlists
             | Kind::Libraries
             | Kind::MediaList
+            | Kind::MediaScaling
             | Kind::Theme
             | Kind::ThemesInUse
             | Kind::Settings(_) => path.with_file_name(format!("{name}.part")),
@@ -81,6 +84,7 @@ impl Kind {
             Kind::Playlists => crate::service::not_saved(error),
             Kind::Libraries => crate::libraries::not_saved(error),
             Kind::MediaList => crate::media::list_not_saved(error),
+            Kind::MediaScaling => crate::media::scaling_not_saved(error),
             Kind::Theme => crate::theme_store::not_saved(error),
             Kind::ThemesInUse => crate::theme_store::in_use_not_saved(error),
             Kind::Settings(what) => what.not_saved(error),

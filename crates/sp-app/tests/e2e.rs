@@ -1762,6 +1762,46 @@ fn a_settings_file_whose_save_fails_is_tried_again_and_kept_in_not_saved_at_quit
     );
 }
 
+/// Which videos' scaling was chosen is a file of its own beside the media list: a save of it that
+/// fails is told as its own, tried again, and kept under its own name at quit.
+#[test]
+fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
+    // Not kept on a Mac (`media::SQUASHED_BEFORE`).
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(run) = Run::new("a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again") else { return };
+    let videos = ["First.mp4", "Second.mp4"].map(|name| run.file(name));
+    for video in &videos {
+        std::fs::write(video, vec![7u8; 1000]).expect("a file named as a video");
+    }
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &videos[0].to_string_lossy(), &videos[1].to_string_lossy()]);
+    let told = |words: &str| notices_said(&copy).iter().filter(|text| text.contains(words)).count();
+    let ids = |path: &Path| -> usize {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        serde_json::from_str::<Vec<String>>(&text).map_or(0, |ids| ids.len())
+    };
+    let scaling = run.data.join("media-scaling.json");
+    let saving = run.data.join("media-scaling.json.part");
+    std::fs::create_dir_all(&saving).expect("a folder where the save is written");
+    copy.ok(&["media", "set", "first", "scaling=fill"]);
+    wait_until(&run, "the failure said", Duration::from_secs(15), || told("Could not save the videos' scaling") == 1);
+    assert_eq!(told("Could not save the media list"), 0, "the list was saved{}", run.context());
+    std::fs::remove_dir(&saving).expect("the folder taken away");
+    wait_until(&run, "it written on a later try", Duration::from_secs(15), || ids(&scaling) == 1);
+    // Still failing at quit.
+    let failures = || run.log().matches("[saving] could not write").count();
+    let before = failures();
+    std::fs::create_dir_all(&saving).expect("a folder where the save is written");
+    copy.ok(&["media", "set", "second", "scaling=fill"]);
+    wait_until(&run, "the second failure", Duration::from_secs(15), || failures() > before);
+    copy.quit().assert_clean(&run);
+    let kept = std::fs::read_dir(run.data.join("Not saved")).into_iter().flatten().flatten();
+    let kept: Vec<_> = kept.filter(|e| e.file_name().to_string_lossy().starts_with("media-scaling ")).collect();
+    assert_eq!(kept.iter().map(|entry| ids(&entry.path())).collect::<Vec<_>>(), [2], "{}", run.context());
+}
+
 // ---------------------------------------------------------------------------------------------
 // One copy per data folder
 

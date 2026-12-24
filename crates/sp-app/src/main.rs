@@ -9863,7 +9863,10 @@ impl App {
         let waits = |item: &MediaItem| item.id == id && item.fit_by_shape && media::is_video(&item.path);
         let index = self.show.media().iter().position(waits)?;
         let (fit, looping) = (self.show.media()[index].fit, self.show.media()[index].looping);
-        let changes = if self.fits_before.remove(&id) && !media::squashed_upright(size, stored) {
+        // (One whose stored size couldn't be read stays undecided, and is tried again.)
+        let keeps = self.fits_before.contains(&id) && !media::squashed_upright(size, stored)?;
+        self.fits_before.remove(&id);
+        let changes = if keeps {
             self.show.set_media_look(index, Some(fit), looping)
         } else {
             self.show.fit_media_by_shape(id, size)?
@@ -10915,8 +10918,8 @@ impl App {
         }
     }
 
-    /// The save of a settings file, the playlists, the libraries, the media bin or the note of
-    /// the theme in use, made from what the app has now (`None` for a song or theme, or with no
+    /// The save of a settings file, the playlists, the libraries, the media bin, which videos' scaling
+    /// was decided or the note of the theme in use, made from what the app has now (`None` for a song or theme, or with no
     /// window yet): for one tried again after a failed save, or kept in "Not saved" at quit.
     fn current_save(&self, kind: writer::Kind) -> Option<Result<writer::Save, String>> {
         use whole_file::What;
@@ -10927,6 +10930,7 @@ impl App {
             Kind::Playlists | Kind::Settings(What::Playlists) => service::to_save(&state.services),
             Kind::Libraries | Kind::Settings(What::Libraries) => libraries::to_save(&state.libraries),
             Kind::MediaList | Kind::Settings(What::MediaList) => self.media_list_save(),
+            Kind::MediaScaling => Ok(media::settled_to_save(&self.fits_settled)?),
             Kind::ThemesInUse => Ok(theme_store::in_use_to_save(&self.theme, &self.themes)?),
             Kind::Settings(What::Screens) => screens::to_save(&state.screens),
             Kind::Settings(What::Settings) => service::prefs_to_save(&state.prefs()),

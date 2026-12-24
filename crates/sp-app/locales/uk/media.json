@@ -76,6 +76,7 @@
   "media.not_media": "{name}: це не зображення і не відео, яке SoftPresenter може відкрити (як-от PNG, JPEG, HEIC, TIFF, MP4 чи MOV).",
   "media.not_opened": "{name}: не вдалося відкрити ({error}).",
   "media.not_saved": "Не вдалося зберегти список медіа: {error}",
+  "media.scaling_not_saved": "Не вдалося зберегти масштаб відео: {error}",
   "media.nothing_to_play": "У цьому медіасписку немає чого відтворювати",
   "media.picture_empty": "{name}: зображення порожнє.",
   "media.play_playlist.hint": "Відтворює його за словами, на шарі медіа: зображення (кожне свій час) і відео (до кінця або свій час) по черзі, по колу",
