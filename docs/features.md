@@ -180,8 +180,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   each saved on a thread of its own (`gear::here::Saver`). What another computer with the library
   saved in the meantime is kept beside the file before a later try goes over it, except the
   mixer's: each computer has its own settings of its desk.
-  When a disk or a network folder doesn't answer at all, a quit closes the screens first, then waits
-  until these are saved, so no change is lost; after ten seconds the log says which it still waits for.
+  The screens close before SoftPresenter waits for these to be saved, however slow the library's folder
+  is; after ten seconds the log says which it still waits for. A log-out, the Dock's Quit or a shut-down
+  waits ten seconds for them, all four together, and the next start names what wasn't saved by then.
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and
   media playlists, the audio playlists, the macros, the timers, the messages, the props, the

@@ -11722,12 +11722,11 @@ impl App {
         }
     }
 
-    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, and
-    /// before what they had to tell is kept for the next start (`whole_file::keep_untold`).
+    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once (the
+    /// app's own Quit has waited until they were done; an end the system makes can't), and before what
+    /// they had to tell is kept for the next start (`whole_file::keep_untold`).
     fn wait_for_savers(&self) {
         self.savers().for_each(gear::here::Saver::leave);
-        // (Each that takes long is in the log before one is waited for to its end.)
-        self.savers().for_each(gear::here::Saver::wait_a_while);
         self.savers().for_each(gear::here::Saver::wait);
     }
 
@@ -18917,9 +18916,29 @@ impl App {
         }
     }
 
-    /// What a quit does at once, however it came: what was changed is handed to be saved, and
-    /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
+    /// The first thing of any end, before a line in the log or anything else that may wait for a disk
+    /// (where the library's folder doesn't answer): the screens' windows go, and their thread is told
+    /// to stop (their NDI sources with it, see `NdiOutput::stop`). Once: later there is nothing left
+    /// to close.
+    fn close_screens(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let output = running.output.take();
+        if let Some(output) = &output {
+            output.request_shutdown();
+        }
+        for have in running.screen_windows.iter_mut().filter(|have| !have.hidden) {
+            have.window.set_visible(false);
+            have.hidden = true;
+        }
+        self.stopping_output = output.or(self.stopping_output.take());
+    }
+
+    /// What a quit does at once, however it came: the screens close, and what was changed is handed to
+    /// be saved.
     fn begin_quit(&mut self) {
+        self.close_screens();
+        let closed = self.running.as_ref().map_or(0, |running| running.screen_windows.len());
+        applog::event("quit", &format!("closed the screens' windows ({closed})"));
         applog::event("quit", "quitting: saving, then letting go of everything");
         stall::quitting();
         // The rooms attached are told first: a box keeps the last picture, and a phone may join.
@@ -18942,8 +18961,8 @@ impl App {
         // Nor do the songs of an import that aren't in the library yet.
         let lost = self.stop_all_coming();
         self.with_state(|state| state.pictures_lost.extend(lost));
-        // Whether anything is on the screens as the quit begins, before they close: a newer
-        // version goes in at quit only if not.
+        // Whether anything was on the screens as the quit began: a newer version goes in at quit
+        // only if not.
         self.updates_at_quit_begin();
         // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
         // and so is a playlist's or library's name typed and not yet confirmed; then they are
@@ -18965,17 +18984,10 @@ impl App {
             self.save_unsaved();
             self.hand_over_lists(true);
         }
-        self.timelychurch.save_again();
-        self.remote.save_at_quit();
-        self.keep_held_aside();
-        // A sync under way is stopped, and the screens close first: nothing waits in front of
-        // the audience.
+        // A sync under way is stopped.
         self.canva.stop();
         self.quitting = Some(Instant::now());
-        self.stopping_output = self.running.as_mut().and_then(|r| r.output.take());
-        if let Some(output) = &self.stopping_output {
-            output.request_shutdown();
-        } else {
+        if self.stopping_output.is_none() {
             self.finish_quit_start();
         }
     }
@@ -18986,21 +18998,10 @@ impl App {
         if let Some(output) = self.stopping_output.take() {
             output.wait_for_shutdown();
         }
-        // Their windows with them, before anything is waited for: nothing draws in them any more.
-        if let Some(running) = self.running.as_mut()
-            && !running.screen_windows.is_empty()
-        {
-            for have in &mut running.screen_windows {
-                have.window.set_visible(false);
-                have.hidden = true;
-            }
-            let (closed, took) =
-                (running.screen_windows.len(), self.quitting.map_or(Duration::ZERO, |at| at.elapsed()));
-            applog::event(
-                "quit",
-                &format!("closed the screens' windows ({closed}), in {:.0} ms", took.as_secs_f64() * 1000.0),
-            );
-        }
+        // These write on this thread, where the disk may be slow to answer.
+        self.timelychurch.save_again();
+        self.remote.save_at_quit();
+        self.keep_held_aside();
         // With the screens gone, the display is no longer kept awake, and isn't again.
         self.keep_awake.end();
         if let Some((_, mut player)) = self.video.take() {
@@ -19083,6 +19084,7 @@ impl App {
     /// Quit does is done now (`leave_at_once`), then the loop is told to end.
     fn leave_for_session_end(&mut self, el: &dyn Host) {
         let late = sp_winapi::session_end_late();
+        self.close_screens();
         applog::event(
             "quit",
             if late {
@@ -19112,6 +19114,7 @@ impl App {
     /// anything, then the loop is told to end.
     #[cfg(unix)]
     fn leave_as_told(&mut self, el: &dyn Host) {
+        self.close_screens();
         applog::event("quit", "told to stop by the system (SIGTERM): saving and stopping first");
         if !self.left {
             self.leave_at_once();
@@ -20595,10 +20598,7 @@ impl App {
     /// settings change made since (an `sp` command answered on the way out) is still handed over
     /// and written, every time.
     fn leaving(&mut self) {
-        // The copies of pictures no longer the backdrop go now; a backdrop not kept past the
-        // quit goes with them.
         let kept = self.running.as_ref().and_then(|r| backdrop::at_next_start(r.home_state.backdrop.clone()));
-        backdrop::sweep(kept.as_ref());
         if self.left {
             self.hand_over_choices(Instant::now(), true);
             self.hand_over_lists(true);
@@ -20614,6 +20614,9 @@ impl App {
         #[cfg(target_os = "linux")]
         drop(self.running.take());
         finish_replies();
+        // The copies of pictures no longer the backdrop go, last: the folder may not answer. A
+        // backdrop not kept past the quit goes with them.
+        backdrop::sweep(kept.as_ref());
     }
 
     /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
@@ -21263,18 +21266,19 @@ fn room_in_not_saved() -> std::io::Result<()> {
         gear::here::stand_still("room");
         let _ = tell.send(try_room());
     })?;
-    told.recv_timeout(ROOM_WITHIN).unwrap_or_else(|_| {
-        applog::problem("quit", "the library's folder doesn't answer: quitting without knowing if there is room");
-        Ok(())
-    })
+    // (Not said in the log: it may be in the same folder, and the screens are still up.)
+    told.recv_timeout(ROOM_WITHIN).unwrap_or(Ok(()))
 }
+
+/// The file [`try_room`] writes: blanks, and left behind only if the app ends as it does.
+pub(crate) const ROOM_TRIED: &str = ".room.part";
 
 /// A file of a megabyte, more than any song's, is written and deleted again. The "Not saved" folder
 /// is made for the copies only: without it, the library's own folder is tried.
 fn try_room() -> std::io::Result<()> {
     let library = bible_store::data_dir().ok_or_else(|| std::io::Error::other("no library folder"))?;
     let kept = library.join("Not saved");
-    let file = if kept.is_dir() { kept } else { library }.join(".room.part");
+    let file = if kept.is_dir() { kept } else { library }.join(ROOM_TRIED);
     let tried = std::fs::File::create(&file).and_then(|mut file| {
         std::io::Write::write_all(&mut file, &vec![b' '; 1 << 20])?;
         file.sync_all()

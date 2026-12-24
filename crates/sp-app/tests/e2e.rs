@@ -1833,9 +1833,17 @@ fn outputs_and_a_mixer_that_cant_be_saved_are_said_and_saved_later() {
 /// start has the changes, and names none as lost.
 #[test]
 fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
-    let name = "a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still";
-    let Some(run) = Run::new(name) else { return };
-    let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer,room")]);
+    quit_while_saves_stand_still("a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still", false);
+}
+
+/// The same with a song's save waiting too, which the library's writer makes.
+#[test]
+fn a_quit_closes_the_screens_first_with_a_songs_save_standing_still_too() {
+    quit_while_saves_stand_still("a_quit_closes_the_screens_first_with_a_songs_save_standing_still_too", true);
+}
+
+/// Changes the outputs, the sources and the mixer in a copy where saves of them stand still.
+fn change_what_stands_still(run: &Run, copy: &Copy<'_>) {
     copy.ok(&["screen", "add", "audience", "Cover", "on", "window"]);
     let feed = run.file("feed.json");
     std::fs::write(&feed, "{}").expect("the feed");
@@ -1846,6 +1854,18 @@ fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
         &["mixer", "name", "1", "Pastor"][..],
     ] {
         assert_eq!(copy.ok(change).data["applied"], true, "the reply says it isn't saved{}", run.context());
+    }
+}
+
+fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
+    let Some(run) = Run::new(name) else { return };
+    let song = put_song(&run, "Alpha", "Alpha words");
+    let song_has = || std::fs::read_to_string(&song).is_ok_and(|text| text.contains("Changed"));
+    let still = if with_a_song { "outputs,sources,mixer,room,songs" } else { "outputs,sources,mixer,room" };
+    let mut copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", still)]);
+    change_what_stands_still(&run, &copy);
+    if with_a_song {
+        copy.ok(&["slide", "text", "Alpha", "1", "Changed"]);
     }
     let files = [("outputs", "127.0.0.1"), ("sources", "feed.json"), ("mixer", "Pastor")];
     let has = |(name, words): &(&str, &str)| {
@@ -1858,7 +1878,10 @@ fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
     });
     say(&format!("the screens' windows closed {:?} after Quit", began.elapsed()));
     assert!(copy.wait_exit(Duration::from_secs(13)).is_none(), "gone with changes not saved{}", run.context());
-    assert!(!files.iter().any(has), "the saves stood still{}", run.context());
+    assert!(!files.iter().any(has) && !song_has(), "the saves stood still{}", run.context());
+    let log = run.log();
+    let at = |words: &str| log.find(words).unwrap_or_else(|| panic!("no {words:?}{}", run.context()));
+    assert!(at("closed the screens' windows") < at("quitting: saving"), "the screens first{}", run.context());
     for (name, _) in &files {
         let said = run.log().matches(&format!("quitting still waits for {name}:")).count();
         assert_eq!(said, 1, "{name}: said once{}", run.context());
@@ -1866,6 +1889,7 @@ fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
     std::fs::write(run.data.join("answers"), "").expect("the folder answers");
     copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
     assert!(files.iter().all(has), "all three are saved{}", run.context());
+    assert_eq!(song_has(), with_a_song, "the song too{}", run.context());
     let copy = run.start(&[]);
     let notices = copy.ok(&["notices"]).text;
     assert!(!notices.contains("could not save"), "{notices}{}", run.context());
@@ -1874,6 +1898,32 @@ fn a_quit_closes_the_screens_first_and_loses_nothing_when_saves_stand_still() {
     assert_eq!(copy.ok(&["outputs"]).data[0]["paused"], true, "{}", run.context());
     copy.quit().assert_clean(&run);
     assert!(files.iter().all(has), "and still there{}", run.context());
+}
+
+/// Told to stop by the system while saves stand still, the app waits ten seconds for all of them
+/// together, and goes. The next start says once which changes weren't saved.
+#[cfg(unix)]
+#[test]
+fn told_to_stop_while_saves_stand_still_the_app_goes_and_the_next_start_names_them() {
+    let name = "told_to_stop_while_saves_stand_still_the_app_goes_and_the_next_start_names_them";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer")]);
+    change_what_stands_still(&run, &copy);
+    let began = Instant::now();
+    tell_to_stop(&[copy.child.id()]);
+    let ended = copy.ended_within(Duration::from_secs(30));
+    let gone = began.elapsed();
+    assert!(gone >= Duration::from_secs(9), "it waited: gone after {gone:?}{}", run.context());
+    assert!(ended.status.success() && !ended.log.contains("[crash]"), "{}{}", ended.status, run.context());
+    let told = |notices: &str| notices.contains("could not save your last changes to:");
+    let copy = run.start(&[]);
+    let notices = copy.ok(&["notices"]).text;
+    let named = ["outputs", "sources", "mixer"].iter().all(|name| notices.contains(name));
+    assert!(told(&notices) && named, "{notices}{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!told(&copy.ok(&["notices"]).text), "said once{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// Which videos' scaling was chosen is a file of its own beside the media list: a save of it that

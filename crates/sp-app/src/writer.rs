@@ -713,6 +713,9 @@ fn write_one(seq: u64, save: Save, left: &mut HashMap<PathBuf, Left>, slow: Opti
     if let Some(slow) = slow {
         std::thread::sleep(slow);
     }
+    if kind == Kind::Song {
+        crate::gear::here::stand_still("songs");
+    }
     let bytes = content();
     let temporary = kind.temporary(&path);
     let written = (|| {

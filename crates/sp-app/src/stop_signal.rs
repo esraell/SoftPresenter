@@ -34,8 +34,9 @@ use crate::applog::last_run::{self, Starting};
 use crate::host::LoopWaker;
 
 /// How long stopping may take with nothing left to write. A service's own limit can be as short
-/// as 20 seconds, after which systemd kills it.
-const AT_MOST: Duration = Duration::from_secs(12);
+/// as 20 seconds, after which systemd kills it; and the settings files saved apart from the writer may
+/// take ten of them (`gear::here::Saver::wait`).
+const AT_MOST: Duration = Duration::from_secs(15);
 /// How often it is looked whether files are still being written.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// A start told to stop after this long, its window still not up, hangs.

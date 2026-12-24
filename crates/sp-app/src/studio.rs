@@ -9926,10 +9926,15 @@ pub mod tests {
             titles(&state),
             ["1. Song 1", "2. Song 2", "3. Song 3", "10. Song 10", "20. Song 20", "100. Song 100"]
         );
-        // The other orders are as they were: by title, and the most slides first (songs with as
-        // many in the library's order).
+        let numbered = titles(&state);
+        // Its own order, whatever that is: not one the numbers give.
+        state.libraries[0].songs.reverse();
+        assert_eq!(titles(&state), numbered.iter().rev().cloned().collect::<Vec<_>>());
+        state.libraries[0].songs.reverse();
+        // The other orders: by title, a number in it as a number (2 before 10), and the most slides
+        // first (songs with as many in the library's order).
         state.song_order = crate::kept::SongOrder::AZ;
-        assert_eq!(titles(&state), loaded);
+        assert_eq!(titles(&state), numbered);
         state.song_order = crate::kept::SongOrder::Longest;
         assert_eq!(
             titles(&state),

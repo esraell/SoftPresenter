@@ -779,15 +779,20 @@ mod tests {
             let reply = outputs.command(&words, Asked::Computer);
             assert!(reply.ok, "{line}: {}", reply.text);
         };
+        // As a computer that quits: stopped, and saved.
+        let stopped = |outputs: &mut Outputs| {
+            outputs.stop();
+            outputs.saver().wait();
+        };
         let mut church = at(Some("church"));
         run(&mut church, "add osc 127.0.0.1:9 --rate 5");
         assert!(church.feed().listening());
-        church.stop();
+        stopped(&mut church);
         for told in [true, false] {
             let mut office = at(Some("office"));
             assert!(!office.feed().listening(), "never switched on there");
             assert_eq!(office.elsewhere, told, "said once");
-            office.stop();
+            stopped(&mut office);
         }
         let mut office = at(Some("office"));
         run(&mut office, "set osc-1 rate=9");
@@ -795,18 +800,18 @@ mod tests {
         run(&mut office, "resume osc-1");
         assert!(office.feed().listening());
         run(&mut office, "pause osc-1");
-        office.stop();
+        stopped(&mut office);
         let shared = std::fs::read_to_string(config::path_in(&folder)).expect("saved");
         assert!(!shared.contains("paused"), "not for every computer: {shared}");
         let mut church = at(Some("church"));
         assert!(church.feed().listening() && !church.elsewhere, "still on at the first");
         assert_eq!(church.configs[0].rate, Some(9), "with the change");
-        church.stop();
+        stopped(&mut church);
         // A computer that can't be told from others: on until it quits.
         let mut unknown = at(None);
         run(&mut unknown, "resume osc-1");
         assert!(unknown.feed().listening());
-        unknown.stop();
+        stopped(&mut unknown);
         assert!(!at(None).feed().listening());
         let _ = std::fs::remove_dir_all(&folder);
     }
