@@ -203,8 +203,6 @@
   "settings.screens.back": "Todas las pantallas",
   "settings.screens.add": "Añadir una pantalla",
   "settings.screens.add.about": "Elige adónde va y cómo se ve",
-  "settings.screens.add_stream": "Añadir una pantalla para la retransmisión",
-  "settings.screens.add_stream.about": "Las palabras, abajo, sobre tu cámara",
   "settings.screens.tech.unplugged": "{name} · no está enchufado",
   "settings.screens.tech.ndi": "NDI {name} · 1920 × 1080 · {rate}",
   "settings.screens.tech.fill_key": "relleno y clave",

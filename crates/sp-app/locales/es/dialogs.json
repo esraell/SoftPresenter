@@ -32,7 +32,6 @@
   "dialogs.media_used.stage_layouts": ["{n} diseño del escenario", "{n} diseños del escenario"],
   "dialogs.delete_theme": "¿Eliminar el tema “{name}”?",
   "dialogs.delete_theme.main": "Es el tema principal: las presentaciones y las diapositivas de la Biblia usarán en su lugar el tema incluido.",
-  "dialogs.delete_theme.stream": "La pantalla para la retransmisión lo usa: sin él, la retransmisión recibe las palabras del tema principal, sobre toda la imagen.",
   "dialogs.used_for.both": "Canciones y Biblia",
   "dialogs.used_for.songs": "Canciones",
   "dialogs.used_for.bible": "Biblia",

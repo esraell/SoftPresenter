@@ -520,20 +520,6 @@ const BUILTIN_BIBLE_TEMPLATE: Uuid = Uuid::from_u128(3);
 /// The id of the built-in theme Bible slides start with ([`Theme::builtin_bible`]).
 pub const BIBLE_THEME_ID: Uuid = Uuid::from_u128(0xb1b1);
 
-/// The id of the theme a screen for the stream is drawn with ([`Theme::builtin_stream`]), and the
-/// name it is given (in English, as [`BUILTIN_THEME`]'s). One id, so a second stream screen uses
-/// the theme the first one brought, as the church has changed it.
-pub const STREAM_THEME: (Uuid, &str) = (Uuid::from_u128(0x57_2ea3), "Over the camera");
-
-/// The ids and English names of that theme's templates, named as the built-in theme's are. The
-/// ids are its own: a slide that names one of the main theme's templates gets, on the stream, the
-/// one that suits it.
-pub const STREAM_TEMPLATES: [(Uuid, &str); 3] = [
-    (Uuid::from_u128(0x57_2ea3_0001), BUILTIN_TEMPLATES[0].1),
-    (Uuid::from_u128(0x57_2ea3_0002), BUILTIN_TEMPLATES[1].1),
-    (Uuid::from_u128(0x57_2ea3_0003), BUILTIN_TEMPLATES[2].1),
-];
-
 /// A theme: any number of templates, and a colour behind them all.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "ThemeOnDisk")]
@@ -1292,52 +1278,6 @@ impl Theme {
             .chain(bible)
             .chain([LazyLock::force(&BLANK_TEMPLATE).clone()])
             .collect(),
-            background: None,
-            background_picture: None,
-            background_picture_name: None,
-            versions: Vec::new(),
-            end_look: EndLook::default(),
-        }
-    }
-
-    /// The theme for a screen a streaming program lays over its camera: the words low on the
-    /// picture, each line on a dark band of its own, so nothing is left there while no words are
-    /// up. A song in both its languages where it has both; a verse in the first translation
-    /// alone, with its reference. Its boxes end above the copyright line.
-    pub fn builtin_stream() -> Theme {
-        let low = |role: Role, y: f32, h: f32, size: f32, min_size: f32, valign: VAlign| BoxStyle {
-            shadow: false,
-            valign,
-            line_fill: LineFill { on: true, color: Rgba { a: 184, ..Rgba::BLACK }, full_width: false },
-            ..builtin_box(role, SlideRect { x: 120.0, y, w: 1680.0, h }, size, min_size, Rgba::WHITE, 0.0)
-        };
-        let main = |y, h, size, min_size| low(Role::primary(), y, h, size, min_size, VAlign::Bottom);
-        let translation = BoxStyle {
-            fill: Rgba::rgb(226, 222, 214),
-            weight: 500,
-            ..low(Role::translation(), 864.0, 140.0, 40.0, 24.0, VAlign::Top)
-        };
-        let reference = BoxStyle { weight: 500, ..low(Role::reference(), 948.0, 56.0, 32.0, 22.0, VAlign::Middle) };
-        let [two, one, verse] = STREAM_TEMPLATES;
-        let template = |(id, name): (Uuid, &str), boxes: Vec<BoxStyle>, bible: bool| ThemeTemplate {
-            id,
-            name: name.to_owned(),
-            boxes,
-            objects: Vec::new(),
-            in_front: Vec::new(),
-            songs: !bible,
-            bible,
-            free_form: false,
-        };
-        let (id, name) = STREAM_THEME;
-        Theme {
-            id,
-            name: name.to_owned(),
-            templates: vec![
-                template(two, vec![main(680.0, 172.0, 50.0, 28.0), translation], false),
-                template(one, vec![main(744.0, 260.0, 60.0, 32.0)], false),
-                template(verse, vec![main(640.0, 296.0, 46.0, 26.0), reference], true),
-            ],
             background: None,
             background_picture: None,
             background_picture_name: None,
@@ -2365,44 +2305,6 @@ mod tests {
         let two = slide_with(&[Role::primary(), Role::translation()]);
         let one = slide_with(&[Role::primary()]);
         assert_ne!(theme.place_on(&two, Some(&Role::primary())), theme.place_on(&one, Some(&Role::primary())));
-    }
-
-    /// The theme for the stream: everything low on the picture and clear of the copyright line,
-    /// nothing that would stay over the camera without words, a song in both its languages where
-    /// it has both, and a verse in the first translation with its reference, whichever theme's
-    /// template the slide names.
-    #[test]
-    fn the_streams_theme_is_low_with_songs_in_both_languages_and_verses_in_the_first() {
-        let theme = Theme::builtin_stream();
-        assert_eq!((theme.id, theme.name.as_str()), STREAM_THEME);
-        assert_eq!(Theme::from_json(&theme.to_json()), Ok(theme.clone()), "it is kept as any theme is");
-        assert!(theme.background.is_none() && theme.background_picture.is_none());
-        for template in &theme.templates {
-            assert!(template.objects.is_empty(), "{}: a shape would stay with no words up", template.name);
-            for style in &template.boxes {
-                assert!(style.rect.y >= 600.0 && style.rect.y + style.rect.h <= 1020.0, "{:?}", style.rect);
-                assert!(style.line_fill.on && !style.line_fill.full_width && style.scaling == Scaling::TextDown);
-            }
-            for (at, one) in template.boxes.iter().enumerate() {
-                for other in &template.boxes[at + 1..] {
-                    assert!(one.rect.y + one.rect.h <= other.rect.y, "{}: one box over another", template.name);
-                }
-            }
-        }
-        let shown = |slide: &Slide| -> (Uuid, Vec<Role>) {
-            let template = theme.template_for(slide).expect("a template");
-            (template.id, theme.shown(slide).objects.iter().filter_map(|object| object.role.clone()).collect())
-        };
-        let [two, one, verse] = STREAM_TEMPLATES.map(|(id, _)| id);
-        let both = [Role::primary(), Role::translation()];
-        assert_eq!(shown(&slide_with(&both)), (two, both.to_vec()));
-        assert_eq!(shown(&slide_with(&both[..1])), (one, vec![Role::primary()]));
-        // Named for the main theme, its template isn't here: the one that suits the slide is taken.
-        let named = Slide { template: Some(BUILTIN_TEMPLATES[1].0), ..slide_with(&both) };
-        assert_eq!(shown(&named), (two, both.to_vec()));
-        let roles = [Role::primary(), Role::reference(), Role::translation(), Role::translation_reference()];
-        let passage = Slide { template: Some(BIBLE_TEMPLATE), ..slide_with(&roles) };
-        assert_eq!(shown(&passage), (verse, vec![Role::primary(), Role::reference()]));
     }
 
     #[test]

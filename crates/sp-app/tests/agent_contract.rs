@@ -4615,41 +4615,6 @@ fn song_source(pack: std::sync::Arc<std::sync::Mutex<Vec<u8>>>) -> String {
     address
 }
 
-/// The stream's theme deleted, and a screen for the stream added again in the same run: the theme
-/// is brought back and its file is there, not refused as one changed outside the app, and the next
-/// start has it. (Its id, and so its file's name, is always the same.)
-#[test]
-fn the_streams_theme_deleted_and_brought_back_is_saved_again() {
-    let Some(run) = Run::new("the_streams_theme_deleted_and_brought_back_is_saved_again") else { return };
-    let theme = "Over the camera";
-    let saved = || {
-        let files = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
-        files.map(|entry| entry.path()).any(|path| {
-            path.extension().is_some_and(|ending| ending == "sptheme")
-                && std::fs::read_to_string(&path).is_ok_and(|text| text.contains(theme))
-        })
-    };
-    let until = |there: bool, when: &str| {
-        let by = Instant::now() + Duration::from_secs(20);
-        while saved() != there {
-            assert!(Instant::now() < by, "{when}: the theme's file is {}", if there { "not there" } else { "there" });
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    };
-    let copy = run.start();
-    copy.ok(&["screen", "add", "stream"]);
-    until(true, "added");
-    copy.ok(&["theme", "delete", theme, "--yes"]);
-    until(false, "deleted");
-    copy.ok(&["screen", "add", "stream"]);
-    until(true, "added again");
-    copy.quit();
-    let copy = run.start();
-    let themes = copy.ok(&["themes"]);
-    assert!(themes.text().contains(theme), "{themes:?}");
-    copy.quit();
-}
-
 /// Waits until `words` answers with `said` in it.
 fn until_said(copy: &Copy<'_>, words: &[&str], said: &str) {
     let until = Instant::now() + Duration::from_secs(20);
@@ -7525,15 +7490,15 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         ),
         (
             &["screen", "add", "stage"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
         ),
         (
             &["screen", "add", "choir", "Loft"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
         ),
         (
             &["screen", "add"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME]",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic]",
         ),
         (&["screen", "set", "Lobby", "name=Foyer"], "The screen Lobby: called Foyer."),
         (
@@ -7619,11 +7584,11 @@ fn the_timer_message_macro_screen_and_bible_commands_answer_as_they_always_did()
         (&["screen", "delete"], "usage: Which screen?"),
         (
             &["screen", "foo"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (
             &["screen"],
-            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen add stream [NAME] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
+            "usage: screen add audience|stage NAME [on display NAME|window|ndi NAME|decklink NAME|automatic] | screen set SCREEN key=value… | screen SCREEN voxlive on|off | screen delete SCREEN --yes",
         ),
         (&["bible", "rows", "KJV"], "The Bible page shows KJV."),
         (&["bible", "rows", "KJV", "SYN"], "The Bible page shows KJV, then SYN."),
@@ -7761,11 +7726,9 @@ fn a_timers_messages_macros_screens_or_bibles_dry_run_names_what_the_real_call_t
     // added or changed.
     let before = copy.ok(&["screens"]).data().clone();
     let main = before[0]["name"].as_str().expect("a screen").to_owned();
-    for words in [
-        &["screen", "add", "audience", "Web", "on", "ndi", "Web"][..],
-        &["screen", "set", &main, "output=ndi:Web"],
-        &["screen", "add", "stream"],
-    ] {
+    for words in
+        [&["screen", "add", "audience", "Web", "on", "ndi", "Web"][..], &["screen", "set", &main, "output=ndi:Web"]]
+    {
         let dry: Vec<&str> = ["--dry-run"].into_iter().chain(words.iter().copied()).collect();
         let dry = copy.sp(&dry);
         assert!(dry.ok(), "{words:?}: {}", dry.reply);

@@ -558,26 +558,6 @@ impl OnDisplay {
     }
 }
 
-/// The words a screen for the stream shows in place of the show while somebody lines it up over
-/// the camera: in that screen's NDI picture and nowhere else (no window, no other output, no stage
-/// screen's picture of it, no preview). It is gone at `until` by this thread's own clock, whatever
-/// the window is doing, and never carried over when the thread starts over.
-///
-/// Not a use of Identify: that lays a colour and a name over every screen, and ends their fades.
-#[derive(Clone, Debug)]
-pub struct TestLine {
-    screen: Uuid,
-    slide: Arc<Slide>,
-    until: Instant,
-}
-
-impl TestLine {
-    pub fn new(screen: Uuid, words: &str, until: Instant) -> TestLine {
-        let words = sp_model::Object::text(sp_model::Role::primary(), words);
-        TestLine { screen, slide: Arc::new(Slide::new(vec![words])), until }
-    }
-}
-
 pub enum OutputMsg {
     Show(Frame),
     /// The latest displayed text of all live values.
@@ -685,9 +665,6 @@ pub enum OutputMsg {
     /// Show each screen's own name on it, so the operator can tell them apart; an empty list
     /// goes back to the show.
     Identify(Vec<(Uuid, String, sp_model::Rgba)>),
-    /// The line to try one screen for the stream with (see `TestLine`), or `None` to take it away.
-    /// Only that screen's NDI picture is drawn again: a fade or a video on the others goes on.
-    TestLine(Option<TestLine>),
     /// The screens switched off that go on sending (on NDI or a DeckLink output): each is drawn
     /// as every screen of its kind is while that kind is switched off, black (clear, for a
     /// see-through one), with no sound, so a stream or switcher keeps it as a source.
@@ -3931,8 +3908,6 @@ struct Output {
     wall_since: Instant,
     wall_scenes: Vec<(Uuid, (u32, u32), vello::Scene)>,
     identify_theme: Arc<Theme>,
-    /// The line a screen for the stream is being tried with, if one is (see `TestLine`).
-    test_line: Option<TestLine>,
     /// The slide whose end of a song's mark the log has said was left out for want of room, so
     /// it says so once while that slide is up.
     end_mark_left_out: Option<Uuid>,
@@ -4596,7 +4571,6 @@ fn owe(owed: &mut std::collections::VecDeque<OutputMsg>, msg: OutputMsg) {
             | OutputMsg::Themes(_)
             | OutputMsg::Stage { .. }
             | OutputMsg::Dark(_)
-            | OutputMsg::TestLine(_)
             | OutputMsg::NdiSilent(_)
             | OutputMsg::NdiReceivers
             | OutputMsg::VideoOpening(_)
@@ -5551,7 +5525,6 @@ impl Output {
             wall_since: Instant::now(),
             wall_scenes: Vec::new(),
             identify_theme: Arc::new(Theme::builtin()),
-            test_line: None,
             end_mark_left_out: None,
             dark: Vec::new(),
             stage: Vec::new(),
@@ -5760,11 +5733,6 @@ fn look(output: &mut Output, rx: &Inbox) -> Result<Option<Woken>, Served> {
         Err(TryRecvError::Empty) => {}
         Err(TryRecvError::Disconnected) => return Err(Served::Closing),
     }
-    // The line a stream is tried with goes when its time is up, whatever else is going on (with
-    // what has been asked for meanwhile, if anything: `one_pass`).
-    if let Some(gone) = output.test_line_over(Instant::now()) {
-        output.draw_ndi_of(&HashSet::from([gone]));
-    }
     // A picture the GPU was too slow with a moment ago is drawn again when its time comes,
     // whatever else the thread is waiting for.
     if !output.draw_again_if_due() && output.draw_live_value_changes() {
@@ -5926,8 +5894,6 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
         // Whether the slide Next would put on an empty screen came: several that queued up while
         // the operator went through a list are one asking, for the last.
         let mut ahead_came = false;
-        // The screens for the stream whose test line came or went, or is out of time.
-        let mut lines_changed: HashSet<Uuid> = output.test_line_over(Instant::now()).into_iter().collect();
         // Until when the frame is waited for that follows an overlay with another message, prop
         // or copyright line (see `SHOW_FOLLOWS`); none once it has come.
         let (mut show_came, mut show_by) = (false, None::<Instant>);
@@ -5956,7 +5922,6 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                         | OutputMsg::VideoOpening(_)
                         | OutputMsg::PaintAhead(_)
                         | OutputMsg::LiveValues(_)
-                        | OutputMsg::TestLine(_)
                 );
             ndi_or_preview |= matches!(msg, OutputMsg::NdiReceivers | OutputMsg::PreviewScreen(_));
             match msg {
@@ -6127,10 +6092,6 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
                     output.ndi_fades.clear();
                     output.ndi_shown.clear();
                 }
-                OutputMsg::TestLine(line) => {
-                    let was = std::mem::replace(&mut output.test_line, line);
-                    lines_changed.extend(was.iter().chain(&output.test_line).map(|line| line.screen));
-                }
                 OutputMsg::Dark(dark) => {
                     // What each screen last sent is forgotten, so the change goes out at once.
                     if output.dark != dark {
@@ -6211,9 +6172,6 @@ fn one_pass(output: &mut Output, rx: &Inbox, mut woken: Option<Woken>) -> Result
             let owed = output.ndi_debt.owes() || output.ndi_lost.owed();
             if ndi_or_preview && ndi_count_needs_drawing(&output.ndi_seen(), &output.ndi_drawn_for, owed) {
                 output.draw_ndi();
-            }
-            if !lines_changed.is_empty() {
-                output.draw_ndi_of(&lines_changed);
             }
             // (A picture read with no fade under way has every screen drawn whole, which an
             // uncovered window then needs no more.)
@@ -6667,7 +6625,7 @@ impl Output {
     /// next; a wait that went on well past `most` is noted for the minute, and so is how late
     /// each wait ended that no message ended.
     fn idle_for(&mut self, most: Duration, rx: &Inbox) -> Result<OutputMsg, RecvTimeoutError> {
-        let most = self.live_values_in().into_iter().chain(self.test_line_in()).fold(most, Duration::min);
+        let most = self.live_values_in().map_or(most, |due| most.min(due));
         self.end_pass();
         self.fine_timer_for(Some(most));
         let asked = Instant::now();
@@ -8158,23 +8116,14 @@ impl Output {
                 None => self.ndi_target.get_or_insert_with(|| target_texture(&self.device, w, h)).clone(),
                 Some(_) => self.ndi_part_target(wide, high),
             };
-            let line = self.test_line_for(group.of, frame);
             // A window that has just painted this step of the fade at this size holds the
             // picture already.
-            let window = fading
-                .filter(|_| line.is_none())
-                .and_then(|_| windows.iter().copied().find(|index| self.window_is_ndi_picture(*index, group.of)));
-            let painted = match (line, window, fading) {
-                // The line it is tried with, in place of all it shows. It is not kept for the next
-                // picture to fade in over, and a fade goes on under it.
-                (Some(line), ..) => {
-                    let scene = self.test_line_scene(group.of, &line, frame, (wide, high));
-                    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-                    self.paint(&scene, &view, wide, high, see_through.is_some(), For::Ndi(group.of))
-                }
-                (None, Some(_), _) => Ok(()),
-                (None, None, Some(at)) => self.paint_ndi_fade(at, frame, &target),
-                (None, None, None) => {
+            let window =
+                fading.and_then(|_| windows.iter().copied().find(|index| self.window_is_ndi_picture(*index, group.of)));
+            let painted = match (window, fading) {
+                (Some(_), _) => Ok(()),
+                (None, Some(at)) => self.paint_ndi_fade(at, frame, &target),
+                (None, None) => {
                     // (A new slide that cuts in is kept from the start, as in a window.)
                     let new_slide = self.windows_behind.is_some_and(|behind| behind.new_picture);
                     let steady = if kept {
@@ -8365,7 +8314,6 @@ impl Output {
         let motion = self.screen_motion();
         let alone = |id: &Uuid| {
             motion.has_own_picture(*id)
-                || self.test_line.as_ref().is_some_and(|line| line.screen == *id)
                 || self.placings.parts.iter().any(|(have, _)| have == id)
                 || self.tested(*id).is_some()
                 || keys.iter().any(|(_, fill)| fill == id)
@@ -8460,50 +8408,6 @@ impl Output {
         let owed = if self.ndi_debt.owes() { NdiChange::Any } else { NdiChange::Nothing };
         self.send_ndi(&frame, owed);
         self.end_round();
-    }
-
-    /// [`Output::draw_ndi`] for these screens alone, whose own pictures have changed: no window is
-    /// drawn, and no other screen's fade or video is touched.
-    fn draw_ndi_of(&mut self, screens: &HashSet<Uuid>) {
-        self.round.begin();
-        let frame = self.frame.clone();
-        self.send_ndi_of(&frame, NdiChange::Any, Which::Only { screens, audience: false, stage: false }, &[]);
-        self.end_round();
-    }
-
-    /// The test line the screen `of` shows now, if it is that screen's and still in its time. As
-    /// any words, not while the screens are off, the screen itself is, or its slides are left out;
-    /// nor under a test pattern or Identify, which cover every screen, or the wall test picture
-    /// on this one. Only on a see-through audience screen that is no key, as a screen for the
-    /// stream is.
-    fn test_line_for(&self, of: Uuid, frame: &Frame) -> Option<Arc<Slide>> {
-        let line = self.test_line.as_ref().filter(|line| line.screen == of && line.until > Instant::now())?;
-        let shown = frame.enabled
-            && self.see_through(of).is_some()
-            && self.look_of(of).slides
-            && !self.dark.contains(&of)
-            && self.overlay.test_pattern.is_none()
-            && !self.identify.iter().any(|(have, ..)| *have == of)
-            && self.tested(of).is_none();
-        shown.then(|| line.slide.clone())
-    }
-
-    /// The test line as the screen's own theme lays its words out, on clear.
-    fn test_line_scene(&mut self, of: Uuid, line: &Slide, frame: &Frame, (w, h): (u32, u32)) -> vello::Scene {
-        let theme = screen_theme(&self.themes, of, &frame.theme);
-        let placement = self.placement_of(of);
-        let scene = sp_render::build_overlay_placed(&mut self.fonts, line, &theme, placement, w, h);
-        cut_covered_edges(scene, self.look_of(of).mask, placement, w, h)
-    }
-
-    /// Lets go of a test line whose time is up by `now`, and gives the screen that had it.
-    fn test_line_over(&mut self, now: Instant) -> Option<Uuid> {
-        self.test_line.take_if(|line| line.until <= now).map(|line| line.screen)
-    }
-
-    /// How long until the test line's time is up, if one is on.
-    fn test_line_in(&self) -> Option<Duration> {
-        self.test_line.as_ref().map(|line| line.until.saturating_duration_since(Instant::now()))
     }
 
     /// True while pictures for NDI are on their way back from the GPU.
@@ -11345,8 +11249,7 @@ impl Output {
         let for_cut = self.cut_said_in();
         #[cfg(not(target_os = "linux"))]
         let for_cut = None;
-        let for_line = self.test_line_in();
-        [for_memory, self.draw_again_in(), self.close_again_in(), self.live_values_in(), for_cut, for_line]
+        [for_memory, self.draw_again_in(), self.close_again_in(), self.live_values_in(), for_cut]
             .into_iter()
             .flatten()
             .min()
@@ -13105,65 +13008,6 @@ mod tests {
         let preview = Arc::<LivePreview>::default();
         let output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
         Some((output, device))
-    }
-
-    /// The line a stream is tried with is in that one screen's picture and no other's, never while
-    /// that screen would show no words, and gone when its time is up, by a wait that ends then.
-    #[test]
-    fn a_test_line_is_one_screens_alone_and_goes_when_its_time_is_up() {
-        let test = "a_test_line_is_one_screens_alone_and_goes_when_its_time_is_up";
-        let Some((mut output, _device)) = with_no_screens(test) else { return };
-        let stream = crate::screens::Screen::stream("Stream".to_owned(), "SoftPresenter Stream".to_owned());
-        let (room, id) = (Uuid::new_v4(), stream.id);
-        let mut frame = output.frame.clone();
-        frame.enabled = true;
-        output.looks = vec![(id, stream.look)];
-        assert!(output.test_line_for(id, &frame).is_none() && output.test_line_in().is_none());
-        let now = Instant::now();
-        let until = now + Duration::from_secs(3600);
-        output.test_line = Some(TestLine::new(id, "The words stand here", until));
-        assert!(output.test_line_for(id, &frame).is_some(), "the stream shows it");
-        assert!(output.test_line_for(room, &frame).is_none(), "the room doesn't");
-        assert!(output.test_line_in().is_some_and(|due| due <= until - now), "every wait ends by then");
-        // Where the screen would show no words, it shows no line.
-        frame.enabled = false;
-        assert!(output.test_line_for(id, &frame).is_none(), "the audience screens are off");
-        frame.enabled = true;
-        output.dark = vec![id];
-        assert!(output.test_line_for(id, &frame).is_none(), "the screen is switched off");
-        output.dark.clear();
-        output.overlay.test_pattern = Some(crate::props::TestPattern::Grid);
-        assert!(output.test_line_for(id, &frame).is_none(), "a test pattern is on every screen");
-        output.overlay.test_pattern = None;
-        let tested = crate::wall_test::Tested { id, of: id, name: "Stream".to_owned(), rate: String::new() };
-        output.wall_test = vec![tested];
-        assert!(output.test_line_for(id, &frame).is_none(), "the wall test picture is on this screen");
-        output.wall_test.clear();
-        output.looks = vec![(id, crate::screens::Look { see_through: None, ..stream.look })];
-        assert!(output.test_line_for(id, &frame).is_none(), "it is no screen for a stream any more");
-        output.looks = vec![(id, stream.look)];
-        assert!(output.test_line_for(id, &frame).is_some());
-        // Up to its time, and not after; a drawing made late doesn't show it either.
-        assert_eq!(output.test_line_over(until - Duration::from_millis(1)), None);
-        assert_eq!(output.test_line_over(until), Some(id));
-        assert!(output.test_line.is_none() && output.test_line_in().is_none());
-        output.test_line = Some(TestLine::new(id, "The words stand here", now));
-        assert!(output.test_line_for(id, &frame).is_none(), "its time was up before this drawing");
-    }
-
-    /// A line whose time is up is let go of with the message in hand, before that message is done:
-    /// where messages wait each time round, the thread never comes to look for one itself.
-    #[test]
-    fn a_test_line_goes_when_its_time_is_up_while_messages_wait() {
-        let test = "a_test_line_goes_when_its_time_is_up_while_messages_wait";
-        let Some((mut output, _device)) = with_no_screens(test) else { return };
-        let (window, rx) = channel();
-        let rx = Inbox::new(rx);
-        output.test_line = Some(TestLine::new(Uuid::new_v4(), "The words stand here", Instant::now()));
-        window.send(OutputMsg::Shutdown).unwrap();
-        let ended = one_pass(&mut output, &rx, Some(Ok(OutputMsg::NextPictureCame)));
-        assert!(matches!(ended, Err(Served::Closing)));
-        assert!(output.test_line.is_none(), "it still stands");
     }
 
     /// A driver that held the screens' thread until the window had made another device: the panic
