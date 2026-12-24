@@ -3029,14 +3029,14 @@ body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
    how it comes in and from where. The window keeps its size whatever is found (room for two rows). */
 .ui-sheet.ndi-sheet { width: min(760px, 100%); } .ndi-sheet .ui-sb { gap: 14px; padding: 8px 20px 14px; align-content: start; min-height: 384px; }
 .ndi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.ndi-card { display: grid; gap: 2px; padding: 7px 7px 9px; border-radius: 10px; text-align: left; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
+.ndi-card { display: grid; align-content: start; gap: 2px; padding: 7px 7px 9px; border-radius: 10px; text-align: left; background: var(--key); box-shadow: 0 2px 0 #000, inset 0 1px 0 rgba(255,255,255,.09); transition: transform .16s cubic-bezier(.3, 1.7, .5, 1), box-shadow .16s; }
 .ndi-card:hover, .ndi-card:focus-visible { background: var(--key-hi); } .ndi-card:active { transform: translateY(2px); box-shadow: none; transition-duration: .04s; }
 .ndi-card.on { box-shadow: 0 0 0 2px var(--hot), 0 2px 0 #000; }
 .ndi-pic { display: block; aspect-ratio: 16 / 9; border-radius: 6px; position: relative; margin-bottom: 7px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.07); }
 .ndi-pic > i { position: absolute; z-index: 1; font-style: normal; }
 .ndi-tick { right: 6px; top: 6px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; background: rgba(0,0,0,.78); color: #fff; } .ndi-tick svg { width: 10px; height: 10px; }
 .ndi-nosig { inset: 0; display: grid; place-items: center; font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
-.ndi-nm { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 3px; } .ndi-nm b { font: 700 11.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ndi-nm { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 3px; } .ndi-nm b { font: 700 11.5px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
 .ndi-nm .lamp { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #0c0c0c; box-shadow: 0 1px 0 rgba(255,255,255,.08); } .ndi-nm .lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
 .ndi-sub { padding-left: 18px; } .ndi-nm:not(:has(.lamp)) + .ndi-sub { padding-left: 3px; }
 /* the window itself in the dashboard's look: a dark module, its title in the headings' type, Close and Cancel as keys */
@@ -3047,10 +3047,22 @@ body.md3 .media-h { flex-wrap: nowrap; gap: 8px; }
 .ndi-sheet .ui-sf .btn { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; padding: 0 16px; height: 32px; }
 .ndi-sheet .ui-sf .sub { font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .07em; color: var(--faint); }
 .ndi-line, .ndi-lost { background: #0e0e0e; box-shadow: inset 0 0 0 1px #222; }
-.ndi-sub { font-size: 11.5px; line-height: 15px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ndi-sub { font-size: 11.5px; line-height: 15px; color: var(--dim); min-width: 0; overflow-wrap: anywhere; } .ndi-known { display: none; }      /* a name is never cut: it takes the lines it needs */
 .ndi-empty { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 300px; text-align: center; } .ndi-empty b { font-size: 15px; } .ndi-empty span { color: var(--dim); max-width: 400px; }
 .ndi-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 9px 9px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); font-size: 12.5px; }
 .ndi-lost { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 9px; background: var(--well, #151515); color: var(--dim); } .ndi-lost b { color: var(--ink); }
+/* On a phone the inputs are a list, a row each, as the lists on Service are: the whole name, and under it where it comes from
+   and what is known of it. No picture is sent of one, so there is no room kept for it; its tick stands at the row's end. */
+@media (--phone) {
+  .ndi-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .ndi-card { grid-template-columns: minmax(0, 1fr) auto; align-content: center; column-gap: 12px; row-gap: 3px; min-height: 56px; padding: 10px 14px; border-radius: 12px; }
+  .ndi-sheet .ui-sb { min-height: 0; }      /* a phone held sideways is lower than the window's own height: the list scrolls, and the line under it stays under it */
+  .ndi-card .ndi-nm, .ndi-card .ndi-nm + .ndi-sub.ndi-sub { grid-column: 1; padding-left: 0; }
+  .ndi-card .ndi-nm b { font: 600 16px/1.25 var(--font); text-transform: none; letter-spacing: 0; }
+  .ndi-card .ndi-sub { font-size: 13px; line-height: 1.3; } .ndi-card .ndi-known { display: inline; }
+  .ndi-card .ndi-pic { grid-column: 2; grid-row: 1 / span 2; align-self: center; aspect-ratio: auto; margin: 0; background: none !important; box-shadow: none; overflow: visible; }
+  .ndi-card .ndi-pic::before, .ndi-card .ndi-pic > i:not(.ndi-tick) { display: none; } .ndi-card .ndi-pic > .ndi-tick { position: static; width: 22px; height: 22px; }
+}
 /* a stand-in for an input's live picture, in the sample only (never on a page that runs the app), in the chooser's cards and on an NDI tile: a lit room with someone moving in it,
    each input at its own pace, so the cards read as live and differ from each other. Still with reduce motion. */
 .ndi-mov { overflow: hidden; position: relative; }
@@ -3067,9 +3079,9 @@ body.dash .pg-ctx .in-row { gap: 9px; }
 body.dash .vd-handle .lamp.in-lamp.run { background: var(--hot); box-shadow: 0 0 0 3px color-mix(in srgb, var(--hot) 25%, transparent), 0 0 9px 2px color-mix(in srgb, var(--hot) 55%, transparent); }
 .in-say { flex: 1; min-width: 0; padding: 0 2px; font: 500 12px/1.25 var(--font); color: var(--ink); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .in-name { display: none; }
-@media (--phone) {      /* the phone's bar has no line above it that names the input; and a card there is too small for a tick beside its kind */
+@media (--phone) {      /* the phone's bar has no line above it that names the input; */
   .in-say:empty { display: none; } .in-name { display: block; flex: 1; min-width: 0; padding: 0 2px; font: 500 12px/1.25 var(--font); color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .ndi-nosig.rm-content { justify-items: start; padding-left: 6px; }
+  .in-name { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 }
 body.dash .in-deep .in-stat b { font-size: 11.5px; font-weight: 500; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* the readout's figure keeps one width, so its words start at the same place for a slide, a video and a live input */
@@ -3535,7 +3547,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="media"] .bin.rows { gap: 10px; align-content: start; }
   body.ph2[data-ph="media"] .bin.rows .clip { width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
   body.ph2[data-ph="media"] .bin.rows .clip .pic { border-radius: 8px; overflow: hidden; outline: 0; box-shadow: none; }
-  body.ph2[data-ph="media"] .bin.rows .clip .nm { font: 600 14px/1.2 var(--font); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 8px 4px 0; }
+  body.ph2[data-ph="media"] .bin.rows .clip .nm { font: 600 14px/1.2 var(--font); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 8px 4px 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
   body.ph2[data-ph="media"] .bin.rows .clip.on { box-shadow: inset 0 0 0 2px var(--hot); background: color-mix(in srgb, var(--hot) 16%, var(--key)); }
   body.ph2[data-ph="media"] .bin.rows .clip.on .nm { color: var(--hot); }
   /* Live: the page scrolls as one, so a tab's keys are never squeezed under the layer keys */
