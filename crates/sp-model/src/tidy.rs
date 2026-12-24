@@ -434,7 +434,7 @@ fn tidy_line(line: &str, fixes: &mut CharFixes) -> String {
 }
 
 /// A title's letters and spaces tidied, on one line.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let mut ignored = CharFixes::default();
     let plain = plain_characters(&text.replace(['\n', '\r', '\u{2028}', '\u{2029}'], " "), &mut ignored);
     tidy_line(&plain, &mut ignored)

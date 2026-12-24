@@ -32,7 +32,7 @@ use crate::{
     carried::{
         CarriedFile, CarriedItem, CarriedPlaylist, LeftBehind, LeftKind, MOST_CARRIED_ITEMS, MOST_CARRIED_PLAYLISTS,
     },
-    tidy::nfc,
+    tidy::{nfc, one_line},
 };
 
 /// The most items of all the playlists of one file; any more are counted and left out, as are
@@ -81,17 +81,21 @@ pub struct ProPlaylists {
 /// A song's key is its place in the folder `Libraries`, with `/` between the parts
 /// (`Main/Lantern Song.pro`), or its file's name alone when the file says no more; never a whole
 /// path. The song may be missing or another by that name: pass the songs found to
-/// [`match_pro_songs`].
+/// [`match_pro_songs`]. A key isn't cleaned as names are, so it can be matched: never show it.
 ///
 /// **A path here is only text from a stranger's file.** Never open a song by its key; look it up
-/// among the songs read from the library's own folder. A [`CarriedFile::path`] is whole (as on the
-/// computer the file was made on) or from the program's own folder, and may be anything: before it
-/// is so much as looked at, it must be held to the rules for the paths in song documents, which
-/// refuse one that climbs out of its folder (`..`), leads to a server (looking there can send the
-/// user's sign-in to it), is a link, or doesn't end as a picture, video or sound does.
+/// among the songs read from the library's own folder. Addresses and paths of pictures, videos and
+/// sounds are handed over as they stand: a [`CarriedFile::path`] is whole (as on the computer the
+/// file was made on) or from the program's own folder, and may be `//server/share/…`,
+/// `\\server\share\…` or climb with `..`. **Whoever opens them must refuse those**, before so much as
+/// looking whether they are there, as looking at a server can send the user's sign-in to it; and
+/// must hold them to the other rules for the paths in song documents too: no links, and only what
+/// ends as a picture, video or sound does.
 ///
-/// A file that isn't one of these, or is damaged in a part that is read, is refused, and so is one over the
-/// limits of size and text; past the limits of count and depth, what is left out is counted.
+/// A file that isn't one of these, or is damaged in a part that is read, is refused, and so is one
+/// over the limits of size and text, or one that has its playlists only in the newer form later
+/// versions know ([`Reason::NewerPlaylists`]). Past the limits of count and depth, what is left out
+/// is counted, and so is a field that holds another sort of value than it should.
 pub fn read_pro_playlists(bytes: &[u8]) -> Result<ProPlaylists, Reason> {
     if bytes.len() > LARGEST_PRO_FILE {
         return Err(Reason::DocumentTooLarge);
@@ -158,22 +162,30 @@ impl Reading {
     /// two can't be taken for each other, as a field that is a number in one is a message or text
     /// in the other; nor can a song document for either.
     fn outer<'a>(&mut self, bytes: &'a [u8]) -> Result<(ProListsOf, &'a [u8]), Reason> {
-        let (mut wrapped, mut bare, mut of, mut root) = (true, true, 0, None);
+        let (mut wrapped, mut bare, mut of, mut root) = (true, true, None, None);
+        let mut newer = false;
         for read in Fields::of(bytes) {
             let (field, value) = read?;
             let (number, message) = (matches!(value, Value::Number(_)), matches!(value, Value::Bytes(_)));
             match field {
                 2 => {
                     (wrapped, bare) = (wrapped && number, bare && message);
-                    of = number_of(&value);
+                    of = Some(number_of(&value));
                 }
                 3 => {
                     (wrapped, bare) = (wrapped && message, bare && number);
                     root = Some(bytes_of(&value));
                 }
+                // Where the newest definitions keep the lists, in another form. In the message by
+                // itself they are other things.
+                7 | 8 => newer |= says(&value),
                 12 | 13 => (wrapped, bare) = (false, bare && message),
                 _ => {}
             }
+        }
+        let in_root = root.is_some_and(|root| any_says(root, &[12, 13]));
+        if wrapped && newer && of.is_some() && !in_root {
+            return Err(Reason::NewerPlaylists);
         }
         // Which kind of list it is (3) is said by every one: without it, it is something else.
         let Some(root) = root.filter(|_| wrapped != bare) else { return Err(DAMAGED) };
@@ -181,11 +193,12 @@ impl Reading {
             return Ok((ProListsOf::Unknown, bytes));
         }
         let of = match of {
-            1 => ProListsOf::Services,
-            2 => ProListsOf::Media,
-            3 => ProListsOf::Sounds,
+            Some(1) => ProListsOf::Services,
+            Some(2) => ProListsOf::Media,
+            Some(3) => ProListsOf::Sounds,
             _ => ProListsOf::Unknown,
         };
+        self.other_sorts(bytes, &[1, 4, 5, 6], &[], "")?;
         let mut roots = 0;
         for read in Fields::of(bytes) {
             match read? {
@@ -218,6 +231,7 @@ impl Reading {
     /// of what waits, its first on the very top.
     fn node<'a>(&mut self, node: &Waiting<'a>, is_root: bool, waiting: &mut Vec<Waiting<'a>>) -> Result<(), Reason> {
         let name = self.name(first_bytes(node.message, 2)?)?;
+        self.other_sorts(node.message, &[1, 2, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16], &[3, 4, 10, 11], &name)?;
         let (mut kind, mut inside, mut items, mut timed, mut follows) = (0, None, None, false, false);
         for read in Fields::of(node.message) {
             match read? {
@@ -256,12 +270,12 @@ impl Reading {
         let mut cut = 0;
         for read in Fields::of(inside.unwrap_or_default()) {
             match read? {
-                (1, value) => {
+                (1, Value::Bytes(message)) => {
                     let known = self.playlists.len() + self.folders.len() + waiting.len() + children.len();
                     if node.deep > MOST_FOLDERS_DEEP || known >= MOST_CARRIED_PLAYLISTS {
                         cut += 1;
                     } else {
-                        children.push(bytes_of(&value));
+                        children.push(message);
                     }
                 }
                 _ => self.left.add(LeftKind::Unknown, 1, &name),
@@ -308,13 +322,13 @@ impl Reading {
         let mut items = Vec::new();
         for read in Fields::of(message) {
             match read? {
-                (1, value) => {
+                (1, Value::Bytes(message)) => {
                     if items.len() == MOST_CARRIED_ITEMS || self.items == MOST_ITEMS {
                         self.left.add(LeftKind::Cut, 1, list);
                         continue;
                     }
                     self.items += 1;
-                    items.push(self.item(bytes_of(&value))?);
+                    items.push(self.item(message)?);
                 }
                 _ => self.left.add(LeftKind::Unknown, 1, list),
             }
@@ -323,11 +337,13 @@ impl Reading {
     }
 
     /// One item. One made from a plan online holds the plan's item, and in it the item of this
-    /// library it was linked to, which is the one that comes.
+    /// library it was linked to, which is the one that comes. A place kept can hold an item the
+    /// same way. Each is gone into once.
     fn item(&mut self, message: &[u8]) -> Result<CarriedItem, Reason> {
         let mut item = self.parts(message)?;
-        let (mut planned, mut heading) = (false, false);
+        let (mut planned, mut kept, mut heading) = (false, false, false);
         if let Some((6, plan)) = item.what {
+            self.other_sorts(plan, &[1, 2], &[], "")?;
             let (mut of_plan, mut linked) = (&[][..], &[][..]);
             for read in Fields::of(plan) {
                 match read? {
@@ -338,11 +354,30 @@ impl Reading {
             }
             let linked = self.parts(linked)?;
             planned = true;
+            self.other_sorts(of_plan, &[5], &[1], "")?;
             heading = plan_heading(of_plan)?;
             // Its own name, else the linked item's, else the plan's.
             let names = [item.name, linked.name, first_bytes(of_plan, 5)?];
             item = ItemParts {
                 name: names.into_iter().find(|name| !is_blank(name)).unwrap_or_default(),
+                what: linked.what,
+                hidden: item.hidden || linked.hidden,
+                marked: item.marked || linked.marked,
+            };
+        }
+        if let Some((8, place)) = item.what {
+            self.other_sorts(place, &[1], &[], "")?;
+            let mut linked = &[][..];
+            for read in Fields::of(place) {
+                match read? {
+                    (1, value) => linked = bytes_of(&value),
+                    _ => self.left.add(LeftKind::Unknown, 1, ""),
+                }
+            }
+            let linked = self.parts(linked)?;
+            (kept, heading) = (true, false);
+            item = ItemParts {
+                name: if is_blank(item.name) { linked.name } else { item.name },
                 what: linked.what,
                 hidden: item.hidden || linked.hidden,
                 marked: item.marked || linked.marked,
@@ -364,14 +399,9 @@ impl Reading {
             Some((3, heading)) => self.heading(heading, name),
             Some((4, song)) => self.song(song, name),
             Some((5, cue)) => self.cue(cue, name),
-            Some((8, place)) => {
-                // A place kept, which can hold an item of its own: what that means isn't described.
-                self.count(LeftKind::Unknown, !place.is_empty(), &name);
-                Ok(CarriedItem::Other(name))
-            }
-            // A plan's item linked to nothing here: a heading of the plan, or a place kept.
-            None if planned => Ok(if heading { CarriedItem::Heading(name) } else { CarriedItem::Other(name) }),
-            // None the reader knows, or a plan's item in a plan's item.
+            // Nothing held or linked to: a heading of the plan, or a place kept.
+            None if planned || kept => Ok(if heading { CarriedItem::Heading(name) } else { CarriedItem::Other(name) }),
+            // None the reader knows, or a plan's item or a kept place in another.
             _ => {
                 self.left.add(LeftKind::Unknown, 1, &name);
                 Ok(CarriedItem::Other(name))
@@ -380,6 +410,7 @@ impl Reading {
     }
 
     fn parts<'a>(&mut self, message: &'a [u8]) -> Result<ItemParts<'a>, Reason> {
+        self.other_sorts(message, &[1, 2, 3, 4, 5, 6, 7, 8], &[9], "")?;
         let mut parts = ItemParts::default();
         for read in Fields::of(message) {
             match read? {
@@ -398,6 +429,7 @@ impl Reading {
     }
 
     fn heading(&mut self, message: &[u8], name: String) -> Result<CarriedItem, Reason> {
+        self.other_sorts(message, &[1, 2], &[], &name)?;
         for read in Fields::of(message) {
             match read? {
                 (1, color) => self.count(LeftKind::Looks, any_says(bytes_of(&color), &[1, 2, 3, 4]), &name),
@@ -409,6 +441,7 @@ impl Reading {
     }
 
     fn song(&mut self, message: &[u8], name: String) -> Result<CarriedItem, Reason> {
+        self.other_sorts(message, &[1, 2, 4, 5], &[3], &name)?;
         let (mut key, mut order_id, mut order) = (String::new(), false, &[][..]);
         for read in Fields::of(message) {
             match read? {
@@ -440,11 +473,13 @@ impl Reading {
     /// An item that does something by itself: it shows a picture or video, or plays a sound, which
     /// comes; or it is a camera, a web page, a slide or another action, which doesn't.
     fn cue(&mut self, message: &[u8], name: String) -> Result<CarriedItem, Reason> {
+        self.other_sorts(message, &[2, 10], &[], &name)?;
         let mut left = ProLeftOut::default();
         left.note(Part::Slide, message);
         let (mut shown, mut slides, mut more): (Option<Item>, usize, usize) = (None, 0, 0);
         for read in Fields::of(message) {
             let (10, action) = read? else { continue };
+            self.other_sorts(bytes_of(&action), &[20, 23], &[], &name)?;
             left.note(Part::Action, bytes_of(&action));
             for read in Fields::of(bytes_of(&action)) {
                 match read? {
@@ -500,12 +535,25 @@ impl Reading {
         self.left.add(kind, usize::from(there), name);
     }
 
-    /// A name to hand over: one line, with nothing round it, of at most [`MOST_NAME`] characters.
+    /// Counts the fields of a message that hold another sort of value than they should: a number
+    /// where a message or text belongs (`messages`), or the other way round (`numbers`). Nothing
+    /// is read from such a field.
+    fn other_sorts(&mut self, message: &[u8], messages: &[u64], numbers: &[u64], name: &str) -> Result<(), Reason> {
+        for read in Fields::of(message) {
+            let (field, value) = read?;
+            let wrong = (messages.contains(&field) && !matches!(value, Value::Bytes(_)))
+                || (numbers.contains(&field) && !matches!(value, Value::Number(_)));
+            self.count(LeftKind::Unknown, wrong, name);
+        }
+        Ok(())
+    }
+
+    /// A name to hand over: made clean ([`clean_name`]), of at most [`MOST_NAME`] characters.
     fn name(&mut self, bytes: &[u8]) -> Result<String, Reason> {
         // A character is four bytes at most: no more is looked at, however long it says it is.
         let start = &bytes[..bytes.len().min(MOST_NAME * 4)];
-        let text = String::from_utf8_lossy(start);
-        let mut letters = text.trim().chars().map(|c| if c.is_control() { ' ' } else { c });
+        let clean = clean_name(&String::from_utf8_lossy(start));
+        let mut letters = clean.chars();
         let name: String = letters.by_ref().take(MOST_NAME).collect();
         if letters.next().is_some() || start.len() < bytes.len() {
             self.left.add(LeftKind::Cut, 1, &name);
@@ -517,6 +565,7 @@ impl Reading {
     /// The ways an address names its file, and the known folder of the second.
     fn places(&mut self, url: &[u8]) -> Result<(Vec<String>, ProFolder), Reason> {
         self.fits(url.len())?;
+        self.other_sorts(url, &[1, 2, 4], &[], "")?;
         url_names(url)
     }
 
@@ -529,6 +578,14 @@ impl Reading {
         self.text += length;
         self.fits(self.text)
     }
+}
+
+/// A name on one line, its spaces and invisible letters tidied as a song's title is, without the
+/// marks that turn the direction of writing, which could make it read as another.
+fn clean_name(text: &str) -> String {
+    let turns = |c: &char| matches!(*c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let plain: String = text.chars().filter(|c| !turns(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    one_line(&plain)
 }
 
 /// Whether an item of a plan online is a heading there.
@@ -685,8 +742,12 @@ impl ProSongKnown {
 /// What [`match_pro_songs`] couldn't settle: the titles of the items, one for each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProSongsMatched {
-    /// How many items found their song.
+    /// How many items found their song, those found by name only among them.
     pub found: usize,
+    /// Those found by their file's name only, as the playlist gives no place in the libraries (it
+    /// names a file elsewhere, or a name alone): it may be another song, or another copy of it, so
+    /// the person must be told to check.
+    pub by_name: Vec<String>,
     /// Those whose song isn't among the songs found.
     pub missing: Vec<String>,
     /// Those that could be either of two songs or more: none was chosen.
@@ -698,10 +759,11 @@ pub struct ProSongsMatched {
 
 /// Joins the songs in playlists to the songs found in the library, giving each item its song's
 /// key. A song is the one at the place the playlist says (letters' case and how accents are
-/// written aside, as both systems hold them equal), or, when the playlist says only a file's name,
-/// the one song of that name. The place of another song of the same name is never guessed: such an
-/// item, and one whose song isn't there, is named, and its key stays what the playlist says, which
-/// is no song's.
+/// written aside, as both systems hold them equal). When the playlist gives no place in the
+/// libraries, but a name alone or a file elsewhere, it is the one song of that file name, and the
+/// item is named as found by name only ([`ProSongsMatched::by_name`]). Between two songs of the name
+/// none is guessed: such an item, and one whose song isn't there, is named, and its key stays what
+/// the playlist says.
 ///
 /// An order an item asks for is left on it when its song has one of that name and it isn't the
 /// song's own.
@@ -715,10 +777,9 @@ pub fn match_pro_songs(playlists: &mut [CarriedPlaylist], songs: &[ProSongKnown]
     let mut matched = ProSongsMatched::default();
     for item in playlists.iter_mut().flat_map(|playlist| &mut playlist.items) {
         let CarriedItem::Song { key, title, arrangement } = item else { continue };
-        let mut there: &[usize] = places.get(&folded(key)).map_or(&[][..], Vec::as_slice);
-        if there.is_empty() && !key.contains('/') {
-            there = files.get(&folded(key)).map_or(&[][..], Vec::as_slice);
-        }
+        let by_name = !key.contains('/');
+        let known = if by_name { &files } else { &places };
+        let there: &[usize] = known.get(&folded(key)).map_or(&[][..], Vec::as_slice);
         let song = match there {
             [] => {
                 matched.missing.push(title.clone());
@@ -727,7 +788,7 @@ pub fn match_pro_songs(playlists: &mut [CarriedPlaylist], songs: &[ProSongKnown]
             [one] => &songs[*one],
             // Places the two systems hold equal, and a disk that doesn't: the one written the same.
             several => {
-                let mut same = several.iter().map(|&at| &songs[at]).filter(|song| song.key == *key);
+                let mut same = several.iter().map(|&at| &songs[at]).filter(|song| !by_name && song.key == *key);
                 let (Some(one), None) = (same.next(), same.next()) else {
                     matched.several.push(title.clone());
                     continue;
@@ -736,9 +797,12 @@ pub fn match_pro_songs(playlists: &mut [CarriedPlaylist], songs: &[ProSongKnown]
             }
         };
         matched.found += 1;
+        if by_name {
+            matched.by_name.push(title.clone());
+        }
         key.clone_from(&song.key);
         let Some(asked) = arrangement.take() else { continue };
-        let mut named = song.orders.iter().enumerate().filter(|(_, order)| order.trim() == asked);
+        let mut named = song.orders.iter().enumerate().filter(|(_, order)| clean_name(order) == asked);
         match (named.next(), named.next()) {
             (Some((at, _)), None) if Some(at) == song.own => {}
             // By the name as the song has it.
@@ -972,7 +1036,7 @@ mod tests {
             ("a slide of its own", action_item("It", 23), LeftKind::Unknown),
             ("nothing", holding("It", 5, &[]), LeftKind::Unknown),
             ("a kind from a later version", holding("It", 98, b"new"), LeftKind::Unknown),
-            ("a place holding an item", holding("It", 8, &field(1, &song("Tide", "Tide.pro"))), LeftKind::Unknown),
+            ("a place in a place", holding("It", 8, &field(1, &holding("", 8, &[]))), LeftKind::Unknown),
         ] {
             let (items, read) = items_of(&[heading("Before"), item, heading("After")]);
             assert_eq!(items.len(), 3, "{what}");
@@ -1053,6 +1117,7 @@ mod tests {
         let songs = ["Main/Tide.pro", "Youth/Tide.pro", "Old/Lantern.pro", "Main/\u{c9}t\u{e9}.pro"].map(known);
         let matched = match_pro_songs(&mut read.playlists, &songs);
         assert_eq!(matched.found, 4);
+        assert_eq!(matched.by_name, ["Lantern"]);
         assert_eq!(matched.several, ["Some Tide"]);
         assert_eq!(matched.missing, ["Moved", "Gone"], "one of that name in another library may be another song");
         let expected = [
@@ -1065,6 +1130,80 @@ mod tests {
             carried("Main/Gone.pro", "Gone"),
         ];
         assert_eq!(read.playlists[0].items, expected);
+    }
+
+    #[test]
+    fn a_song_named_at_another_place_is_said_to_be_found_by_name_only() {
+        let elsewhere = holding("Tide", 4, &field(1, &url("file:///Users/anna/Desktop/Tide.pro", 0, "")));
+        let (_, read) = items_of(&[elsewhere, song("In its place", "Libraries/Main/Tide.pro")]);
+        // In a library, or beside them.
+        for place in ["Main/Tide.pro", "Tide.pro"] {
+            let mut playlists = read.playlists.clone();
+            let matched = match_pro_songs(&mut playlists, &[known(place)]);
+            assert_eq!(matched.by_name, ["Tide"], "{place}");
+            assert_eq!(playlists[0].items[0], carried(place, "Tide"));
+        }
+        let matched = match_pro_songs(&mut read.playlists.clone(), &["Main/Tide.pro", "Tide.pro"].map(known));
+        assert_eq!((matched.found, matched.several), (1, vec!["Tide".to_owned()]));
+    }
+
+    #[test]
+    fn a_kept_place_that_holds_a_song_hands_it_over() {
+        let held = |name: &str| holding(name, 8, &field(1, &song("Tide", "Libraries/Main/Tide.pro")));
+        let (items, read) = items_of(&[held(""), held("Closing song"), holding("Closing", 8, &[])]);
+        let expected = [
+            carried("Main/Tide.pro", "Tide"),
+            carried("Main/Tide.pro", "Closing song"),
+            CarriedItem::Other("Closing".into()),
+        ];
+        assert_eq!(items, expected);
+        assert!(read.left.is_empty(), "{:?}", read.left);
+    }
+
+    #[test]
+    fn playlists_in_the_newer_form_are_said_to_be_newer_not_damaged() {
+        let node = field(7, &[field(1, &uuid("node")), field(2, b"Sunday")].concat());
+        let without = [number(2, 1), node.clone()].concat();
+        let empty = [file(1, &[]), node.clone()].concat();
+        assert_eq!(read_pro_playlists(&without), Err(Reason::NewerPlaylists));
+        assert_eq!(read_pro_playlists(&empty), Err(Reason::NewerPlaylists));
+        // With playlists in the form this reader knows, those come, and the other is counted.
+        let both = read_pro_playlists(&[file(1, &[playlist("Sunday", &[])]), node].concat()).unwrap();
+        assert_eq!(both.playlists.len(), 1);
+        assert_eq!(left(&both), [(LeftKind::Unknown, 1)]);
+    }
+
+    #[test]
+    fn a_known_field_with_another_sort_of_value_is_counted() {
+        let in_item = |item: Vec<u8>| file(1, &[playlist("It", &[item])]);
+        for (what, bytes) in [
+            ("the items of a list", file(1, &[list("It", 1, &number(13, 5))])),
+            ("the lists in a folder", file(1, &[list("It", 1, &number(12, 5))])),
+            ("an item", file(1, &[list("It", 1, &field(13, &number(1, 5)))])),
+            ("a list", [number(2, 1), field(3, &field(12, &number(1, 5)))].concat()),
+            ("a list's kind", file(1, &[[field(2, b"It"), field(3, b"1")].concat()])),
+            ("an item's name", in_item([number(2, 5), field(3, &[])].concat())),
+            ("a song's address", in_item(holding("It", 4, &number(1, 5)))),
+            ("a song's place", in_item(holding("It", 4, &field(1, &number(4, 5))))),
+            ("a heading's colour", in_item(holding("It", 3, &number(1, 5)))),
+            ("what a kept place holds", in_item(holding("It", 8, &number(1, 5)))),
+        ] {
+            assert_eq!(left(&read_pro_playlists(&bytes).unwrap()), [(LeftKind::Unknown, 1)], "{what}");
+        }
+    }
+
+    #[test]
+    fn names_have_no_marks_that_turn_the_writing_and_nothing_invisible() {
+        let (items, read) = items_of(&[
+            heading("\u{202e}Wor\u{200b}ship\u{2069}\u{feff}"),
+            heading("One\u{2028}two\u{a0} three\t"),
+            song_in_order("Tide", "Libraries/Main/Tide.pro", "Sho\u{200b}rt"),
+        ]);
+        assert_eq!(items[..2], [CarriedItem::Heading("Worship".into()), CarriedItem::Heading("One two three".into())]);
+        assert!(read.left.is_empty(), "{:?}", read.left);
+        // The song's order by the same name, written with the same sign, is still the one.
+        let songs = [ProSongKnown { orders: vec!["Sho\u{200b}rt".into()], ..known("Main/Tide.pro") }];
+        assert!(match_pro_songs(&mut read.playlists.clone(), &songs).orders.is_empty());
     }
 
     #[test]

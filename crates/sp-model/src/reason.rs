@@ -68,6 +68,8 @@ pub enum Reason {
     DocumentTooLarge,
     /// Damaged, or not a song document.
     DocumentDamaged,
+    /// Playlists kept in a newer form than the one read, by a later version of their program.
+    NewerPlaylists,
     /// No slides in it.
     NoSlides,
     /// Neither words nor pictures in it.
@@ -148,6 +150,9 @@ impl fmt::Display for Reason {
             Reason::SongTooLong => "one of its songs is too long to be a song",
             Reason::DocumentTooLarge => "the file is too large to be a song",
             Reason::DocumentDamaged => "the file is damaged or isn't a song document",
+            Reason::NewerPlaylists => {
+                "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet"
+            }
             Reason::NoSlides => "it has no slides in it, or isn't a song document",
             Reason::NoWordsOrPictures => "it has no words or pictures in it, or isn't a song document",
             Reason::OnlyPictures => "it has pictures or videos but no words, and those don't come across yet",
@@ -247,6 +252,7 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::SongTooLong,
         Reason::DocumentTooLarge,
         Reason::DocumentDamaged,
+        Reason::NewerPlaylists,
         Reason::NoSlides,
         Reason::NoWordsOrPictures,
         Reason::OnlyPictures,
@@ -286,6 +292,7 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::SongTooLong
             | Reason::DocumentTooLarge
             | Reason::DocumentDamaged
+            | Reason::NewerPlaylists
             | Reason::NoSlides
             | Reason::NoWordsOrPictures
             | Reason::OnlyPictures
@@ -333,8 +340,8 @@ mod tests {
                 other => format!("reason {:?}", std::mem::discriminant(other)),
             })
             .collect();
-        // 34 kinds of reason besides Damaged, and 17 kinds of damage.
-        assert_eq!(kinds.len(), 34 + 17, "{all:#?}");
+        // 35 kinds of reason besides Damaged, and 17 kinds of damage.
+        assert_eq!(kinds.len(), 35 + 17, "{all:#?}");
         assert!(all.iter().all(|reason| !reason.to_string().is_empty()));
     }
 }
