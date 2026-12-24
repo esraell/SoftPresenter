@@ -3925,6 +3925,25 @@ fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
     }
 }
 
+/// Quitting doesn't wait for a picture of the operator's window that is still on its way. From
+/// two seconds after the start a picture asked for comes eight seconds late
+/// (SOFTPRESENTER_WINDOW_PICTURE_LATE), and the copy is told to quit a second into that wait. On
+/// a Mac the picture is on its way on a thread of the window's own then, which nothing may wait
+/// for: the copy must be gone long before the picture would have come.
+#[test]
+fn quitting_does_not_wait_for_the_windows_picture_on_its_way() {
+    let name = "quitting_does_not_wait_for_the_windows_picture_on_its_way";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_WINDOW_PICTURE_LATE", "8000@2"), ("SOFTPRESENTER_STRESS", "1")]);
+    std::thread::sleep(Duration::from_secs(3));
+    let quitting = Instant::now();
+    let quitted = copy.quit();
+    let took = quitting.elapsed();
+    say(&format!("{name}: with the window's picture eight seconds late, the copy had quit after {took:?}"));
+    assert!(took < Duration::from_secs(4), "quitting took {took:?}: it waited for the picture{}", run.context());
+    quitted.assert_clean(&run);
+}
+
 /// Runs `sp` with these words, `--json` and the timing switch (`SOFTPRESENTER_TRACE_CLI=1`), as a
 /// script would; it must be done. Its reply, its timing line, and how long it took as the test saw
 /// it.
