@@ -34,7 +34,7 @@ impl Gate {
         Gate { has_sound, ..Gate::default() }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn has_sound(&self) -> bool {
         self.has_sound
     }
