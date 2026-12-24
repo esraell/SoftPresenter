@@ -7469,6 +7469,8 @@ struct ColumnKept {
     fold: f32,
     keys: ColumnKeys,
     moved: Option<KeysMoved>,
+    /// While a press that [`keys_moved_catch`] took is held: the key it was meant for, if any.
+    pressed: Option<Option<Command>>,
 }
 
 /// The box's room changed at `at`, however it came to (its bar pressed, a video begun, ended or
@@ -7530,16 +7532,19 @@ fn box_just_turned(ui: &egui::Ui) -> bool {
 /// nothing. The keys work all along. Under a pointer that hasn't moved since, a press goes to the
 /// key that stood there before, so a double-click on Clear All is Clear All twice, one on MEDIA
 /// never reaches the key that took its place, and a click aimed at Clear All as a video ends by
-/// itself still clears; and one on a tool that starts a video never reaches Clear All. A press
-/// taken stays taken until it is let go, however long that is.
+/// itself still clears; and one on a tool that starts a video never reaches Clear All. Which
+/// key is meant is settled as the pointer is pressed, and a press taken stays taken until it is
+/// let go, however long that is and wherever the pointer slips to.
 ///
 /// Only the pointer: the keyboard, `sp`, the phones and a screen reader go past it.
 fn keys_moved_catch(ui: &egui::Ui, tools: Rect, fold: f32, keys: &ColumnKeys, commands: &mut Vec<Command>) {
-    let (now, pointer) = ui.input(|input| (input.time, input.pointer.interact_pos()));
-    let moved = ui.data_mut(|data| {
-        let moved = data.get_temp::<ColumnKept>(column_kept_id()).and_then(|kept| kept.moved);
-        data.insert_temp(column_kept_id(), ColumnKept { fold, keys: *keys, moved });
-        moved
+    let (now, pointer, origin) =
+        ui.input(|input| (input.time, input.pointer.interact_pos(), input.pointer.press_origin()));
+    let (moved, pressed) = ui.data_mut(|data| {
+        let before = data.get_temp::<ColumnKept>(column_kept_id());
+        let moved = before.and_then(|kept| kept.moved);
+        data.insert_temp(column_kept_id(), ColumnKept { fold, keys: *keys, moved, pressed: None });
+        (moved, before.and_then(|kept| kept.pressed))
     });
     let Some(moved) = moved else { return };
     let id = egui::Id::unique("right column keys moved");
@@ -7554,12 +7559,18 @@ fn keys_moved_catch(ui: &egui::Ui, tools: Rect, fold: f32, keys: &ColumnKeys, co
         over.min.y = moved.keys.iter().chain(keys).fold(over.min.y, |top, (key, _)| top.min(key.min.y));
     }
     let response = ui.interact(over, id, Sense::CLICK | Sense::DRAG);
-    if clicked_by_pointer(&response)
-        && let Some(at) = response.interact_pointer_pos()
-    {
-        let meant = if moved.still(Some(at)) { &moved.keys } else { keys };
-        if let Some((_, command)) = meant.iter().find(|(key, _)| key.contains(at)) {
-            commands.push(*command);
+    if held || response.is_pointer_button_down_on() || response.clicked() {
+        // As it was settled at the press; now, when this is the press.
+        let meant = pressed.unwrap_or_else(|| {
+            let at = origin.or(pointer)?;
+            let keys = if moved.still(Some(at)) { &moved.keys } else { keys };
+            keys.iter().find(|(key, _)| key.contains(at)).map(|(_, command)| *command)
+        });
+        if clicked_by_pointer(&response) {
+            commands.extend(meant);
+        } else {
+            let kept = ColumnKept { fold, keys: *keys, moved: Some(moved), pressed: Some(meant) };
+            ui.data_mut(|data| data.insert_temp(column_kept_id(), kept));
         }
     }
     // Drawn again without it as soon as the moment is over: until then it takes the presses.
@@ -15211,6 +15222,32 @@ pub mod tests {
             column.wait(2);
             column.click(at);
             assert_eq!((column.commands, column.tools), (vec![Command::ClearAll], 0), "{size:?}: as it ends");
+
+            // Pressed a little off where the pointer was, and let go a little further off: the key
+            // is the one the press was meant for.
+            let mut column = Column::new(zoom, size, true);
+            let at = column.key(media);
+            column.draw(vec![Event::PointerMoved(at)]);
+            column.state.video_live = None;
+            column.wait(2);
+            let (pressed, let_go) = (at + vec2(5.0, 0.0), at + vec2(7.0, 0.0));
+            column.draw(vec![Event::PointerMoved(pressed)]);
+            column.draw(vec![press(pressed, true)]);
+            column.draw(vec![Event::PointerMoved(let_go)]);
+            column.draw(vec![press(let_go, false)]);
+            let asked = (column.commands, column.tools);
+            assert_eq!(asked, (vec![Command::Clear(Layer::Media)], 0), "{size:?}: slipped");
+
+            // A tap where Clear All was, the pointer last seen elsewhere: a tool is there now, and
+            // it takes nothing yet.
+            let mut column = Column::new(zoom, size, true);
+            let at = column.key(clear_all);
+            column.draw(vec![Event::PointerMoved(pos2(100.0, 300.0))]);
+            column.state.video_live = None;
+            column.wait(2);
+            column.draw(vec![Event::PointerMoved(at), press(at, true)]);
+            column.draw(vec![press(at, false)]);
+            assert_eq!((column.commands, column.tools), (vec![], 0), "{size:?}: a tap from elsewhere");
 
             // The pointer moved to where Clear All is now: it works at once. A tool waits a moment.
             let mut column = Column::new(zoom, size, true);
