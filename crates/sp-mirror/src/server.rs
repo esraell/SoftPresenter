@@ -77,6 +77,10 @@ const MAX_VIDEOS: usize = 8;
 /// How long the end of a video stream is waited for. It takes a few milliseconds: its FFmpeg is
 /// ended, and its thread waits for nothing else.
 const VIDEO_ENDS_WITHIN: Duration = Duration::from_secs(1);
+/// The same where a newer one takes its place. One whose FFmpeg is only just starting can't be
+/// ended before it has started, which takes long on a slow computer, and the sender would be put
+/// off for it.
+const REPLACED_WITHIN: Duration = Duration::from_secs(3);
 /// How many times in ten seconds a sender may begin its sound (each is a new FFmpeg).
 const MAX_SOUNDS: usize = 8;
 /// The size and rate asked of a sender.
@@ -177,10 +181,10 @@ impl Video {
         !life.over
     }
 
-    /// Waits until its FFmpeg has gone, for [`VIDEO_ENDS_WITHIN`] at most: whether it has.
+    /// Waits until its FFmpeg has gone, for `most` at most: whether it has.
     /// (Nothing else may be locked meanwhile.)
-    fn ended(&self) -> bool {
-        let waited = self.changed.wait_timeout_while(self.life(), VIDEO_ENDS_WITHIN, |life| !life.gone);
+    fn ended(&self, most: Duration) -> bool {
+        let waited = self.changed.wait_timeout_while(self.life(), most, |life| !life.gone);
         waited.unwrap_or_else(PoisonError::into_inner).0.gone
     }
 }
@@ -414,7 +418,7 @@ impl Shared {
         // Then its pictures: once it is said to be over, no FFmpeg runs for it.
         if let Some(video) = &session.showing {
             video.stop();
-            if !video.ended() {
+            if !video.ended(VIDEO_ENDS_WITHIN) {
                 log("the video stream has not ended yet");
             }
         }
@@ -1158,7 +1162,7 @@ fn video_connection(shared: &Arc<Shared>, stream: TcpStream, peer: SocketAddr) {
     if let Some(older) = older {
         log("it takes the place of the one before it");
         older.stop();
-        if !older.ended() {
+        if !older.ended(REPLACED_WITHIN) {
             refused = Some("the video stream before this one did not end");
         }
         shared.pictures.forget_pictures(id);
@@ -1517,7 +1521,7 @@ mod tests {
         assert_eq!(shared.ask(IpAddr::from([10, 0, 0, 1]), Instant::now()).unwrap_err().why, "busy");
         assert!(!thread.is_finished(), "nothing of that waited");
         thread.join().unwrap();
-        assert!((VIDEO_ENDS_WITHIN..VIDEO_ENDS_WITHIN * 4).contains(&since.elapsed()), "{:?}", since.elapsed());
+        assert!((REPLACED_WITHIN..REPLACED_WITHIN * 4).contains(&since.elapsed()), "{:?}", since.elapsed());
         assert!(shared.state.lock().unwrap().session.is_none(), "never two: the session ends");
     }
 
