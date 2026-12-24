@@ -39,6 +39,7 @@
   "notices.save.services": "Не удалось сохранить списки: {error}",
   "notices.reason.disk_full": "диск заполнен",
   "notices.reason.not_allowed": "SoftPresenter не разрешено записывать туда",
+  "notices.reason.not_allowed_to_read": "SoftPresenter не разрешено читать этот файл",
   "notices.reason.read_only": "диск доступен только для чтения",
   "notices.reason.in_use": "файл открыт в другой программе",
   "notices.reason.kept_most": "уже сохранено копий: {n}",

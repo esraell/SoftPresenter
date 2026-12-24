@@ -39,6 +39,7 @@
   "notices.save.services": "Die Abläufe konnten nicht gespeichert werden: {error}",
   "notices.reason.disk_full": "der Datenträger ist voll",
   "notices.reason.not_allowed": "SoftPresenter darf dort nicht schreiben",
+  "notices.reason.not_allowed_to_read": "SoftPresenter darf die Datei nicht lesen",
   "notices.reason.read_only": "der Datenträger ist schreibgeschützt",
   "notices.reason.in_use": "ein anderes Programm hat die Datei geöffnet",
   "notices.reason.kept_most": "es gibt schon {n} Kopien davon",

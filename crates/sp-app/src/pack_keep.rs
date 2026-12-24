@@ -139,6 +139,13 @@ fn copy_one(folder: &Path, wanted: Wanted) -> std::io::Result<Copied> {
         Some(file) => match std::fs::read(file) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && stamp.is_none() => None,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                let why = crate::i18n::t(
+                    "notices.reason.not_allowed_to_read",
+                    "SoftPresenter isn't allowed to read the file",
+                );
+                return Err(std::io::Error::other(why));
+            }
             Err(e) => return Err(e),
         },
         None => None,

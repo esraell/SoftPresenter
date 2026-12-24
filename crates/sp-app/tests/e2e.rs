@@ -12459,7 +12459,10 @@ fn songs_a_pack_replaces_are_copied_first() {
             allow(0o644);
             copy.ok(&["song", "export", "Harbour", "--to", &alone]);
             allow(0o000);
-            copy.refused(&["song", "import", &alone, "--replace"], "no copy could be kept first (");
+            copy.refused(
+                &["song", "import", &alone, "--replace"],
+                "no copy could be kept first (SoftPresenter isn't allowed to read the file): Harbour",
+            );
             assert!(words(&copy, "Harbour").contains("at church"), "as it was{}", run.context());
             assert_eq!(backups(), Vec::<PathBuf>::new(), "no empty folder is left");
         }

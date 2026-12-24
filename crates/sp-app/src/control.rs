@@ -459,11 +459,10 @@ pub(crate) struct PacksAsked {
     /// What was said of the packs brought in (or refused) at once, and whether any came in.
     done: Vec<String>,
     ok: bool,
-    /// What was said of those still being brought in, their jobs, and whether `sp` waits for them
-    /// by itself.
+    /// What was said of those still being brought in, and their jobs, which `sp` waits for by
+    /// itself.
     going: Vec<String>,
     jobs: Vec<u64>,
-    wait: bool,
     /// The command named nothing but packs.
     alone: bool,
 }
@@ -492,9 +491,7 @@ impl PacksAsked {
         if let serde_json::Value::Object(map) = &mut reply.data {
             map.insert("jobs".to_owned(), serde_json::json!(self.jobs));
             map.insert("so_far".to_owned(), serde_json::json!({ "ok": ok, "text": so_far }));
-            if self.wait {
-                map.insert("wait".to_owned(), serde_json::json!(true));
-            }
+            map.insert("wait".to_owned(), serde_json::json!(true));
         }
     }
 }
@@ -1871,11 +1868,11 @@ pub fn run_client(args: Vec<String>) -> std::process::ExitCode {
         .unwrap_or_default();
     let reply = match reply.data.get("job").and_then(serde_json::Value::as_u64) {
         // Several song packs in one command: every one is waited for.
-        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, wait_for(job))).collect()),
+        _ if waits && !jobs.is_empty() => all_done(&reply, jobs.into_iter().map(|job| (job, job_done(job))).collect()),
         // A reply may ask to be waited for without --wait: a Bible file installed from the
         // command line answers with what came in, as it did before it was read in the
         // background.
-        Some(job) if waits && reply.ok => wait_for(job),
+        Some(job) if waits && reply.ok => job_done(job),
         _ => reply,
     };
     // A command that did what it was asked always says so.
@@ -1918,7 +1915,7 @@ pub(crate) fn unsent(problem: String) -> Reply {
 }
 
 /// Waits until the app's job is done, and gives how it went.
-fn wait_for(job: u64) -> Reply {
+fn job_done(job: u64) -> Reply {
     // One request the app answers when the job is done (`until job N`), asked again while it goes
     // on. An app from before `until` answers with no job in its reply, and is asked about the job
     // as before, less and less often.
@@ -6270,19 +6267,15 @@ impl crate::App {
                         return Err(format!("There is no file {}.", path.display()));
                     }
                     let before = self.last_job.take();
-                    let step = self.open_pack(path, Some(same), library, false);
-                    let copying = matches!(step, crate::pack_keep::Step::Copying(_));
-                    let said = step.said();
+                    let said = self.open_pack(path, Some(same), library, false).said();
                     let came_in = said.is_ok();
                     any_in |= came_in;
                     let said = said.unwrap_or_else(|problem| problem);
-                    // Its copies being made, or a large one being read: `sp` waits for the first
-                    // by itself, as nothing is in yet.
+                    // Its copies being made, or a large one being read: nothing is in yet.
                     match self.last_job {
                         Some(job) => {
                             asked.jobs.push(job);
                             asked.going.push(said);
-                            asked.wait |= copying;
                         }
                         None => {
                             self.last_job = before;
@@ -6292,7 +6285,8 @@ impl crate::App {
                     }
                 }
                 if !several && let Some(text) = asked.done.pop().or_else(|| asked.going.pop()) {
-                    let data = if asked.wait { serde_json::json!({ "wait": true }) } else { serde_json::Value::Null };
+                    let going = !asked.jobs.is_empty();
+                    let data = if going { serde_json::json!({ "wait": true }) } else { serde_json::Value::Null };
                     return if any_in { Ok(Reply::with(text, data)) } else { Err(text) };
                 }
                 // Said with the reply (`PacksAsked::add_to`).

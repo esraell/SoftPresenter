@@ -39,6 +39,7 @@
   "notices.save.services": "No se pudieron guardar las listas: {error}",
   "notices.reason.disk_full": "el disco está lleno",
   "notices.reason.not_allowed": "SoftPresenter no tiene permiso para escribir ahí",
+  "notices.reason.not_allowed_to_read": "SoftPresenter no tiene permiso para leer el archivo",
   "notices.reason.read_only": "el disco es de solo lectura",
   "notices.reason.in_use": "otro programa tiene abierto el archivo",
   "notices.reason.kept_most": "ya se conservan {n} copias",

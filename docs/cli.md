@@ -141,8 +141,8 @@ output sent to a file), or pipe it: `softpresenter.exe COMMAND | more`.
   What Undo brings back goes at once, as in the window, and `sp undo` puts it back: slides,
   playlists, items taken out of a playlist, libraries, audio playlists, timers, messages,
   props, macros and theme versions. An old `--yes` on those is let by.
-- **`--wait`** makes a command that runs in the background (a pack with videos, a large pack
-  import, a Bible download) wait until it is done; see [jobs](#undo-jobs-and-the-menu-bar).
+- **`--wait`** makes a command that runs in the background (a pack with videos, a Bible
+  download) wait until it is done (a song pack's import is waited for without it); see [jobs](#undo-jobs-and-the-menu-bar).
   `status --wait SECONDS` is something else: it waits for a change
   ([below](#waiting-for-a-change)), and `until` waits for one thing to be so
   ([below](#waiting-until-something-is-so)).
