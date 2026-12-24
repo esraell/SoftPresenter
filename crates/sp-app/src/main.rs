@@ -17112,21 +17112,8 @@ impl App {
     /// The slide being edited, found again by its id after its song's slides changed: `followed`
     /// is where it was and which it is. Gone, the slide now at `instead` (or the last) opens.
     fn follow_edited_slide(&mut self, followed: Option<(sp_engine::SlideRef, Uuid)>, instead: usize) {
-        let Some((at, id)) = followed else { return };
-        let Some(running) = self.running.as_mut() else { return };
-        let song = self.show.presentations().get(at.presentation);
-        match song.and_then(|song| home::edited_slide_place(song, id, instead)) {
-            // Still there: its draft goes with it, with the changes it can undo.
-            Some((slide, true)) => {
-                if let Some(draft) = running.home_state.editing.as_mut() {
-                    draft.at.slide = slide;
-                }
-            }
-            Some((slide, false)) => {
-                running.home_state.editing = EditDraft::of(&self.show, sp_engine::SlideRef { slide, ..at });
-            }
-            // No slides left (or no song): nothing to edit.
-            None => running.home_state.editing = None,
+        if let (Some((at, id)), Some(running)) = (followed, self.running.as_mut()) {
+            running.home_state.editor_follows_step(&self.show, at, id, instead);
         }
     }
 

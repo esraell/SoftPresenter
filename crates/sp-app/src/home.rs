@@ -3156,6 +3156,21 @@ impl HomeState {
         }
     }
 
+    /// After a change of the operator's own to the slides of the song open in the editor (its
+    /// Undo and Redo, a slide deleted): the slide open, `id`, which was at `at`, is found again
+    /// where it now is and shown as the song now has it, with the typing and the changes it can
+    /// undo and redo. (The editor's own copy would put back what was undone with the next letter
+    /// typed.) Gone, the slide now at `instead` (or the last) opens.
+    pub fn editor_follows_step(&mut self, show: &Show, at: SlideRef, id: sp_model::Uuid, instead: usize) {
+        let song = show.presentations().get(at.presentation);
+        self.editing = match song.and_then(|song| edited_slide_place(song, id, instead)) {
+            Some((_, true)) => self.editing.take().map(|open| open.as_in_song(show).unwrap_or(open)),
+            Some((slide, false)) => EditDraft::of(show, SlideRef { slide, ..at }),
+            // No slides left (or no song): nothing to edit.
+            None => None,
+        };
+    }
+
     /// The slides picked out of the song at `song`, and the one a menu or Enter acts on, kept by
     /// place, found again by their ids in the song as it is now (`was`: as it was). One that is
     /// gone isn't picked any more, so Delete never takes another slide in its place.
@@ -18338,6 +18353,63 @@ mod tests {
         let draft = state.editing.as_ref().expect("open");
         assert_eq!((draft.slide.objects.len(), draft.typing, draft.selected), (2, Some(words), Some(words)));
         assert_eq!(Some(draft.undo_depth()), steps);
+    }
+
+    /// The operator's Undo of a command's change to the slide open in the editor shows the slide
+    /// as the song has it again, so the next letter typed doesn't put the change back; and Undo
+    /// and Redo go on through the steps on both sides of it.
+    #[test]
+    fn undo_of_a_commands_change_to_the_open_slide_shows_in_the_editor() {
+        let (mut show, mut state) = song_open(&[("Verse 1", 2)], 1);
+        let id = state.editing.as_ref().expect("open").slide.id;
+        let in_song = |show: &Show| show.presentations()[0].slide(1).map(|(_, slide)| slide.clone()).expect("slide 2");
+        // A change in the editor, put in the song as the app puts it.
+        let put = |show: &mut Show, state: &HomeState| {
+            let slide = state.editing.as_ref().expect("open").slide.clone();
+            let song = show.presentations()[0].with_slide(1, slide).expect("slide 2");
+            show.edit_presentation(0, Arc::new(song), false);
+        };
+        let type_words = |show: &mut Show, state: &mut HomeState, words: &str| {
+            let draft = state.editing.as_mut().expect("open");
+            draft.break_run();
+            draft.record();
+            draft.slide.objects[0].set_text(words);
+            put(show, state);
+        };
+        // Undo or Redo of the command's step: the app puts that version of the song in.
+        let step = |show: &mut Show, state: &mut HomeState, song: &Arc<sp_model::Presentation>| {
+            show.replace_presentation_following(0, song.clone());
+            state.editor_follows_step(show, SlideRef { presentation: 0, slide: 1 }, id, 1);
+            assert_eq!(state.editing.as_ref().map(|draft| &draft.slide), Some(&in_song(show)));
+        };
+        type_words(&mut show, &mut state, "Typed first");
+        let before = show.presentations()[0].clone();
+        // `slide label SONG 2 End`, and an object put on it.
+        let mut changed = (*before).clone();
+        changed.groups[0].slides[1].label = Some("End".to_owned());
+        changed.groups[0].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        crate::slide_cli::put_following(&mut show, 0, changed);
+        state.slides_follow_song(&before, &show, 0);
+        let after = show.presentations()[0].clone();
+        type_words(&mut show, &mut state, "Typed after");
+        let typed = in_song(&show);
+        assert_eq!((typed.label.as_deref(), typed.objects.len()), (Some("End"), 2));
+        // Undo, Undo, Undo: the letters, the command's change, the letters before it.
+        assert!(state.editing.as_mut().expect("open").undo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show).objects[0].as_text(), Some("Typed first"));
+        step(&mut show, &mut state, &before);
+        assert_eq!((in_song(&show).label, in_song(&show).objects.len()), (None, 1));
+        assert!(state.editing.as_mut().expect("open").undo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show).objects[0].as_text(), Some("Verse 1 line 1"));
+        // Redo, Redo, Redo bring all three back.
+        assert!(state.editing.as_mut().expect("open").redo());
+        put(&mut show, &state);
+        step(&mut show, &mut state, &after);
+        assert!(state.editing.as_mut().expect("open").redo());
+        put(&mut show, &state);
+        assert_eq!(in_song(&show), typed);
     }
 
     /// Slides picked out in the list, and the one a menu or Enter acts on, are the same slides

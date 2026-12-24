@@ -818,11 +818,25 @@ impl EditDraft {
         self
     }
 
-    /// This draft once its song's slides were changed from outside the editor (`show` has the song
-    /// as it is now): on the same slide, found by its id wherever it now is, with what is typed,
-    /// picked and can be undone kept. `None` when the song no longer has the slide. The next
-    /// letters typed are an undo step of their own, as the song's change comes between.
+    /// This draft once its song's slides were changed from outside the editor, as
+    /// [`EditDraft::as_in_song`] makes it: a change of its own, so there is nothing to redo.
     pub fn after_song_changed(&self, show: &Show) -> Option<EditDraft> {
+        let mut now = self.as_in_song(show)?;
+        now.redo.clear();
+        Some(now)
+    }
+
+    /// Lets go of what can be undone and redone here.
+    pub fn forget_steps(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+
+    /// This draft with its slide as its song has it now (`show`): the same slide, found by its id
+    /// wherever it now is, with what is typed, picked and can be undone and redone kept. `None`
+    /// when the song no longer has the slide. The next letters typed are an undo step of their
+    /// own, as the song's change comes between.
+    pub fn as_in_song(&self, show: &Show) -> Option<EditDraft> {
         let song = show.presentations().get(self.at.presentation)?;
         let (slide, same) = crate::home::edited_slide_place(song, self.slide.id, self.at.slide)?;
         if !same {
@@ -835,10 +849,9 @@ impl EditDraft {
             EditDraft { slide: now.slide, ..was }
         } else {
             // The same serial: it is the same slide's draft, so its undo steps stay in the order.
-            let (undo, serial, grid) = (was.undo.clone(), was.serial, was.grid);
-            EditDraft { undo, serial, grid, ..now.going_on(&was) }
+            let (undo, redo, serial, grid) = (was.undo.clone(), was.redo.clone(), was.serial, was.grid);
+            EditDraft { undo, redo, serial, grid, ..now.going_on(&was) }
         };
-        now.redo.clear();
         now.break_run();
         Some(now)
     }
