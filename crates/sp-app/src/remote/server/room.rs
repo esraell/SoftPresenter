@@ -125,6 +125,8 @@ pub(super) async fn link(State(shared): State<Arc<Shared>>, request: Request) ->
 struct Gone {
     shared: Arc<Shared>,
     id: u64,
+    /// The main said it goes: it quit, or let go of the room.
+    goodbye: bool,
 }
 
 impl Drop for Gone {
@@ -138,7 +140,7 @@ impl Drop for Gone {
         });
         if mine {
             if let Ok(mut follow) = self.shared.follow.lock() {
-                follow.disconnect();
+                follow.disconnect(self.goodbye);
             }
             self.shared.backend.room_changed();
             self.shared.backend.log("The main computer's link closed.");
@@ -175,7 +177,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
     if let Some(before) = before {
         before.kick.kick(close::DISCONNECTED);
     }
-    let gone = Gone { shared: shared.clone(), id };
+    let mut gone = Gone { shared: shared.clone(), id, goodbye: false };
     // Listed first, then looked at: a main forgotten from here on is closed by the forget's own
     // sign-out; one forgotten since its connection was let in is caught now.
     if !shared.remembered(&device) {
@@ -268,6 +270,7 @@ async fn follow(shared: Arc<Shared>, mut socket: WebSocket, device: String, name
                         break;
                     }
                     Message::Close(frame) => {
+                        gone.goodbye = true;
                         // The main let go of the room: said in the box's status, and the room
                         // phone may take over, as when the main has gone.
                         if frame.is_some_and(|frame| frame.code == close::LET_GO) {

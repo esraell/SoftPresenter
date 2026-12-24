@@ -63,7 +63,8 @@ impl crate::App {
         let mut lines = vec![
             format!("AI assistants: {}.", level_words(level)),
             if held {
-                "Hold is on: AI assistants can't put anything on the screens, move on, take anything off or delete anything (sp agents hold off).".to_owned()
+                "Hold is on: AI assistants can't change anything people see, or delete anything (sp agents hold off)."
+                    .to_owned()
             } else {
                 "Hold is off.".to_owned()
             },
@@ -111,7 +112,7 @@ impl crate::App {
         running.home_window.request_redraw();
         let text = match (on, changed) {
             (true, true) => {
-                "AI assistants are on hold: they can't put anything on the screens, move on, take anything off or delete anything until sp agents hold off. Editing and reading go on."
+                "AI assistants are on hold: they can't change anything people see, or delete anything, until sp agents hold off. Reading goes on, and so does editing what isn't on the screens."
             }
             (true, false) => "AI assistants are on hold already.",
             (false, true) => {
@@ -237,6 +238,32 @@ impl crate::App {
                 None => "There is nothing to undo: the history keeps no change by this session.".to_owned(),
             },
         ))
+    }
+
+    /// What an assistant's own `undo` would take back now, for the question Live lock asks: in the
+    /// window's language, and which step of the history it is; or the refusal it would get.
+    pub(crate) fn assistant_undo_asked(&self, session: Option<&str>) -> Result<(String, String), Reply> {
+        let refused = |text: &str| Err(Reply::refused(Code::NothingDone, text));
+        let presentations: Vec<_> = self.show.presentations().iter().map(|song| song.id).collect();
+        let plan = self.history.plan_undo_by(session.unwrap_or_default(), |index| presentations.get(index).copied());
+        let step = plan.take.first().and_then(|when| self.history.undo.iter().find(|(_, at, _)| at == when));
+        let Some((step, when, _)) = step else {
+            return refused(
+                "There is nothing to undo: the history keeps no change by this session that is still its own to take back.",
+            );
+        };
+        let what = match step {
+            crate::ShowStep::Song(index, kept) => {
+                let now = self.show.presentations().get(*index);
+                let slides = now.map(|now| crate::control::changed_slides(now, kept)).unwrap_or_default();
+                format!(
+                    "{}{slides}",
+                    crate::i18n::tf("notices.undo.song", "a change to {title}", &[("title", &kept.title)])
+                )
+            }
+            crate::ShowStep::Removed(removed) => removed.label(),
+        };
+        Ok((what, format!("{when:?}")))
     }
 
     /// A step of the history as undoing it now says it, in English: the song and which of its

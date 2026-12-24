@@ -257,7 +257,7 @@ pub(crate) enum Screens {
     Now,
     /// They keep the slide as it was until it is next shown (Live Edit is off).
     WhenShown,
-    /// The slide on screen goes: the song has no slide at its place any more.
+    /// The slide on screen goes: the song doesn't have it any more.
     TakenOff,
 }
 
@@ -281,7 +281,7 @@ impl Screens {
             ),
             Screens::TakenOff => crate::i18n::t(
                 "control.plan.slide.screens_taken_off",
-                "The slide on the screens comes off: the song has no slide at its place any more.",
+                "The slide on the screens comes off: the song doesn't have it any more.",
             ),
         }
         .to_owned()
@@ -1096,9 +1096,10 @@ fn edited(after: Presentation, touched: Vec<usize>, words: String, data: Value, 
 
 /// What the screens do once `built` is put, while a slide of the song at `at` is on screen: a
 /// change to the objects of the slide on screen shows at once with Live Edit on, and else when
-/// it is next shown; any other change to the song shows at once, but the slide on screen comes
-/// off when the song has no slide at its place any more (`Show::replace_presentation`), and one
-/// kept on screen as it was, since a change made with Live Edit off, stays so until next shown.
+/// it is next shown; any other change to the song shows at once, the slide on screen staying
+/// there wherever in the song it now is, but it comes off when the song hasn't it any more
+/// (`App::change_song`), and one kept on screen as it was, since a change made with Live Edit
+/// off, stays so until next shown.
 fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     let after = built.after.as_ref()?;
     let live = desk.show().live().filter(|live| live.presentation == at)?;
@@ -1121,12 +1122,29 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
         (Some((shown, _)), Some(now)) => !Arc::ptr_eq(shown, now),
         _ => false,
     };
-    Some(if live.slide >= after.slide_count() {
+    let now = show.presentations().get(at)?;
+    let stays = if crate::slide_cli::share_slides(now, after) {
+        now.slide(live.slide).is_some_and(|(_, up)| after.slides().any(|(_, slide)| slide.id == up.id))
+    } else {
+        live.slide < after.slide_count()
+    };
+    Some(if !stays {
         Screens::TakenOff
     } else if held {
         Screens::WhenShown
     } else {
         Screens::Now
+    })
+}
+
+/// What the screens do once the song at `at` has the words of `after`, as Edit Words puts them
+/// (`App::put_song_as_edited`: its slides kept by place), while a slide of it is on screen.
+pub(crate) fn screens_of_new_words(show: &Show, at: usize, after: &Presentation, live_edit: bool) -> Option<Screens> {
+    let live = show.live().filter(|live| live.presentation == at)?;
+    Some(match (live.slide < after.slide_count(), live_edit) {
+        (false, _) => Screens::TakenOff,
+        (true, true) => Screens::Now,
+        (true, false) => Screens::WhenShown,
     })
 }
 
@@ -1643,7 +1661,7 @@ mod tests {
 
         fn put(&mut self, at: usize, song: Presentation) {
             self.put.push(at);
-            self.show.replace_presentation(at, Arc::new(song));
+            crate::slide_cli::put_following(&mut self.show, at, song);
         }
 
         fn put_edited(&mut self, at: usize, song: Presentation) -> bool {

@@ -400,7 +400,7 @@ impl View {
         self.grants.admit(super::grant::Caller::Session(token), args, live, count, &self.hold, now)
     }
 
-    /// Hold's refusal of a command that changes what is up (`Kind::Live`), while Hold is on: for an assistant at every
+    /// Hold's refusal of a command that changes what is up (`App::changes_whats_up`), while Hold is on: for an assistant at every
     /// level.
     pub fn hold_refusal(&self) -> Option<Refusal> {
         self.hold.refusal()

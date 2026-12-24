@@ -636,9 +636,17 @@ pub struct ReplyTo {
     held: Option<std::time::Instant>,
     /// A change sent with a key: its reply is kept when it is handed over ([`REPEATS`]).
     keyed: std::sync::Mutex<Option<KeyGuard>>,
+    /// An assistant's: the computer's paths in it are cut to file names, as in a page's
+    /// (`remote::reply_for_page`).
+    assistant: bool,
 }
 
 impl ReplyTo {
+    /// Notes that an assistant reads the reply, so the computer's folders stay out of it.
+    pub fn for_an_assistant(&mut self) {
+        self.assistant = true;
+    }
+
     pub fn waits_for_audio(&self) -> bool {
         self.waits_for_audio
     }
@@ -657,6 +665,7 @@ impl ReplyTo {
     /// Hands the reply over to be written. Gives it back when nobody waits for it any more (the
     /// connection gave up).
     pub fn send(&self, reply: Reply) -> Result<(), Reply> {
+        let reply = if self.assistant { crate::remote::reply_for_page(reply) } else { reply };
         if let Some(keyed) = self.keyed.lock().ok().and_then(|mut keyed| keyed.take()) {
             keyed.done(&reply);
         }
@@ -989,12 +998,16 @@ pub fn wait_for(args: &[String]) -> Option<Result<(Duration, Option<String>), St
 }
 
 /// Whether a command's reply may wait to hear whether a track can be played (`audio play`,
-/// `audio next`, `audio previous`; see `answer_audio`): the socket then answers it on a thread
-/// of its own, as it does a wait for a change.
+/// `audio next`, `audio previous`; see `answer_audio`), or whether the sound desk took a mute
+/// (`mixer mute`, `mixer unmute`, `mixer toggle`; see `answer_mixer`): the socket then answers it
+/// on a thread of its own, as it does a wait for a change.
 fn waits_for_audio(args: &[String]) -> bool {
     let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
-    word(0).as_deref() == Some("audio")
-        && matches!(word(1).as_deref(), Some("play" | "next" | "previous" | "prev" | "back"))
+    matches!(
+        (word(0).as_deref(), word(1).as_deref()),
+        (Some("audio"), Some("play" | "next" | "previous" | "prev" | "back"))
+            | (Some("mixer"), Some("mute" | "unmute" | "toggle"))
+    )
 }
 
 fn shows_media(args: &[String]) -> bool {
@@ -1262,7 +1275,7 @@ pub struct Waiter {
 
 /// How long a command's reply waits to hear whether the track it asked to play can be played
 /// (`audio play`, `audio next`, `audio previous`): if it is still opening then, the reply says
-/// the track plays.
+/// so.
 pub const AUDIO_WAIT: Duration = Duration::from_secs(5);
 
 /// How often a reply held for a track looks again at whether it is heard.
@@ -1309,6 +1322,9 @@ impl AudioReply {
     /// Keeps an outcome the player reported even if the track ends before replies are sent.
     pub(crate) fn note_outcome(held: &mut [Self], track: sp_model::Uuid, outcome: Result<(), &str>) {
         for reply in held.iter_mut().filter(|reply| reply.track == track && !reply.settled) {
+            if outcome.is_ok() {
+                reply.reply.put("sound", serde_json::json!("playing"));
+            }
             reply.settle(outcome.err().map(Reply::failed));
         }
     }
@@ -1330,11 +1346,23 @@ impl AudioReply {
         if self.settled {
             return true;
         }
+        let outcome_known = outcome.as_ref().map(Result::is_ok);
         let replacement = match audio_answer(&self.name, outcome, opening, self.until, now, all) {
             AudioAnswer::Held => return false,
-            AudioAnswer::AsMade => None,
+            AudioAnswer::AsMade => {
+                if matches!(outcome_known, Some(true)) {
+                    self.reply.put("sound", serde_json::json!("playing"));
+                }
+                None
+            }
             AudioAnswer::Waiting(words) => {
                 self.reply.text = words;
+                self.reply.put("sound", serde_json::json!("waiting_for_output"));
+                None
+            }
+            AudioAnswer::StillOpening(words) => {
+                self.reply.text = words;
+                self.reply.put("sound", serde_json::json!("opening"));
                 None
             }
             AudioAnswer::Refused(problem) => Some(Reply::failed(problem)),
@@ -1368,8 +1396,8 @@ pub(crate) enum AudioOpening<'a> {
 /// What becomes of a reply held for a track, from what the player says of the track now.
 #[derive(Debug, PartialEq, Eq)]
 enum AudioAnswer {
-    /// Sent as the command made it: the deck has started playing the track, the wait is
-    /// up, or the app is quitting with no outcome known.
+    /// Sent as the command made it: the deck has started playing the track, or the app is
+    /// quitting with no outcome known.
     AsMade,
     /// Refused, with why the track can't be played.
     Refused(String),
@@ -1380,6 +1408,9 @@ enum AudioAnswer {
     /// Sent now, saying the track waits for the sound output to start and plays once it does
     /// (in these words): it may wait much longer than a reply is held.
     Waiting(String),
+    /// Sent now, saying (in these words) that the track is still opening: the wait is up, and
+    /// whether it can be played isn't known yet.
+    StillOpening(String),
 }
 
 /// [`AudioAnswer`] for a track the player says `outcome` of (`audio::Player::outcome`), still
@@ -1427,6 +1458,11 @@ fn audio_answer(
             )),
             AudioOpening::Gone if !all => AudioAnswer::PutAside,
             AudioOpening::Pending if !all && now < until => AudioAnswer::Held,
+            AudioOpening::Pending if !all => AudioAnswer::StillOpening(tf(
+                "control.audio.still_opening",
+                "{name} is still opening. It plays once it is open; if it can't be played, SoftPresenter says so in its notices.",
+                &[("name", name)],
+            )),
             _ => AudioAnswer::AsMade,
         },
     }
@@ -1453,6 +1489,15 @@ fn audio_reply_without_wait(mut reply: Reply, name: &str) -> Reply {
     reply
 }
 
+/// A reply to a mute sent to the sound desk, held until the desk says it took it, says otherwise,
+/// or [`crate::mixer::MUTE_WAIT`] is up.
+pub(crate) struct MixerReply {
+    sent: crate::mixer::SentMute,
+    until: Instant,
+    reply: Reply,
+    send: Box<dyn FnOnce(Reply)>,
+}
+
 /// A media show reply waiting for the capture thread to start giving pictures or report a failure.
 pub(crate) struct CaptureReply {
     item: sp_model::Uuid,
@@ -1460,6 +1505,22 @@ pub(crate) struct CaptureReply {
     until: Instant,
     showing: Reply,
     send: Box<dyn FnOnce(Reply)>,
+}
+
+/// How a camera or capture card asked for by `media show` answered, as the reply's
+/// `data.camera`: one word for each outcome, beside the reply's own words.
+fn camera_word(state: &sp_capture::State) -> &'static str {
+    use sp_capture::{Problem, State};
+    match state {
+        State::Receiving => "showing",
+        State::Starting | State::Open => "no_picture_yet",
+        State::NotConnected | State::Failed(Problem::MissingDevice) => "not_connected",
+        State::Failed(Problem::InUse) => "in_use",
+        State::Failed(Problem::Refused) => "access_denied",
+        State::Failed(Problem::UnsupportedFormat) => "unsupported_format",
+        State::Failed(Problem::Unavailable | Problem::NoMediaFoundation) => "not_supported",
+        State::Failed(Problem::DetailsNotFound | Problem::Windows(_) | Problem::Other(_)) => "failed",
+    }
 }
 
 fn capture_show_reply(
@@ -1471,7 +1532,9 @@ fn capture_show_reply(
     visibility: crate::CaptureVisibility,
 ) -> Option<Reply> {
     let name = sp_model::ndi_short_name(source);
-    if !still_live {
+    let mut word = state.map_or("no_picture_yet", camera_word);
+    let reply = if !still_live {
+        word = "taken_off";
         Some(Reply::failed(format!("{name} was taken off the Media layer before it gave a picture.")))
     } else if let Some(reason) = state.and_then(crate::ndi_in::capture_open_reason) {
         Some(Reply::failed(crate::ndi_in::capture_retry_notice(source, &reason, visibility)))
@@ -1481,7 +1544,11 @@ fn capture_show_reply(
         Some(Reply::done(format!("{} {name} hasn't given a picture yet.", showing.text)))
     } else {
         None
-    }
+    };
+    reply.map(|mut reply| {
+        reply.put("camera", serde_json::json!(word));
+        reply
+    })
 }
 
 /// The parts of a change token, in its order: what `status` says, the playlists, the library.
@@ -1555,7 +1622,10 @@ fn ask(
 ) -> (Reply, Option<Unwritten>, Option<Turn>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let keyed = std::sync::Mutex::new(keyed);
-    deliver(Incoming { request, reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed } });
+    deliver(Incoming {
+        request,
+        reply: ReplyTo { to: tx, waits_for_audio, taken_up: None, held: None, keyed, assistant: false },
+    });
     match rx.recv_timeout(within) {
         Ok(Handed { reply, turn, _unwritten }) => (reply, Some(_unwritten), Some(turn)),
         Err(_) => (Reply::refused(Code::Timeout, NO_ANSWER), None, None),
@@ -2977,10 +3047,10 @@ AI assistants (docs/mcp.md; sp answers mcp and agents log itself, without the ap
                                agent-actions.jsonl in the data folder (the last 20 unless N)
   agents [status]              the level, Hold, the assistant sessions now, and whose changes
                                the history keeps
-  agents hold on|off           refuse assistants' commands that change what is up (go, next,
-                               clear, show, delete), or not; editing and reading go on
+  agents hold on|off           refuse assistants' commands that change what people see (go,
+                               next, clear, an edit to what is up) or delete, or not
   agents live-lock on|off      ask in the window before each assistant's change that Hold
-                               refuses (go, next, clear, show, delete, a screen's setup), or not
+                               refuses (go, next, clear, delete, an edit to what is up), or not
   agents stop                  what Stop assistants does: full control ends for every assistant
   agents undo SESSION          take back one session's changes (its id, or the start of it),
                                newest first, as far as nobody changed the same things since
@@ -3014,6 +3084,21 @@ fn job_reply(job: u64, kept: Option<&Option<Result<String, String>>>, run: &str)
         Some(Some(Ok(said))) => Reply::with(said.clone(), facts(Some(true))),
         Some(Some(Err(problem))) => Reply { data: facts(Some(true)), ..Reply::failed(problem.clone()) },
     }
+}
+
+/// A job's reply for a page or an assistant whose kind of caller didn't start it: whether it is done, and well or
+/// not, without its words. Those may name files and folders of the computer (`songs find`, a song
+/// pack, a Bible's file), which are never read from outside.
+fn without_words(job: u64, reply: Reply) -> Reply {
+    if reply.data["done"] != serde_json::json!(true) {
+        return reply;
+    }
+    let text = if reply.ok {
+        format!("Job {job} is done.")
+    } else {
+        format!("Job {job} didn't finish. It was started elsewhere: SoftPresenter's window says why.")
+    };
+    Reply { text, ..reply }
 }
 
 /// The media bin item a command names: by its id (what the remote page sends, since the item's
@@ -3368,6 +3453,7 @@ impl crate::App {
         self.last_job = None;
         self.audio_reply_due = None;
         self.capture_reply_due = None;
+        self.mixer_reply_due = None;
         self.source_test_due = None;
         self.output_test_due = None;
         forget_noted();
@@ -3416,7 +3502,9 @@ impl crate::App {
             "timelychurch" => self.ctl_timelychurch(args),
             "mixer" => {
                 let outside = self.outside_call();
-                self.gear.mixer_command(args, outside)
+                let reply = self.gear.mixer_command(args, outside);
+                self.mixer_reply_due = self.gear.mixer.sent_mute.take();
+                reply
             }
             "atem" => self.gear.atem_command(args),
             // A Stream Deck plugged into this computer: its decks, pages and keys.
@@ -3704,6 +3792,11 @@ impl crate::App {
             .ok_or("job N (the number a background song pack job was given)")?;
         let kept = self.jobs.iter().find(|(have, _)| *have == job).map(|(_, how)| how);
         let mut reply = job_reply(job, kept, &self.run_word);
+        // From outside, only a job its own kind started says more than whether it is done.
+        let asked = self.asked_by();
+        if asked != crate::outputs::Asked::Computer && !self.jobs_from_outside.contains(&(job, asked)) {
+            return Ok(without_words(job, reply));
+        }
         // A search for songs (`songs find`) gives what it found as data too.
         if let (Some(more), serde_json::Value::Object(map)) = (self.finding.job_data(job), &mut reply.data)
             && let serde_json::Value::Object(more) = more
@@ -4264,6 +4357,31 @@ impl crate::App {
             showing,
             send: Box::new(send),
         });
+    }
+
+    /// Holds the reply to a mute until the desk's own word (`answer_mixer`).
+    pub(crate) fn hold_mixer_reply(
+        &mut self,
+        sent: crate::mixer::SentMute,
+        reply: Reply,
+        send: impl FnOnce(Reply) + 'static,
+    ) {
+        let until = Instant::now() + crate::mixer::MUTE_WAIT;
+        self.held_mixer.push(MixerReply { sent, until, reply, send: Box::new(send) });
+    }
+
+    /// Sends each reply held for a mute the desk has said it took, or that it hasn't, or whose
+    /// wait is up: only the first says that it is done. Says when to look again.
+    pub(crate) fn answer_mixer(&mut self, quitting: bool) -> Option<Instant> {
+        let now = Instant::now();
+        for held in std::mem::take(&mut self.held_mixer) {
+            match held.sent.confirmed(&self.gear.mixer) {
+                Some(true) => (held.send)(held.sent.done(held.reply)),
+                None if !quitting && now < held.until => self.held_mixer.push(held),
+                Some(false) | None => (held.send)(held.reply),
+            }
+        }
+        self.held_mixer.iter().map(|held| held.until.min(now + Duration::from_millis(40))).min()
     }
 
     pub(crate) fn answer_capture(&mut self, quitting: bool) -> Option<Instant> {
@@ -5174,7 +5292,11 @@ impl crate::App {
             Status::Reading => "Canva Sync: reading its sign-in…".to_owned(),
             Status::NotConnected => "Canva Sync: not signed in (Settings › Integrations › Canva Sync).".to_owned(),
             Status::Connected => {
-                format!("Canva Sync: signed in (integration {}).", canva.client_hint().unwrap_or_default())
+                // An assistant has no use for the integration's id.
+                match canva.client_hint().filter(|_| !self.mcp_call) {
+                    Some(hint) => format!("Canva Sync: signed in (integration {hint})."),
+                    None => "Canva Sync: signed in.".to_owned(),
+                }
             }
             Status::Doubtful(why) | Status::Refused(why) => format!("Canva Sync: {why}"),
         }];
@@ -5468,17 +5590,25 @@ impl crate::App {
                     if let Some(source) = capture {
                         let notice = crate::ndi_in::capture_open_notice(source, &why);
                         self.with_state(|state| state.notices.refuse(notice.clone()));
+                        note_refusal(&notice, Code::Failed, serde_json::json!({"camera": "not_connected"}));
                         return Err(notice);
                     }
                     return Err(why.into_owned());
                 }
-                if let Some(source) = capture
-                    && self.capture_media_visible()
-                {
-                    self.capture_reply_due = Some((item.id, source.to_owned()));
+                // A camera nothing shows now (Audience off, no preview) isn't opened, so not waited for.
+                let mut opened = true;
+                if let Some(source) = capture {
+                    opened = self.capture_media_visible();
+                    if opened {
+                        self.capture_reply_due = Some((item.id, source.to_owned()));
+                    }
                 }
                 self.apply(vec![Command::ShowMedia(at)]);
-                Ok(Reply::done(format!("Showing {}.", self.show.media()[at].name)))
+                let mut reply = Reply::done(format!("Showing {}.", self.show.media()[at].name));
+                if !opened {
+                    reply.put("camera", serde_json::json!("not_opened"));
+                }
+                Ok(reply)
             }
             Some("add") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::AddMedia)?;
@@ -5707,29 +5837,61 @@ impl crate::App {
         let ids: Vec<sp_model::Uuid> = state.macros.iter().map(|m| m.id).collect();
         let at = find_by_id("macro", &names, &ids, &rest(args, 2))?;
         let actions = state.macros[at].actions.clone();
-        // A "go to song" step whose song can't be found is said, not passed over in silence.
-        let lost = actions
+        // A step whose thing is gone does nothing: said, not passed over in silence.
+        let lost: Vec<(usize, String)> = actions
             .iter()
-            .filter(|action| match action {
-                sp_model::ShowAction::Song { .. }
-                | sp_model::ShowAction::Announce { what: sp_model::Announced::Song { .. } } => {
-                    crate::macros::step_song(&self.show, state, action).is_none()
-                }
-                _ => false,
-            })
-            .count();
+            .enumerate()
+            .filter(|(_, action)| !self.step_finds_its_thing(action))
+            .map(|(at, action)| (at + 1, self.action_words(action)))
+            .collect();
+        let steps = actions.len();
         self.with_state(|state| state.run_later(actions, true));
         if !self.run_actions() {
             return Err(format!("The macro {} didn't run. {CHAIN_STOPPED}", names[at]));
         }
-        let mut text = format!("Ran the macro {}. {}", names[at], self.live_words());
-        if lost > 0 {
-            text.push_str(match lost {
-                1 => "\nIts \"go to song\" step found no song.",
-                _ => "\nSome of its \"go to song\" steps found no song.",
-            });
+        let mut text = match lost.len() {
+            0 => format!("Ran the macro {}. {}", names[at], self.live_words()),
+            gone if gone == steps => format!("The macro {} did nothing. {}", names[at], self.live_words()),
+            gone => {
+                format!("Ran {} of the {steps} steps of the macro {}. {}", steps - gone, names[at], self.live_words())
+            }
+        };
+        for (step, does) in &lost {
+            text.push_str(&format!("\nStep {step} did nothing: {does}."));
         }
-        Ok(Reply::done(text))
+        let mut reply = Reply::done(text);
+        if !lost.is_empty() {
+            let steps: Vec<_> =
+                lost.iter().map(|(step, does)| serde_json::json!({"step": step, "does": does})).collect();
+            reply.put("did_nothing", serde_json::json!(steps));
+        }
+        Ok(reply)
+    }
+
+    /// Whether what a step acts on is there: a message, prop, timer, song, picture or video, media
+    /// playlist (with something in it to play) or theme version. A step that names nothing always
+    /// has it.
+    fn step_finds_its_thing(&self, step: &sp_model::ShowAction) -> bool {
+        use sp_model::{Announced, ShowAction};
+        let Some(state) = self.running.as_ref().map(|running| &running.home_state) else { return false };
+        let media = |id: &sp_model::Uuid| self.show.media().iter().any(|item| item.id == *id);
+        match step {
+            ShowAction::Message { id, .. } => state.messages.iter().any(|message| message.id == *id),
+            ShowAction::Prop { id, .. } => state.props.iter().any(|prop| prop.id == *id),
+            ShowAction::Timer { id, .. } => state.timers.iter().any(|timer| timer.id == *id),
+            ShowAction::Song { .. } | ShowAction::Announce { what: Announced::Song { .. } } => {
+                crate::macros::step_song(&self.show, state, step).is_some()
+            }
+            ShowAction::Media { id } | ShowAction::Announce { what: Announced::Media { id } } => media(id),
+            ShowAction::Announce { what: Announced::MediaPlaylist { id } } => {
+                !self.announcement_playlist_media(*id, false).is_empty()
+            }
+            ShowAction::Version { id: Some(id), .. } => state.versions.iter().any(|version| version.id == *id),
+            ShowAction::Version { id: None, .. }
+            | ShowAction::Clear { .. }
+            | ShowAction::Audience { .. }
+            | ShowAction::CanvaSync => true,
+        }
     }
 
     /// Does one slide action now, as a slide or a macro does it, or says why it wasn't done.
@@ -6394,12 +6556,13 @@ mod tests {
                 serde_json::json!({
                     "ok": false,
                     "code": "failed",
+                    "data": {"camera": "failed"},
                     "text": "SoftPresenter couldn't open the camera USB Camera: Windows couldn't find the camera's details. Close other apps using the camera, then unplug it and plug it back in. It stays on the screens and SoftPresenter keeps trying."
                 }),
             );
             let refused = State::Failed(Problem::Refused);
             let reply = reply_for(&refused, true).expect("refusal reply");
-            assert!(!reply.ok && reply.data.is_null());
+            assert!(!reply.ok && reply.data == serde_json::json!({"camera": "access_denied"}));
             assert!(
                 reply.text.starts_with("SoftPresenter couldn't open the camera USB Camera: Camera access was denied.")
             );
@@ -6407,9 +6570,22 @@ mod tests {
             let reply = reply_for(&refused, false).expect("reply after taking the camera off");
             assert!(!reply.ok);
             assert_eq!(reply.text, "USB Camera was taken off the Media layer before it gave a picture.");
+            assert_eq!(reply.data["camera"], "taken_off");
             let reply = reply_for(&State::Receiving, true).expect("success reply after the first picture");
             assert!(reply.ok);
             assert_eq!(reply.text, showing.text);
+            assert_eq!(reply.data["camera"], "showing");
+            for (problem, word) in [
+                (Problem::InUse, "in_use"),
+                (Problem::MissingDevice, "not_connected"),
+                (Problem::UnsupportedFormat, "unsupported_format"),
+                (Problem::Unavailable, "not_supported"),
+                (Problem::NoMediaFoundation, "not_supported"),
+                (Problem::Windows("0x80004005".into()), "failed"),
+            ] {
+                let reply = reply_for(&State::Failed(problem), true).expect("failure reply");
+                assert_eq!((reply.ok, &reply.data["camera"]), (false, &serde_json::json!(word)));
+            }
         });
     }
 
@@ -6526,6 +6702,7 @@ mod tests {
             capture_show_reply(&source, Some(&State::Open), &showing, true, true, Screens).expect("timeout reply");
         assert!(reply.ok);
         assert_eq!(reply.text, "Showing USB Camera. USB Camera hasn't given a picture yet.");
+        assert_eq!(reply.data["camera"], "no_picture_yet");
 
         let reply = capture_show_reply(&source, Some(&State::Open), &showing, false, true, Screens)
             .expect("camera was taken off");
@@ -6533,8 +6710,8 @@ mod tests {
     }
 
     /// A reply held for a track says what the command waited to say before: done once the track
-    /// is heard, refused with why once it can't be played, and done when nothing is known by the
-    /// end of the wait (as the old loop ended its five seconds); it is held only while the track
+    /// is heard, refused with why once it can't be played, and that it is still opening when
+    /// nothing is known by the end of the wait; it is held only while the track
     /// is still opening within the wait. A track put aside (another asked for, or Stop) is refused
     /// when no outcome is known. A quit answers at once with what is known.
     #[test]
@@ -6557,7 +6734,10 @@ mod tests {
         assert_eq!(AUDIO_WAIT, std::time::Duration::from_secs(5));
         let just_before = until - std::time::Duration::from_millis(1);
         assert_eq!(audio_answer(None, Pending, until, just_before, false), AudioAnswer::Held);
-        assert_eq!(audio_answer(None, Pending, until, until, false), AudioAnswer::AsMade, "the wait is up");
+        let AudioAnswer::StillOpening(words) = audio_answer(None, Pending, until, until, false) else {
+            panic!("the wait is up, and nothing says it plays")
+        };
+        assert!(words.contains("Tone"), "{words}");
         assert_eq!(audio_answer(failed(), Pending, until, until, false), refused());
         // Put aside for another track, or stopped: nothing more will be heard of it.
         assert_eq!(audio_answer(None, Gone, until, soon, false), AudioAnswer::PutAside);
@@ -6655,6 +6835,33 @@ mod tests {
         });
     }
 
+    /// A reply whose wait is up says the track is still opening, in words and in its data, never
+    /// that it plays; one whose track is heard says that it does.
+    #[test]
+    fn a_held_audio_reply_says_that_its_track_is_still_opening_when_the_wait_is_up() {
+        use super::{AudioOpening, AudioReply, Reply};
+        use crate::i18n::{Language, with_language};
+        let now = std::time::Instant::now();
+        let held = || AudioReply {
+            track: sp_model::Uuid::new_v4(),
+            name: "Tone".to_owned(),
+            until: now,
+            settled: false,
+            reply: Reply::done("Playing Tone."),
+            send: Box::new(|_| {}),
+        };
+        with_language(Language::English, || {
+            let mut late = held();
+            assert!(late.ready(None, AudioOpening::Pending, now, false));
+            assert!(late.reply.ok);
+            assert!(late.reply.text.starts_with("Tone is still opening."), "{}", late.reply.text);
+            assert_eq!(late.reply.data["sound"], "opening");
+            let mut heard = held();
+            assert!(heard.ready(Some(Ok(())), AudioOpening::Pending, now, false));
+            assert_eq!((heard.reply.text.as_str(), &heard.reply.data["sound"]), ("Playing Tone.", &"playing".into()));
+        });
+    }
+
     #[test]
     fn a_replacement_track_is_named_in_the_held_audio_refusal() {
         assert_audio_put_aside(
@@ -6706,12 +6913,32 @@ mod tests {
     #[test]
     fn only_a_command_that_may_wait_for_a_track_is_answered_on_a_thread_of_its_own() {
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let waits = ["audio play Tone", "Audio PLAY tone", "audio next", "audio previous", "audio prev", "audio back"];
+        let waits = [
+            "audio play Tone",
+            "Audio PLAY tone",
+            "audio next",
+            "audio previous",
+            "audio prev",
+            "audio back",
+            "mixer mute 1",
+            "mixer unmute ch1 st1",
+            "mixer toggle 1",
+        ];
         for line in waits {
             assert!(super::waits_for_audio(&words(line)), "{line}");
         }
-        let in_turn =
-            ["audio", "audio stop", "audio pause", "audio seek 3", "audio add x.wav", "play audio", "status", ""];
+        let in_turn = [
+            "mixer",
+            "mixer level 1 0",
+            "audio",
+            "audio stop",
+            "audio pause",
+            "audio seek 3",
+            "audio add x.wav",
+            "play audio",
+            "status",
+            "",
+        ];
         for line in in_turn {
             assert!(!super::waits_for_audio(&words(line)), "{line}");
         }
@@ -6937,6 +7164,15 @@ mod tests {
         assert_eq!(done.data["done"], true);
         let failed = super::job_reply(3, Some(&Some(Err("It stopped.".to_owned()))), "run-a");
         assert_eq!((failed.ok, failed.data["done"].clone()), (false, serde_json::json!(true)));
+        // One it didn't start says no more than that, to a page or an assistant.
+        for (reply, said) in [
+            (&going, going.text.as_str()),
+            (&done, "Job 3 is done."),
+            (&failed, "Job 3 didn't finish. It was started elsewhere: SoftPresenter's window says why."),
+        ] {
+            let told = super::without_words(3, reply.clone());
+            assert_eq!((told.ok, told.text.as_str(), &told.data), (reply.ok, said, &reply.data));
+        }
         let none = super::job_reply(9, None, "run-a");
         assert_eq!((none.ok, none.text.as_str()), (false, "There is no job 9."));
         assert_eq!(none.data, serde_json::json!({"job": 9, "run": "run-a"}));

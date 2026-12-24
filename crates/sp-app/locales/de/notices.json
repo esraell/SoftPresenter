@@ -283,6 +283,8 @@
   "notices.reload.waiting": "Noch nicht neu geladen (in Gebrauch oder mit ungespeicherten Änderungen; wähle „Neu laden“ oder „Meine behalten“): {names}.",
   "notices.reload.gone": "Datei nicht mehr da („Meine behalten“ speichert sie wieder): {names}.",
   "notices.reload.nothing": "Alle Präsentationen stimmen mit ihren Dateien überein.",
+  "notices.mixer.not_muted": "Das Mischpult hat {strip} nicht stummgeschaltet: der Kanal ist noch an.",
+  "notices.mixer.not_unmuted": "Das Mischpult hat die Stummschaltung von {strip} nicht aufgehoben: der Kanal ist noch stumm.",
   "notices.macro.in": " im Makro {macro}",
   "notices.macro.song_gone": "Auf der Ankündigungsebene läuft nichts: Die Präsentation, die ein Schritt{holder} abspielt, ist nicht mehr in der Bibliothek. Öffne das Makro im Tab „Makros“ und wähle, was es abspielen soll.",
   "notices.media_playlist.empty": "Diese Medienliste enthält nichts zum Abspielen.",

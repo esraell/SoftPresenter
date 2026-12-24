@@ -1,5 +1,6 @@
 {
   "control.audio.quit_waiting": "{name} hat nicht begonnen, weil SoftPresenter beendet wurde, während der Titel auf den Start der Tonausgabe wartete.",
+  "control.audio.still_opening": "{name} wird noch geöffnet. Der Titel spielt, sobald er geöffnet ist; lässt er sich nicht abspielen, steht das in den Meldungen.",
   "control.audio.waiting_for_output": "{name} wartet, bis die Tonausgabe startet. Der Titel spielt, sobald sie startet.",
   "control.audio.waiting_for_output_paused": "{name} wartet, bis die Tonausgabe startet, und ist pausiert.",
   "control.undo.slide_count": ", Folien (jetzt {n})",
@@ -183,7 +184,7 @@
   "control.plan.slide.web_off": "Die Webseite von Folie {slide} von {song} entfernen.",
   "control.plan.slide.screens_now": "Das ist auf den Bildschirmen, die die Änderung sofort zeigen.",
   "control.plan.slide.screens_when_shown": "Das ist auf den Bildschirmen, die die Änderung erst zeigen, wenn die Folie wieder gezeigt wird (Live bearbeiten ist aus).",
-  "control.plan.slide.screens_taken_off": "Die Folie verschwindet von den Bildschirmen: das Lied hat an dieser Stelle keine Folie mehr.",
+  "control.plan.slide.screens_taken_off": "Die Folie verschwindet von den Bildschirmen: das Lied hat sie nicht mehr.",
   "control.plan.object.of_slide": "{song}, Folie {slide}",
   "control.plan.object.of_prop": "Grafik {prop}",
   "control.plan.object.of_template": "Design {theme}, Vorlage {template}",

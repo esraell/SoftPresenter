@@ -12,7 +12,7 @@
 //! Words that are no row ([`resolve`](super::resolve)) are refused to all but the computer: a new
 //! command, or a new shape of one, stays closed until its row says who may send it.
 
-use super::catalog::{Access, CATALOG, Reach, Spec};
+use super::catalog::{Access, CATALOG, Param, Reach, Spec};
 use super::codes::Code;
 use super::resolve::{Parsed, resolve};
 use crate::i18n::{quoted, t, tf};
@@ -58,6 +58,8 @@ pub enum Why {
     Buttons(String),
     /// A room phone can't use this command.
     Room(String),
+    /// A room phone may use this command at a Room box alone, and this computer is none.
+    RoomAtABox(String),
     /// A program paired to read can't use this command.
     Read(String),
     /// A main desk sends no commands.
@@ -139,6 +141,11 @@ impl Refusal {
             Why::Room(name) => tf(
                 "remote.refused.room",
                 "A phone joined to the room can't use {command}; sign in with the password for that.",
+                &[("command", &named(name))],
+            ),
+            Why::RoomAtABox(name) => tf(
+                "remote.refused.room_at_a_box",
+                "A phone joined to the room can use {command} at a room's own box only. Here, do it at the computer, or from a page signed in with the password.",
                 &[("command", &named(name))],
             ),
             Why::Read(name) => tf(
@@ -263,6 +270,22 @@ pub fn admins_at_a_room_box(spec: &Spec) -> bool {
     !row_open(Role::Room, spec) && matches!(spec.access, Configure | Machine | Remove | Secret | Setup)
 }
 
+/// Why a page or device may not have done again, by a Redo, what the row `id` does (deleting
+/// something put back by Undo): it may not send that command itself. `None` when it may.
+pub fn redo_refused(role: Role, via: Via, at_a_room_box: bool, id: &str) -> Option<Refusal> {
+    let spec = super::resolve::by_id(id)?;
+    let name = spec.words.join(" ");
+    let why = match role {
+        Role::Room if !row_open(role, spec) => Why::Room(name),
+        Role::Buttons if !row_open(role, spec) => Why::Buttons(name),
+        Role::Control | Role::Buttons if at_a_room_box && via != Via::Password && admins_at_a_room_box(spec) => {
+            Why::RoomAdmin(name)
+        }
+        _ => return None,
+    };
+    Some(Refusal::new(Code::RefusedRole, why))
+}
+
 /// Whether a page or device in this role may send files to the media bin (`server::upload`): it
 /// goes by the row that makes a tile there, as a file sent is one more.
 pub fn sends_files(role: Role) -> bool {
@@ -355,7 +378,10 @@ fn name_for(role: Role, spec: &Spec, words: &[String]) -> String {
         return words[0].clone();
     }
     let sibling = CATALOG.iter().any(|row| row.words == spec.words && row.id != spec.id && row_open(role, row));
-    let telling = |w: &String| (w.starts_with("--") && w != "--show") || w.contains('=');
+    let flag = |w: &String| {
+        spec.params.iter().any(|param| matches!(param, Param::Flag { word } if w.eq_ignore_ascii_case(word)))
+    };
+    let telling = |w: &String| (w.starts_with("--") && w != "--show") || w.contains('=') || flag(w);
     match words.iter().skip(spec.words.len()).position(telling) {
         Some(at) if sibling => words[..spec.words.len() + at + 1].join(" "),
         _ => words[..spec.words.len().min(words.len())].join(" "),

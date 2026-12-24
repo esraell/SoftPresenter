@@ -699,6 +699,11 @@ impl crate::App {
         true
     }
 
+    /// Whether a video is kept to be added once FFmpeg is here ([`App::ffmpeg_for_added`]).
+    pub(crate) fn waits_for_ffmpeg(&self, path: &Path) -> bool {
+        self.ffmpeg_fetch.waiting.iter().any(|kept| kept == path)
+    }
+
     /// A video couldn't be opened to play. When that is because FFmpeg is missing, a fetch
     /// begins if it may, and the words are the app's own, saying so; otherwise the player's.
     pub(crate) fn video_problem(&self, path: &Path, problem: String) -> String {

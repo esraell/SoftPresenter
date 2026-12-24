@@ -612,6 +612,12 @@ impl Shared {
         crate::room::follow::or_refused(&self.follow, |follow| follow.connected)
     }
 
+    /// Whether the room is kept for its main computer now ([`crate::room::follow::Follower::holds`]):
+    /// `true` too when its lock was poisoned.
+    pub fn main_holds(&self, now: Instant) -> bool {
+        crate::room::follow::or_refused(&self.follow, |follow| follow.holds(now))
+    }
+
     /// Whether the room's admin disconnected this box from its main computer: `true` too when the
     /// store's lock was poisoned (the main then isn't let in; `room::follow::or_refused`).
     pub fn main_off(&self) -> bool {
@@ -2488,7 +2494,8 @@ async fn join(State(shared): State<Arc<Shared>>, request: Request) -> Response<B
     // On a box that runs its screens only, no code can be right while its phone holds the room
     // (none is drawn then): any code is told that someone is running the room, untried and
     // uncounted, so the answer says nothing of what was sent. With none drawn and the room not
-    // held (a moment after a start, or after a hold ends), the screens are said to be in use,
+    // held (a moment after a start, or after a hold ends, or the main's link lost a short while
+    // ago), the screens are said to be in use,
     // untried and uncounted too. A copy with a window answers as before. While a main computer
     // is connected no phone joins, untried and uncounted: a code still drawn a moment after the
     // main connected (the screen takes it off at its next picture) lets nobody in.

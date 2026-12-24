@@ -105,6 +105,7 @@
   "mcp.confirm.macro": "Запустити макрос {macro}: {steps}",
   "mcp.confirm.no_steps": "(у ньому немає кроків)",
   "mcp.confirm.also": "{what} Цей слайд робить ще й таке: {steps}",
+  "mcp.confirm.undo": "Скасувати: {what}.",
   "mcp.confirm.more_letters": ["{words} і ще {n} літера", "{words} і ще {n} літери", "{words} і ще {n} літер"],
   "mcp.confirm.announce_playlist": ["Відтворити медіасписок {playlist} на шарі «Оголошення»: {n} елемент, першим {first}.", "Відтворити медіасписок {playlist} на шарі «Оголошення»: {n} елементи, першим {first}.", "Відтворити медіасписок {playlist} на шарі «Оголошення»: {n} елементів, першим {first}."],
   "mcp.confirm.media_playlist": ["Відтворити медіасписок {playlist} за текстом: {n} елемент, першим {first}.", "Відтворити медіасписок {playlist} за текстом: {n} елементи, першим {first}.", "Відтворити медіасписок {playlist} за текстом: {n} елементів, першим {first}."],

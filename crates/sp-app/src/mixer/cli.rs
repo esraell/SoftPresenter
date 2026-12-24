@@ -8,7 +8,7 @@
 use super::connection::value_words;
 use super::follow::When;
 use super::guard::Origin;
-use super::{Action, Channel, Connection, Fader, Key, LevelTo, PanTo, Row, Strip};
+use super::{Action, Channel, Connection, Fader, Key, LevelTo, PanTo, Param, Row, Strip, Value};
 use crate::control::Reply;
 
 const USAGE: &str = "mixer [status] | mixer connect [ADDRESS[:PORT]] | mixer disconnect --yes | mixer mute|unmute STRIP… | mixer toggle STRIP | mixer level STRIP [main|outN|fxN] DB|up|down|off | mixer pan STRIP main|outN left|right|centre|-100..100 | mixer softkey N [tap|press|release] | mixer scene N --yes | mixer allow mutes|levels|pan|softkeys|scenes|masters on|off | mixer ceiling [DB] | mixer automation on|off | mixer follow [INPUT unmute CHANNEL… [mute CHANNEL…] | INPUT off | clear] | mixer name STRIP [NAME] | mixer link [STRIP [off]]   (a STRIP is 1–16 or ch1–ch16, st1, usb, bt, fx1–fx4, main, out1–out6, mg1–mg4, dca1–dca4, or a name given)";
@@ -53,12 +53,12 @@ pub fn command_from(mixer: &mut Connection, args: &[String], outside: bool) -> R
             }
             let on = word == "mute";
             let actions: Vec<Action> = strips.iter().map(|&strip| Action::Mute { strip, on }).collect();
+            let sent = SentMute::of(mixer, &strips, on);
             mixer.act_all(&actions, Origin::Person).map_err(|refused| refused.english())?;
-            let shown: Vec<String> = strips.iter().map(|&strip| shown(mixer, strip)).collect();
-            let text = format!("{} {}.", if on { "Muted" } else { "Unmuted" }, shown.join(", "));
-            crate::applog::event("mixer", &text);
+            let mut reply = sent.sent(mixer);
             let keys: Vec<String> = strips.iter().map(|strip| strip.key()).collect();
-            Ok(Reply::with(text, serde_json::json!({ "sent": true, "muted": on, "strips": keys })))
+            reply.put("strips", serde_json::json!(keys));
+            Ok(reply)
         }
         Some("toggle") => {
             let [strip] = rest else { return Err(USAGE.to_owned()) };
@@ -471,9 +471,17 @@ fn on_off(word: &str) -> Result<bool, String> {
 
 /// Sends a person's step, or says why it wasn't sent.
 fn send(mixer: &mut Connection, action: Action) -> Result<Reply, String> {
+    // The desk's words so far, for a toggle, which is sent as a mute or an unmute.
+    let before = match action {
+        Action::ToggleMute(strip) => Some(SentMute::of(mixer, &[mixer.controlling(strip)], true)),
+        _ => None,
+    };
     let sent = mixer.act(action, Origin::Person).map_err(|refused| refused.english())?;
+    if let (Action::Mute { on, .. }, Some(before)) = (sent, before) {
+        return Ok(SentMute { on, ..before }.sent(mixer));
+    }
     let text = match sent {
-        Action::Mute { strip, on } => format!("{} {}.", if on { "Muted" } else { "Unmuted" }, shown(mixer, strip)),
+        Action::Mute { strip, on } => format!("Sent the {} for {}.", mute_word(on), shown(mixer, strip)),
         Action::Level { fader, to } => match to {
             LevelTo::Db(db) => format!("Set {} to {db} dB.", fader.key()),
             LevelTo::Off => format!("Set {} all the way down.", fader.key()),
@@ -487,6 +495,65 @@ fn send(mixer: &mut Connection, action: Action) -> Result<Reply, String> {
     };
     crate::applog::event("mixer", &text);
     Ok(Reply::with(text, serde_json::json!({ "sent": true })))
+}
+
+/// How long the reply to a mute or an unmute waits for the desk's own word that it took it: long
+/// enough for the second time it is asked (`Timing::confirm`: a quarter of a second after the
+/// step, then three quarters after an answer that still has the old value).
+pub(crate) const MUTE_WAIT: std::time::Duration = std::time::Duration::from_millis(1200);
+
+fn mute_word(on: bool) -> &'static str {
+    if on { "mute" } else { "unmute" }
+}
+
+/// A mute or an unmute just sent. The desk says nothing back by itself: it is asked, a moment
+/// later, and until it has answered a reply says only that the step was sent.
+#[derive(Clone, Debug)]
+pub(crate) struct SentMute {
+    on: bool,
+    /// Each strip, and how many times the desk had said its mute before the step.
+    strips: Vec<(Strip, u64)>,
+    /// The strips, as a reply names them.
+    shown: String,
+}
+
+impl SentMute {
+    fn of(mixer: &Connection, strips: &[Strip], on: bool) -> SentMute {
+        let shown: Vec<String> = strips.iter().map(|&strip| shown(mixer, strip)).collect();
+        let strips = strips.iter().map(|&strip| (strip, mixer.desk_word(Param::Mute(strip)).0)).collect();
+        SentMute { on, strips, shown: shown.join(", ") }
+    }
+
+    /// The reply as the step has gone out, before the desk has said anything; and the step noted
+    /// for the app, which may hold the reply for the desk's word.
+    fn sent(self, mixer: &mut Connection) -> Reply {
+        crate::applog::event("mixer", &format!("sent the {} for {}", mute_word(self.on), self.shown));
+        let text = format!("Sent the {} for {}; the mixer hasn't confirmed it.", mute_word(self.on), self.shown);
+        let reply = Reply::with(text, serde_json::json!({ "sent": true, "muted": self.on, "confirmed": false }));
+        mixer.sent_mute = Some(self);
+        reply
+    }
+
+    /// What the desk says of it now: it has it on every strip (`Some(true)`), it says otherwise of
+    /// one (`Some(false)`), or it hasn't answered yet.
+    pub(crate) fn confirmed(&self, mixer: &Connection) -> Option<bool> {
+        let word = |&(strip, before): &(Strip, u64)| match mixer.desk_word(Param::Mute(strip)) {
+            (count, Some(Value::Mute(on))) if count > before => Some(on == self.on),
+            _ => None,
+        };
+        let words: Vec<Option<bool>> = self.strips.iter().map(word).collect();
+        if words.contains(&Some(false)) {
+            return Some(false);
+        }
+        words.iter().all(|word| *word == Some(true)).then_some(true)
+    }
+
+    /// `reply` once the desk has confirmed the step: that it is done.
+    pub(crate) fn done(&self, mut reply: Reply) -> Reply {
+        reply.text = format!("{} {}.", if self.on { "Muted" } else { "Unmuted" }, self.shown);
+        reply.put("confirmed", serde_json::json!(true));
+        reply
+    }
 }
 
 /// A strip as a reply shows it: `ch1`, `ch1 (Pastor)`, or `ch7+8` for a stereo-linked pair.

@@ -2,7 +2,8 @@
 //! there: one that can't be undone (the window has a question for it: a deletion, a removal, a
 //! disconnection, a song's version read again or written over its file), at whatever level lets
 //! it by; and while Live lock is on (`sp agents live-lock on`), each change to the screens Hold
-//! holds (`policy::held`: what puts up, moves on or takes off, a deletion, a screen's setup).
+//! holds (`App::changes_whats_up`: what puts up, moves on or takes off, a deletion, a screen's
+//! setup, an edit to what is up).
 //!
 //! For an assistant `--yes` isn't consent: it types it as easily as any other word. So the app
 //! answers such a command `needs_confirmation`, with `data.confirm: {token, question}`, and puts
@@ -338,14 +339,13 @@ fn asker(who: Option<&Who>) -> String {
 impl crate::App {
     /// Why an assistant's command of this kind needs the person's yes in this window, if it
     /// does: it can't be undone (the window has a question for it), or Live lock is on and it
-    /// changes the screens as Hold counts it (`policy::held`: a `Live` row, a deletion, a
-    /// screen's setup).
+    /// changes the screens as Hold counts it (`App::changes_whats_up`).
     pub(crate) fn window_yes_needed(&self, kind: Kind, args: &[String]) -> Option<Why> {
         if crate::remote::asks::asks_in_window(args) {
             return Some(Why::Irreversible);
         }
         let live_lock = self.running.as_ref().is_some_and(|running| running.home_state.mcp.live_lock());
-        (live_lock && super::policy::held(kind, args)).then_some(Why::LiveLock)
+        (live_lock && self.changes_whats_up(kind, args) != super::policy::Changes::Nothing).then_some(Why::LiveLock)
     }
 
     /// The thing of a kind typed by its name, its number or its id, as it is found now: its name,
@@ -411,6 +411,13 @@ impl crate::App {
                 Some((track.map_or_else(|| typed.to_owned(), |track| track.name.clone()), tie))
             }
             Of::Version | Of::Template => inside(format!("themes:{}", rev(&self.themes))),
+            // By its words: the number says nothing to a person.
+            Of::Notice => {
+                let id = typed.trim().parse::<u64>().ok()?;
+                let notice = state?.notices.to_vec().into_iter().find(|notice| notice.id == id)?;
+                let tie = format!("notice:{id}:{}", rev(&notice.text));
+                Some((notice.text, tie))
+            }
             _ => None,
         }
     }
@@ -536,10 +543,16 @@ impl crate::App {
                 }
                 // What it would do, said as a volunteer knows it; refused, or with nothing to
                 // change, it is answered as the command would be, and nobody is asked.
-                let (said, tie) = match self.outlook(args, reader) {
+                let (mut said, mut tie) = match self.outlook(args, reader) {
                     Outlook::Ask { said, tie } => (said, tie),
                     Outlook::Answer(reply) => return Err(*reply),
                 };
+                // An assistant's `undo` takes back its own session's newest change: that one.
+                if super::policy::first_word_is(args, "undo") {
+                    let (what, when) = self.assistant_undo_asked(who.map(|who| who.id.as_str()))?;
+                    said = tf("mcp.confirm.undo", "Undo {what}.", &[("what", &what)]);
+                    tie = format!("{tie}\n{when}");
+                }
                 let question = tf(
                     "mcp.confirm.live",
                     "{name} asks to change what is on the screens: {command}",
@@ -656,7 +669,7 @@ mod tests {
     /// can't be undone is asked about as E6 asks, with its own tie.
     #[test]
     fn what_live_lock_asks_about_is_tied_to_the_yes() {
-        use crate::commands::catalog::{Access, CATALOG, Kind as Of, Param, Undo};
+        use crate::commands::catalog::{CATALOG, Kind as Of, Param, Undo};
         let words_alone = [
             // A Bible reference names fixed words; a revision is a tie itself.
             Of::Reference,
@@ -666,6 +679,10 @@ mod tests {
             Of::VoxLiveScreen,
             // A live value's path is its name: no command renames one.
             Of::Value,
+            // Named by the camera or the network, by the box itself, and at the computer alone.
+            Of::Input,
+            Of::Room,
+            Of::Source,
         ];
         let pinned = [
             Of::Song,
@@ -689,9 +706,10 @@ mod tests {
             Of::Track,
             Of::Version,
             Of::Template,
+            Of::Notice,
         ];
         let held = |spec: &&crate::commands::catalog::Spec| {
-            matches!(spec.access, Access::Live | Access::Remove | Access::Setup) && spec.undo != Undo::Irreversible
+            crate::mcp::outlook::asked_about(spec) && spec.undo != Undo::Irreversible
         };
         let mut loose = std::collections::BTreeSet::new();
         for spec in CATALOG.iter().filter(held) {

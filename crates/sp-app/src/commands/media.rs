@@ -67,7 +67,7 @@ impl Planned {
     /// their places before. Nothing else the media rows change is named there.
     pub fn changed(&self) -> Vec<Value> {
         match &self.change {
-            Change::DeleteFromBin { places, items, yes: true } => removed_from_bin(places, items),
+            Change::DeleteFromBin { places, items, yes: true, .. } => removed_from_bin(places, items),
             _ => Vec::new(),
         }
     }
@@ -141,6 +141,8 @@ pub(crate) enum Change {
         places: Vec<usize>,
         items: Vec<(Uuid, String)>,
         yes: bool,
+        /// Where they are still used, as the question before says it.
+        used: Option<String>,
     },
     /// An input tile named, as typed (empty: its input's own name again).
     RenameTile {
@@ -251,6 +253,9 @@ impl Against {
 /// player's own state, and whether the command may open a folder on the computer.
 pub(crate) struct Seen<'a> {
     state: Option<&'a HomeState>,
+    /// The songs, and the themes, for where an item is used before it is deleted.
+    show: Option<&'a sp_engine::Show>,
+    themes: &'a [sp_model::Theme],
     bin: &'a [MediaItem],
     live: Option<usize>,
     /// The player's own state (`Player::playing`), not the tab's copy, which is brought up to
@@ -317,6 +322,8 @@ impl<'a> Seen<'a> {
     fn of(app: &'a crate::App) -> Seen<'a> {
         Seen {
             state: app.running.as_ref().map(|running| &running.home_state),
+            show: Some(&app.show),
+            themes: &app.themes,
             bin: app.show.media(),
             live: app.show.live_media(),
             playing: app.player.playing(),
@@ -1266,12 +1273,23 @@ fn delete_plan(seen: &Seen, args: &[String]) -> Result<Planned, String> {
             &[("items", &names.join(", "))],
         )
     };
-    let data = json!({
+    let used = seen
+        .state
+        .zip(seen.show)
+        .and_then(|(state, show)| crate::removed::media_still_used(show, seen.themes, state, &places));
+    let plan_words = match &used {
+        Some(used) => format!("{plan_words} {used}"),
+        None => plan_words,
+    };
+    let mut data = json!({
         "does": "delete",
         "items": places.iter().map(|at| item_json(seen.bin, *at)).collect::<Vec<_>>(),
         "yes": yes,
     });
-    Ok(planned(Change::DeleteFromBin { places, items, yes }, Against::Bin(seen.bin.to_vec()), plan_words, data))
+    if let Some(used) = &used {
+        data["used"] = json!(used);
+    }
+    Ok(planned(Change::DeleteFromBin { places, items, yes, used }, Against::Bin(seen.bin.to_vec()), plan_words, data))
 }
 
 /// The media bin's tile for a video input, by its name or number: refused for a picture or a
@@ -1620,14 +1638,17 @@ impl crate::App {
                 let place = self.show.media().iter().position(|media| media.id == id).map_or(0, |at| at + 1);
                 Ok(Reply::with(format!("{name} is now number {place} in the media bin."), json!(names)))
             }
-            Change::DeleteFromBin { places, items, yes } => {
+            Change::DeleteFromBin { places, items, yes, used } => {
                 let names: Vec<&str> = items.iter().map(|(_, name)| name.as_str()).collect();
                 if !yes {
                     let name = match names.as_slice() {
                         [one] => (*one).to_owned(),
                         many => format!("{} items ({})", many.len(), many.join(", ")),
                     };
-                    return Err(format!("Deleting {name} from the media bin can't be undone. Add --yes to do it."));
+                    let used = used.map_or_else(String::new, |used| format!(" {used}"));
+                    return Err(format!(
+                        "Deleting {name} from the media bin can't be undone.{used} Add --yes to do it."
+                    ));
                 }
                 // One sent from a page goes with its file (`media::UPLOADS`); any other file stays.
                 let files: Vec<PathBuf> = places
@@ -1830,6 +1851,8 @@ mod tests {
         fn seen(&self) -> Seen<'_> {
             Seen {
                 state: Some(&self.state),
+                show: None,
+                themes: &[],
                 bin: &self.bin,
                 live: self.live,
                 playing: self.playing,

@@ -14343,11 +14343,13 @@ mod remote {
             self.runtime.block_on(socket.send(Message::text(message.to_string()))).expect("sent");
         }
 
-        /// The next JSON message the server sends (pictures passed over), or how it closed.
+        /// The next JSON message the server sends (pictures passed over), or how it closed. The
+        /// 20 s are for the whole wait: the server's pings don't start them again.
         pub fn receive(&self, socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> Result<Value, Option<u16>> {
             self.runtime.block_on(async {
+                let until = tokio::time::Instant::now() + Duration::from_secs(20);
                 loop {
-                    let next = tokio::time::timeout(Duration::from_secs(20), socket.next()).await;
+                    let next = tokio::time::timeout_at(until, socket.next()).await;
                     match next {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             return Ok(serde_json::from_str(&text).expect("JSON from the server"));
@@ -14355,7 +14357,7 @@ mod remote {
                         Ok(Some(Ok(Message::Close(frame)))) => return Err(frame.map(|f| u16::from(f.code))),
                         Ok(Some(Ok(_))) => {}
                         Ok(Some(Err(_)) | None) => return Err(None),
-                        Err(_) => panic!("the server sent nothing for 20 s"),
+                        Err(_) => panic!("the server sent no message for 20 s"),
                     }
                 }
             })
@@ -15682,11 +15684,52 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
         assert!(kept.is_file(), "a slide still shows it");
     }
+    // A right beginning with a broken body: the page is told that it couldn't be added, by its name
+    // and with why, and neither a tile nor its file stays.
+    let uploads = run.data.join("Media").join("Uploads");
+    let mut broken_video = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42".to_vec();
+    broken_video.extend([7u8; 4096]);
+    let mut broken_picture = b"\x89PNG\r\n\x1a\n".to_vec();
+    broken_picture.extend([7u8; 4096]);
+    for (name, bytes) in [("Broken.mp4", broken_video), ("Broken.png", broken_picture)] {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", name);
+        let refused = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(refused.status, 422, "{name}: {}", refused.body);
+        let said: Value = serde_json::from_str(&refused.body).expect("JSON");
+        let text = said["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with(&format!("{name} couldn't be added: ")), "{text}");
+        assert!(!uploads.join(name).exists(), "{name} stayed in Media/Uploads");
+        assert!(!copy.ok(&["media"]).data.to_string().contains("Broken"), "{name} stayed in the bin");
+    }
+    // What still uses it is said before it is deleted.
+    copy.ok(&["media-playlist", "new", "Walk-in"]);
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    copy.ok(&["media-playlist", "add", "Sent.png", "to", "Walk-in"]);
+    copy.refused(&["media", "delete", "Sent.png"], "Still used: 1 media playlist. Add --yes to do it.");
+    copy.ok(&["media", "delete", "Sent.png", "--yes"]);
     // A file of the computer's own stays where it is.
     let deleted = copy.ok(&["media", "delete", "Mine.png", "--yes"]);
     assert_eq!(deleted.text, "Deleted Mine.png from the media bin (the file stays where it is).");
     assert!(mine.is_file(), "the computer's own file stays");
     assert_eq!(copy.ok(&["media"]).data, serde_json::json!([]));
+    // With a media playlist open in the window, a file added at the computer joins it; one sent from
+    // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    wait_until(&run, "the page's server on again", Duration::from_secs(20), || {
+        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+    });
+    let listed = || copy.ok(&["media-playlist", "items", "Walk-in"]).data.to_string();
+    // (Under a name of its own: the list still names Sent.png, deleted from the bin above.)
+    let mut headers = headers;
+    headers[3] = ("X-SP-Name", "Later.png");
+    let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+    assert_eq!(added.status, 200, "{}", added.body);
+    copy.ok(&["media", "add", &mine.to_string_lossy()]);
+    assert!(listed().contains("Mine.png"), "the playlist is the one open in the window: {}", listed());
+    assert!(!listed().contains("Later.png"), "a file sent from a page joined it: {}", listed());
 }
 
 #[test]
@@ -16530,17 +16573,22 @@ fn a_paired_device_mutes_the_sound_desk_through_the_app() {
     let status = page.command(&mut buttons, 2, &["mixer", "status"]);
     assert_eq!(status["data"]["channels"], part["channels"], "mixer status is the part: {status}");
 
-    // Five channels in one command, by their numbers, and the change that follows.
-    let reply = page.command(&mut buttons, 3, &["mixer", "mute", "2", "3", "4", "5", "6"]);
-    assert_eq!(reply["ok"], true, "{reply}");
-    let mut after = Value::Null;
-    for _ in 0..400 {
+    // Five channels in one command, by their numbers: its reply waits for the desk to say so, and
+    // the change comes as the desk answers, so either may be first.
+    let mute = ["mixer", "mute", "2", "3", "4", "5", "6"];
+    page.send(&mut buttons, serde_json::json!({"type": "command", "id": 3, "args": mute}));
+    let (mut reply, mut after) = (Value::Null, Value::Null);
+    let began = Instant::now();
+    while (reply.is_null() || after.is_null()) && began.elapsed() < Duration::from_secs(20) {
         let message = page.receive(&mut buttons).expect("the socket stays open");
-        if message["type"] == "change" && muted(&message["parts"]["mixer"]) == [true; 6] {
+        if message["type"] == "reply" && message["id"] == 3 {
+            reply = message["reply"].clone();
+        } else if message["type"] == "change" && muted(&message["parts"]["mixer"]) == [true; 6] {
             after = message["parts"]["mixer"].clone();
-            break;
         }
     }
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["confirmed"], true, "the desk said so: {reply}");
     assert_eq!(muted(&after), [true; 6], "the device is told as the desk answers");
     let reply = page.command(&mut buttons, 4, &["mixer", "unmute", "1"]);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -16801,6 +16849,10 @@ fn an_if_rev_refusal_names_only_what_the_page_may_read() {
     let mut phone = page.socket(&token);
     page.send(&mut phone, serde_json::json!({"type": "hello"}));
     assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    // This computer is no room's box: its media isn't a room phone's to delete.
+    let refused = page.command(&mut phone, 90, &["media", "delete", "1"]);
+    assert_eq!((refused["ok"].as_bool(), refused["code"].as_str()), (Some(false), Some("refused_role")), "{refused}");
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("a room's own box only")), "{refused}");
     let nowhere = "screen:00000000-0000-4000-8000-000000000000";
     let mut seen = Vec::new();
     for (number, if_rev, dry_run) in [
@@ -22063,7 +22115,21 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e11","name":"Room TV","output":"window"},
         {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e12","name":"Room Stage","output":"window","kind":"stage"}]}"#;
     std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
-    let boxed = room_run.start_with(&["--screens-only"], &[]);
+    // A Stream Deck on the box (a made-up one), whose first key identifies the screens; another
+    // deletes a song, in a layout made by hand to let its keys edit.
+    let deck = room_run.file("deck").to_string_lossy().into_owned();
+    let layout = r#"{"role": "control", "pages": []}"#;
+    std::fs::write(room_run.data.join("deck.json"), layout).expect("the box's deck layout");
+    let boxed = room_run.start_with(&["--screens-only"], &[("SOFTPRESENTER_PRETEND_STREAMDECK", deck.as_str())]);
+    boxed.ok(&["deck", "set", "1", "1", "Names", "--do", "identify", "on"]);
+    boxed.ok(&["deck", "set", "1", "2", "Delete", "--do", "song", "delete", "Sample song"]);
+    let press = |key: &str, refused: &str| {
+        let before = room_run.log().matches(refused).count();
+        std::fs::write(std::path::Path::new(&deck).join("press"), key).expect("pressed");
+        wait_until(&run, "the key refused", Duration::from_secs(10), || {
+            room_run.log().matches(refused).count() > before
+        });
+    };
     let doing = |boxed: &Copy<'_>, name: &str| {
         let screens = boxed.ok(&["screens"]).data;
         let screen = screens.as_array().and_then(|all| all.iter().find(|screen| screen["name"] == name)).cloned();
@@ -22188,6 +22254,11 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         // Said in its data too: the phone's Clear All and Leave leaves without clearing on it.
         assert_eq!(refused["data"]["main_in_control"], true, "{args:?}: {refused}");
     }
+    // Nor does a key of the box's Stream Deck; and none deletes what is kept there, ever.
+    press("1", IN_CONTROL);
+    assert_eq!(boxed.status()["identify"], false, "{}", run.context());
+    press("2", "Only the room's admin can use");
+    assert!(boxed.ok(&["songs"]).data.to_string().contains("Sample song"));
     // The phone reads that the main is in control (its Leave This Room asks before leaving).
     let read = page.command(&mut phone, 20, &["status"]);
     assert_eq!(read["ok"], true, "{read}");
@@ -22221,7 +22292,10 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     }
     let disconnect = page.command(&mut program, 25, &["room", "main", "disconnect"]);
     assert_eq!(disconnect["ok"], false, "{disconnect}");
-    assert!(disconnect["text"].as_str().is_some_and(|text| text.contains("can't use the command")), "{disconnect}");
+    assert!(
+        disconnect["text"].as_str().is_some_and(|text| text.starts_with("Only the room's admin can use")),
+        "{disconnect}"
+    );
     let (asked, sent) = send_picture(&program_token, "Program.png");
     assert_eq!((asked.status, sent.status), (423, 423), "{} {}", asked.body, sent.body);
     assert!(followed(&boxed, "Sweet the rain's new fall"), "{}", at_box(&boxed));
@@ -22502,6 +22576,53 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
         room["connected"] == false && room["let_go"] == true && room["following"] == true
     });
     assert_eq!(main.ok(&["room"]).data["rooms"][0]["let_go"], true);
+    // Identify and a stage layout act beside the main's last picture: it stays. The main coming
+    // back puts Identify off, though its picture is the one it left; the layout the phone chose
+    // stays, as the main sends none.
+    let layout_of_the_stage = || {
+        let layouts = boxed.ok(&["stage", "layouts"]).data;
+        let all = layouts.as_array().cloned().unwrap_or_default();
+        let shown = |layout: &&Value| {
+            layout["screens"].as_array().is_some_and(|screens| screens.iter().any(|s| s == "Room Stage"))
+        };
+        all.iter().find(shown).map(|layout| layout["name"].as_str().unwrap_or_default().to_owned())
+    };
+    let layouts = boxed.ok(&["stage", "layouts"]).data;
+    let was = layout_of_the_stage();
+    let other = layouts
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|layout| layout["name"].as_str())
+        .find(|name| Some(*name) != was.as_deref())
+        .expect("another layout")
+        .to_owned();
+    assert_eq!(page.command(&mut phone, 47, &["stage", "layout", "Room Stage", &other])["ok"], true);
+    assert_eq!(page.command(&mut phone, 46, &["identify", "on"])["ok"], true);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(boxed.status()["identify"], true, "{}", run.context());
+    assert_eq!(at_box(&boxed)["following"], true, "Identify took the main's picture off");
+    main.ok(&["room", "take", &address]);
+    wait_until(&run, "the main back, Identify off", Duration::from_secs(45), || {
+        followed(&boxed, "Morning has broken") && boxed.status()["identify"] == false
+    });
+    assert_eq!(layout_of_the_stage().as_deref(), Some(other.as_str()), "the layout the phone chose");
+    main.ok(&["room", "release", &address]);
+    wait_until(&run, "the main let go again", Duration::from_secs(20), || {
+        let room = at_box(&boxed);
+        room["connected"] == false && room["let_go"] == true && room["following"] == true
+    });
+    // Opening a playlist, or preparing, only lines things up: the main's last picture stays.
+    for (id, args) in [
+        (43, &["playlist", "new", "Evening"][..]),
+        (44, &["playlist", "open", "Evening"]),
+        (45, &["select", "Sample song"]),
+    ] {
+        let done = page.command(&mut phone, id, args);
+        assert_eq!(done["ok"], true, "{args:?}: {done}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(at_box(&boxed)["following"], true, "{args:?} took the main's picture off");
+    }
     let taken = page.command(&mut phone, 50, &["go", "Sample song", "1"]);
     assert_eq!(taken["ok"], true, "{taken}");
     wait_until(&run, "the phone running the room", Duration::from_secs(20), || at_box(&boxed)["following"] == false);
@@ -22509,7 +22630,20 @@ fn the_main_is_in_control_while_on_and_the_rooms_admin_always_acts() {
     let (asked, sent) = send_picture(&phone_token, "Phone.png");
     assert_eq!((asked.status, sent.status), (200, 200), "{} {}", asked.body, sent.body);
     assert!(uploads.join("Phone.png").is_file());
-    boxed.ok(&["media", "delete", "Phone.png", "--yes"]);
+    // It may delete it: never while it is on the screens, and once the app's question is answered.
+    assert_eq!(page.command(&mut phone, 51, &["media", "show", "Phone.png"])["ok"], true);
+    let refused = page.command(&mut phone, 52, &["media", "delete", "Phone.png", "--yes"]);
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["text"].as_str().is_some_and(|text| text.contains("is on the screens now")), "{refused}");
+    assert_eq!(page.command(&mut phone, 53, &["clear", "media"])["ok"], true);
+    let asked = page.command(&mut phone, 54, &["media", "delete", "Phone.png", "--yes"]);
+    assert_eq!(asked["ok"], false, "{asked}");
+    let token = &asked["data"]["ask"]["token"];
+    assert!(token.is_string(), "{asked}");
+    assert!(uploads.join("Phone.png").is_file(), "nothing is deleted before the yes");
+    let deleted = page.command_with_ask(&mut phone, 55, &["media", "delete", "Phone.png"], token);
+    assert_eq!(deleted["ok"], true, "{deleted}");
+    assert!(!uploads.join("Phone.png").exists(), "its file goes with it");
     // The program paired with editing allowed prepares now, as the admin's page may.
     let prepared = page.command(&mut program, 60, &["playlist", "new", "Program Sunday"]);
     assert_eq!(prepared["ok"], true, "{prepared}");
@@ -22967,4 +23101,304 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(copy.ok(&["mirror"]).data["on"], true);
     copy.quit().assert_clean(&run);
+}
+
+/// At a SoftPresenter Room box that follows its main, renaming what the box's own show has up
+/// (a prop, an input tile, the playlist its song came from), or moving its item in the playlist,
+/// changes nothing people see and leaves the main's picture: from `sp`, from an assistant with
+/// Full control, and from a room phone once the main has gone. A real change still takes it off.
+#[test]
+fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
+    let Some(run) = Run::new("a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture") else { return };
+    const PASSWORD: &str = "a password for this test";
+    let room_run = run.beside();
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e21","name":"Room TV","output":"window"},
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e22","name":"Room Stage","output":"window","kind":"stage"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
+    let boxed = room_run.start_with(
+        &["--screens-only"],
+        &[("SOFTPRESENTER_NDI_FOUND", "PC (Lectern)"), ("SOFTPRESENTER_FULL_CONTROL_TEST", "1")],
+    );
+    // The box's own show: a prop, an input tile and a song from the playlist in front, an item
+    // after it. Both slides of the song have the very same words.
+    let words = song_text(&[("Verse 1", "Lamps are lit"), ("Verse 2", "Lamps are lit")]);
+    boxed.ok(&["song", "new", "Own Hymn", "--words", &words]);
+    boxed.ok(&["playlist", "new", "Own List"]);
+    boxed.ok(&["playlist", "add", "Own Hymn", "to", "Own List"]);
+    boxed.ok(&["playlist", "add", "Sample song", "to", "Own List"]);
+    boxed.ok(&["playlist", "open", "Own List"]);
+    boxed.ok(&["prop", "new", "Own Logo"]);
+    boxed.ok(&["media", "input", "add", "Lectern"]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+    let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+    let body = serde_json::json!({ "code": code }).to_string();
+    let joined = page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+    assert_eq!(joined.status, 200, "{}", joined.body);
+    let phone_token = joined
+        .header("set-cookie")
+        .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+        .and_then(|rest| rest.split(';').next())
+        .expect("the phone's token")
+        .to_owned();
+    let mut phone = page.socket(&phone_token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+
+    // Up only now: a phone joins while the screens are clear.
+    boxed.ok(&["playlist", "go", "1", "1", "in", "Own List"]);
+    boxed.ok(&["prop", "show", "Own Logo"]);
+    boxed.ok(&["media", "show", "Lectern"]);
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    let main = run.start(&[]);
+    main.ok(&[
+        "song",
+        "new",
+        "Room Hymn",
+        "--words",
+        &song_text(&[("Verse 1", "Morning has broken"), ("Verse 2", "Like the first morning")]),
+    ]);
+    let address = format!("127.0.0.1:{port}");
+    main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    let room = |boxed: &Copy<'_>| boxed.status()["room"].clone();
+    wait_until(&run, "the box following the main", Duration::from_secs(20), || {
+        let room = room(&boxed);
+        room["following"] == true && room["connected"] == true
+    });
+    let status = boxed.status();
+    assert_eq!(status["live"]["item"], 1, "the box's own show has its song from the playlist: {status}");
+    assert_eq!(status["props"].as_array().map(Vec::len), Some(1), "{status}");
+    assert_eq!(status["media"], "Lectern", "{status}");
+
+    // Each there and back again, so that the next to ask finds the same.
+    const RENAMES: &[&[&str]] = &[
+        &["prop", "rename", "Own Logo", "to", "Own Crest"],
+        &["prop", "rename", "Own Crest", "to", "Own Logo"],
+        &["media", "input", "rename", "Lectern", "to", "Pulpit"],
+        &["media", "input", "rename", "Pulpit", "to", "Lectern"],
+        &["playlist", "rename", "Own List", "to", "Own Evening"],
+        &["playlist", "rename", "Own Evening", "to", "Own List"],
+        // The item on the screens goes from the first place to the second, and back (each item by
+        // its name: an assistant may not give a number alone).
+        &["playlist", "move", "Sample song", "to", "1", "in", "Own List"],
+        &["playlist", "move", "Own Hymn", "to", "1", "in", "Own List"],
+    ];
+    // The main's picture back, each of its slides seen at the box, so that none comes later.
+    let main_back = || {
+        for (slide, words) in [("2", "Like the first morning"), ("1", "Morning has broken")] {
+            main.ok(&["go", "Room Hymn", slide]);
+            wait_until(&run, "the main's picture back", Duration::from_secs(45), || {
+                let room = room(&boxed);
+                room["connected"] == true && room["following"] == true && room["words"] == words
+            });
+        }
+    };
+    let mut took = Vec::new();
+    let mut leaves_the_picture = |who: &str, args: &[&str], done: &Value| {
+        assert_eq!(done["ok"], true, "{who}: {args:?}: {done}{}", run.context());
+        std::thread::sleep(Duration::from_millis(300));
+        if room(&boxed)["following"] != true {
+            took.push(format!("{who}: {}", args.join(" ")));
+            main_back();
+        }
+    };
+    // By `sp` at the box, the main connected.
+    for args in RENAMES {
+        leaves_the_picture("sp", args, &serde_json::json!({ "ok": boxed.sp(args).ok }));
+    }
+    // By an assistant with Full control, set up at the box.
+    #[cfg(unix)]
+    {
+        use std::io::BufRead;
+        let ask = |mcp: Value, args: &[&str]| -> Value {
+            let mut stream = std::os::unix::net::UnixStream::connect(&room_run.socket).expect("the box's socket");
+            let request = serde_json::json!({ "v": 3, "id": "a", "args": args, "mcp": mcp });
+            stream.write_all(format!("{request}\n").as_bytes()).expect("sent");
+            let mut line = String::new();
+            std::io::BufReader::new(stream).read_line(&mut line).expect("answered");
+            serde_json::from_str(line.trim()).expect("a reply")
+        };
+        let hello = ask(serde_json::json!({ "tool": "hello" }), &["agent", "hello", "tester"]);
+        let session = hello["data"]["session"].as_str().expect("the assistant's session").to_owned();
+        for args in RENAMES {
+            let mcp = serde_json::json!({ "tool": "run_command", "asked": true, "session": session });
+            leaves_the_picture("an assistant", args, &ask(mcp, args));
+        }
+    }
+    // By a room phone, once the main has let go.
+    main.ok(&["room", "release", &address]);
+    let let_go = || {
+        let room = room(&boxed);
+        room["connected"] == false && room["following"] == true
+    };
+    wait_until(&run, "the main let go", Duration::from_secs(20), let_go);
+    let mut by_phone = Vec::new();
+    for (id, args) in (1..).zip(RENAMES) {
+        let done = page.command(&mut phone, id, args);
+        assert_eq!(done["ok"], true, "a phone: {args:?}: {done}");
+        std::thread::sleep(Duration::from_millis(300));
+        if room(&boxed)["following"] != true {
+            by_phone.push(args.join(" "));
+            main.ok(&["room", "take", &address]);
+            main_back();
+            main.ok(&["room", "release", &address]);
+            wait_until(&run, "the main let go again", Duration::from_secs(20), let_go);
+        }
+    }
+    assert!(took.is_empty() && by_phone.is_empty(), "took the main's picture off: {took:?}, a phone: {by_phone:?}");
+
+    // A change of what the box's own show puts up is still noticed, by commands with no mark of
+    // their own: the live slide deleted (the other has the very same words), the words changed
+    // under a slide on the screens with Live Edit on (off, the screens keep the words they have
+    // until the slide is shown again, so the main's picture stays), and a prop that is up deleted.
+    main.ok(&["room", "take", &address]);
+    let changes: [&[&str]; 3] = [
+        &["slide", "delete", "Own Hymn", "1", "--yes"],
+        &["song", "words", "Own Hymn", "[Verse 1]\nLamps are out"],
+        &["prop", "delete", "Own Logo", "--yes"],
+    ];
+    for args in changes {
+        if args[0] == "song" {
+            boxed.ok(&["go", "Own Hymn", "1"]);
+            main_back();
+            boxed.ok(&["song", "words", "Own Hymn", "[Verse 1]\nLamps are low"]);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(room(&boxed)["following"], true, "words not on the screens yet took the main's picture off");
+            boxed.ok(&["settings", "set", "live_edit=on"]);
+        }
+        main_back();
+        boxed.ok(args);
+        wait_until(&run, &format!("{args:?} on the screens"), Duration::from_secs(20), || {
+            room(&boxed)["following"] == false
+        });
+    }
+    main.quit().assert_clean(&run);
+    boxed.quit().assert_clean(&room_run);
+}
+
+/// Once the main computer has gone, any phone may run the room (owner, 16 Dec: "when main shuts
+/// down, room should be able to take over"), also with no room phone remembered: the room's code
+/// is drawn as soon as the main lets go or quits, a phone joins with it over the main's last
+/// picture, and that picture stays until the phone shows something.
+#[test]
+fn a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits() {
+    let Some(run) = Run::new("a_new_phone_may_take_the_room_once_the_main_lets_go_or_quits") else { return };
+    const PASSWORD: &str = "a password for this test";
+    let room_run = run.beside();
+    std::fs::create_dir_all(&room_run.data).expect("the box's data folder");
+    let screens = r#"{"format":"softpresenter-screens","version":1,"screens":[
+        {"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e31","name":"Room TV","output":"window"}]}"#;
+    std::fs::write(room_run.data.join("screens.json"), screens).expect("the box's screens");
+    let boxed = room_run.start_with(&["--screens-only"], &[]);
+    assert!(room_run.sp_with_input(&["remote", "password"], Some(PASSWORD)).ok);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port").local_addr().expect("port").port();
+    boxed.ok(&["remote", "port", &port.to_string()]);
+    boxed.ok(&["remote", "on"]);
+    // The box's own show has a slide up behind the main's picture: it is no reason to refuse.
+    boxed.ok(&["go", "Sample song", "1"]);
+    let certificate = std::fs::read(room_run.data.join("remote").join("cert.der")).expect("the certificate it made");
+    let page = remote::Page::new(port, certificate);
+    let origin = page.origin();
+    let opened = boxed.ok(&["remote", "pair", "--main"]).data;
+    let (code, check) = (opened["code"].as_str().expect("code"), opened["check"].as_str().expect("check"));
+    let main = run.start(&[]);
+    main.ok(&["song", "new", "Room Hymn", "--words", &song_text(&[("Verse 1", "Morning has broken")])]);
+    let address = format!("127.0.0.1:{port}");
+    main.ok(&["room", "attach", &address, "--code", code, "--check", check]);
+    main.ok(&["go", "Room Hymn", "1"]);
+    let room = |boxed: &Copy<'_>| boxed.status()["room"].clone();
+    let followed = |boxed: &Copy<'_>| {
+        let room = room(boxed);
+        room["following"] == true && room["connected"] == true
+    };
+    // Whether a code may be drawn: a test copy listens on this computer only and draws none by
+    // itself, so the test draws one, which the box closes at its next look (each second) while
+    // the room is held.
+    let code_stays = |boxed: &Copy<'_>| {
+        boxed.ok(&["remote", "room", "open"]);
+        std::thread::sleep(Duration::from_secs(3));
+        boxed.ok(&["remote", "room"]).data["open"] == true
+    };
+    // A phone nobody knew joins with the room's code: its token.
+    let join = |boxed: &Copy<'_>| {
+        let url = boxed.ok(&["remote", "room", "open"]).data["url"].as_str().expect("the address to join").to_owned();
+        let code = url.strip_prefix(&format!("https://127.0.0.1:{port}/join/")).expect("where it listens").to_owned();
+        let body = serde_json::json!({ "code": code }).to_string();
+        let joined =
+            page.http("POST", "/api/join", &[("Origin", &origin), ("Content-Type", "application/json")], &body);
+        assert_eq!(joined.status, 200, "{}{}", joined.body, run.context());
+        joined
+            .header("set-cookie")
+            .and_then(|cookie| cookie.strip_prefix(&format!("{}=", remote::COOKIE)))
+            .and_then(|rest| rest.split(';').next())
+            .expect("the phone's token")
+            .to_owned()
+    };
+    wait_until(&run, "the box following the main", Duration::from_secs(20), || followed(&boxed));
+    assert!(!code_stays(&boxed), "a code over the main's picture");
+
+    // The main lets go: the code is drawn, and a phone nobody knew joins. The picture stays.
+    main.ok(&["room", "release", &address]);
+    let gone = |boxed: &Copy<'_>| room(boxed)["connected"] == false;
+    wait_until(&run, "the main's link closed", Duration::from_secs(20), || gone(&boxed));
+    assert!(code_stays(&boxed), "no code once the main let go{}", run.context());
+    assert_eq!(room(&boxed)["following"], true, "the main's last picture went: {}", room(&boxed));
+    let token = join(&boxed);
+    assert_eq!(room(&boxed)["following"], true, "joining took the picture away: {}", room(&boxed));
+
+    // The main takes control, and the phone leaves while it only watches: no code meanwhile.
+    main.ok(&["room", "take", &address]);
+    wait_until(&run, "the main in control again", Duration::from_secs(20), || followed(&boxed));
+    let cookie = format!("{}={token}", remote::COOKIE);
+    assert_eq!(page.http("POST", "/api/logout", &[("Origin", &origin), ("Cookie", &cookie)], "").status, 200);
+    assert!(!code_stays(&boxed), "a code over the main's picture");
+
+    // The main quits: the code again, for a new phone, which takes the screens with its command.
+    main.quit().assert_clean(&run);
+    wait_until(&run, "the main's link closed", Duration::from_secs(20), || gone(&boxed));
+    assert!(code_stays(&boxed), "no code once the main quit{}", run.context());
+    let token = join(&boxed);
+    let mut phone = page.socket(&token);
+    page.send(&mut phone, serde_json::json!({"type": "hello"}));
+    assert_eq!(page.receive_type(&mut phone, "snapshot")["you"]["role"], "room");
+    assert_eq!(room(&boxed)["following"], true, "{}", room(&boxed));
+    assert_eq!(page.command(&mut phone, 1, &["go", "Sample song", "2"])["ok"], true);
+    wait_until(&run, "the phone's slide on the screens", Duration::from_secs(20), || {
+        room(&boxed)["following"] == false
+    });
+    boxed.assert_live("Sample song", 2);
+    // It deletes nothing kept, nor by a Redo of what somebody else deleted and put back; what it
+    // took out of a playlist itself it may take out again.
+    boxed.ok(&["prop", "new", "Hall Logo"]);
+    boxed.ok(&["prop", "delete", "Hall Logo"]);
+    boxed.ok(&["undo"]);
+    let props = || boxed.ok(&["props"]).data.to_string();
+    assert!(props().contains("Hall Logo"), "{}", props());
+    for (id, args) in [
+        (2, &["redo"][..]),
+        (3, &["prop", "delete", "Hall Logo"]),
+        (4, &["slide", "delete", "Sample song", "1"]),
+        (5, &["bible", "view", "page"]),
+    ] {
+        let refused = page.command(&mut phone, id, args);
+        assert_eq!(refused["ok"], false, "{args:?}: {refused}");
+        assert!(
+            refused["text"].as_str().is_some_and(|t| t.contains("sign in with the password")),
+            "{args:?}: {refused}"
+        );
+    }
+    assert!(props().contains("Hall Logo"), "the phone's Redo deleted it: {}", props());
+    boxed.ok(&["redo"]);
+    assert!(!props().contains("Hall Logo"), "{}", props());
+    boxed.quit().assert_clean(&room_run);
 }

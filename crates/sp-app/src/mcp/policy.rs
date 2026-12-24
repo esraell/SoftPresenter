@@ -91,7 +91,8 @@ pub fn decide(switches: Switches, args: &[String], call: &McpCall) -> Result<Kin
 pub const NOT_UNDOABLE: &str = "This can't be undone, and SoftPresenter's window has no question for it, so it is done at the computer, never by an AI assistant, even with full control.";
 
 /// The refusal of a command whose outcome comes later than its reply, while Full control is the
-/// choice (the tools' own such commands, a Bible download among them, stay open).
+/// choice (the tools' own such commands, a Bible download among them, stay open, and so do those
+/// whose reply the app holds until the outcome is known: [`reply_waits`]).
 pub const FINISHES_LATER: &str =
     "AI assistants can't send this command yet: its outcome comes after its reply. It is done at the computer.";
 
@@ -113,11 +114,12 @@ pub const AT_THE_COMPUTER: &str = "That is done at the computer, never by an AI 
 ///     a files output, by its id);
 ///   - one that can't be undone (or is confirmed with `--yes`) unless the window has a question
 ///     for it, whose yes is then asked there, last, and `--yes` is not taken from the assistant
-///     (`confirm`); or one whose outcome comes after its reply.
+///     (`confirm`); or one whose outcome comes after its reply (`Finishes`), unless the
+///     app holds the reply until it is known ([`reply_waits`]).
 ///
 /// Files stay closed while the command runs, as at every level (`App::outside_call`).
 pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Code, String)> {
-    use crate::commands::catalog::{Access, Finishes, Param, Reach};
+    use crate::commands::catalog::{Access, Param, Reach};
     use crate::commands::codes::Code;
     use crate::commands::policy::{Principal, allowed, row_open};
     use crate::remote::policy::{Role, Via};
@@ -166,7 +168,7 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
     if !undoable_or_asked(args) {
         return Err((Code::RefusedHere, NOT_UNDOABLE.to_owned()));
     }
-    if row.finishes != Finishes::Now {
+    if !reply_waits(row.finishes) {
         return Err((Code::RefusedHere, FINISHES_LATER.to_owned()));
     }
     Ok(match row.access {
@@ -174,6 +176,15 @@ pub fn decide_full(args: &[String]) -> Result<Kind, (crate::commands::codes::Cod
         Access::Live => Kind::Live,
         _ => Kind::Prepares,
     })
+}
+
+/// Whether the reply says what came of the command: at once, or held by the app until it is known.
+/// A track is heard, refused with why, or still waits for the sound output
+/// (`App::send_audio_reply`); a camera gives a picture, can't be used, was taken off or has given
+/// none yet (`App::hold_capture_reply`). The outcome of any other comes after its reply.
+fn reply_waits(finishes: crate::commands::catalog::Finishes) -> bool {
+    use crate::commands::catalog::Finishes;
+    matches!(finishes, Finishes::Now | Finishes::Track | Finishes::Camera)
 }
 
 /// Whether a command may go on under Full control as far as undo goes: it can be undone, or the
@@ -196,16 +207,182 @@ pub fn first_word_is(args: &[String], word: &str) -> bool {
     args.first().is_some_and(|first| first.trim().eq_ignore_ascii_case(word))
 }
 
-/// Whether Hold and the rate are asked of an assistant's request: what changes what is on the
-/// screens. What puts something up, moves on or takes it off (`Live`), a deletion (a message or
-/// a prop deleted while it shows leaves the screens with it), and a screen's setup (one
-/// switched off goes dark). An edit to what is showing (a slide's words) is not: the screens
-/// follow it as they do the computer's.
-pub fn held(kind: Kind, args: &[String]) -> bool {
-    use crate::commands::catalog::Access;
-    matches!(kind, Kind::Live | Kind::Removes | Kind::SetsUp)
-        || crate::commands::resolve::resolve(args)
-            .is_some_and(|parsed| matches!(parsed.spec.access, Access::Live | Access::Remove | Access::Setup))
+/// Whether a request can change what people see now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counts {
+    No,
+    /// While the thing it names is up (`App::changes_whats_up` finds out).
+    WhileUp,
+    Yes,
+}
+
+/// What an assistant's request changes of what people see, as things are (`App::changes_whats_up`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    Nothing,
+    /// What is up now.
+    Up,
+    /// What comes up by itself after it, nobody pressing a key (`by_itself`).
+    ComesUp,
+}
+
+impl Changes {
+    fn of(up: bool, comes_up: impl FnOnce() -> bool) -> Changes {
+        if up {
+            Changes::Up
+        } else if comes_up() {
+            Changes::ComesUp
+        } else {
+            Changes::Nothing
+        }
+    }
+}
+
+/// Hold's refusal of a change to what comes up by itself.
+pub const HELD_COMES_UP: &str = "AI assistants are on hold, and this would change what comes up by itself: a slide loop, a video set to go on at its end or the audio player is using it now. Once that has stopped, or the operator releases Hold, it can be changed.";
+
+/// Whether Hold, Live lock and the rate are asked of an assistant's request, as far as its words
+/// say: what may change what people see now. What puts something up, moves on or takes it off
+/// (`Live`), a deletion (a message or a prop deleted while it shows leaves the screens with it),
+/// a screen's setup (one switched off goes dark), and an edit or a setting whose row says it can
+/// (`Spec::seen`), or says nothing.
+pub fn counts(kind: Kind, args: &[String]) -> Counts {
+    use crate::commands::catalog::{Access, Seen};
+    if matches!(kind, Kind::Live | Kind::Removes | Kind::SetsUp) {
+        return Counts::Yes;
+    }
+    let (args, _) = crate::control::playlist_order_words(args);
+    let Some(parsed) = crate::commands::resolve::resolve(args) else {
+        return if kind == Kind::Reads { Counts::No } else { Counts::Yes };
+    };
+    match (parsed.spec.access, parsed.spec.seen) {
+        (Access::Read, _) | (_, Some(Seen::Never)) => Counts::No,
+        (Access::Live | Access::Remove | Access::Setup, _) | (_, None | Some(Seen::Always)) => Counts::Yes,
+        (_, Some(Seen::WhenUp(_) | Seen::Target)) => Counts::WhileUp,
+        (_, Some(Seen::Unless(settings))) => {
+            let unseen = |word: &String| {
+                let word = word.trim().to_lowercase();
+                let key = word.split_once('=').map_or(word.as_str(), |(key, _)| key);
+                settings.iter().any(|one| *one == word || *one == key)
+            };
+            if !parsed.rest().is_empty() && parsed.rest().iter().all(unseen) { Counts::No } else { Counts::Yes }
+        }
+    }
+}
+
+impl crate::App {
+    /// What an assistant's request changes of what people see ([`counts`]), as things are: what
+    /// Hold refuses, Live lock asks about and the rate counts, unless it is nothing. A name that
+    /// finds nothing, or words that don't read, count as one that is up.
+    pub(super) fn changes_whats_up(&self, kind: Kind, args: &[String]) -> Changes {
+        match counts(kind, args) {
+            Counts::No => Changes::Nothing,
+            Counts::Yes => Changes::Up,
+            Counts::WhileUp => {
+                let up = self.names_whats_up(args);
+                // A name that found nothing noted its refusal: not this command's to say.
+                crate::control::forget_noted();
+                up.unwrap_or(Changes::Up)
+            }
+        }
+    }
+
+    /// Whether what the words of a `WhenUp` or `Target` row name is up, or comes up by itself;
+    /// `None` when they don't say.
+    fn names_whats_up(&self, args: &[String]) -> Option<Changes> {
+        use crate::commands::catalog::{Kind as Of, Param, Seen};
+        use crate::commands::objects::Target;
+        let (args, _) = crate::control::playlist_order_words(args);
+        let parsed = crate::commands::resolve::resolve(args)?;
+        let of = match parsed.spec.seen? {
+            Seen::Target => {
+                return match Target::parse(parsed.rest())?.0 {
+                    Target::Slide { song, .. } => self.is_up(Of::Song, &song),
+                    Target::Prop { prop } => self.is_up(Of::Prop, &prop),
+                    Target::Template { .. } | Target::StageLayout { .. } => None,
+                };
+            }
+            Seen::WhenUp(of) => of,
+            Seen::Never | Seen::Always | Seen::Unless(_) => return None,
+        };
+        let named = crate::commands::structured::params_of(parsed.spec, &parsed.words).ok()?;
+        let key = parsed.spec.params.iter().find_map(|param| match *crate::control::dry::bare(param) {
+            Param::Name { key, of: kind } if kind == of => Some(key),
+            _ => None,
+        })?;
+        let typed = named.get(key).and_then(|typed| typed.as_str());
+        if of == Of::Playlist {
+            return self.changes_the_playlist_it_goes_on_in(typed, key.starts_with("--"));
+        }
+        self.is_up(of, typed?)
+    }
+
+    /// Whether a change to a playlist changes what comes up by itself: the one in front, while a
+    /// slide or a video goes on in it. None `typed` is the one in front, unless the command then
+    /// puts nothing in any (`none_is_none`: a new song's `--playlist`).
+    fn changes_the_playlist_it_goes_on_in(&self, typed: Option<&str>, none_is_none: bool) -> Option<Changes> {
+        if !self.comes_by_itself().playlist || (typed.is_none() && none_is_none) {
+            return Some(Changes::Nothing);
+        }
+        let front = self.running.as_ref()?.home_state.services.front_at();
+        let named = self.playlist_at_for_cli(typed).ok()?;
+        Some(if named == front { Changes::ComesUp } else { Changes::Nothing })
+    }
+
+    /// Whether the thing typed by its name, number or id is up now, on the slides or on a layer of
+    /// its own, or comes up by itself; `None` when nothing is found, or for a kind whose things
+    /// aren't told apart here.
+    fn is_up(&self, of: crate::commands::catalog::Kind, typed: &str) -> Option<Changes> {
+        use crate::announcements::Announce;
+        use crate::commands::catalog::Kind as Of;
+        let state = &self.running.as_ref()?.home_state;
+        let announced = self.announcing.as_ref().map(|on| on.what);
+        let find = |things: Vec<(String, sp_model::Uuid)>| {
+            let (names, ids): (Vec<String>, Vec<sp_model::Uuid>) = things.into_iter().unzip();
+            crate::commands::ids::find("thing", &names, &ids, typed).ok().map(|at| ids[at])
+        };
+        match of {
+            Of::Song => {
+                let at = self.find_song_as_is(typed).ok()?;
+                let live = self.show.live().is_some_and(|live| live.presentation == at);
+                let up = live || announced == Some(Announce::Song(at));
+                Some(Changes::of(up, || self.comes_by_itself().songs.contains(&at)))
+            }
+            Of::Prop => {
+                let id = find(state.props.iter().map(|prop| (prop.name.clone(), prop.id)).collect())?;
+                let up = state.props_live.iter().any(|(prop, _)| prop.id == id);
+                Some(Changes::of(up, || self.comes_by_itself().props.contains(&id)))
+            }
+            Of::Message => {
+                let id = find(state.messages.iter().map(|message| (message.name.clone(), message.id)).collect())?;
+                let up = state.message_live.as_ref().is_some_and(|(message, _)| message.id == id);
+                Some(Changes::of(up, || self.comes_by_itself().messages.contains(&id)))
+            }
+            Of::MediaPlaylist => {
+                let id = find(state.media_playlists.iter().map(|list| (list.name.clone(), list.id)).collect())?;
+                let plays = self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id);
+                let up = plays || announced == Some(Announce::MediaPlaylist(id));
+                Some(Changes::of(up, || self.comes_by_itself().media_playlists.contains(&id)))
+            }
+            Of::Macro => {
+                let id = find(state.macros.iter().map(|made| (made.name.clone(), made.id)).collect())?;
+                Some(Changes::of(false, || self.comes_by_itself().macros.contains(&id)))
+            }
+            // Which template or version words are drawn with goes by what every theme has: any
+            // words that are up, or come up, may be drawn in another.
+            Of::Theme => {
+                let up = self.show.live().is_some() || matches!(announced, Some(Announce::Song(_)));
+                Some(Changes::of(up, || self.comes_by_itself().words))
+            }
+            // Not seen but heard: which track comes after the one playing.
+            Of::Track => {
+                let playing = self.player.playing().track.and_then(|track| state.audio.place_of(track));
+                let shown = state.audio.shown().id;
+                Some(Changes::of(false, || playing.is_some_and(|(list, _)| list.id == shown)))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What a request from an assistant is, at the level chosen now: by [`decide_full`] while Full
@@ -470,8 +647,8 @@ mod tests {
     }
 
     /// Every row of the catalog, by its own examples: one kept at the computer, one that can't be
-    /// undone and one that finishes later are refused under Full control unless the tools already
-    /// send that very shape; and some rows the levels below keep shut are open.
+    /// undone and one that finishes later (but for a track or a camera, whose reply is held) are refused
+    /// under Full control unless the tools already send that very shape; and some rows the levels below keep shut are open.
     #[test]
     fn full_control_follows_the_catalog_row_by_row() {
         use crate::commands::catalog::{CATALOG, Finishes, Param, Reach, Undo};
@@ -490,7 +667,7 @@ mod tests {
                 }
                 let strict = row.reach == Reach::Computer
                     || (row.undo == Undo::Irreversible && !asked)
-                    || row.finishes != Finishes::Now
+                    || !matches!(row.finishes, Finishes::Now | Finishes::Track | Finishes::Camera)
                     || row
                         .params
                         .iter()
@@ -505,6 +682,44 @@ mod tests {
             }
         }
         assert!(opened > 50, "Full control opens only {opened} examples beyond the tools' own");
+    }
+
+    /// Playing a track, the next or the one before, and media put up, are open under Full control only:
+    /// the levels below refuse it and say which level opens it. Hold, Live lock and the rate are
+    /// asked of it, as it is `Live`. No other command that finishes later came open with it.
+    #[test]
+    fn a_track_and_media_are_put_on_under_full_control_only() {
+        use crate::commands::catalog::{CATALOG, Finishes};
+        use crate::commands::codes::Code;
+        for line in [
+            &["audio", "play", "Prelude"][..],
+            &["Audio", "PLAY", "Prelude"],
+            &["audio", "next"],
+            &["audio", "previous"],
+            &["audio", "prev"],
+            &["audio", "back"],
+            &["media", "show", "Sunrise"],
+            &["media", "show", "2"],
+        ] {
+            let args = words(line);
+            assert_eq!(decide_full(&args), Ok(Kind::Live), "{line:?}");
+            assert_eq!(counts(Kind::Live, &args), Counts::Yes, "{line:?}");
+            for level in [on(), Switches { screens: false, ..on() }] {
+                let (code, why, _) = decide_at(level, false, &args, &yes()).expect_err("refused below Full control");
+                assert_eq!(code, Code::RefusedAssistant, "{line:?}");
+                assert!(why.starts_with(NEEDS_FULL), "{line:?}: {why}");
+            }
+            let off = decide_at(Switches::default(), false, &args, &yes());
+            assert_eq!(off.map_err(|(_, why, _)| why), Err(SWITCHED_OFF.to_owned()), "{line:?}");
+        }
+        for row in
+            CATALOG.iter().filter(|row| !matches!(row.finishes, Finishes::Now | Finishes::Track | Finishes::Camera))
+        {
+            for example in row.examples {
+                let args = crate::commands::resolve::tests::received(row, example);
+                assert!(kind_of(&args).is_ok() || decide_full(&args).is_err(), "{}: {example} is open", row.id);
+            }
+        }
     }
 
     /// Under Full control a command that can't be undone is open only when SoftPresenter's window
@@ -561,8 +776,7 @@ mod tests {
 
     /// Hold and the rate are asked of every command that changes what is up by its kind: each
     /// row the catalog marks `Live` is, under Full control, `Kind::Live` or refused, never a kind
-    /// that would slip past them. (An `Edit` row that changes what is showing, such as a slide's
-    /// words, is not held: the screens follow the edit as they do the computer's.)
+    /// that would slip past them.
     #[test]
     fn every_live_row_is_live_under_full_control() {
         use crate::commands::catalog::{Access, CATALOG};
@@ -581,17 +795,23 @@ mod tests {
 
     /// Hold and the rate are asked of every deletion and every screen's setup an assistant may
     /// send, as of every `Live` row: a message or a prop deleted while it shows leaves the
-    /// screens with it, and a screen switched off goes dark. Edits and reads are not held.
+    /// screens with it, and a screen switched off goes dark. A read never is, and anything else as
+    /// its row says.
     #[test]
     fn deletions_and_a_screens_setup_are_held_as_live_rows_are() {
-        use crate::commands::catalog::{Access, CATALOG};
+        use crate::commands::catalog::{Access, CATALOG, Seen};
         let mut held_rows = 0;
         for row in CATALOG.iter() {
             for example in row.examples {
                 let args = crate::commands::resolve::tests::received(row, example);
                 let Ok(kind) = decide_full(&args) else { continue };
                 let expected = matches!(row.access, Access::Live | Access::Remove | Access::Setup);
-                assert_eq!(held(kind, &args), expected, "{}: {example}", row.id);
+                if expected {
+                    assert_eq!(counts(kind, &args), Counts::Yes, "{}: {example}", row.id);
+                }
+                if row.access == Access::Read || row.seen == Some(Seen::Never) {
+                    assert_eq!(counts(kind, &args), Counts::No, "{}: {example}", row.id);
+                }
                 if expected && row.access != Access::Live {
                     held_rows += 1;
                 }
@@ -600,10 +820,68 @@ mod tests {
         assert!(held_rows > 10, "only {held_rows} deletions open under Full control");
         for shape in [&["message", "delete", "Welcome"][..], &["prop", "delete", "Logo"]] {
             let args = words(shape);
-            assert!(decide_full(&args).is_ok_and(|kind| held(kind, &args)), "{shape:?}");
+            assert!(decide_full(&args).is_ok_and(|kind| counts(kind, &args) == Counts::Yes), "{shape:?}");
         }
-        let edit = words(&["slide", "text", "River", "1", "Downstream"]);
-        assert!(decide_full(&edit).is_ok_and(|kind| !held(kind, &edit)), "an edit is not held");
+    }
+
+    /// Every row an assistant may ever send that prepares, edits or sets something says whether it
+    /// can change what people see now (`Spec::seen`): a new one fails here until somebody has
+    /// said, and until then Hold refuses it. One that names what it changes only while it is up
+    /// has a param for that name.
+    #[test]
+    fn every_edit_says_whether_it_can_change_what_is_up() {
+        use crate::commands::catalog::{Access, CATALOG, Param, Reach, Seen};
+        let asked = |row: &&crate::commands::catalog::Spec| {
+            matches!(row.access, Access::Edit | Access::Prepare | Access::Configure) && row.reach != Reach::Computer
+        };
+        let unsaid: Vec<&str> =
+            CATALOG.iter().filter(asked).filter(|row| row.seen.is_none()).map(|row| row.id).collect();
+        assert!(unsaid.is_empty(), "say whether each can change what is up (`.seen(…)`): {unsaid:?}");
+        for row in CATALOG.iter() {
+            match row.seen {
+                Some(Seen::WhenUp(of)) => assert!(
+                    row.params.iter().any(|param| {
+                        matches!(crate::control::dry::bare(param), Param::Name { of: kind, .. } if *kind == of)
+                    }),
+                    "{} names no {of:?}",
+                    row.id
+                ),
+                Some(_) => assert!(asked(&row), "{} always counts, or never does, by its access", row.id),
+                None => {}
+            }
+        }
+    }
+
+    /// What a command's words say of what people see: another input, order, look or theme for what
+    /// is up counts, and so does Live Edit switched on; a new song or a setting of the window
+    /// doesn't.
+    #[test]
+    fn an_edit_that_can_change_what_is_up_counts() {
+        for (line, counted) in [
+            (&["media", "input", "set", "Camera 1", "to", "Camera 2"][..], Counts::Yes),
+            (&["settings", "set", "live_edit=on"], Counts::Yes),
+            (&["settings", "set", "view=grid", "Live_Edit=ON"], Counts::Yes),
+            (&["settings", "set", "ccli_licence=1"], Counts::Yes),
+            (&["settings", "set", "live_edit=off", "view=grid"], Counts::No),
+            (&["theme", "main", "Plain"], Counts::Yes),
+            (&["stage", "frame", "Lyrics", "1", "x=0"], Counts::Yes),
+            (&["undo"], Counts::Yes),
+            (&["slide", "move", "River", "1", "to", "3"], Counts::WhileUp),
+            (&["slide", "text", "River", "1", "Downstream"], Counts::WhileUp),
+            (&["song", "theme", "River", "Plain"], Counts::WhileUp),
+            (&["song", "new", "River"], Counts::No),
+            // What comes up by itself, while something does.
+            (&["playlist", "move", "1", "to", "2"], Counts::WhileUp),
+            (&["playlist", "move", "1", "to", "2", "--rev", "0123456789abcdef"], Counts::WhileUp),
+            (&["macro", "add", "Start", "clear", "all"], Counts::WhileUp),
+            (&["theme", "template", "move", "Classic", "Lyrics", "up"], Counts::WhileUp),
+            (&["source", "pause", "feed"], Counts::Yes),
+            (&["playlist", "rename", "Sunday", "to", "Easter"], Counts::No),
+            (&["status"], Counts::No),
+        ] {
+            let args = words(line);
+            assert_eq!(counts(decide_full(&args).expect("open"), &args), counted, "{line:?}");
+        }
     }
 
     /// Under Full control an assistant's `undo` is let through (to take back its own session's

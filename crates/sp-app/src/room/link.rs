@@ -1392,6 +1392,12 @@ impl Rooms {
         Ok((room, connected))
     }
 
+    /// The app quits: each box is told so (its link closes now, by its own thread, not when the
+    /// process ends), so the room is free for a phone at once rather than kept for a link lost.
+    pub fn goodbye(&mut self) {
+        self.links.clear();
+    }
+
     /// Notes each room's name as its box said it, in what is kept.
     pub fn keep_names(&mut self) {
         let mut renamed = false;

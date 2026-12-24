@@ -1904,8 +1904,8 @@ pub const SECTIONS: &[Section] = &[
                 "agents hold on|off",
                 &["agents.hold"],
                 &[
-                    "refuse assistants' commands that change what is up (go, next,",
-                    "clear, show, delete), or not; editing and reading go on",
+                    "refuse assistants' commands that change what people see (go,",
+                    "next, clear, an edit to what is up) or delete, or not",
                 ],
             ),
             line(
@@ -1913,7 +1913,7 @@ pub const SECTIONS: &[Section] = &[
                 &["agents.live-lock"],
                 &[
                     "ask in the window before each assistant's change that Hold",
-                    "refuses (go, next, clear, show, delete, a screen's setup), or not",
+                    "refuses (go, next, clear, delete, an edit to what is up), or not",
                 ],
             ),
             line(
@@ -2268,9 +2268,10 @@ mod tests {
         // log`, 1 for the lists with each thing's id (`media --ids`…) and 3 for live values on a
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
-        // hold|live-lock|stop|undo`), less the one that gives the general names (`presentation
+        // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
+        // computer (`room release|take|main`), less the one that gives the general names (`presentation
         // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 350, "the help's command lines");
+        assert_eq!(commands, 353, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

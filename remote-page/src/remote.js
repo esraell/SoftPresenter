@@ -136,7 +136,7 @@ function remoteTake(m) {
   if (typeof m.now === 'number') { REMOTE.offset = m.now - Date.now(); remoteClock(m.now); }
   if (m.type === 'snapshot') { if (REMOTE.epoch != null && m.epoch !== REMOTE.epoch) remoteForget(); REMOTE.epoch = m.epoch; REMOTE.version = m.version; REMOTE.parts = m.parts || {}; remoteBack(); REMOTE.you = m.you || null; REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(true);
     if (state.src.type === 'lib' && !REMOTE.library && state.src.id === 'all') remoteFetchSongs(); else if (state.src.type === 'lib') { const l = byId(DOC.libraries, state.src.id); if (l && !REMOTE.libs[l.name]) remoteFetchLibrary(l.name); } }
-  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); }
+  else if (m.type === 'change') { REMOTE.version = m.version; Object.assign(REMOTE.parts, m.parts || {}); remoteBack(); REMOTE.lastBeat = Date.now(); REMOTE.status = 'on'; remoteApply(false, Object.keys(m.parts || {})); if (m.parts && m.parts.live) remoteBand(); }
   else if (m.type === 'reply') { const done = REMOTE.waiting.get(m.id); REMOTE.waiting.delete(m.id); if (REMOTE.overdue.delete(m.id)) renderTop(); if (done) done(m.reply || { ok: false }); }
   else if (m.type === 'beat') REMOTE.lastBeat = Date.now();
   else if (m.type === 'error') trouble(m.text || 'The app couldn’t read what this page sent.');
@@ -172,7 +172,7 @@ function remotePicture(blob) {
 const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
-function remoteSend(args, quiet, at = Date.now()) {
+function remoteSend(args, quiet, at = Date.now(), ask) {
   REMOTE.sent.push(args);
   if (!quiet) REMOTE.stepAgain = 0;      // pressed after a Next that waits: see step
   return new Promise(resolve => {
@@ -183,7 +183,7 @@ function remoteSend(args, quiet, at = Date.now()) {
     if (!off && REMOTE.waiting.size >= 4) return resolve({ ok: false, text: NO_ANSWER_SAID, busy: true });      // the server lets four wait
     const id = REMOTE.nextId++; REMOTE.waiting.set(id, resolve);
     if (!quiet) setTimeout(() => { if (REMOTE.waiting.get(id) !== resolve) return; REMOTE.overdue.add(id); REMOTE.stepAgain = 0; renderTop(); }, NO_ANSWER);
-    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
+    ws.send(JSON.stringify({ type: 'command', id, args: args.map(String), ...(ask ? { ask: String(ask) } : {}), ...(quiet || REMOTE.clock === null ? {} : { sent: Math.round(at + REMOTE.clock) }) }));
   }).then(r => { const says = quiet ? '' : remoteSays(r); if (says) refuse(says); return r; });
 }
 
@@ -598,8 +598,15 @@ remoteWrapA('messageQuick', (orig, [what]) => { const f = $('quickMsg'), text = 
 // installed there.
 remoteWrapA('addInput', orig => { orig(); remoteLookForInputs(); });
 // A media tile's Delete… (16 December): the app takes the item out of the bin, and a file sent from a page with it; the
-// owner: "yes it should be able to remove and add media", the room's phone too. The app's reply says which.
-function remoteDeleteMedia(m) { remoteSend(['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name, '--yes']).then(r => { if (r.ok && r.text) toast(r.text); }); }
+// owner: "yes it should be able to remove and add media", the room's phone too. The app asks first, once, in its own words: what
+// still uses it, and whether its file goes too (23 December). It refuses what is on the screens, without a question.
+async function remoteDeleteMedia(m) {
+  const args = ['media', 'delete', REMOTE.mediaById ? m.id : m.num || m.name], said = r => { if (r.ok) { if (r.text) toast(r.text); } else refuse(r.text || 'SoftPresenter said no.'); };
+  const r = await remoteSend(args, true), ask = !r.ok && r.data && r.data.ask;
+  if (!ask) return said(r);
+  const q = String(ask.question || ''), at = q.lastIndexOf('?') + 1;
+  remoteConfirm(q.slice(0, at) || q, at ? q.slice(at).trim() : '', String(ask.yes || 'Delete'), () => remoteSend(args, true, undefined, ask.token).then(said));
+}
 remoteWrapA('inputPick', (orig, [id]) => { if (state.sheet && state.sheet.inputFor) return orig([id]); closeSheet(); if (okId(id)) remoteSend(['media', 'input', 'add', id]); });
 remoteWrapA('ndiIn', () => refuse(REASON.settings));
 // What makes or changes things opens nothing here: it says at once where it is done (a form filled in vain helps nobody).
@@ -612,31 +619,33 @@ for (const name of ['importDo', 'importPres', 'npFiles']) remoteWrapA(name, (ori
 remoteWrapA('freeSongbooks', () => refuse('Free songbooks are added at the computer for now.'));
 // Pictures and videos from this device (16 December): Add Media opens its own picker (a phone's photos and files). Each file
 // chosen is asked about first (its name, size and first bytes, POST /api/media/upload?check), so a refusal is said in the app's
-// words before a large file is sent; then it is sent as it is, one file after another, with a tile in the strip saying how much
-// has gone, until the app's own tile comes in its place. The app checks everything again as the file comes.
+// words before a large file is sent; then it is sent as it is, one file after another (the next goes while the app still reads
+// the one before: 409 says the app is only now putting that one away), with a tile in the strip saying how much has gone, until the app's own tile comes in its place. The app checks everything again as the file comes.
 remoteWrapA('addMedia', () => pickFiles('image/*,video/*', remoteUpload));
 let uploadSeq = 0;
 function remoteUploadTiles() { return typeof REMOTE === 'object' && REMOTE.on ? REMOTE.uploads.map(u => html`<button class="clip" disabled title="${u.name}" aria-label="${u.name} ${u.pct}%"><div class="pic" style="background:#151515"><span class="vlen">${u.pct}%</span></div><div class="nm">${u.name}</div></button>`) : []; }
 async function remoteUpload(files) {
+  const wait = ms => new Promise(go => setTimeout(() => go(true), ms));
   for (const f of files) {
     let head;
     try { head = new Uint8Array(await f.slice(0, 64).arrayBuffer()); } catch { refuse('SoftPresenter said no.'); continue; }
-    const asked = await remoteUploadPost('/api/media/upload?check', f, head, { 'X-SP-Size': String(f.size) });
+    while (REMOTE.uploads.length > 2) await wait(200);      // three on their way at most, so the page's other requests have connections left
+    let asked;
+    do { asked = await remoteUploadPost('/api/media/upload?check', f, head, { 'X-SP-Size': String(f.size) }); } while (asked.status === 409 && REMOTE.uploads.length && await wait(300));
     if (!asked.ok) { refuse(asked.text || 'SoftPresenter said no.'); continue; }
-    const sent = await remoteUploadPost('/api/media/upload', f, f);
-    if (sent.ok) toast(sent.text); else refuse(sent.text || 'SoftPresenter said no.');
+    await new Promise(gone => remoteUploadPost('/api/media/upload', f, f, {}, gone).then(sent => { gone(); if (sent.ok) toast(sent.text); else refuse(sent.text || 'SoftPresenter said no.'); }));
   }
 }
-// One POST, as XMLHttpRequest sends it (it says how much of a file has gone); the app's JSON answer, or why there is none.
-function remoteUploadPost(path, f, body, more = {}) {
+// One POST, as XMLHttpRequest sends it (it says how much of a file has gone, and `gone` is called once all of it has); the app's JSON answer, or why there is none.
+function remoteUploadPost(path, f, body, more = {}, gone) {
   return new Promise(resolve => {
     const whole = body === f, u = whole ? { id: ++uploadSeq, name: f.name, pct: 0 } : null;
     const done = r => { if (u) { REMOTE.uploads.splice(REMOTE.uploads.indexOf(u), 1); render(); } resolve(r); };
     const x = new XMLHttpRequest(); x.open('POST', path);
     x.setRequestHeader('Content-Type', 'application/octet-stream'); x.setRequestHeader('X-SP-Name', encodeURIComponent(f.name));
     for (const [k, v] of Object.entries(more)) x.setRequestHeader(k, v);
-    if (u) { REMOTE.uploads.push(u); render(); x.upload.onprogress = e => { const pct = Math.min(99, Math.floor(100 * e.loaded / Math.max(1, e.total || f.size))); if (pct !== u.pct) { u.pct = pct; render(); } }; }
-    x.onload = () => { let r = null; try { r = JSON.parse(x.responseText); } catch { r = null; } done(r && typeof r === 'object' ? r : { ok: false, text: 'SoftPresenter said no.' }); };
+    if (u) { REMOTE.uploads.push(u); render(); x.upload.onprogress = e => { const pct = Math.min(99, Math.floor(100 * e.loaded / Math.max(1, e.total || f.size))); if (pct !== u.pct) { u.pct = pct; render(); } }; if (gone) x.upload.onload = () => gone(); }
+    x.onload = () => { let r = null; try { r = JSON.parse(x.responseText); } catch { r = null; } done(r && typeof r === 'object' ? { ...r, status: x.status } : { ok: false, text: 'SoftPresenter said no.' }); };
     x.onerror = x.onabort = x.ontimeout = () => done({ ok: false, text: 'Not connected to SoftPresenter.' });
     x.send(body);
   });
@@ -662,17 +671,22 @@ remoteWrap('render', orig => {
   orig(); remoteLoadVisible();
 });
 // Each mode not yet open to a page says why, where it is chosen.
+function remoteBand() {
+  // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
+  // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
+  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
+  if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
+  // A room phone whose room the main computer has taken only watches: said while it is so, in the words its presses are refused in
+  const led = REMOTE.status === 'on' && !REMOTE.leaving && remoteRoomPage() && !!((REMOTE.parts.live || {}).room || {}).connected;
+  document.body.classList.toggle('rm-away', away); band.hidden = !away && !led; band.lastChild.hidden = REMOTE.status !== 'stopped';
+  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? (away ? NO_ANSWER_SAID : 'The main computer is in control of this room.') : 'Not connected to SoftPresenter. Trying again…';
+}
 remoteWrap('renderTop', orig => {
   orig();
   const why = { bible: REASON.bible, edit: REASON.edit };
   for (const b of document.querySelectorAll('#modes [data-a^="mode:"]')) { const m = b.dataset.a.slice(5); if (why[m]) { b.classList.add('rm-not'); b.title = why[m]; } }
   const gear = $('gear'); if (gear) { gear.classList.add('rm-not'); gear.title = REASON.settings; }
-  // Without the app the page says so in words, and what it last knew goes grey: nothing here is live until the app answers
-  // again (the app's test, 14 December: for 16 s the page kept "on screen" and the lit Audience and Stage keys)
-  const away = REMOTE.status === 'lost' || REMOTE.status === 'stopped' || REMOTE.overdue.size > 0; let band = $('rmAway');
-  if (!band) { band = document.createElement('div'); band.id = 'rmAway'; band.setAttribute('role', 'status'); const say = document.createElement('span'), again = document.createElement('button'); again.className = 'btn sm'; again.dataset.a = 'remoteAgain'; again.textContent = 'Connect Again'; band.append(document.createElement('i'), say, again); document.body.append(band); }
-  document.body.classList.toggle('rm-away', away); band.hidden = !away; band.lastChild.hidden = REMOTE.status !== 'stopped';
-  band.querySelector('span').textContent = REMOTE.status === 'stopped' ? 'Disconnected at the computer.' : REMOTE.status === 'on' ? NO_ANSWER_SAID : 'Not connected to SoftPresenter. Trying again…';
+  remoteBand();
   const c = $('connBtn'); if (!c) return;
   c.classList.add('rm'); c.classList.toggle('live', REMOTE.status === 'on'); c.classList.toggle('lost', REMOTE.status === 'lost' || REMOTE.status === 'stopped');
   c.querySelector('span').textContent = { on: 'Connected', connecting: 'Connecting…', lost: 'Reconnecting…', stopped: 'Connect', off: 'Not connected' }[REMOTE.status] || 'Not connected';

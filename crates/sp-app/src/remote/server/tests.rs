@@ -40,6 +40,8 @@ struct Fake {
     answers_after: Mutex<Duration>,
     /// The files pages sent, as the server handed them over: where, and whether put there for it.
     uploaded: Mutex<Vec<(PathBuf, bool)>>,
+    /// The answers to files whose names begin with "Slow", kept: the app still reads them.
+    reading: Mutex<Vec<oneshot::Sender<Reply>>>,
 }
 
 struct FakeBackend(Arc<Fake>);
@@ -132,7 +134,12 @@ impl Backend for FakeBackend {
     fn media_uploaded(&self, _caller: Caller, file: PathBuf, placed: bool) -> oneshot::Receiver<Reply> {
         let (reply, answer) = oneshot::channel();
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let _ = reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        if name.starts_with("Slow") {
+            self.0.reading.lock().expect("kept").push(reply);
+        } else {
+            let _ =
+                reply.send(Reply::with(format!("Added {name} to the media bin."), serde_json::json!({"name": name})));
+        }
         if let Ok(mut uploaded) = self.0.uploaded.lock() {
             uploaded.push((file, placed));
         }
@@ -3479,6 +3486,44 @@ mod room_link {
         assert!(!test.shared.follow.lock().unwrap().connected, "it came back by itself");
         assert_eq!(applied_seq(&test), Some(1));
         assert_eq!(test.shared.store.lock().unwrap().saved.main.len(), 1, "still paired");
+        assert!(!test.shared.main_holds(Instant::now()), "the room is still kept for a main that let go");
+    }
+
+    /// A main that quits says so as its link closes, and the room is free at once; one whose link
+    /// breaks off without a word has the room kept for it for a time.
+    #[test]
+    fn a_main_that_quits_frees_the_room_at_once_and_a_link_lost_does_not() {
+        let test = start_test("room-goodbye");
+        let attached = attach(&test);
+        let tee = Tee::new().expect("tee");
+        show(&tee, "Before");
+        let link = link::test_link(attached.room.clone(), attached.token.clone(), tee.clone());
+        wait_for("the link", || applied_seq(&test) == Some(1));
+        assert!(test.shared.main_holds(Instant::now()));
+        drop(link);
+        wait_for("the box to see the main gone", || !test.shared.follow.lock().unwrap().connected);
+        assert!(!test.shared.main_holds(Instant::now()), "kept for a main that quit");
+        // Linked, and cut without a close.
+        test.runtime.block_on(async {
+            let mut socket = room_socket(&test, Some(&attached.token)).await.expect("connected");
+            let hello = RoomMsg::Hello {
+                protocol: room_wire::PROTOCOL,
+                model: sp_model::FORMAT_VERSION,
+                app: "test".to_owned(),
+                main_id: sp_model::Uuid::from_u128(7),
+                main_name: "Test main".to_owned(),
+                epoch: "two".to_owned(),
+            };
+            let hello = serde_json::to_string(&hello).expect("json");
+            socket.send(tungstenite::Message::text(hello)).await.expect("sent");
+            while !test.shared.follow.lock().unwrap().connected {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        wait_for("the box to see the link lost", || !test.shared.follow.lock().unwrap().connected);
+        let now = Instant::now();
+        assert!(test.shared.main_holds(now), "a hiccup frees the room");
+        assert!(!test.shared.main_holds(now + crate::room::follow::MAIN_LOST_FOR));
     }
 }
 
@@ -3678,6 +3723,36 @@ mod uploads {
         assert_eq!(uploaded, expected);
     }
 
+    /// A file the app takes long to read (a long video on a small computer) is no failure: the page
+    /// is told in time that it came and is still being read, and the same device's next file is
+    /// taken meanwhile.
+    #[test]
+    fn a_file_still_being_read_is_said_so_and_holds_up_no_other() {
+        let test = start_test("upload-reading");
+        let _folders = test.take_files(0, plenty);
+        let token = test.token();
+        let started = Instant::now();
+        let (first, second) = (png(3000, 1), png(3000, 2));
+        let (slow, next) = test.runtime.block_on(async {
+            let slow = test.upload_request(Some(&token), "Slow.png", &first, None);
+            let next = async {
+                while test.fake.reading.lock().unwrap().is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let answer = test.upload_request(Some(&token), "Sky.png", &second, None).await;
+                (answer, started.elapsed())
+            };
+            tokio::join!(slow, next)
+        });
+        let (next, taken) = next;
+        assert_eq!(next.status, 200, "{}", next.text());
+        assert!(taken < Duration::from_millis(500), "the next waited for the first: {taken:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(slow.status, 200, "{}", slow.text());
+        assert!(slow.text().contains("Slow.png was sent, and is still being read."), "{}", slow.text());
+        assert!(slow.text().contains("\"reading\":true"), "{}", slow.text());
+    }
+
     #[test]
     fn a_file_larger_than_what_is_gathered_at_once_comes_whole_and_in_order() {
         let test = start_test("upload-large");
@@ -3732,8 +3807,9 @@ mod uploads {
             let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
             assert_eq!(answer.status, 415, "{kind}: {}", answer.text());
         }
-        // A GET.
-        assert_eq!(test.get("/api/media/upload", Some(&token)).status, 405);
+        // A GET, told what is taken.
+        let get = test.get("/api/media/upload", Some(&token));
+        assert_eq!((get.status, get.header("allow")), (405, Some("POST")));
         assert!(folders.in_media().is_empty() && folders.left_writing().is_empty());
         assert!(test.fake.uploaded.lock().unwrap().is_empty());
         // The room's phone may, as a page signed in with the password may.
@@ -3833,6 +3909,7 @@ mod uploads {
         // A third waits for one of them.
         let answer = test.upload(Some(&third), "Third.png", &png(300, 1));
         assert_eq!(answer.status, 429, "{}", answer.text());
+        assert!(answer.header("retry-after").is_some(), "{:?}", answer.headers);
         // The first is given up part way: its file goes, and its device may send again.
         test.runtime.block_on(async {
             let _ = going.shutdown().await;
@@ -3852,6 +3929,67 @@ mod uploads {
         });
         assert_eq!(folders.in_media(), ["Also.png", "Next.png"]);
         assert!(folders.left_writing().is_empty(), "{:?}", folders.left_writing());
+    }
+
+    /// A program paired with editing allowed sends its token as `Authorization: Bearer`, with no
+    /// Origin: its file is taken as a page's is, and one it was sending as it was forgotten isn't.
+    #[test]
+    fn a_program_that_edits_sends_a_file_with_its_bearer_token_until_it_is_forgotten() {
+        let test = start_test("upload-bearer");
+        let folders = test.take_files(0, plenty);
+        let (code, _) = test.shared.open_pairing(Role::Control).expect("opened");
+        let token = test.paired_token(&code, "A program that edits");
+        let bearer = format!("Bearer {token}");
+        let headers = [
+            ("Authorization", bearer.as_str()),
+            ("Content-Type", "application/octet-stream"),
+            ("X-SP-Name", "Sky.png"),
+        ];
+        let answer = test.runtime.block_on(test.post("/api/media/upload", &headers, &png(300, 1)));
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        // Forgotten part way.
+        let id = test.paired()[0].id.clone();
+        test.runtime.block_on(async {
+            let mut stream = test.tls().await.expect("connected");
+            let bytes = png(5000, 2);
+            let head = format!(
+                "POST /api/media/upload HTTP/1.1\r\nConnection: close\r\nHost: {}\r\nAuthorization: {bearer}\r\n\
+                 Content-Type: application/octet-stream\r\nX-SP-Name: Late.png\r\nContent-Length: 5000\r\n\r\n",
+                test.host()
+            );
+            stream.write_all(head.as_bytes()).await.expect("sent");
+            stream.write_all(&bytes[..100]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            while folders.left_writing().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            test.shared.store.lock().unwrap().forget(&id).expect("kept");
+            stream.write_all(&bytes[100..]).await.expect("sent");
+            stream.flush().await.expect("sent");
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await;
+            let answer = Answer::parse(&answer);
+            assert_eq!(answer.status, 401, "{}", answer.text());
+        });
+        assert_eq!(folders.in_media(), ["Sky.png"]);
+        assert!(folders.left_writing().is_empty());
+    }
+
+    /// What is being sent already counts as taken: a second file that fits only without the first
+    /// is refused, and taken once the first is given up.
+    #[test]
+    fn a_file_being_sent_counts_against_the_room_left() {
+        let test = start_test("upload-counted");
+        let folders = test.take_files(500, nearly_full);
+        let (first, second) = (test.token(), test.token());
+        let going = test.runtime.block_on(test.upload_begun(&first, "Slow.png", 2000, 100));
+        wait_until("the first file is being written", || folders.left_writing().len() == 1);
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 507);
+        assert_eq!(test.upload_check(&second, "Sky.png", 900, &png(64, 1)).status, 507);
+        drop(going);
+        wait_until("the file given up is taken away", || folders.left_writing().is_empty());
+        assert_eq!(test.upload(Some(&second), "Sky.png", &png(900, 1)).status, 200);
     }
 
     #[test]

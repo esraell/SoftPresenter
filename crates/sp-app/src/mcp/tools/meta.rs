@@ -499,10 +499,10 @@ impl Level {
     fn held_words(self) -> Option<&'static str> {
         match (self.hold, self.live_lock) {
             (true, _) => Some(
-                "Hold is on now: until the person releases it, nothing that changes what is on the screens, or deletes something, goes through.",
+                "Hold is on now: until the person releases it, nothing that changes what people see, an edit to what is up among it, or deletes something, goes through.",
             ),
             (false, true) => Some(
-                "Live lock is on now: each change to what is on the screens, and each deletion, waits on the person's yes in SoftPresenter's window.",
+                "Live lock is on now: each change to what people see, an edit to what is up among it, and each deletion, waits on the person's yes in SoftPresenter's window.",
             ),
             (false, false) => None,
         }
@@ -545,7 +545,7 @@ struct Open {
     example: &'static str,
     kind: Kind,
     asks: bool,
-    /// Whether Hold stops it, and Live lock asks about it.
+    /// Whether Hold stops it, and Live lock asks about it, at least while what it names is up.
     held: bool,
 }
 
@@ -560,9 +560,10 @@ fn open_forms(spec: &Spec, level: Level) -> Vec<Open> {
             as_the_tools_check(&words).ok()?;
             let decided = |call: &McpCall| policy::decide_at(level.switches, level.full, &words, call);
             let kind = decided(&yes).ok()?;
-            let held = policy::held(kind, &words);
-            let asks = decided(&unasked).is_err() || asked_first(&words) || (level.live_lock && held);
-            Some(Open { example, kind, asks, held })
+            let counts = policy::counts(kind, &words);
+            let asks =
+                decided(&unasked).is_err() || asked_first(&words) || (level.live_lock && counts == policy::Counts::Yes);
+            Some(Open { example, kind, asks, held: counts != policy::Counts::No })
         })
         .collect()
 }

@@ -394,7 +394,11 @@ may include a Canva sync (a new announcements video). Buttons can never do more 
 - **The video inputs, read:** `inputs` lists the NDI sources, cameras and capture cards there
   are, and looks for them a while, as the window that adds one does. A tile made for one, given
   another input, renamed or muted (`media input …`) is kept in the media bin, so it needs
-  Control. `media show` shows an input tile as any other item.
+  Control. `media show` shows an input tile as any other item. Its
+  reply for a camera or capture card names what came of it in `data.camera`: `showing`,
+  `no_picture_yet` (after 5 seconds), `not_opened` (nothing shows the media layer now), or, with
+  `ok` false, `not_connected`, `in_use`, `access_denied`, `unsupported_format`, `not_supported`,
+  `failed` or `taken_off`.
 - **The show keys, read:** `keys` lists what each key that runs the show does, the key layout
   and the click. Setting them (`keys set`, `add`, `remove`, `reset`, `layout`, `click`) is kept
   with the settings, so it needs Control.
@@ -490,7 +494,7 @@ code up, so the address the QR code opens spends nothing:
 | `403 {"ok": false, "text": "This code doesn't work. Ask whoever is running the screens for the room's code."}` | A wrong code, one used already, or none drawn: one answer for all. It counts toward the address's waits as a wrong password does |
 | `409 {"ok": false, "text": "The main computer is in control of this room."}` | At a SoftPresenter Room box while its main computer is connected: first of all, so whatever was sent gets this answer, untried and uncounted, and no phone holds the room the moment the main's link drops |
 | `409 {"ok": false, "text": "Someone is running this room now. Its code comes back on the screen when they leave."}` | On a box that runs its screens only, while its room phone holds the room (a page of it is connected, or it was here less than 10 minutes ago). No code is drawn then, so whatever was sent gets this answer: it isn't tried and isn't counted |
-| `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. With no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
+| `409 {"ok": false, "text": "The screens are in use; ask whoever is running them."}` | The code is right, but a slide, media, props, a message or an announcement is on the audience screens (asked of the app at that moment, as its layer keys show it). The code isn't spent, and it isn't counted as wrong. On a box whose room phone has been gone 10 minutes or more, a right code is let in over whatever is showing: the phone before isn't coming back to clear it. A code drawn over the last picture of a [main computer that has gone](cli.md#rooms) is let in too. Otherwise, with no room phone remembered, the screens must be clear. On a box with no code drawn and the room not held (a moment after a start or a hold's end), any code gets this answer, untried and uncounted |
 | `429 {"ok": false, "text": "Too many wrong tries. Try again in 4 s.", "wait": 4}` and `Retry-After` | The address must wait (as for wrong passwords and pairing codes: the same guard); its code isn't even looked at |
 | `403` text | No `Origin`, or another site's (`Origin: null` too) |
 | `415`, `400`, `405`, `413` | Not JSON or a form; no `code`; not a POST; over 4 KB |
@@ -529,7 +533,7 @@ Room isn't sent (each screen's output, the displays).
   and stepped through; media, the sound and video; messages and notices typed onto the screens;
   props, timers, stage messages; looks (versions), layers, `clear` of any one layer or all;
   `audience on|off`, `stage on|off` and the stage layouts; Continuous; and making and editing what
-  is shown: songs and their slides, playlists (a playlist deleted, an item taken out), messages
+  is shown: songs and their slides, playlists (an item taken out too), messages
   (their look too), props (renamed, copied, moved, given a picture or a time to clear), timers,
   macros, themes' templates (added, copied, renamed, moved) and versions, the stage layouts
   (made, copied, renamed, moved), the objects of a slide, a prop, a template or a stage layout
@@ -552,10 +556,15 @@ Room isn't sent (each screen's output, the displays).
     audience screen draws with as its own (`screen SCREEN theme=…`), as that is the screen's
     setup. Connecting and disconnecting a service, and Remote Control itself (`remote …`, the
     room's code among it), are refused to every page;
-  - **deleting what is kept on the box:** `song delete`, `bible remove`, `theme
+    So are the Bible page's settings, kept for the box (`bible rows …`, `options …=…`, `view
+    page|slides`, `books keypad|lists`; reading them is open, and a passage is shown in any
+    installed translation by naming it), and `media-playlist follow … off`;
+  - **deleting what is kept on the box:** `playlist delete`, `media-playlist delete`, `audio
+    playlist delete`, `slide delete`, `song arrangement … delete`, `version remove`, `song delete`, `bible remove`, `theme
     delete`, `library delete`, `prop delete`, `message delete`, `timer delete`, `macro delete`,
     `object delete`, `theme template delete`, `stage layout delete` (`library tidy`, `songbook
-    remove` and `catalog remove` are refused to every page);
+    remove` and `catalog remove` are refused to every page). A `redo` that would delete such a
+    thing again, put back by `undo`, is refused in the words of the command that deletes it;
   - **the sound desk:** every `mixer` command, its mutes too. The room's code is on its screen,
     so the mutes go only to a device paired to run the show and to a sign-in with the password;
   - **live values:** every `value` command (`value set`, `set-many`, `clear`, `next`, `prev`,
@@ -1066,7 +1075,8 @@ answers keep a more exact status (`410` for a code run out, `403` for a wrong ro
 ### Commands that ask before making a change
 
 For a command that needs confirmation, a page or program with the Control role gets an
-`ask` reply in the app's language. Nothing changes. The text and the question are the same.
+`ask` reply in the app's language. So does a room phone for `media delete`, the one thing it may
+delete. Nothing changes. The text and the question are the same.
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}
@@ -1097,6 +1107,10 @@ These commands ask from a Control page today:
 | `bible remove NAME` | Remove in the Bibles window acts immediately | Yes |
 | `song reload SONG --now` | Reload under a song changed outside SoftPresenter, or in Notices | No |
 | `song keep SONG` | Keep mine under a song changed outside SoftPresenter, or in Notices | No |
+
+The question of `media delete` says first where the items are still used ("Still used: 2 songs,
+1 playlist."); so does its refusal without `--yes`. A room phone may delete media at a Room box
+only, and never what is on the screens then.
 
 The asks for `catalog remove`, `songbook remove`, and `voxlive`, `canva` and
 `timelychurch disconnect` will apply once their commands open to pages. Today those commands
@@ -2131,9 +2145,13 @@ The file is written to a folder of the app's own in the data folder, then moved 
 `Media/Uploads` in the library under a name not taken (`Sky 2.jpg` beside `Sky.jpg`; the same
 bytes already there are the file there), then added to the bin. Only files sent from pages are
 kept in `Media/Uploads`, so they are the bin's alone: `media delete` of one (from a page, the
-window or `sp`) deletes its file too, unless another bin item still shows it. A file not
+window or `sp`) deletes its file too, unless another bin item, or a video
+placed on a slide, a theme, a prop or a stage layout, still shows it. A file not
 finished, refused or not added is taken away; what a stop leaves part way is taken away when
-Remote Control next starts. There is no largest file: one of any size is taken while 2 GB stay
+Remote Control next starts. The answer comes once the app has read the picture: one it can't
+read is taken out of the bin and deleted, and the answer names it and says why. A file that takes
+longer than 20 seconds to read is answered `200` with `"reading": true` in `data` ("was sent, and is
+still being read"). While one is being read the device may send its next. A file sent never joins the media playlist open in the app's window. There is no largest file: one of any size is taken while 2 GB stay
 free on the disk, counting the files under way.
 
 `POST /api/media/upload?check` with `X-SP-Size: <bytes>` and the file's first 64 bytes as the
@@ -2152,7 +2170,7 @@ Answers, each `{"ok", "text"}` in the app's language, as a command's reply:
 | `409` | This device is sending a file already |
 | `411` | No size, or an empty file |
 | `415` | Not `application/octet-stream`, not a picture's or video's name, or not what its name says |
-| `422` | The app couldn't add it (it is taken away) |
+| `422` | The app couldn't add it, or couldn't read it (it is taken away); the text says why |
 | `423` | The room's phone, or a program paired with the box, while the box's main computer is in control (asked again in the app once the file has come): "The main computer is in control of this room.", with `"main_in_control": true` in `data` |
 | `429` | Two files are coming from other devices |
 | `503` | No library folder on this computer |
