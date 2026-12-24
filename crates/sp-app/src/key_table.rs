@@ -38,6 +38,13 @@ impl Pressed {
     pub fn of(event: &winit::event::KeyEvent, held: ModifiersState) -> Pressed {
         Pressed { logical: event.logical_key.clone(), physical: event.physical_key, held }
     }
+
+    /// Whether it is held with Alt off a Mac (`f_keys`, as `keys::f_keys`), where such a key is
+    /// the system's (Alt+F4, Alt+Space, Alt+Tab) or the window's (Alt+1 to 7), never one that runs
+    /// the show. AltGr is no Alt here: the window doesn't report it as one.
+    pub fn alt_off_a_mac(&self, f_keys: bool) -> bool {
+        f_keys && self.held.alt_key()
+    }
 }
 
 #[cfg(test)]
@@ -1088,10 +1095,14 @@ impl KeyTable {
     /// The row a key pressed is in, if it has one (`is_listed`): by its place on the keyboard,
     /// or, for a key whose place has no row, by the named key the window says it is (the number
     /// pad's 6 with Num Lock off is →). A key typing / or ? never has one (the find box and the
-    /// list of keys are theirs, wherever the layout puts them), nor a key held with ⌥ (Alt off a
-    /// Mac) that isn't a named key (a character, a dead key), which is the window's: ⌥1 to ⌥7
-    /// number a tool tab's things, and ⌥E on a Mac starts an accent.
+    /// list of keys are theirs, wherever the layout puts them), nor a key held with Alt off a Mac
+    /// (`Pressed::alt_off_a_mac`: Alt+F4 closes a window, Alt+Space opens its menu), nor, on a Mac,
+    /// one held with ⌥ that isn't a named key (a character, a dead key), which is the window's: ⌥1
+    /// to ⌥7 number a tool tab's things, and ⌥E starts an accent.
     pub fn row_of(&self, pressed: &Pressed, f_keys: bool) -> Option<ShowKey> {
+        if pressed.alt_off_a_mac(f_keys) {
+            return None;
+        }
         // Held with ⌥: a character, a dead key (⌥E on a Mac, the acute to come) or a key the
         // system doesn't name.
         if pressed.held.alt_key() && !matches!(pressed.logical, Key::Named(_)) {
@@ -1692,11 +1703,10 @@ mod tests {
             Pressed { logical: Key::Unidentified(winit::keyboard::NativeKey::Unidentified), ..option_e };
         assert_eq!(table.row_of(&option_unknown, true), None);
         assert_eq!(table.row_of(&held(typing("\u{e9}", KeyCode::KeyE), ModifiersState::ALT), true), None);
-        // A named key held with ⌥ is its row as before (⌥→).
-        assert_eq!(
-            table.row_of(&held(named(NamedKey::ArrowRight, KeyCode::ArrowRight), ModifiersState::ALT), true),
-            Some(ShowKey::Right)
-        );
+        // A named key held with ⌥ is its row on a Mac (⌥→). Off a Mac it is the system's.
+        let option_right = held(named(NamedKey::ArrowRight, KeyCode::ArrowRight), ModifiersState::ALT);
+        assert_eq!(table.row_of(&option_right, false), Some(ShowKey::Right));
+        assert_eq!(table.row_of(&option_right, true), None);
         // A dead key by itself (^ on a German keyboard, at the backquote's place) goes by its place.
         let caret = Pressed::at(Key::Dead(Some('^')), KeyCode::Backquote);
         assert_eq!(table.row_of(&caret, true), None, "not added");

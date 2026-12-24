@@ -2703,11 +2703,13 @@ enum KeyPress {
 /// from the table (`show_key_action`), or a letter's slide. A key set to Nothing is still the
 /// show's, and does nothing (`App::key_action`), so Space set to Nothing never presses the control
 /// that has the keyboard; only Escape set to Nothing is the window's (`None`), which closes a
-/// menu or pop-up with it as ever.
+/// menu or pop-up with it as ever. A key held with Alt off a Mac never runs the show, a letter
+/// neither (`Pressed::alt_off_a_mac`).
 fn show_key_press(key: &Pressed, table: &KeyTable, show: &Show, f_keys: bool) -> Option<KeyPress> {
     match show_key_action(key, table, f_keys) {
         Some(KeyAction::Nothing) if matches!(key.logical, Key::Named(NamedKey::Escape)) => None,
         Some(action) => Some(KeyPress::Action(action)),
+        None if key.alt_off_a_mac(f_keys) => None,
         None => letter_command(&key.logical, show).map(KeyPress::Letter),
     }
 }
@@ -3281,6 +3283,40 @@ fn name_key_ignored(state: &mut home::HomeState, ctx: &egui::Context, key: &Pres
     ignored
 }
 
+/// Whether a key held with Alt off a Mac does nothing in the home window, rather than go on to the
+/// interface: one that runs the show when pressed by itself, and Space and Enter, which there
+/// would press whatever control has the keyboard (Alt+Space opens the window's menu). A text
+/// field and the Edit view keep theirs (Alt with an arrow goes by the word).
+fn alt_key_ignored(
+    state: &home::HomeState,
+    ctx: &egui::Context,
+    show: &Show,
+    key: &Pressed,
+    repeat: bool,
+    f_keys: bool,
+) -> bool {
+    let Key::Named(named) = &key.logical else { return false };
+    if !key.alt_off_a_mac(f_keys) {
+        return false;
+    }
+    let presses =
+        matches!(named, NamedKey::Space | NamedKey::Enter) && !ctx.text_edit_focused() && state.edit_kind().is_none();
+    let by_itself = Pressed { held: key.held.difference(winit::keyboard::ModifiersState::ALT), ..key.clone() };
+    presses || home_key_command(state, ctx, &by_itself, repeat, show, f_keys).is_some()
+}
+
+/// The modifier keys held down after `event` in one of the app's windows, `held` before it. A
+/// window that loses the keyboard leaves none held: Alt let go in another window (Alt+Tab) is
+/// never told to this one, and must not hold the show's keys back when it comes back. One still
+/// held then is told again (`ModifiersChanged`).
+fn held_after(held: winit::keyboard::ModifiersState, event: &WindowEvent) -> winit::keyboard::ModifiersState {
+    match event {
+        WindowEvent::ModifiersChanged(now) => now.state(),
+        WindowEvent::Focused(false) => winit::keyboard::ModifiersState::empty(),
+        _ => held,
+    }
+}
+
 /// Where a key pressed in the home window goes (see `window_event`), judged from the window as
 /// it was last drawn.
 #[derive(Clone, Debug, PartialEq)]
@@ -3297,7 +3333,8 @@ enum KeyGoes {
     /// Enter: the slide picked goes on screen, or the open item of the playlist
     /// (`enter_key_is_free`).
     Enter,
-    /// Nowhere: the next key of a name whose field went away (`name_key_ignored`).
+    /// Nowhere: the next key of a name whose field went away (`name_key_ignored`), or a key held
+    /// with Alt off a Mac (`alt_key_ignored`).
     Ignored,
     /// The window's: passed to the interface, which acts on it as it next draws.
     Window,
@@ -3322,6 +3359,9 @@ fn home_key_goes(
     let (command, control, alt) = (key.held.super_key(), key.held.control_key(), key.held.alt_key());
     if opens_find(&key.logical) && find_key_is_free(state, ctx) && !command && !control && !alt {
         return KeyGoes::Find;
+    }
+    if !command && !control && alt_key_ignored(state, ctx, show, key, repeat, f_keys) {
+        return KeyGoes::Ignored;
     }
     if !command
         && !control
@@ -21177,13 +21217,10 @@ impl App {
         });
         self.remote.stir();
         reports::ui::window_event(&event);
-        match &event {
-            WindowEvent::ModifiersChanged(now) => self.held = now.state(),
-            WindowEvent::Focused(true) => {
-                self.focused = Some(id);
-                self.camera_window_front();
-            }
-            _ => {}
+        self.held = held_after(self.held, &event);
+        if matches!(event, WindowEvent::Focused(true)) {
+            self.focused = Some(id);
+            self.camera_window_front();
         }
         // Add a Key (Settings › Keys) is listening: the operator's next key is its own, by
         // its place on the keyboard, and reaches nothing else in that window. The menus' items
@@ -21286,7 +21323,11 @@ impl App {
                         &format!("{}: the window is covered", screen_name(&running.home_state, screen)),
                     );
                 }
-                WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                // (Not a key already down as the window gets the keyboard, `is_synthetic`: see
+                // the home window's below.)
+                WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                    if event.state == ElementState::Pressed =>
+                {
                     let pressed = Pressed::of(&event, self.held);
                     if !self.held.super_key()
                         && !self.held.control_key()
@@ -21393,8 +21434,10 @@ impl App {
         }
         // A key pressed: `/` opens the find box (not passed on, so the box opens empty), a key
         // that runs the show acts at once, Enter puts the slide picked on screen; anything else
-        // is the window's (`home_key_goes`).
-        if let WindowEvent::KeyboardInput { event: key, .. } = &event
+        // is the window's (`home_key_goes`). A key already down as the window gets the keyboard
+        // (`is_synthetic`, off a Mac) was pressed in another one and runs nothing here: the F4 of
+        // an Alt+F4 that closed the window in front would clear the props.
+        if let WindowEvent::KeyboardInput { event: key, is_synthetic: false, .. } = &event
             && key.state == ElementState::Pressed
             && let Some(running) = self.running.as_mut()
         {
@@ -25985,7 +26028,7 @@ mod tests {
                 return;
             }
             match home_key_goes(&self.state, &self.ctx, &self.show, &key, repeat, self.f_keys) {
-                KeyGoes::Ignored => unreachable!("asked above"),
+                KeyGoes::Ignored => {}
                 KeyGoes::Find => self.state.open_find(),
                 KeyGoes::Show(KeyPress::Letter(command)) => {
                     self.show.apply(command);
@@ -28987,6 +29030,95 @@ mod tests {
         assert_eq!(keyboard.live(), Some((0, 0)));
         keyboard.press_key(period, false);
         assert_eq!(keyboard.live(), None, "Clear All took the slide off");
+    }
+
+    #[test]
+    fn a_key_held_with_alt_off_a_mac_does_nothing_in_the_show() {
+        use winit::keyboard::ModifiersState;
+        let with_alt = |key: Key| Pressed { held: ModifiersState::ALT, ..us(&key) };
+        let keys = [
+            NamedKey::Escape,
+            NamedKey::F1,
+            NamedKey::F4,
+            NamedKey::F5,
+            NamedKey::Space,
+            NamedKey::Enter,
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::PageDown,
+            NamedKey::PageUp,
+            NamedKey::Home,
+            NamedKey::End,
+        ];
+        for style in [key_table::KeyStyle::SoftPresenter, key_table::KeyStyle::SoftProjector] {
+            let mut state = home::HomeState::default();
+            state.keys.set_style(style);
+            let mut keyboard = Keyboard::new(state);
+            keyboard.f_keys = true;
+            keyboard.show.apply(Command::Next);
+            for key in keys {
+                let pressed = with_alt(Key::Named(key));
+                for repeat in [false, true] {
+                    // The home window: nothing, and no control with the keyboard is pressed.
+                    let goes = home_key_goes(&keyboard.state, &keyboard.ctx, &keyboard.show, &pressed, repeat, true);
+                    assert_eq!(goes, KeyGoes::Ignored, "{style:?}: Alt with {key:?}");
+                    // A screen's window.
+                    let press =
+                        show_key_command(&keyboard.state, &keyboard.ctx, &pressed, repeat, &keyboard.show, true);
+                    assert_eq!(press, None, "{style:?}: Alt with {key:?} in a screen's window");
+                }
+                keyboard.press_key(pressed, false);
+                keyboard.draw();
+                assert_eq!(keyboard.live(), Some((0, 1)), "{style:?}: Alt with {key:?}");
+            }
+            // A letter that jumps to a group by itself, in both windows.
+            let c = with_alt(Key::Character("c".into()));
+            assert_eq!(show_key_press(&c, &keyboard.state.keys, &keyboard.show, true), None);
+            keyboard.press_key(c, false);
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "{style:?}: Alt with C");
+            // By themselves they run the show as ever.
+            keyboard.press(Key::Named(NamedKey::Space));
+            assert_eq!(keyboard.live(), Some((0, 2)), "{style:?}: Space");
+        }
+    }
+
+    #[test]
+    fn a_named_key_held_with_option_on_a_mac_runs_the_show_as_before() {
+        use winit::keyboard::ModifiersState;
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        let right = Pressed { held: ModifiersState::ALT, ..us(&Key::Named(NamedKey::ArrowRight)) };
+        let press = show_key_command(&keyboard.state, &keyboard.ctx, &right, false, &keyboard.show, false);
+        assert_eq!(press, Some(KeyPress::Action(KeyAction::Next)), "a screen's window");
+        keyboard.press_key(right, false);
+        assert_eq!(keyboard.live(), Some((0, 1)));
+    }
+
+    #[test]
+    fn alt_let_go_in_another_window_leaves_the_keys_running_the_show() {
+        use winit::keyboard::ModifiersState;
+        let changed = |to: ModifiersState| WindowEvent::ModifiersChanged(to.into());
+        let mut keyboard = Keyboard::new(home::HomeState::default());
+        keyboard.f_keys = true;
+        // Alt+Tab away: the window hears of Alt going down, then loses the keyboard, and never
+        // hears of Alt let go.
+        let mut held = held_after(ModifiersState::empty(), &changed(ModifiersState::ALT));
+        assert_eq!(held, ModifiersState::ALT);
+        held = held_after(held, &WindowEvent::Focused(false));
+        held = held_after(held, &WindowEvent::Focused(true));
+        keyboard.press_key(Pressed { held, ..us(&Key::Named(NamedKey::Space)) }, false);
+        assert_eq!(keyboard.live(), Some((0, 1)), "back again, Space is the next slide");
+        // Back with Alt still down, which the window is told, before or after it has the keyboard.
+        for back in [
+            [changed(ModifiersState::ALT), WindowEvent::Focused(true)],
+            [WindowEvent::Focused(true), changed(ModifiersState::ALT)],
+        ] {
+            let held = back.iter().fold(ModifiersState::empty(), held_after);
+            keyboard.press_key(Pressed { held, ..us(&Key::Named(NamedKey::Space)) }, false);
+            keyboard.draw();
+            assert_eq!(keyboard.live(), Some((0, 1)), "Alt+Space is the system's");
+            assert_eq!(held_after(held, &changed(ModifiersState::empty())), ModifiersState::empty());
+        }
     }
 
     #[test]
