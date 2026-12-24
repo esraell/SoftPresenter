@@ -8072,6 +8072,7 @@ impl App {
             Some(Err(problem)) => applog::problem("video", &format!("the new file couldn't take over: {problem}")),
             None => {}
         }
+        let in_playlist = self.playlist_shows_live_media();
         let (_, player) = self.video.as_mut()?;
         let running = self.running.as_mut()?;
         if let Some(problem) = player.problem().map(media::player_problem) {
