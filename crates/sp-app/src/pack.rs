@@ -1285,6 +1285,7 @@ mod tests {
         std::fs::write(staging.join("p"), [1u8]).unwrap();
         std::fs::write(staging.join("v"), [2u8]).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("a.png".to_owned(), staging.join("p"))]),
@@ -1329,6 +1330,7 @@ mod tests {
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("p"), &picture).unwrap();
         let opened = Opened {
+            name: "Test.sppack".to_owned(),
             songs: Vec::new(),
             themes: HashMap::new(),
             pictures: HashMap::from([("x.png".to_owned(), staging.join("p"))]),

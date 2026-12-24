@@ -194,7 +194,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sp_engine::{Command, Show};
-use sp_model::{MediaItem, ShowAction, Slide, Theme, Uuid, parse_song_text};
+use sp_model::{MediaItem, Slide, Theme, Uuid, parse_song_text};
 use sp_render::Layers;
 use sp_render::vello::util::RenderContext;
 use sp_render::wgpu;
