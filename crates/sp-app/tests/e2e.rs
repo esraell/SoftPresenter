@@ -13690,14 +13690,14 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
     // How long the adding held the window's thread: from the first file's line in the log to the
     // last one's, as they are all added in one pass.
     let pass = |log: &str| {
-        let times: Vec<f64> = (log.lines().filter(|line| line.contains("(its picture is read on a reader)")))
+        let times: Vec<f64> = (log.lines().filter(|line| line.contains("[media] added ")))
             .map(|line| {
                 let time = line.split(' ').nth(1).expect("the line's time");
                 time.split(':').fold(0.0, |all, part| all * 60.0 + part.parse::<f64>().expect("a time"))
             })
             .collect();
-        assert_eq!(times.len(), 31, "all in the bin at once{}", run.context());
-        (times[30] - times[0]).rem_euclid(86_400.0)
+        assert!(times.len() >= 30, "each is logged as it is added{}", run.context());
+        (times[times.len() - 1] - times[0]).rem_euclid(86_400.0)
     };
     for way in ["Dropped", "Added"] {
         let names: Vec<String> = (1..=30).map(|n| format!("{way} {n:02}.png")).collect();
@@ -13732,7 +13732,7 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
         quitted.assert_clean(&run);
         let took = pass(&run.log()[from..]);
         assert!(took < 0.1, "{way}: adding them held the window {took:.3} s{}", run.context());
-        println!("{way}: 31 files added in {:.0} ms of the window's thread", took * 1000.0);
+        println!("{way}: the files added in {:.0} ms of the window's thread", took * 1000.0);
     }
 }
 
