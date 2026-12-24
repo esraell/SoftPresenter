@@ -8817,8 +8817,11 @@ fn library_search(
     }
     if (up || down) && total > 0 {
         results.chosen_for = Some(typed.to_owned());
+    } else if results.chosen_for.as_deref() != Some(typed) {
+        // Other words, and the choice is over, also when these are typed again.
+        results.chosen_for = None;
     }
-    let row_chosen = results.chosen_for.as_deref() == Some(typed);
+    let row_chosen = results.chosen_for.is_some();
     // What a place in the list holds: a song by its place and the slide found (and whether it
     // was found by its title), a song of the song catalog, or a Bible passage or verse.
     #[derive(Clone, Copy)]
@@ -8902,11 +8905,12 @@ fn library_search(
                 // A row lit for the words before, not chosen, that isn't the best for these: the
                 // list stays open with its first row lit, rather than open what wasn't asked for.
                 let place = place.filter(|place| *place == 0 || pending.chosen || pending.target.is_none());
-                action = Some(pending.action);
                 requested_place = place;
                 if place.is_none() {
                     *picked = 0;
                 }
+                // Held back with songs listed, the key does nothing and says nothing.
+                action = (place.is_some() || total == 0).then_some(pending.action);
             }
         } else if let Some(request) = request {
             match highlighted {
@@ -25937,6 +25941,69 @@ mod tests {
         let commands = frame_commands(&ctx, &show, &mut state, again, 0.3);
         assert_eq!(commands, [Command::Select(1)]);
         assert!(!state.enter_after);
+    }
+
+    #[test]
+    fn a_row_chosen_with_an_arrow_is_no_choice_once_other_words_were_typed() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Words\n")),
+            Arc::new(parse_song_text("Amazing Grace", "Words\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowDown, Modifiers::NONE), 0.1);
+        assert_eq!(state.library_search, Some(("amazing".to_owned(), 1)));
+        // A letter more, and that letter deleted: Return comes before either answer.
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("amazingx".to_owned(), 1));
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        state.library_search = Some(("amazing".to_owned(), 1));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        reply(None);
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert!(commands.is_empty() && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("amazing".to_owned(), 0)));
+    }
+
+    #[test]
+    fn add_to_playlist_held_back_says_nothing_and_with_nothing_listed_says_why() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Grace and love\n")),
+            Arc::new(parse_song_text("Amazing Grace", "How sweet the sound\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        let mut reply = state.song_finder.asker.hold_worker();
+        // Amazing Love, lit for the words before, is second for these: it isn't added.
+        state.library_search = Some(("amazing grace".to_owned(), 0));
+        state.typed_key = Some(KeyAction::AddToPlaylist);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+        assert!(state.find_return.is_some());
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(state.find_return.is_none() && state.services.front().items.is_empty());
+        assert_eq!(state.library_search, Some(("amazing grace".to_owned(), 0)));
+        assert_eq!(state.notices.refused(), None);
+        // Nothing has these words: the key says what it needs.
+        state.library_search = Some(("qxzxz".to_owned(), 0));
+        state.typed_key = Some(KeyAction::AddToPlaylist);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert!(state.find_rows.is_empty());
+        assert_eq!(state.notices.refused(), Some(nothing_to_add()));
     }
 
     /// The song list through its Filter comes from a thread of its own too: a press on a song is
