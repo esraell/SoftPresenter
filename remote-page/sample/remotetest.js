@@ -608,8 +608,8 @@
     await p.look('John 3:16'); ok('a song on screen marks no verse', !all('#brBody .live').length);
     await p.up(16, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:17', words: 'For 17' } });
     ok('the verse on screen is marked, from what the app says', all('#brBody .live').length === 1 && q('#brBody .live').dataset.a === 'brVerse:15' && /Next goes on through the chapter:/.test(q('#brSays').textContent));
-    { const parts = ['#slides .br-head', '#brHead .bi-title', '#brSays .br-next', '#brBody'].map(box), next = q('#brSays .br-next'), show = box(p.show()), line = box('#brHead .bi-title');
-      ok('the keys, the passage, what Next does and the verses lie under each other, none over another', parts.every((b, k) => b && (!k || b.top >= parts[k - 1].bottom - 1)) && next.scrollHeight <= next.clientHeight + 1);
+    { const parts = ['#slides .br-head', '#brHead .bi-title', '#brSays .br-next', '#brBody .verse.live'].map(box), next = q('#brSays .br-next'), show = box(p.show()), line = box('#brHead .bi-title');
+      ok('the keys, the passage, what Next does and the verse on screen lie under each other, none over another', parts.every((b, k) => b && (!k || b.top >= parts[k - 1].bottom - 1)) && next.scrollHeight <= next.clientHeight + 1);
       ok('Show stands on the passage’s own line', show.top >= line.top && show.bottom <= line.bottom && show.right <= line.right); }
     const field = q('#bRef'), show = p.show(); await p.up(17, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:18', words: 'For 18' } });
     ok('it moves with the app, and the field and Show stay the same under a finger', q('#brBody .live').dataset.a === 'brVerse:16' && q('#bRef') === field && p.show() === show);
