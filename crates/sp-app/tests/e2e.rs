@@ -4413,8 +4413,8 @@ fn a_video_failing_in_a_box_plays_on_where_a_layer_plays_it() {
 }
 
 /// A media playlist on the Announcements layer goes on from a video that can't play after 8 s, round
-/// and round (it stayed on it until someone acted); one with nothing else stops after a round, and
-/// says so once.
+/// and round (it stayed on it until someone acted); one with nothing else stops after a round, says
+/// so once, and goes round again once one of them has been put right.
 #[test]
 fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them() {
     let name = "an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_round_of_them";
@@ -4451,7 +4451,109 @@ fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_ro
     std::thread::sleep(Duration::from_secs(10));
     assert_eq!(said(), 1, "said once{}", run.context());
     assert!(shows("Spoiled (Junk two.mkv)"), "it stays on the last of them{}", run.context());
+    // One of them put right under its name: it goes round again by itself.
+    replace_file(&run, &junk[1], &std::fs::read(&made).expect("a video"));
+    wait_until(&run, "it going round again", Duration::from_secs(20), || shows("Spoiled (Junk one.mkv)"));
     copy.quit().assert_clean(&run);
+}
+
+/// A video that needs longer to its first picture than one is waited for (10 s) isn't passed over in
+/// silence: on either layer, a media playlist that goes on from it says so, naming it, once.
+#[test]
+fn a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_layer() {
+    let name = "a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_layer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (slow, picture) = (run.file("Slow.mkv"), run.file("Blue.png"));
+    std::fs::copy(&made, &slow).expect("the slow video");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aid: FFmpeg held back 15 s for a file whose name says Slow.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "15000@Slow")]);
+    copy.ok(&["media", "add", &slow.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow", "blue", "to", "Loop"]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let said = "Slow.mkv: this video hasn\u{2019}t started after 10 seconds, so the media playlist \
+                \u{201c}Loop\u{201d} goes on to its next item.";
+    for (layer, area, next) in
+        [("media", "[video]", "Blue.png"), ("announcements", "[announcements]", "Loop (Blue.png)")]
+    {
+        wait_until(&run, layer, Duration::from_secs(25), || copy.status()[layer] == next);
+        let gone_on = |line: &str| line.contains(area) && line.contains("no picture of Slow.mkv came in");
+        assert!(run.log().lines().any(gone_on), "{layer}: the log says why{}", run.context());
+    }
+    assert_eq!(not_started_notices(&copy), [said], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video that a Mac's own player is given up on for, late, plays with FFmpeg in an announcements
+/// playlist too: its first picture is waited for anew (the wait was over already, and the playlist went
+/// on from it every round).
+#[cfg(target_os = "macos")]
+#[test]
+fn an_announcement_loop_stays_on_a_video_ffmpeg_takes_over_late() {
+    let name = "an_announcement_loop_stays_on_a_video_ffmpeg_takes_over_late";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Undecodable.mov");
+    let bars = ["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=30", "-pix_fmt", "yuv420p", "-c:v", "ffv1"];
+    if !made_with_ffmpeg(name, &video, &bars) {
+        return;
+    }
+    let picture = run.file("Blue.png");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: the system says it can play it; each player opens it 1 s late, so FFmpeg's has no
+    // picture at the first look.
+    let copy = run.start(&[("SOFTPRESENTER_SYSTEM_SAYS_PLAYS", "1"), ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "1000")]);
+    copy.ok(&["media", "add", &video.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "undecodable", "blue", "to", "Loop"]);
+    copy.ok(&["announce", "media-playlist", "Loop"]);
+    wait_for_log(&run, 0, "playing the video Undecodable.mov with FFmpeg", Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(copy.status()["announcements"], "Loop (Undecodable.mov)", "it stays{}", run.context());
+    let position = copy.ok(&["video", "status", "--layer", "announcements"]).data["position"].as_f64();
+    assert!(position > Some(1.0), "and plays: {position:?}{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A video on the Announcements layer whose still can't be read (its file went meanwhile) plays on there,
+/// by itself and from a media playlist (it was taken off as its item was marked).
+/// (Not on Windows, which doesn't let a file go that is being played.)
+#[cfg(not(windows))]
+#[test]
+fn an_announcements_video_plays_on_when_its_still_cant_be_read() {
+    let name = "an_announcements_video_plays_on_when_its_still_cant_be_read";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_length(&run, name, "Slow grey.mkv", 60) else { return };
+    let whole = std::fs::read(&video).expect("the video");
+    let copy = run.start(&[]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "slow grey", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for (what, shown) in
+        [(["media", "Slow grey"], "Slow grey.mkv"), (["media-playlist", "Loop"], "Loop (Slow grey.mkv)")]
+    {
+        std::fs::write(&video, &whole).expect("the video");
+        // Testing aid: the bin's readers take 20 s for its still.
+        let from = run.log().len();
+        let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "20000:Slow")]);
+        copy.ok(&["announce", what[0], what[1]]);
+        let place =
+            || copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64().unwrap_or(0.0);
+        wait_until(&run, "it playing", Duration::from_secs(18), || place() > 0.2);
+        std::fs::remove_file(&video).expect("the video's file");
+        wait_for_log(&run, from, "read the bin's", Duration::from_secs(60));
+        let before = place();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(copy.status()["announcements"], shown, "it stays{}", run.context());
+        assert!(place() > before + 1.0, "and plays on from {before}{}", run.context());
+        copy.quit().assert_clean(&run);
+    }
 }
 
 /// A video in a MOV that the system has no decoder for (it says it is ready, reports no failure, its
