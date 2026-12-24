@@ -796,6 +796,48 @@ fn a_change_to_what_an_editor_has_open_leaves_the_operator_typing() {
     }
 }
 
+/// Waits until River's words hold `gone` no more, and gives them.
+fn river_without(copy: &Copy<'_>, gone: &str) -> String {
+    let began = Instant::now();
+    loop {
+        let words = copy.ok(&["song", "text", "River"]).text().to_owned();
+        if !words.contains(gone) {
+            return words;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{gone} was never deleted: {words}{}", copy.run.context());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A slide picked at the computer (here by the window's Undo of a delete) stays the one picked
+/// when commands delete a slide before it and put it back: the operator's Delete takes that slide
+/// and no other. A command's undo picks nothing.
+#[test]
+fn a_slide_picked_at_the_computer_is_the_one_delete_takes_after_commands() {
+    let Some(run) = Run::new("a_slide_picked_at_the_computer_is_the_one_delete_takes_after_commands") else { return };
+    for undone in [false, true] {
+        let copy = run.start();
+        if undone {
+            copy.ok(&["song", "delete", "River", "--yes"]);
+        }
+        copy.ok(&["song", "new", "River", "--words", "Alder\n\nBirch\n\nCedar\n\nDogwood"]);
+        copy.ok(&["select", "River"]);
+        copy.ok(&["slide", "delete", "River", "3"]);
+        copy.ok(&["menu", "Undo"]);
+        assert_eq!(words_of(&copy, "River", 3), "Cedar", "put back, and picked");
+        copy.ok(&["slide", "delete", "River", "1"]);
+        if undone {
+            copy.ok(&["undo"]);
+            assert_eq!(words_of(&copy, "River", 1), "Alder", "put back, and not picked");
+        }
+        copy.ok(&["menu", "Delete"]);
+        let left = river_without(&copy, "Cedar");
+        assert_eq!(left.contains("Alder"), undone, "{left}");
+        assert!(left.contains("Birch") && left.contains("Dogwood"), "undone {undone}: {left}");
+        copy.quit();
+    }
+}
+
 /// §1.21: duplicating a song into a playlist puts the copy just after the song's item there, as
 /// Duplicate on that item does in the window, or at the place given; without `--playlist` the
 /// copy stays out of the playlists.

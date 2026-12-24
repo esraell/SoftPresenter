@@ -6359,7 +6359,10 @@ impl crate::App {
         }
         let index = self.history.peek(redo).ok_or_else(nothing)?;
         let before = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
-        self.undo_show(redo);
+        // A command's step: nothing is picked for the operator.
+        if let Some(Err(why)) = self.step_show(redo, true) {
+            return Err(why);
+        }
         let after = self.show.presentations().get(index).cloned().ok_or("That song is gone.")?;
         let text = with_language(language, || {
             let what = changed_slides(&before, &after);
