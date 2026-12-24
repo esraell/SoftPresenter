@@ -4495,9 +4495,9 @@ struct App {
     /// What the operator was told of videos a playing media playlist went on from because no
     /// picture came in time, by their media bin item: taken back once that item plays.
     skipped_videos: HashMap<Uuid, String>,
-    /// How many items in a row the playing media playlist has gone on from without any of them
-    /// playing (videos that wouldn't): a whole round of them, and it stops going round.
-    cycle_failed: usize,
+    /// The videos in a row the playing media playlist has gone on from as they wouldn't play: a whole
+    /// round of them, and it stops going round.
+    cycle_failed: media::FailedRound,
     /// The media playlists read at the start, handed to the window's state once it is made.
     media_playlists: Vec<media::Playlist>,
     /// The settings files the start couldn't read, kept aside (`whole_file`): told in the notices
@@ -5507,7 +5507,7 @@ impl App {
             had_others: None,
             video_time: media::VideoTime::default(),
         });
-        self.cycle_failed = 0;
+        self.cycle_failed = media::FailedRound::default();
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playing = Some(id);
             running.home_window.request_redraw();
@@ -6092,21 +6092,96 @@ impl App {
         self.remote_bin_changed();
     }
 
-    /// Whether the media playlist playing goes on from the video on screen if it won't play: it
-    /// shows that video, has other items to go on to, and it wouldn't be the last of a whole
-    /// round that wouldn't play (where the playlist stops going round instead,
-    /// `none_would_play`). With `now`, only once the video has been up as long as a picture,
-    /// when it goes on at once.
-    fn cycle_goes_on_from_video(&self, now: bool) -> bool {
-        let Some(cycle) = self.media_cycle.as_ref() else { return false };
-        let (items, all) = (self.playlist_media(cycle.playlist), self.playlist_media_all(cycle.playlist));
+    /// Whether the media playlist playing on `layer` goes on from the video it shows if that won't
+    /// play: it has other items to go on to, and it wouldn't be the last of a whole round that
+    /// wouldn't play (where the playlist stops going round instead, `say_none_would_play`). With
+    /// `now`, only once the video has been up as long as a picture, when it goes on at once.
+    fn playlist_goes_on_from_video(&self, layer: followed::OnLayer, now: bool) -> bool {
+        let (playlist, at, shown, since, failed) = match layer {
+            followed::OnLayer::Media => {
+                let Some(cycle) = self.media_cycle.as_ref() else { return false };
+                if self.show.live_media() != Some(cycle.shown) {
+                    return false;
+                }
+                (cycle.playlist, cycle.at, cycle.shown, cycle.since, &self.cycle_failed)
+            }
+            followed::OnLayer::Announcements => {
+                let Some(on) = self.announcing.as_ref() else { return false };
+                let announcements::Announce::MediaPlaylist(playlist) = on.what else { return false };
+                let shown = on.item.and_then(|item| self.show.media().iter().position(|have| have.id == item));
+                let Some(shown) = shown else { return false };
+                (playlist, on.at, shown, on.since, &on.failed)
+            }
+        };
+        let (items, all) = match layer {
+            followed::OnLayer::Media => (self.playlist_media(playlist), self.playlist_media_all(playlist)),
+            followed::OnLayer::Announcements => {
+                (self.announcement_playlist_media(playlist, false), self.announcement_playlist_media(playlist, true))
+            }
+        };
+        let round = media::Round { items: &items, all: &all, at, shown };
         // One switched off while it is up isn't counted, so it never ends the round.
-        let counts = media::Round { items: &items, all: &all, at: cycle.at, shown: cycle.shown }.counts_toward_round();
-        self.show.live_media() == Some(cycle.shown)
-            && self.show.media().get(cycle.shown).is_some_and(|item| media::is_video(&item.path))
-            && self.playlist_has_others(cycle.playlist, cycle.shown)
-            && (!counts || self.cycle_failed + 1 < items.len())
-            && (!now || cycle.since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
+        self.show.media().get(shown).is_some_and(|item| media::is_video(&item.path))
+            && round.others()
+            && (!round.counts_toward_round() || failed.would_go_on(items.len()))
+            && (!now || since.elapsed() >= Duration::from_secs_f32(PICTURE_SECONDS))
+    }
+
+    /// Whether the video a media playlist shows on `layer`, this media bin item, won't play: the layer
+    /// has no player for it (it failed), or no picture of it has come within the most a first picture
+    /// is waited for (`video_wait`).
+    fn video_wont_play(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+        let (player, wait) = match layer {
+            followed::OnLayer::Media => {
+                let playing = self.video.as_ref().filter(|(id, _)| *id == item);
+                (playing.map(|(_, player)| player), self.video_wait.as_ref())
+            }
+            followed::OnLayer::Announcements => {
+                let on = self.announcing.as_ref().filter(|on| on.item == Some(item));
+                (on.and_then(|on| on.video.as_ref()), on.and_then(|on| on.first_picture.as_ref()))
+            }
+        };
+        player.is_none_or(|player| !player.ended() && wait.is_some_and(video_wait::FirstPicture::overdue))
+    }
+
+    /// The media playlist `playlist` goes on from a video of it (the item `item`) that gave no picture
+    /// in time: said once however many turns it doesn't start (an entry already in the list, seen or
+    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`), as
+    /// it stays true when the playlist goes on.
+    fn say_video_skipped(
+        &mut self,
+        log: &str,
+        playlist: Uuid,
+        item: Uuid,
+        name: &str,
+        (waited, limit): (Duration, Duration),
+    ) {
+        let Some(running) = self.running.as_mut() else { return };
+        let playlists = &running.home_state.media_playlists;
+        let playlist = playlists.iter().find(|p| p.id == playlist).map(|p| p.name.clone()).unwrap_or_default();
+        applog::event(
+            log,
+            &format!(
+                "no picture of {name} came in {:.1} s, the most a video's first picture is waited for: the media \
+                 playlist {playlist} goes on to its next item",
+                waited.as_secs_f64()
+            ),
+        );
+        let text = video_wait::skipped(name, &playlist, limit);
+        if let Some(before) = self.skipped_videos.insert(item, text.clone()).filter(|before| *before != text) {
+            running.home_state.notices.withdraw(&before);
+        }
+        running.home_state.notices.lasting_trouble(text);
+    }
+
+    /// An item a media playlist went on from before (`say_video_skipped`) plays now: what was said of
+    /// it is over.
+    fn video_starts_after_all(&mut self, log: &str, item: Uuid, name: &str) {
+        let Some(said) = self.skipped_videos.remove(&item) else { return };
+        applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.withdraw(&said);
+        }
     }
 
     /// Whether a media playlist playing shows the media on screen (and so comes back to it each
@@ -6155,7 +6230,7 @@ impl App {
     /// told once.
     fn none_would_play(&mut self, playlist: Uuid) {
         self.stop_media_playlist();
-        self.cycle_failed = 0;
+        self.cycle_failed = media::FailedRound::default();
         self.say_none_would_play("media", playlist);
     }
 
@@ -6236,12 +6311,7 @@ impl App {
             // picture.
             let shown_id = self.show.media().get(shown).map(|item| item.id);
             let ended = self.video.as_ref().is_some_and(|(_, player)| player.ended());
-            let overdue = self.video.as_ref().is_some_and(|(id, _)| Some(*id) == shown_id)
-                && self.video_wait.as_ref().is_some_and(video_wait::FirstPicture::overdue);
-            let refused = (self.show.media().get(shown)).is_some_and(|item| {
-                self.failed_to_play(&item.path) && !self.layer_plays(followed::OnLayer::Media, item.id)
-            });
-            let wont_play = !ended && (overdue || refused);
+            let wont_play = shown_id.is_some_and(|id| self.video_wont_play(followed::OnLayer::Media, id));
             // Its own time counts while it is seen playing: from its first picture on the
             // screens, not while paused or waiting for the sound's output, and only with another
             // item to go on to.
@@ -6277,8 +6347,8 @@ impl App {
             // A whole round of items that wouldn't play: it stops going round, on the last of
             // them, and says so once. A video switched off while it is up is no longer in the
             // round: it isn't counted, so the playlist goes on to those that are on.
-            self.cycle_failed = if wont_play && round.counts_toward_round() { self.cycle_failed + 1 } else { 0 };
-            if self.cycle_failed >= items.len() {
+            let failed = wont_play && round.counts_toward_round();
+            if self.cycle_failed.done(failed, items.len()) != media::AfterItem::GoesOn {
                 self.none_would_play(id);
                 return None;
             }
@@ -7902,7 +7972,7 @@ impl App {
             self.end_video_wait();
             return Change::Nothing;
         }
-        let goes_on = self.cycle_goes_on_from_video(false);
+        let goes_on = self.playlist_goes_on_from_video(followed::OnLayer::Media, false);
         let Some((item, player)) = self.video.as_ref() else { return Change::Nothing };
         let Some(wait) = self.video_wait.as_mut() else { return Change::Nothing };
         let now = Instant::now();
@@ -7910,60 +7980,18 @@ impl App {
         if change == Change::Nothing {
             return change;
         }
-        // An item a playlist went on from before has played now: what was said of it is over.
-        if player.problem().is_none()
-            && matches!(change, Change::Came | Change::CameLate)
-            && let Some(said) = self.skipped_videos.remove(item)
-        {
-            applog::event(
-                "video",
-                &format!("{} plays now: the notice that it hadn't started is taken back", file_name(player.path())),
-            );
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.withdraw(&said);
-            }
+        let (item, name, problem) = (*item, file_name(player.path()), player.problem().is_some());
+        let (waited_for, limit) = (wait.waited(now), wait.limit());
+        if !problem && matches!(change, Change::Came | Change::CameLate) {
+            self.video_starts_after_all("video", item, &name);
         }
         if change == Change::Came {
             return change;
         }
-        let name = file_name(player.path());
-        let waited = format!("{:.1} s", wait.waited(now).as_secs_f64());
+        let waited = format!("{:.1} s", waited_for.as_secs_f64());
         if change == Change::GaveUp && goes_on {
-            let playlist = self
-                .media_cycle
-                .as_ref()
-                .and_then(|cycle| {
-                    let running = self.running.as_ref()?;
-                    running.home_state.media_playlists.iter().find(|p| p.id == cycle.playlist).map(|p| p.name.clone())
-                })
-                .unwrap_or_default();
-            applog::event(
-                "video",
-                &format!(
-                    "no picture of {name} came in {waited}, the most a video's first picture is waited for: the media \
-                     playlist {playlist} goes on to its next item"
-                ),
-            );
-            let seconds = wait.limit().as_secs_f64().round().max(1.0) as u64;
-            let text = format!(
-                "{name}: {}",
-                crate::i18n::tn(
-                    "notices.media.video_not_started_skipped",
-                    seconds,
-                    "this video hasn\u{2019}t started after {n} second, so the media playlist \u{201c}{playlist}\u{201d} \
-                     goes on to its next item.",
-                    "this video hasn\u{2019}t started after {n} seconds, so the media playlist \u{201c}{playlist}\u{201d} \
-                     goes on to its next item.",
-                    &[("playlist", &playlist)],
-                )
-            );
-            // Not taken back as the playlist goes on (it stays true), only once the item plays.
-            let item = *item;
-            self.skipped_videos.insert(item, text.clone());
-            // Said once however many turns it doesn't start: an entry already in the list, seen
-            // or not, isn't raised again (until it has been taken back).
-            if let Some(running) = self.running.as_mut() {
-                running.home_state.notices.lasting_trouble(text);
+            if let Some(playlist) = self.media_cycle.as_ref().map(|cycle| cycle.playlist) {
+                self.say_video_skipped("video", playlist, item, &name, (waited_for, limit));
             }
         } else if change == Change::GaveUp {
             applog::event(
@@ -7974,13 +8002,15 @@ impl App {
                      goes on opening it, and its pictures go on screen if they come"
                 ),
             );
-            let text = video_wait::not_started(&name, wait.limit());
-            wait.notice = Some(text.clone());
+            let text = video_wait::not_started(&name, limit);
+            if let Some(wait) = self.video_wait.as_mut() {
+                wait.notice = Some(text.clone());
+            }
             if let Some(running) = self.running.as_mut() {
                 running.home_state.notices.trouble(text);
             }
         } else {
-            let said = if player.problem().is_some() {
+            let said = if problem {
                 format!(
                     "FFmpeg said why {name} can't play {waited} after it was asked for, after the screens stopped \
                      waiting"
@@ -7992,7 +8022,8 @@ impl App {
                 )
             };
             applog::event("video", &said);
-            if let (Some(text), Some(running)) = (wait.notice.take(), self.running.as_mut()) {
+            let told = self.video_wait.as_mut().and_then(|wait| wait.notice.take());
+            if let (Some(text), Some(running)) = (told, self.running.as_mut()) {
                 running.home_state.notices.withdraw(&text);
             }
         }
@@ -8032,7 +8063,8 @@ impl App {
         let change = self.look_at_first_picture();
         // A media playlist playing goes on to its next item from one that never started
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
-        let goes_on = change == video_wait::Change::GaveUp && self.cycle_goes_on_from_video(true);
+        let goes_on =
+            change == video_wait::Change::GaveUp && self.playlist_goes_on_from_video(followed::OnLayer::Media, true);
         if kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
             self.refresh_output();
         }
@@ -21728,7 +21760,7 @@ fn main() -> ExitCode {
         lined_up_wait: Default::default(),
         videos_behind: std::collections::HashSet::new(),
         skipped_videos: HashMap::new(),
-        cycle_failed: 0,
+        cycle_failed: media::FailedRound::default(),
         unsaved_since: None,
         was_editing: false,
         theme: Arc::new(themes[songs_theme].clone()),

@@ -367,14 +367,18 @@ pub fn video_done(others: bool, ended: bool, timed: bool, wont_play: bool, dwelt
     others && (ended || timed || (wont_play && dwelt))
 }
 
-/// The videos a media playlist going round on the Announcements layer has gone on from, one after the
-/// other, as they wouldn't play. A whole round of them stops it, on the last of them, until something
-/// is added to the playlist.
-#[derive(Clone, Copy, Debug, Default)]
+/// The videos a media playlist going round on a layer has gone on from, one after the other, as they
+/// wouldn't play. A whole round of them stops it, on the last of them. Where the layer keeps the
+/// playlist then (the Announcements), it goes on again once the playlist or one of its files has
+/// changed ([`FailedRound::look`]).
+#[derive(Debug, Default)]
 pub struct FailedRound {
     in_a_row: usize,
-    /// How many items it had when it stopped.
-    stopped: Option<usize>,
+    stopped: bool,
+    /// Its files, each as it was when last looked at.
+    files: Vec<(PathBuf, Option<crate::outside::Stamp>)>,
+    look: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<crate::outside::Stamp>)>>>,
+    looked: Option<Instant>,
 }
 
 /// What [`FailedRound::done`] answers.
@@ -395,20 +399,62 @@ impl FailedRound {
             *self = FailedRound::default();
             return AfterItem::GoesOn;
         }
-        if self.stopped.is_some_and(|had| items <= had) {
+        if self.stopped {
             return AfterItem::Stopped;
         }
-        if self.in_a_row + 1 >= items {
-            self.stopped = Some(items);
+        if !self.would_go_on(items) {
+            self.stopped = true;
             return AfterItem::Stops;
         }
         self.in_a_row += 1;
-        self.stopped = None;
         AfterItem::GoesOn
     }
 
+    /// Whether the playlist would go on from one more that won't play.
+    pub fn would_go_on(&self, items: usize) -> bool {
+        !self.stopped && self.in_a_row + 1 < items
+    }
+
     pub fn has_stopped(&self) -> bool {
-        self.stopped.is_some()
+        self.stopped
+    }
+
+    /// Looks every few seconds, on a thread of its own (a drive or share can keep a look waiting a
+    /// long time), whether the playlist's files that are on are still those that wouldn't play. Says
+    /// when to look again.
+    pub fn look(&mut self, files: impl FnOnce() -> Vec<PathBuf>) -> Instant {
+        use std::sync::mpsc::TryRecvError;
+        let now = Instant::now();
+        let soon = now + Duration::from_secs(1);
+        match self.look.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => return soon,
+            Some(Ok(found)) => self.found(found),
+            Some(Err(TryRecvError::Disconnected)) | None => {}
+        }
+        self.look = None;
+        if let Some(due) = self.looked.map(|at| at + MISSING_LOOK_EVERY).filter(|due| now < *due) {
+            return due;
+        }
+        self.looked = Some(now);
+        let files = files();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("videos that won't play".to_owned()).spawn(move || {
+            let stamped = |path: PathBuf| {
+                let stamp = crate::outside::stamp(&path);
+                (path, stamp)
+            };
+            let _ = tx.send(files.into_iter().map(stamped).collect());
+        });
+        self.look = started.is_ok().then_some(rx);
+        soon
+    }
+
+    /// The files as a look found them: counted anew when they aren't as they were.
+    fn found(&mut self, files: Vec<(PathBuf, Option<crate::outside::Stamp>)>) {
+        if !self.files.is_empty() && self.files != files {
+            (self.in_a_row, self.stopped) = (0, false);
+        }
+        self.files = files;
     }
 }
 
@@ -1243,7 +1289,7 @@ mod tests {
     }
 
     #[test]
-    fn a_round_of_videos_that_wont_play_stops_until_the_playlist_has_more() {
+    fn a_round_of_videos_that_wont_play_stops_until_one_of_them_has_changed() {
         let mut round = FailedRound::default();
         assert_eq!(round.done(true, 3), AfterItem::GoesOn);
         assert_eq!(round.done(true, 3), AfterItem::GoesOn);
@@ -1251,9 +1297,16 @@ mod tests {
         assert_eq!(round.done(true, 2), AfterItem::GoesOn);
         assert_eq!(round.done(true, 2), AfterItem::Stops);
         assert_eq!(round.done(true, 2), AfterItem::Stopped, "said once");
-        assert_eq!(round.done(true, 3), AfterItem::GoesOn, "one was added: it is tried");
-        assert_eq!(round.done(true, 3), AfterItem::Stops);
-        assert!(round.has_stopped());
+        let file =
+            |name: &str, size| (PathBuf::from(name), Some(crate::outside::Stamp::new(SystemTime::UNIX_EPOCH, size)));
+        round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
+        round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
+        assert!(round.has_stopped(), "nothing has changed");
+        round.found(vec![file("a.mp4", 1), file("b.mp4", 2)]);
+        assert_eq!(round.done(true, 2), AfterItem::GoesOn, "one was put in place of another: it is tried");
+        assert_eq!(round.done(true, 2), AfterItem::Stops);
+        round.found(vec![file("a.mp4", 1), file("c.mp4", 2)]);
+        assert!(!round.has_stopped(), "another file, as many as before");
     }
 
     /// A playlist goes on from a video that ended at once, and from one that won't play (never
