@@ -13,7 +13,7 @@
 
 use std::io::{self, Read};
 
-use crate::flv::Unit;
+use crate::flv::{Times, Unit};
 
 /// A transport stream packet's length, and the byte each starts with.
 const PACKET: usize = 188;
@@ -25,6 +25,9 @@ const MOST: usize = (1 << 24) - 1;
 
 /// A transport stream's clock ticks 90 000 times a second.
 const TICKS_A_MILLISECOND: i64 = 90;
+
+/// How many ticks the clock counts to: a time has 33 bits (26.5 hours).
+const ROUND: i64 = 1 << 33;
 
 fn bad(said: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("FFmpeg's transport stream: {said}"))
@@ -39,6 +42,7 @@ pub(crate) struct Ts<R> {
     /// The unit being gathered: its bytes so far, and its time in the stream's ticks.
     unit: Vec<u8>,
     ticks: Option<i64>,
+    times: Times,
     /// How many of a PES packet's header bytes are still to be passed over: the header may
     /// run past its first packet.
     header_left: usize,
@@ -49,7 +53,13 @@ pub(crate) struct Ts<R> {
 
 impl<R: Read> Ts<R> {
     pub(crate) fn new(input: R, key: fn(&[u8]) -> bool) -> Ts<R> {
-        Ts { input, video: None, unit: Vec::new(), ticks: None, header_left: 0, ended: false, key }
+        let times = Times::new(ROUND);
+        Ts { input, video: None, unit: Vec::new(), ticks: None, times, header_left: 0, ended: false, key }
+    }
+
+    /// Says about when the first unit is shown, in milliseconds (see [`Times::near`]).
+    pub(crate) fn near(&mut self, millis: i64) {
+        self.times.near(millis.saturating_mul(TICKS_A_MILLISECOND));
     }
 
     /// Reads one packet; false at the end of the input, before any of it.
@@ -123,7 +133,7 @@ impl<R: Read> Ts<R> {
                         | (i64::from(c >> 1) << 15)
                         | (i64::from(*d) << 7)
                         | i64::from(e >> 1);
-                    self.ticks = Some(ticks);
+                    self.ticks = Some(self.times.whole(ticks));
                 }
                 self.header_left = usize::from(*header);
                 payload = rest;
@@ -236,7 +246,6 @@ mod tests {
     /// pictures shown before the one ahead of them (B pictures) come on either side of the join.
     #[test]
     fn times_go_on_where_the_streams_clock_starts_again() {
-        const ROUND: i64 = 1 << 33;
         let shown = [-6_000, 3_000, -3_000, 0, 12_000, 6_000, 9_000];
         // The first join, and (some way in each time, as a video's units come) the second.
         let far = (1..=5).map(|third| third * ROUND / 3 + ROUND);
@@ -245,6 +254,23 @@ mod tests {
         let bytes: Vec<u8> = ticks.iter().flat_map(|at| start(0x100, at % ROUND, &[0, 0, 1, 2])).collect();
         let millis: Vec<i64> = units(&bytes).expect("a stream").iter().map(|unit| unit.millis).collect();
         assert_eq!(millis, ticks.iter().map(|at| at / 90).collect::<Vec<_>>());
+    }
+
+    /// A file whose own times start past the clock's end (a long recording's part): its first
+    /// unit's is put where the run expects it, and a time the file claims far beyond any is
+    /// still counted with.
+    #[test]
+    fn a_file_that_starts_past_the_clocks_end_keeps_its_times() {
+        let bytes = start(0x100, 900_000, &[0, 0, 1, 2]);
+        let first = |near: i64| {
+            let mut ts = Ts::new(&bytes[..], key);
+            ts.near(near);
+            ts.next_unit().expect("a stream").expect("a unit").millis
+        };
+        let whole = (ROUND + 900_000) / 90;
+        assert_eq!([first(whole - 4_000), first(whole + 4_000)], [whole; 2]);
+        assert_eq!(first(0), 10_000);
+        assert!(first(i64::MAX).checked_mul(1000).is_some() && first(i64::MIN).checked_mul(1000).is_some());
     }
 
     fn units_of_one(ticks: i64) -> i64 {

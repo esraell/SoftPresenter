@@ -135,6 +135,7 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
     // The access units, as FFmpeg gives them; ends at FFmpeg's end (or its pipe closed).
     threads.push(std::thread::spawn(move || {
         let mut flv = Units::new(out, own);
+        flv.near(origin.saturating_add(from));
         // The latest picture's time so far, and what is added to a unit's time.
         let (mut latest, mut added) = (None::<i64>, 0);
         let mut starts = Starts::default();
@@ -155,6 +156,7 @@ pub(super) fn spawn(out: ChildStdout, then: Option<ChildStdout>, run: ChipRun, t
                     let Some(then) = then.take() else { return };
                     added = joined_times(latest, origin, from, apart);
                     flv = Units::new(then, own);
+                    flv.near(origin);
                     starts.joins();
                 }
                 Ok(None) => return,
@@ -180,6 +182,14 @@ impl<R: std::io::Read> Units<R> {
         match own {
             Own::H264 => Units::Flv(Flv::new(from)),
             Own::Hevc => Units::Ts(Ts::new(from, hevc::is_key)),
+        }
+    }
+
+    /// Says about when the first unit is shown, in milliseconds.
+    fn near(&mut self, millis: i64) {
+        match self {
+            Units::Flv(flv) => flv.near(millis),
+            Units::Ts(ts) => ts.near(millis),
         }
     }
 
