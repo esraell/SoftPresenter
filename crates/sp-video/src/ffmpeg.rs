@@ -2118,8 +2118,11 @@ impl Pictures {
         if let Some(limit) = limit {
             command.args(["-t", &format!("{limit:.6}")]);
         }
+        // Its pictures are counted from where the run starts, so its first is held from there when
+        // it comes from later: where the run starts inside a damaged stretch, the film would
+        // otherwise go on that much ahead of its sound.
         command
-            .args(["-an", "-sn", "-vf", &format!("fps={:.4},{scale},setsar=1", info.fps)])
+            .args(["-an", "-sn", "-vf", &format!("fps={:.4}:start_time=0,{scale},setsar=1", info.fps)])
             .args(["-pix_fmt", format, "-f", "rawvideo", "pipe:1"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -3629,8 +3632,8 @@ mod tests {
         let nv12 = Some((PlaneLayout::Nv12, limited));
         let yuv420p = Some((PlaneLayout::Yuv420p, limited));
         let d3d = Some("d3d11va");
-        let gpu = "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1";
-        let cpu = "fps=30.0000,scale=1920:1080:out_range=tv,setsar=1";
+        let gpu = "fps=30.0000:start_time=0,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1";
+        let cpu = "fps=30.0000:start_time=0,scale=1920:1080:out_range=tv,setsar=1";
         let gpu_args = &["-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"][..];
         let d3d_args = &["-hwaccel", "d3d11va"][..];
         let mut direct = Direct::new(
@@ -3656,7 +3659,7 @@ mod tests {
                 true,
                 true,
                 gpu_args,
-                "fps=30.0000,scale_d3d11=1920:810:format=nv12,hwdownload,format=nv12,setsar=1",
+                "fps=30.0000:start_time=0,scale_d3d11=1920:810:format=nv12,hwdownload,format=nv12,setsar=1",
                 "nv12",
             ),
             ("at the cap", true, hd, d3d, nv12, true, true, &["-hwaccel", "d3d11va", "-threads", "2"], cpu, "nv12"),
@@ -3685,10 +3688,21 @@ mod tests {
                 true,
                 true,
                 d3d_args,
-                "fps=30.0000,scale=1920:1080:out_range=pc,setsar=1",
+                "fps=30.0000:start_time=0,scale=1920:1080:out_range=pc,setsar=1",
                 "nv12",
             ),
-            ("RGBA", true, large, d3d, None, true, true, d3d_args, "fps=30.0000,scale=1920:1080,setsar=1", "rgba"),
+            (
+                "RGBA",
+                true,
+                large,
+                d3d,
+                None,
+                true,
+                true,
+                d3d_args,
+                "fps=30.0000:start_time=0,scale=1920:1080,setsar=1",
+                "rgba",
+            ),
             ("unpatched executable", true, large, d3d, nv12, false, true, d3d_args, cpu, "nv12"),
             ("fallback", true, large, direct.hardware, nv12, true, scaler_available, d3d_args, cpu, "nv12"),
             // Linux's decoders: NVDEC's and VA-API's pictures come down as NV12, and are asked
@@ -3775,7 +3789,7 @@ mod tests {
                 "-an",
                 "-sn",
                 "-vf",
-                "fps=30.0000,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1",
+                "fps=30.0000:start_time=0,scale_d3d11=1920:1080:format=nv12,hwdownload,format=nv12,setsar=1",
                 "-pix_fmt",
                 "nv12",
                 "-f",
@@ -4973,9 +4987,15 @@ mod tests {
     /// [`input`]): a damaged stretch then takes as long to read as it is.
     pub(super) const ON_A_SLOW_DISK: &str = "on a slow disk";
 
-    /// Plays a film with a damaged stretch to its end, or to a problem: when each picture that came is
-    /// in the film, the problem, and whether it ended.
-    fn damaged_film(film: &[u8], looping: bool, within: Duration) -> Option<(Vec<f64>, Option<String>, bool)> {
+    /// Plays a film with a damaged stretch, its file's name ending in `disk`, to its end or to a
+    /// problem: when each picture that came is in the film, the problem, whether it ended, and what the
+    /// player told the log.
+    fn damaged_film(
+        film: &[u8],
+        disk: &str,
+        begin: Begin,
+        within: Duration,
+    ) -> Option<(Vec<f64>, Option<String>, bool, Vec<String>)> {
         static FILMS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if tool("ffmpeg").is_none() {
             crate::skipped("FFmpeg isn't on this computer: a film with a damaged stretch wasn't checked");
@@ -4984,9 +5004,8 @@ mod tests {
         let film_number = FILMS.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("softpresenter-damaged-film-{}-{film_number}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("Film {ON_A_SLOW_DISK}.mkv"));
+        let path = dir.join(format!("Film {disk}.mkv"));
         std::fs::write(&path, film).unwrap();
-        let begin = Begin { looping, ..Begin::default() };
         let mut player =
             Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("it opens");
         player.play();
@@ -4995,10 +5014,11 @@ mod tests {
             std::thread::sleep(player.tick().min(Duration::from_millis(5)));
             at.extend(player.slot.lock().unwrap().frame.take().map(|frame| frame.at));
         }
-        let ended = (player.problem(), player.ended());
+        let (problem, ended) = (player.problem(), player.ended());
+        let said = std::iter::from_fn(|| player.take_note()).collect();
         drop(player);
         let _ = std::fs::remove_dir_all(&dir);
-        Some((at, ended.0, ended.1))
+        Some((at, problem, ended, said))
     }
 
     /// Three seconds of a film, six seconds with every picture's data overwritten, and three more
@@ -5008,25 +5028,43 @@ mod tests {
     const DAMAGED_TO_THE_END: &[u8] = include_bytes!("../testdata/film-damaged-to-its-end.mkv");
 
     /// A film stands on its last picture while a damaged stretch is read, however long that takes, and
-    /// goes on after it. On a slow disk, six seconds of damage took it off the screens.
+    /// goes on after it, in its place. On a slow disk, six seconds of damage took it off the screens;
+    /// and where the chip's decoder was left inside the damage, what came after it was shown early.
     #[test]
     fn a_film_goes_on_after_a_long_damaged_stretch() {
-        let Some((at, problem, ended)) = damaged_film(DAMAGED_FOR_6, false, Duration::from_secs(40)) else { return };
+        let played = damaged_film(DAMAGED_FOR_6, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(40));
+        let Some((at, problem, ended, said)) = played else { return };
+        left_the_chip("a film with a long damaged stretch", &said);
         let after = at.iter().filter(|&&at| at > 9.1).count();
         assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
         assert!(after > 45 && at.last().is_some_and(|&last| last > 11.8), "{after} after it, to {:?}", at.last());
         assert!(at.is_sorted(), "nothing is shown twice");
     }
 
+    /// Started inside the damaged stretch (a start point, a seek, or a run that takes over there), a
+    /// film's first picture comes from after it: it is held until its time, and the rest are in theirs.
+    #[test]
+    fn a_film_started_inside_a_damaged_stretch_keeps_its_time() {
+        let range = crate::PlaybackRange { starts_at: Some(4.0), ends_at: None };
+        let begin = Begin { range, ..Begin::default() };
+        let played = damaged_film(DAMAGED_FOR_6, "on a fast disk", begin, Duration::from_secs(30));
+        let Some((at, problem, ended, said)) = played else { return };
+        assert!(problem.is_none() && ended, "{problem:?} {said:?}");
+        let (first, last) = (at.first().copied(), at.last().copied());
+        assert!(last.is_some_and(|last| last > 11.8), "from {first:?} to {last:?}: {said:?}");
+    }
+
     /// One with nothing after the damage has only ended, as one cut short has; looping, it goes round.
     #[test]
     fn a_film_damaged_to_its_end_has_ended() {
-        let Some((at, problem, ended)) = damaged_film(DAMAGED_TO_THE_END, false, Duration::from_secs(40)) else {
-            return;
-        };
+        let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(40));
+        let Some((at, problem, ended, said)) = played else { return };
+        left_the_chip("a film damaged to its end", &said);
         assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
         assert!(at.last().is_some_and(|&last| last > 2.8), "{:?}", at.last());
-        let Some((at, problem, _)) = damaged_film(DAMAGED_TO_THE_END, true, Duration::from_secs(20)) else { return };
+        let begin = Begin { looping: true, ..Begin::default() };
+        let played = damaged_film(DAMAGED_TO_THE_END, ON_A_SLOW_DISK, begin, Duration::from_secs(20));
+        let Some((at, problem, ..)) = played else { return };
         assert_eq!(problem, None);
         // FFmpeg takes it round by itself, or is started again from its start.
         let again = !at.is_sorted() || at.last().is_some_and(|&last| last > 11.5);
@@ -5041,10 +5079,11 @@ mod tests {
         for film in std::fs::read_dir(folder).unwrap().map(|film| film.unwrap().path()) {
             let Some(began) = tool("ffmpeg").map(|_| Instant::now()) else { return };
             let read = std::fs::read(&film).unwrap();
-            let (at, problem, ended) = damaged_film(&read, false, Duration::from_secs(120)).unwrap();
+            let (at, problem, ended, said) =
+                damaged_film(&read, ON_A_SLOW_DISK, Begin::default(), Duration::from_secs(120)).unwrap();
             let (last, took) = (at.last().copied().unwrap_or(-1.0), began.elapsed());
             println!(
-                "{}: {} pictures to {last:.2} s in {took:.1?}, ended {ended}, {problem:?}",
+                "{}: {} pictures to {last:.2} s in {took:.1?}, ended {ended}, {problem:?}, {said:?}",
                 film.display(),
                 at.len()
             );
