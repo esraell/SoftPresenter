@@ -356,9 +356,11 @@ impl Pace {
     fn taken_now(&self, at: f64, due: Instant, now: Instant) {
         let mut counts = self.counts();
         counts.since.get_or_insert(now);
-        // The first picture of a looping video's next pass, its time stepping back to the start
-        // (the last of the pass before can still be taken after the pass was started again).
-        let first_of_pass = counts.went_round && counts.last.is_none_or(|(before, _)| at < before);
+        // The first picture of a looping video's next pass, its time stepping back to the start, or
+        // the same again where only the first of the pass before was taken (a loop of one picture).
+        // The last of the pass before, later than the one taken before it, can still be taken after
+        // the pass was started again.
+        let first_of_pass = counts.went_round && counts.last.is_none_or(|(before, _)| at <= before);
         if first_of_pass {
             counts.went_round = false;
         }
@@ -845,7 +847,14 @@ mod tests {
         pace.went_round();
         assert_eq!(pace.next_due(), None, "the next pass begins when it begins");
         pace.taken_now(0.0, at(60), at(61));
-        assert_eq!(pace.next_due(), Some(at(100)));
+        assert_eq!(pace.next_due(), Some(at(100)), "a loop of one picture");
+        // The last picture of a pass, taken after the next pass was started, says nothing of when
+        // that one begins.
+        pace.went_round();
+        pace.taken_now(0.04, at(100), at(101));
+        assert_eq!(pace.next_due(), None, "the last of the pass before");
+        pace.taken_now(0.0, at(180), at(181));
+        assert_eq!(pace.next_due(), Some(at(220)), "gone round");
         pace.break_run();
         assert_eq!(pace.next_due(), None, "after a seek or a pause");
     }
