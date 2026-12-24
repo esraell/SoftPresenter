@@ -34,6 +34,7 @@ pub use ready_sheet::{ReadyAsk, ReadySheet, ready_hint, ready_name};
 pub use settings::Pane;
 #[cfg(test)]
 pub use settings::settings_ui;
+pub(crate) use slides::point_out;
 pub use slides::{arrangement_name, chorus_after_name, mark_does_not_fit};
 use slides::{found_grid, slide_area, slide_grid};
 pub use song_report_sheet::SongReportSheet;
@@ -558,6 +559,9 @@ pub struct HomeState {
     /// drawn; and for how many more frames the view may still be brought to it (the song may
     /// first have to be shown).
     pub spotlight: Option<(SlideRef, Option<f64>)>,
+    /// The control "Ready for the service?" sent the person to, ringed as a slide found is, and
+    /// since when ([`point_out`]).
+    pub pointed: Option<(crate::ready::Control, f64)>,
     /// The slides just made from media dragged into a song, by their ids, and when they were
     /// first drawn (set then): each is ringed for a moment ([`landed_ring`]).
     pub slides_landed: Option<(Vec<sp_model::Uuid>, Option<f64>)>,
@@ -2940,6 +2944,7 @@ impl Default for HomeState {
             next_line: None,
             end_only_takes_off: false,
             spotlight: None,
+            pointed: None,
             slides_landed: None,
             spotlight_scroll: 0,
             picked: None,

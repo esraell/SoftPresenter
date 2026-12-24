@@ -144,7 +144,7 @@ fn each_way_a_screen_cannot_show_is_found_and_a_good_one_is_not() {
     let off = health(HealthState::Off, Some("kind_off"));
     assert_eq!(said(&state, &off, nothing), (vec!["audience_off"], vec![]));
     let facts = part(&show, &state, |gather| gather.screens(&off, nothing));
-    assert_eq!(facts.report.findings[0].goto, Goto::Window, "where the Audience key is");
+    assert_eq!(facts.report.findings[0].goto, Goto::Window(crate::ready::Control::Audience), "the Audience key");
     let good = health(HealthState::Good, None);
     let up = nothing.with(crate::on_screen::Up::Song);
     assert_eq!(said(&state, &good, up), (vec!["still_on_screen"], vec![]));

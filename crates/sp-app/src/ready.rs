@@ -122,15 +122,24 @@ pub enum Goto {
     AskForCamera,
     /// The playlist checked, with no item of it.
     Playlist,
-    /// The window under the check, where the control is always in sight: the Audience key, Clear
-    /// All, and the line at the right that takes the test pattern or the screens' names off.
-    Window,
+    /// A control of the window under the check, ringed for a moment once the check is closed.
+    Window(Control),
     /// The computer's own settings of its sound.
     SoundSettings,
     /// SoftPresenter's folder, on the disk that is full or can't be written.
     Folder,
     /// Nowhere here: it is put right at the box in the other room, and then looked at again.
     Again,
+}
+
+/// A control that is in sight in the window itself ([`crate::home::HomeState::pointed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// The top bar's Audience key.
+    Audience,
+    ClearAll,
+    /// The key at the right that takes the test pattern or the screens' names off.
+    Playing,
 }
 
 impl Goto {
@@ -156,7 +165,7 @@ impl Goto {
             | Goto::Notices
             | Goto::CameraSettings
             | Goto::Playlist
-            | Goto::Window => (
+            | Goto::Window(_) => (
                 t("ready.go", "Go to It"),
                 t("ready.go.hint", "Close this and go where it is put right. Nothing changes on the screens."),
             ),
@@ -1357,7 +1366,7 @@ pub fn made_up(word: &str) -> Option<Report> {
                     Fault::StillOn {
                         what: crate::on_screen::OnScreen::NOTHING.with(crate::on_screen::Up::Picture).words(),
                     },
-                    Goto::Window,
+                    Goto::Window(Control::ClearAll),
                 ),
                 found(Fault::PlaceLeft { name: named("Sermon slides") }, item(10)),
                 found(Fault::Notices { count: 2 }, Goto::Notices),

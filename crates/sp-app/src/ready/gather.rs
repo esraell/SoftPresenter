@@ -521,19 +521,19 @@ impl Gather<'_> {
             }
         }
         if audience_off {
-            self.found(Fault::AudienceOff, Goto::Window);
+            self.found(Fault::AudienceOff, Goto::Window(super::Control::Audience));
         }
         if stage_off {
             self.found(Fault::StageOff, settings);
         }
         if state.test_pattern.is_some() {
-            self.found(Fault::TestPattern, Goto::Window);
+            self.found(Fault::TestPattern, Goto::Window(super::Control::Playing));
         }
         if state.identify {
-            self.found(Fault::Identify, Goto::Window);
+            self.found(Fault::Identify, Goto::Window(super::Control::Playing));
         }
         if !up.is_empty() {
-            self.found(Fault::StillOn { what: up.words() }, Goto::Window);
+            self.found(Fault::StillOn { what: up.words() }, Goto::Window(super::Control::ClearAll));
         }
         self.stages();
     }

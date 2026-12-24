@@ -1757,6 +1757,7 @@ fn toolbar_at(
         if clicked_by_pointer(&pressed) {
             commands.push(Command::SetOutputEnabled(!on));
         }
+        crate::home::point_out(ui, state, crate::ready::Control::Audience, pressed.rect, 9.0);
 
         // Stop assistants, left of Audience, only while AI assistants have full control (Settings
         // › AI assistants): one press ends it for every assistant at once, as Revoke does there.
@@ -6665,6 +6666,7 @@ pub fn right_column(
             if clicked_by_pointer(&pressed) {
                 commands.push(Command::ClearAll);
             }
+            crate::home::point_out(ui, state, crate::ready::Control::ClearAll, rect, 11.0);
 
             // Under Clear All: the tabs and the open one's contents.
             let under =
@@ -7016,6 +7018,7 @@ fn preview_block(
     if state.identify {
         if playing_line(
             ui,
+            state,
             row,
             t("right.playing.identify", "Identifying the screens:"),
             t("right.playing.identify_room", "the room sees it"),
@@ -7080,6 +7083,7 @@ fn preview_block(
             };
             if playing_line(
                 ui,
+                state,
                 rest,
                 t("right.playing.pattern", "Test pattern:"),
                 name,
@@ -7155,7 +7159,15 @@ fn look_at_menu(ui: &mut egui::Ui, state: &mut HomeState) {
 
 /// One line in the preview block's row for what is playing: what it is, its name, and a small
 /// key at the right that stops it. Returns true when the key was clicked.
-fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hint: &str) -> bool {
+fn playing_line(
+    ui: &egui::Ui,
+    state: &mut HomeState,
+    row: Rect,
+    what: &str,
+    name: &str,
+    key: &str,
+    hint: &str,
+) -> bool {
     let font = FontId::proportional(12.0);
     let key_wide = ui.painter().layout_no_wrap(key.to_owned(), font.clone(), TEXT).size().x + 18.0;
     let button = Rect::from_min_size(pos2(row.max.x - key_wide, row.center().y - 13.0), vec2(key_wide, 26.0));
@@ -7163,6 +7175,7 @@ fn playing_line(ui: &egui::Ui, row: Rect, what: &str, name: &str, key: &str, hin
     let fill = if response.hovered() { BUTTON_HOVER } else { Color32::from_rgb(0x1e, 0x1e, 0x1e) };
     ui.painter().rect_filled(button, 13.0, fill);
     ui.painter().text(button.center(), Align2::CENTER_CENTER, key, font.clone(), TEXT);
+    crate::home::point_out(ui, state, crate::ready::Control::Playing, button, 13.0);
     let words = Rect::from_min_max(row.min, pos2(button.min.x - 8.0, row.max.y));
     let painter = ui.painter().with_clip_rect(words);
     let said = painter.text(words.left_center(), Align2::LEFT_CENTER, what, font, SCREEN_DIM);

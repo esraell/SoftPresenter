@@ -7,12 +7,12 @@
 use egui::{Align2, Color32, FontId, Id, Rect, ScrollArea, Sense, Stroke, Ui, pos2, vec2};
 use sp_engine::{Command, Show, SlideRef};
 
-use super::HomeState;
+use super::{HomeState, Pane};
 use crate::i18n::{t, tf};
 use crate::icons::Icon;
 use crate::kit;
 use crate::quick_help::Hint;
-use crate::ready::{Goto, Level, Report};
+use crate::ready::{Control, Goto, Level, Report};
 use crate::service::Item;
 use crate::studio::{CARE, TEXT, TEXT_DIM, TEXT_FAINT, medium, semibold};
 
@@ -356,8 +356,23 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
         Goto::CameraSettings => {
             state.camera.press(crate::camera_access::Act::Settings, &mut state.clear_all_asked);
         }
-        // In sight once the sheet is closed; the others leave it open.
-        Goto::Window | Goto::AskForCamera | Goto::SoundSettings | Goto::Folder | Goto::Again => {}
+        // The test pattern has its key at the right only while no video or Identify has that line.
+        Goto::Window(Control::Playing)
+            if state.test_pattern.is_some() && !state.identify && crate::studio::row_video(state).is_some() =>
+        {
+            state.open_settings_at(Pane::Screens);
+        }
+        // In sight once the sheet is closed, and ringed for a moment.
+        Goto::Window(control) => {
+            if control != Control::Audience {
+                state.preferences_open = false;
+                state.editing = None;
+                state.leave_words();
+            }
+            state.pointed = Some((control, ui.input(|input| input.time)));
+        }
+        // These leave the sheet open.
+        Goto::AskForCamera | Goto::SoundSettings | Goto::Folder | Goto::Again => {}
         Goto::Playlist | Goto::Item(..) => {
             let Some(sheet) = &state.ready_sheet else { return };
             let (list, same) =
@@ -490,6 +505,80 @@ mod tests {
         state.spotlight = None;
         assert!(press(&mut state).is_empty());
         assert!(state.spotlight.is_none() && state.notices.refused().is_some());
+    }
+
+    /// Go to It for a control of the window itself rings that control for a moment, and it alone,
+    /// and presses nothing. Under a video the test pattern has no line at the right: there it
+    /// goes to the page of Settings that takes it off.
+    #[test]
+    fn go_to_it_rings_the_control_for_a_moment() {
+        fn rings(output: &egui::FullOutput) -> Vec<Rect> {
+            fn walk(shape: &egui::Shape, into: &mut Vec<Rect>) {
+                match shape {
+                    egui::Shape::Rect(rect) if rect.stroke == Stroke::new(3.0, TEXT) => into.push(rect.rect),
+                    egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                    _ => {}
+                }
+            }
+            let mut found = Vec::new();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut found));
+            found
+        }
+        let songs = Show::new(Vec::new());
+        let frame = |ctx: &egui::Context, state: &mut HomeState, time: f64, goto: Option<Goto>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0))),
+                time: Some(time),
+                ..egui::RawInput::default()
+            };
+            let mut commands = Vec::new();
+            let output = ctx.run_ui(raw, |ui| {
+                if let Some(goto) = goto {
+                    go(ui, &songs, state, &mut commands, goto);
+                }
+                crate::studio::toolbar(ui, &songs, state, &mut commands);
+                let preview = crate::home::Preview { amount: 1.0, ..Default::default() };
+                crate::studio::right_column(ui, &songs, state, preview, &mut commands, |_, _| {});
+            });
+            assert!(commands.is_empty(), "nothing is pressed for the person: {commands:?}");
+            output
+        };
+        let bars = Some(crate::props::TestPattern::ColorBars);
+        for (control, words) in
+            [(Control::Audience, "AUDIENCE"), (Control::ClearAll, "Clear All"), (Control::Playing, "Off")]
+        {
+            let ctx = crate::studio::tests::styled();
+            let mut state = HomeState { test_pattern: bars, ..HomeState::default() };
+            frame(&ctx, &mut state, 1.0, None).drop_without_applying_deltas();
+            let output = frame(&ctx, &mut state, 1.1, Some(Goto::Window(control)));
+            let (ringed, drawn) = (rings(&output), texts(&output));
+            output.drop_without_applying_deltas();
+            let [ring] = ringed.as_slice() else { panic!("one ring for {control:?}, not {ringed:?}") };
+            assert!(
+                drawn.iter().any(|(place, said, _)| said == words && ring.contains(place.center())),
+                "{control:?} is ringed at {ring:?}"
+            );
+            let output = frame(&ctx, &mut state, 4.0, None);
+            assert!(rings(&output).is_empty() && state.pointed.is_none(), "{control:?}: only for a moment");
+            output.drop_without_applying_deltas();
+            assert_eq!(state.test_pattern, bars, "nothing is taken off");
+        }
+
+        let ctx = crate::studio::tests::styled();
+        let video = crate::home::VideoLive {
+            name: "Walk-in".to_owned(),
+            position: 1.0,
+            duration: Some(10.0),
+            playing: true,
+            looping: false,
+            muted: false,
+            end_action: sp_model::VideoEnd::Stop,
+            in_playlist: false,
+            settings: sp_model::VideoSettings::default(),
+        };
+        let mut state = HomeState { test_pattern: bars, video_live: Some(video), ..HomeState::default() };
+        frame(&ctx, &mut state, 1.0, Some(Goto::Window(Control::Playing))).drop_without_applying_deltas();
+        assert!(state.preferences_open && state.preferences_pane == Pane::Screens && state.pointed.is_none());
     }
 
     /// Every line of text a frame drew, with its place.
