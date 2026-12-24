@@ -158,7 +158,7 @@ use sp_render::Layers;
 use sp_render::vello::util::RenderContext;
 use sp_render::wgpu;
 use sp_video::web::host as web_host;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -4171,6 +4171,10 @@ struct App {
     missing_looked: Instant,
     /// The notice said of the media bin's items that can't be shown now, to take back or change.
     unavailable_said: Option<String>,
+    /// The pictures brought into the media bin with songs this run, and the names of those that
+    /// couldn't be read since the last notice of them (`say_unread_with_songs`).
+    came_with_songs: HashSet<Uuid>,
+    unread_with_songs: Vec<String>,
     /// The small settings files' saves, handed to the library's writer at most every
     /// `writer::PACE` each, so the window never waits for the disk.
     paced: writer::Paced,
@@ -5218,10 +5222,12 @@ impl App {
     fn say_unavailable_media(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
         // A video that is there and can't be read is told of by its check (`media_check`), by name
-        // and with why.
+        // and with why; a picture that came with a song, by name (`say_unread_with_songs`).
         let state = &running.home_state;
         let count = self.show.media().iter().filter(|item| match state.media_unavailable.get(&item.id) {
-            Some(media::Unavailable::Unreadable) => !media::is_video(&item.path),
+            Some(media::Unavailable::Unreadable) => {
+                !media::is_video(&item.path) && !self.came_with_songs.contains(&item.id)
+            }
             why => why.is_some(),
         });
         let told = media::unavailable_told(count.count());
@@ -5235,6 +5241,19 @@ impl App {
             running.home_state.notices.lasting_trouble(new.clone());
         }
         self.unavailable_said = told;
+        running.home_window.request_redraw();
+    }
+
+    /// Names the pictures that came with songs and couldn't be read, in one notice, once none of
+    /// those that came is still being read. Their items stay in the bin, marked, and the slides
+    /// keep them.
+    fn say_unread_with_songs(&mut self) {
+        if self.unread_with_songs.is_empty() || self.came_with_songs.iter().any(|id| self.bin_pictures.reading(*id)) {
+            return;
+        }
+        let names = std::mem::take(&mut self.unread_with_songs);
+        let Some(running) = self.running.as_mut() else { return };
+        running.home_state.notices.trouble(media::unread_with_songs_told(&names));
         running.home_window.request_redraw();
     }
 
@@ -9389,6 +9408,12 @@ impl App {
                         if let Some(running) = self.running.as_mut() {
                             running.home_state.media_unavailable.insert(id, why);
                         }
+                        if !gone
+                            && self.came_with_songs.contains(&id)
+                            && let Some(item) = self.show.media().get(index)
+                        {
+                            self.unread_with_songs.push(item.name.clone());
+                        }
                         // On screen already (asked for before its file was found to be missing,
                         // at the start): taken off, as the item leaving the bin took it off.
                         if live == Some(id) {
@@ -9413,6 +9438,7 @@ impl App {
         if self.bin_started.is_none() {
             self.say_unavailable_media();
         }
+        self.say_unread_with_songs();
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
         }
@@ -9483,6 +9509,9 @@ impl App {
         if self.bin_started.is_none() {
             self.say_unavailable_media();
         }
+        // Nor is one that was still being read waited for.
+        self.came_with_songs.remove(&id);
+        self.say_unread_with_songs();
         changed
     }
 
@@ -11690,6 +11719,9 @@ impl App {
             item.fit = entry.fit;
             item.looping = entry.looping;
             let new = item.id;
+            if !media::is_video(&item.path) {
+                self.came_with_songs.insert(new);
+            }
             self.bin_pictures.read(new, &item.path);
             self.bin_pictures.read_length(new, &item.path);
             self.show.add_media(item);
@@ -12746,7 +12778,7 @@ impl App {
             brought.copy_left = Some(self.copy_left);
             // Items added to the bin, pictures and videos.
             let mut added = (0, 0);
-            let (show, pictures) = (&mut self.show, &mut self.bin_pictures);
+            let (show, pictures, came) = (&mut self.show, &mut self.bin_pictures, &mut self.came_with_songs);
             let (opened, placed) = (bringing.opened, &mut bringing.placed);
             let failed = bundle::bring(song, &read.slides, opened, placed, &dir, &mut brought, |path, staged| {
                 if let Some(have) = show.media().iter().find(|item| item.path == path) {
@@ -12766,6 +12798,7 @@ impl App {
                     added.1 += 1;
                 } else {
                     added.0 += 1;
+                    came.insert(id);
                 }
                 Some(id)
             });
@@ -12858,7 +12891,10 @@ impl App {
                     in_bin.insert(path, id);
                     match (found.there, found.video) {
                         (false, _) => {}
-                        (true, false) => added.0 += 1,
+                        (true, false) => {
+                            added.0 += 1;
+                            self.came_with_songs.insert(id);
+                        }
                         (true, true) => added.1 += 1,
                     }
                     id
@@ -19789,6 +19825,8 @@ fn main() -> ExitCode {
         missing_look: None,
         missing_looked: Instant::now(),
         unavailable_said: None,
+        came_with_songs: HashSet::new(),
+        unread_with_songs: Vec::new(),
         paced: writer::Paced::default(),
         announcing: None,
         announcement_not_started: None,

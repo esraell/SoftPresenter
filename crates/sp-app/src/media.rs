@@ -835,6 +835,17 @@ pub fn unavailable_told(count: usize) -> Option<String> {
     })
 }
 
+/// The notice for pictures that came with songs and can't be read, by their names.
+pub fn unread_with_songs_told(names: &[String]) -> String {
+    crate::i18n::tn(
+        "notices.media.unread_with_songs",
+        names.len() as u64,
+        "Can't be read: {list}. It came with the songs and stays in the media bin, marked, with Locate… to choose another file for it.",
+        "Can't be read: {list}. They came with the songs and stay in the media bin, marked, with Locate… to choose other files for them.",
+        &[("list", &crate::pro_media::named(names))],
+    )
+}
+
 /// The media playlists' files with one file's path changed to where it is now (an item located):
 /// each playlist that names the old path names the new one instead, once, in the same place.
 pub fn relocated_in_playlists(playlists: &mut [Playlist], old: &Path, new: &Path) -> bool {

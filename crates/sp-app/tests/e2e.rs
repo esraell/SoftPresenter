@@ -11057,6 +11057,77 @@ fn a_pack_imported_with_all_songs_listed_brings_its_own_playlist() {
     copy.quit().assert_clean(&run);
 }
 
+/// A song pack with a picture whose file is broken brings the songs in all the same: the slide
+/// keeps the picture, which stays in the bin, marked, and a notice names it once the pack's
+/// pictures have been read, after the import's own.
+#[test]
+fn a_song_pack_with_a_broken_picture_comes_in_and_names_it() {
+    let Some(run) = Run::new("a_song_pack_with_a_broken_picture_comes_in_and_names_it") else { return };
+    let elsewhere = run.beside();
+    let words = elsewhere.file("Harbour Hymn.txt");
+    std::fs::write(&words, "[Verse 1]\nA lantern on the harbour wall\n\n[Verse 2]\nA light upon the water")
+        .expect("the song");
+    let (whole, broken) = (elsewhere.file("Whole.png"), elsewhere.file("Broken.png"));
+    write_png(&whole, [30, 90, 200]);
+    write_png(&broken, [40, 160, 60]);
+    let pack = run.file("Harbour.sppack");
+    let other = elsewhere.start(&[]);
+    other.ok(&["song", "import", &words.to_string_lossy()]);
+    other.ok(&["media", "add", &whole.to_string_lossy(), &broken.to_string_lossy()]);
+    other.quit().assert_clean(&elsewhere);
+    // Its slides' files are changed as pictures dragged from the bin onto them change them, which
+    // `sp` has no command for.
+    let read =
+        |file: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(file).expect("a file")).expect("JSON") };
+    let entries = read(&elsewhere.data.join("media.json"))["entries"].clone();
+    let (file, mut song) = std::fs::read_dir(elsewhere.data.join("Songs"))
+        .expect("the songs' folder")
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| (entry.path(), read(&entry.path())))
+        .find(|(_, song)| song["title"] == "Harbour Hymn")
+        .expect("the song was saved");
+    for at in 0..2 {
+        song["groups"][at]["slides"][0]["actions"] = serde_json::json!([{ "do": "media", "id": entries[at]["id"] }]);
+    }
+    std::fs::write(&file, song.to_string()).expect("the song's file");
+    // The picture as a copy cut short leaves it: its start says what it is, and no more came.
+    let bytes = std::fs::read(&broken).expect("the picture");
+    std::fs::write(&broken, &bytes[..42]).expect("the broken picture");
+    let other = elsewhere.start(&[]);
+    other.ok(&["song", "export", "Harbour Hymn", "--to", &pack.to_string_lossy()]);
+    wait_until(&elsewhere, "the pack", Duration::from_secs(25), || pack.is_file());
+    other.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &pack.to_string_lossy()]);
+    let named = || {
+        let notices = copy.ok(&["notices"]).data;
+        let texts = notices.as_array().unwrap().iter().map(|notice| notice["text"].as_str().unwrap().to_owned());
+        texts.filter(|text| text.contains("Broken.png")).collect::<Vec<_>>()
+    };
+    wait_until(&run, "the broken picture named in a notice", Duration::from_secs(25), || !named().is_empty());
+    assert_eq!(
+        named(),
+        [
+            "Can't be read: Broken.png. It came with the songs and stays in the media bin, marked, with Locate… to choose another file for it."
+        ]
+    );
+    // Told once: not counted by the bin's own notice as well.
+    let notices = copy.ok(&["notices"]).text;
+    assert!(!notices.contains("in the media bin isn't on this computer"), "{notices}");
+    assert_eq!(copy.ok(&["media"]).data, serde_json::json!(["Whole.png", "Broken.png"]));
+    // The slides still have their pictures, and the one whose picture is broken shows its words.
+    for (slide, picture) in [("1", "Whole.png"), ("2", "Broken.png")] {
+        let data = copy.ok(&["slide", "Harbour Hymn", slide]).data;
+        assert_eq!(data["actions"], serde_json::json!([format!("Show Media: {picture}")]), "{data}");
+        copy.ok(&["go", "Harbour Hymn", slide]);
+    }
+    let status = copy.status();
+    assert!(status.to_string().contains("A light upon the water"), "{status}");
+    copy.quit().assert_clean(&run);
+}
+
 /// More than thirty songs imported with a playlist listed wait for the operator's word, as a
 /// drop's do: the notices ask, they are in the library meanwhile, and Add puts them in.
 #[test]

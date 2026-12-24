@@ -298,6 +298,7 @@
   "notices.media.missing_refused": "{name} ist nicht auf diesem Computer (auf einem nicht angeschlossenen Laufwerk, oder verschoben) und kann deshalb nicht gezeigt werden. Mit Suchen… findest du es.",
   "notices.media.unreadable_refused": "{name} kann nicht gelesen werden und deshalb nicht gezeigt werden. Mit Suchen… wählst du eine andere Datei dafür.",
   "notices.media.unavailable": ["{n} Bild oder Video der Mediathek ist nicht auf diesem Computer oder kann nicht gelesen werden. Es bleibt in der Mediathek, markiert, mit Suchen…, um es zu finden.", "{n} Bilder oder Videos der Mediathek sind nicht auf diesem Computer oder können nicht gelesen werden. Sie bleiben in der Mediathek, markiert, mit Suchen…, um sie zu finden."],
+  "notices.media.unread_with_songs": ["Kann nicht gelesen werden: {list}. Das Bild kam mit den Liedern und bleibt in der Mediathek, markiert, mit Suchen…, um eine andere Datei zu wählen.", "Können nicht gelesen werden: {list}. Die Bilder kamen mit den Liedern und bleiben in der Mediathek, markiert, mit Suchen…, um andere Dateien zu wählen."],
   "notices.video.no_ffmpeg": "{name}: Dieser Computer kann es ohne FFmpeg nicht abspielen, und FFmpeg ist nicht darauf.",
   "notices.video.no_decoder": "{name}: Dieser Computer kann {format}-Video nicht abspielen. Speichere es als H.264 (.mp4) und füge es wieder hinzu.",
   "notices.video.protected": "{name}: Es kann hier nicht abgespielt werden, weil es an den Shop gebunden ist, aus dem es kommt.",
