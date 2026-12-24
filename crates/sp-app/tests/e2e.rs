@@ -26843,11 +26843,14 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
 }
 
 /// While a song pack comes in, an import isn't taken back: the pack has passed over the songs that
-/// are here already. Once it is in, it is.
+/// are here already. Once it is in, it is. Nor does Undo take out songs imported into All Songs.
 #[test]
 fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
     let Some(run) = Run::new("an_import_is_not_taken_back_while_a_song_pack_comes_in") else { return };
-    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700")]);
+    let file = run.file("Listed import.txt");
+    std::fs::write(&file, "[Verse 1]\nWords kept for Sunday").expect("the song");
+    let copy =
+        run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_FILES", &file.to_string_lossy())]);
     copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
     copy.ok(&["songs", "find", "--import", "1"]);
     copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
@@ -26862,16 +26865,22 @@ fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
     }
     let saved = || lamps.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
     wait_for(&run, "the words saved", &saved);
+    // The last change there is, for Undo to come to.
+    copy.ok(&["library", "open", "all"]);
+    copy.ok(&["menu", "Import"]);
+    copy.wait_for("the song picked", Duration::from_secs(15), |status| status["selected_song"] == "Listed import");
     let words = |title: &str| copy.ok(&["song", "text", title]).text;
     let reply = std::thread::scope(|scope| {
         let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
         wait_for(&run, "the first song is in", &|| words("Lamp 0000").contains("in the morning"));
         copy.refused(&["songs", "find", "--undo"], "being brought in already");
+        copy.refused(&["undo"], "being brought in already");
         assert!(words("Lamp 0007").contains("at church"), "it was still coming in{}", run.context());
         import.join().expect("the import")
     });
     assert!(reply.ok, "{}{}", reply.text, run.context());
     assert!(words("Star 0000").contains("in the morning"), "it stayed{}", run.context());
+    assert!(words("Listed import").contains("kept for Sunday"), "so did it{}", run.context());
     copy.ok(&["songs", "find", "--undo"]);
     copy.refused(&["song", "text", "Star 0000"], "");
     copy.quit().assert_clean(&run);

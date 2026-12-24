@@ -12064,10 +12064,10 @@ impl App {
         {
             return Some(Err(NotStepped::Waits(why)));
         }
-        // Nor an import from Find songs, while others come in.
+        // Nor an import's songs taken out, while others come in: a pack passes over a song that is here.
         if !redo
             && let Some(removed::Removed::Import(added)) = self.history.peek_removed(redo)
-            && matches!(&**added, file_import::Added::Whole(_))
+            && matches!(&**added, file_import::Added::Whole(_) | file_import::Added::AllSongs(_))
             && let Err(why) = self.no_songs_coming()
         {
             return Some(Err(NotStepped::Waits(why)));
