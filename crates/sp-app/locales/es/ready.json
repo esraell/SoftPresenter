@@ -180,5 +180,11 @@
   "ready.part_doesnt_fit": "La parte que usa {name} no cabe en su monitor, así que su imagen se mueve o se reduce. Cambia los números en los ajustes de esta pantalla.",
   "ready.coming_in": "Todavía están entrando canciones o archivos. Espera a que terminen y comprueba de nuevo.",
   "ready.about_to_restart": "SoftPresenter está a punto de cerrarse y volver a abrirse con otra versión. Espera a que lo haga y comprueba de nuevo.",
-  "ready.seen.part": "{seen}, solo {size} de él"
+  "ready.seen.part": "{seen}, solo {size} de él",
+  "ready.airplay_missing": "AirPlay no se puede usar en esta copia de SoftPresenter, así que nadie puede mostrar su pantalla. Quítalo de la lista.",
+  "ready.airplay_off": "AirPlay está desactivado, así que nadie puede mostrar su pantalla. Actívalo en Ajustes › AirPlay.",
+  "ready.airplay_trouble": "AirPlay está activado, pero no funciona. En Ajustes › AirPlay se dice por qué.",
+  "ready.unchecked.airplay": "AirPlay: nadie muestra su pantalla todavía. Conecta el iPhone, iPad o Mac y comprueba de nuevo.",
+  "ready.seen.airplay_open": "AirPlay deja entrar a cualquier dispositivo de esta red sin preguntarte",
+  "ready.seen.airplay": "AirPlay: un dispositivo está mostrando su pantalla"
 }

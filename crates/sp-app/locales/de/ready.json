@@ -180,5 +180,11 @@
   "ready.part_doesnt_fit": "Der Teil des Displays, den {name} nutzt, passt dort nicht, deshalb wird das Bild verschoben oder verkleinert. Ändere die Zahlen in den Einstellungen dieses Bildschirms.",
   "ready.coming_in": "Lieder oder Dateien kommen noch herein. Warte, bis sie da sind, und prüfe dann noch einmal.",
   "ready.about_to_restart": "SoftPresenter schließt sich gleich und startet mit einer anderen Version neu. Warte so lange und prüfe dann noch einmal.",
-  "ready.seen.part": "{seen}, davon nur {size}"
+  "ready.seen.part": "{seen}, davon nur {size}",
+  "ready.airplay_missing": "AirPlay geht mit dieser Kopie von SoftPresenter nicht, deshalb lässt sich kein Bildschirm zeigen. Nimm es aus dem Ablauf.",
+  "ready.airplay_off": "AirPlay ist ausgeschaltet, deshalb kann niemand seinen Bildschirm zeigen. Schalte es unter Einstellungen › AirPlay ein.",
+  "ready.airplay_trouble": "AirPlay ist eingeschaltet, läuft aber nicht. Warum, steht unter Einstellungen › AirPlay.",
+  "ready.unchecked.airplay": "AirPlay: Noch zeigt niemand seinen Bildschirm. Lass das iPhone, iPad oder den Mac sich verbinden und prüfe dann noch einmal.",
+  "ready.seen.airplay_open": "AirPlay lässt jedes Gerät in diesem Netzwerk herein, ohne dich zu fragen",
+  "ready.seen.airplay": "AirPlay: Ein Gerät zeigt seinen Bildschirm"
 }
