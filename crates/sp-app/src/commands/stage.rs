@@ -711,7 +711,8 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
         Change::Rename { at, name } => {
             state.stage_layouts[*at].name.clone_from(name);
             state.stage_layouts_changed = true;
-            state.stage_rename = None;
+            let id = state.stage_layouts[*at].id;
+            state.stage_rename.take_if(|(of, _)| *of == id);
             (format!("Renamed the stage layout {was} to {name}."), Some(*at))
         }
         Change::Move { at, to } if at == to => {

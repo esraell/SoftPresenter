@@ -903,7 +903,7 @@ pub struct HomeState {
     pub props_editor_open: bool,
     /// A stage layout being renamed in the list, with its name so far, and whether that has
     /// only just begun (so its field takes the keyboard once).
-    pub stage_rename: Option<(usize, String)>,
+    pub stage_rename: Option<(sp_model::Uuid, String)>,
     pub stage_rename_started: bool,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
