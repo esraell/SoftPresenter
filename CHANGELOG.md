@@ -43,7 +43,7 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **`sp reports off` and `sp reports on`.** They no longer answer "try again" when the choice was saved. Turning reports off no longer claims that nothing was sent, as one could already have gone.
 - **What a background job says.** A remote page or an AI assistant that didn't start a job is told only whether it is done and whether it went well. `job N` no longer gives it names of files or folders.
 - **A port being typed.** A port you are typing in Settings › Remote Control is no longer put back when a phone connects or leaves.
-- **Update When I Quit is remembered.** When SoftPresenter ends without its own Quit, at a log-off, a shut-down, a crash or a Force Quit, no update goes in then, but your choice is kept. The next time SoftPresenter runs, it gets that version ready again, says so, and puts it in when you quit. Before, you had to choose it again.
+- **Updates.** If you chose Update When I Quit and the computer was shut down or SoftPresenter crashed or was forced to quit, it forgot your choice. Nothing is put in at such a moment, but your choice is now kept: the next time it runs, SoftPresenter checks the version again, says that it is ready, and puts it in when you quit.
 
 ## 1.0.1 — 23 December 2026
 
