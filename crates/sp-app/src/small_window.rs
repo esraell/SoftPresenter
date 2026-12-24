@@ -50,9 +50,15 @@
 //! is then about the left column's (`studio::right_least_narrow`), and it takes a fifth of the
 //! layout at most. The owner chose it on 24 Dec, from pictures. What stands in the column fits
 //! that width in its own way, by the width alone: a card whose keys leave its name too little
-//! room has the name on a line over them (`live_tabs::name_line`), the video's box has its
-//! captions over its keys (`studio::video_box_stacked`), and the audio player's keys share the
-//! row there is.
+//! room has the name on a line over them (`live_tabs::name_line`), a row of the video's box
+//! takes another form where its keys need it (`studio::video_box_form`), and the audio player's
+//! keys share the row there is.
+//!
+//! **Clear All and the layer keys are in sight with the box under the preview's video open too**
+//! ([`with_box`]), without scrolling, in any window. In one smaller than 1440 × 900 as it is laid
+//! out, the preview's picture gives the box its height first, down to its least; then the tools
+//! under Clear All, down to their tab keys; and what the box still lacks it scrolls inside
+//! itself, its JUMP keys on top. The keys move down only by what the picture couldn't give.
 //!
 //! The widths and heights here follow the window's size, the language, and whether more than two
 //! screens are set up (the preview's head then has a key more); never what is on screen, and
@@ -278,9 +284,67 @@ pub fn preview(width: f32, form: &RightColumn) -> PreviewForm {
     }
 }
 
+/// Whether the preview and the tools give way to the box under a video's (or a video input's)
+/// row in this window: one smaller, as it is laid out, than the size the layout was drawn for.
+/// In a larger one there is room for the box, and nothing else changes for it.
+pub fn box_makes_way(ctx: &egui::Context) -> bool {
+    let (window, base) = (ctx.content_rect().size(), crate::interface_size::BASE);
+    // (Half a point for what is lost in dividing by the factor.)
+    window.x < base.x - 0.5 || window.y < base.y - 0.5
+}
+
+/// How the column makes room for the open box ([`with_box`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxRoom {
+    /// How much height the preview's picture gives up for it.
+    pub picture_less: f32,
+    /// The room the box has, what is under it in the preview's black too.
+    pub fold: f32,
+}
+
+impl BoxRoom {
+    /// How far the layer keys and Clear All move down when the box opens.
+    #[cfg(test)]
+    pub fn keys_move(&self) -> f32 {
+        self.fold - self.picture_less
+    }
+}
+
+/// The room for the open box, which `wants` so much, in a column whose picture is `picture` tall
+/// and whose tools have `body` under Clear All while it is closed. The picture gives first, down
+/// to [`LEAST_PICTURE`], so the keys under the block move as little as they can; then the tools,
+/// down to their two rows of tab keys ([`NARROW_LEAST_BODY`]). The box has no more than that and
+/// scrolls inside itself; only where that is less than `least`, its first row, do the tools give
+/// more. It never has more than there is, so nothing over the tools leaves the column.
+pub fn with_box(body: f32, picture: f32, wants: f32, least: f32) -> BoxRoom {
+    let picture_less = (picture - LEAST_PICTURE).max(0.0).min(wants);
+    let fold = wants.min(picture_less + (body - NARROW_LEAST_BODY).max(0.0)).max(least.min(wants));
+    BoxRoom { picture_less, fold: fold.min(picture_less + body.max(0.0)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_box_takes_the_pictures_height_then_the_tools_and_then_scrolls() {
+        // Room for all of it from the picture alone: the keys don't move.
+        let small = with_box(200.0, 180.0, 100.0, 48.0);
+        assert_eq!((small, small.keys_move()), (BoxRoom { picture_less: 100.0, fold: 100.0 }, 0.0));
+        // The picture to its least, and the rest from the tools.
+        assert_eq!(with_box(200.0, 114.0, 150.0, 48.0), BoxRoom { picture_less: 50.0, fold: 150.0 });
+        // The tools down to their tab keys, and the box has no more.
+        assert_eq!(with_box(143.0, 85.0, 241.0, 48.0), BoxRoom { picture_less: 21.0, fold: 87.0 });
+        // Its first row at least, out of the tab keys' room.
+        assert_eq!(with_box(84.0, 64.0, 226.0, 48.0), BoxRoom { picture_less: 0.0, fold: 48.0 });
+        for body in -20..300 {
+            for picture in [40.0, 64.0, 100.0, 180.0] {
+                let room = with_box(body as f32, picture, 241.0, 48.0);
+                assert!(room.fold >= 0.0 && room.fold <= 241.0 && room.picture_less >= 0.0, "{body}: {room:?}");
+                assert!(room.keys_move() <= (body as f32).max(0.0), "{body}: {room:?}: Clear All stays in the column");
+            }
+        }
+    }
 
     /// The preview block with its picture whole, as `studio` has it (`PREVIEW_HEIGHT` and the
     /// line under the readout).

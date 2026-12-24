@@ -6666,10 +6666,8 @@ pub fn right_column(
     let shape = right_shape(ui, state.screens.len());
     let shown = right_panel(shape.width).show(ui, |ui| {
         let viewport = ui.max_rect();
-        let fold = video_fold_room(ui, state, viewport.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN);
         // In a short window the keys are less tall and the picture gives up some height, by the
-        // window's height alone (`small_window`). It is worked out with the fold closed, so
-        // opening the fold moves the keys by its full height.
+        // window's height alone (`small_window`). It is worked out with the fold closed.
         let window_tall = ui.ctx().content_rect().height();
         // In a small window with the height for it: the narrow form, as decided with the width.
         let narrow = shape.narrow.then(|| right_form_narrow(ui, viewport.height())).flatten();
@@ -6682,7 +6680,20 @@ pub fn right_column(
         let key_rows = 6 / in_a_row;
         // The picture fills the column's width where it has the height to, and the block is as
         // much lower as it then needs less height.
-        let pictured = crate::small_window::preview(viewport.width(), &form);
+        let mut pictured = crate::small_window::preview(viewport.width(), &form);
+        // The open box under a video's row: in a window with room for it, it moves what is under
+        // it down by its full height. In a smaller one the picture, then the tools, make way for
+        // it, so that Clear All and the layer keys stay in sight (`small_window::with_box`).
+        let makes_way = crate::small_window::box_makes_way(ui.ctx());
+        let wide = viewport.width() - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN;
+        let mut fold = video_fold_room(ui, state, wide, makes_way);
+        if makes_way && fold > 0.0 {
+            let body = form.body + pictured.less;
+            let given = crate::small_window::with_box(body, pictured.picture, fold, VIDEO_FOLD_LEAST);
+            pictured.picture -= given.picture_less;
+            pictured.less += given.picture_less;
+            fold = given.fold;
+        }
         let contents = |ui: &mut egui::Ui, column: Rect| {
             ui.allocate_rect(column, Sense::hover());
             const SIDE: f32 = RIGHT_INSET;
@@ -6707,8 +6718,14 @@ pub fn right_column(
             // go, and its lamp with it (at once with a cut, never slower than two seconds).
             let with_slides = kit::Pace::screens(crate::slide_transition(show, state.transition).duration());
             let with_media = kit::Pace::screens(state.media_transition.duration());
-            let room =
-                PreviewRoom { block, rows_less: form.rows_less, picture: pictured.picture, narrow: narrow.is_some() };
+            let room = PreviewRoom {
+                block,
+                rows_less: form.rows_less,
+                picture: pictured.picture,
+                narrow: narrow.is_some(),
+                fold: Some(fold),
+                makes_way,
+            };
             preview_block(ui, show, state, preview, room, on_screen, with_slides);
 
             // The six layer keys: each is lit while its layer shows, and clears that layer alone. They
@@ -6846,12 +6863,29 @@ pub fn right_column(
             // Under Clear All: the tabs and the open one's contents.
             let under =
                 Rect::from_min_max(pos2(left, rect.max.y + above_tabs), pos2(left + width, column.max.y - SIDE));
-            column_body(ui, under, state, body);
+            if makes_way && fold > 0.0 && under.height() < LEAST_BODY_WITH_VIDEO_CONTROLS {
+                // What the open box left them is less than the tools need: they scroll under
+                // Clear All, and nothing over them moves.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(under));
+                egui::ScrollArea::vertical()
+                    .id_salt("tools under an open box")
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(0.0)
+                    .show_viewport(&mut child, |ui, seen| {
+                        let size = vec2(under.width(), LEAST_BODY_WITH_VIDEO_CONTROLS);
+                        let whole = Rect::from_min_size(under.min - seen.min.to_vec2(), size);
+                        ui.allocate_rect(whole, Sense::hover());
+                        column_body(ui, whole, state, body);
+                    });
+            } else {
+                column_body(ui, under, state, body);
+            }
         };
         let overflow = LEAST_BODY_WITH_VIDEO_CONTROLS - (form.body + pictured.less - fold);
-        if fold > 0.0 && overflow > 0.0 {
+        if !makes_way && fold > 0.0 && overflow > 0.0 {
             // Scroll the whole column only when the open controls leave too little room for
-            // the tools. The scroll offset shifts the preview and the layer keys together.
+            // the tools. The scroll offset shifts the preview and the layer keys together. (In a
+            // window this large Clear All is in sight with nothing scrolled.)
             egui::ScrollArea::vertical()
                 .id_salt("right column with video controls")
                 .auto_shrink([false, false])
@@ -6916,13 +6950,17 @@ fn next_line(ui: &egui::Ui, state: &mut HomeState, room: Rect, rect: Rect, words
 /// Where the preview block stands, how much of the room for a video's two rows it is given
 /// without (none but in a low window), how tall its picture is (`small_window::preview`), and
 /// whether it has its narrow form: the head with its switch alone, and the readout's lines
-/// under one another (`small_window::narrow_column`).
+/// under one another (`small_window::narrow_column`). And the room its open box has under it
+/// (`fold`, all it wants when `None`), and whether the rest of the column makes way for that
+/// (`small_window::box_makes_way`).
 #[derive(Clone, Copy)]
 struct PreviewRoom {
     block: Rect,
     rows_less: f32,
     picture: f32,
     narrow: bool,
+    fold: Option<f32>,
+    makes_way: bool,
 }
 
 impl PreviewRoom {
@@ -6930,7 +6968,7 @@ impl PreviewRoom {
     #[cfg(test)]
     fn whole(block: Rect) -> Self {
         let picture = block.height() - (PREVIEW_HEIGHT + NEXT_LINE - crate::small_window::PICTURE);
-        Self { block, rows_less: 0.0, picture, narrow: false }
+        Self { block, rows_less: 0.0, picture, narrow: false, fold: None, makes_way: false }
     }
 }
 
@@ -6955,10 +6993,10 @@ fn preview_block(
     anything_shows: bool,
     pace: kit::Pace,
 ) {
-    let PreviewRoom { block, rows_less, picture: picture_tall, narrow } = room;
+    let PreviewRoom { block, rows_less, picture: picture_tall, narrow, fold, makes_way } = room;
     let on = show.output_enabled();
     let on_screen = anything_shows && on;
-    let fold = video_fold_room(ui, state, block.width() - VIDEO_ROWS_IN);
+    let fold = fold.unwrap_or_else(|| video_fold_room(ui, state, block.width() - VIDEO_ROWS_IN, makes_way));
     ui.painter().rect_filled(block.with_max_y(block.max.y + fold), 13.0, Color32::BLACK);
     let inner = block.shrink(10.0);
 
@@ -7110,7 +7148,7 @@ fn preview_block(
         }
         let top = block.max.y - 10.0 - VIDEO_ROOM;
         let row = Rect::from_min_max(pos2(inner.min.x + 2.0, top), pos2(inner.max.x - 2.0, top + VIDEO_ROW));
-        preview_rows(ui, show, state, row, fold);
+        preview_rows(ui, show, state, row, fold, makes_way);
         return;
     }
     let at = show.live();
@@ -7251,7 +7289,8 @@ fn preview_block(
     if at.is_some() {
         let go_live = t("right.preview.go_live", "Go to the slide on screen");
         let go = ui.interact(readout, id, Sense::click());
-        if go.full_name_and_hint(go_live, whole.as_deref()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        let go = go.full_name_and_hint(go_live, whole.as_deref()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if go.clicked() && !(makes_way && box_just_turned(ui)) {
             state.menu_asked = Some(crate::menubar::Action::ShowLiveSong);
         }
     } else if let Some(whole) = whole {
@@ -7283,7 +7322,7 @@ fn preview_block(
         pos2(inner.min.x + 2.0, readout.max.y + NEXT_LINE + 6.0),
         pos2(inner.max.x - 2.0, readout.max.y + NEXT_LINE + 6.0 + VIDEO_ROW),
     );
-    preview_rows(ui, show, state, row, fold);
+    preview_rows(ui, show, state, row, fold, makes_way);
 }
 
 /// Whether the preview block's two rows under its readout have anything in them: Identify, a
@@ -7297,8 +7336,17 @@ fn rows_in_use(show: &Show, state: &HomeState) -> bool {
 }
 
 /// The preview block's two rows: what plays in `row`, its handle under it, and the fold that
-/// hangs from the handle, `fold` tall, when it is open.
-fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32) {
+/// hangs from the handle, `fold` tall, when it is open; less tall than the box, the box scrolls
+/// inside itself.
+///
+/// Where the picture gives its height to the box (`makes_way`) the rows move as it opens and
+/// closes, so another part of the block is under the pointer then: for a moment after it a click
+/// there does nothing ([`box_just_turned`]), so the second click of a double-click on the handle
+/// can't pause or move what plays.
+fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect, fold: f32, makes_way: bool) {
+    let just_turned = makes_way && box_just_turned(ui);
+    let turned_id = box_turned_id();
+    let time = ui.input(|input| input.time);
     // Identify first: it covers every screen the room sees, so it can be stopped from here
     // whatever else plays, however it was started.
     if state.identify {
@@ -7317,16 +7365,22 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
         let mut asked = video_row(ui, video, row);
+        let form = video_box_form(ui, row.width(), makes_way);
         let toggled = video_handle(ui, video, of.then(video.end_action), video_shown_at(ui, video), handle, open);
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
-            asked = video_controls(ui, video, state.video_level, panel).or(asked);
+            let level = state.video_level;
+            asked = in_box(ui, panel, video_fold_height(video, form), just_turned, |ui, whole| {
+                video_controls(ui, video, level, whole, form)
+            })
+            .or(asked);
         }
         if toggled {
             state.video_controls_open = !state.video_controls_open;
+            ui.data_mut(|data| data.insert_temp(turned_id, time));
             ui.ctx().request_repaint();
         }
-        if let Some(asked) = asked {
+        if let Some(asked) = asked.filter(|_| !just_turned) {
             of.ask(state, asked);
         }
     } else if let Some(live) = state.input_live.clone().filter(|_| state.test_picture().is_none()) {
@@ -7334,16 +7388,20 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
         let open = fold > 0.0;
-        if crate::video_inputs::row(ui, &live, row) {
+        if crate::video_inputs::row(ui, &live, row) && !just_turned {
             state.media_request = Some(crate::home::MediaRequest::NdiMute(live.item, !live.muted));
         }
         if crate::video_inputs::handle(ui, &live, handle, open) {
             state.input_stats_open = !state.input_stats_open;
+            ui.data_mut(|data| data.insert_temp(turned_id, time));
             ui.ctx().request_repaint();
         }
         if open {
             let panel = Rect::from_min_size(handle.left_bottom(), vec2(handle.width(), fold - VIDEO_FOLD_BELOW));
-            if let Some(level) = crate::video_inputs::stats(ui, &live, state.video_level, panel) {
+            let (tall, level) = (crate::video_inputs::stats_height(&live), state.video_level);
+            let moved =
+                in_box(ui, panel, tall, just_turned, |ui, whole| crate::video_inputs::stats(ui, &live, level, whole));
+            if let Some(level) = moved.filter(|_| !just_turned) {
                 state.set_video_level(level);
             }
         }
@@ -7397,6 +7455,57 @@ fn preview_rows(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, row: Rect
             }
         }
     }
+}
+
+/// Where the time the box was last opened or closed is kept.
+fn box_turned_id() -> egui::Id {
+    egui::Id::unique("box under the preview turned")
+}
+
+/// Whether the box under the preview's rows was opened or closed a moment ago, within the time a
+/// double-click takes.
+fn box_just_turned(ui: &egui::Ui) -> bool {
+    const SETTLES: f64 = 0.4;
+    let turned: Option<f64> = ui.data(|data| data.get_temp(box_turned_id()));
+    turned.is_some_and(|at| (0.0..SETTLES).contains(&(ui.input(|input| input.time) - at)))
+}
+
+/// The box under the preview's rows, `tall` when whole, in `panel`: `contents` draws it where it
+/// is given. Where the panel is less tall it scrolls inside it (from its top when it has just
+/// been opened, `from_top`), with a mark at its right of how much of it shows.
+fn in_box<R>(
+    ui: &mut egui::Ui,
+    panel: Rect,
+    tall: f32,
+    from_top: bool,
+    contents: impl FnOnce(&egui::Ui, Rect) -> R,
+) -> R {
+    if panel.height() >= tall - 0.01 {
+        return contents(ui, panel);
+    }
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+    let mut area = egui::ScrollArea::vertical()
+        .id_salt("box under the preview")
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0);
+    if from_top {
+        area = area.vertical_scroll_offset(0.0);
+    }
+    let shown = area.show_viewport(&mut child, |ui, seen| {
+        let whole = Rect::from_min_size(panel.min - seen.min.to_vec2(), vec2(panel.width(), tall));
+        ui.allocate_rect(whole, Sense::hover());
+        contents(ui, whole)
+    });
+    // In the box's padding, clear of its keys.
+    let groove = Rect::from_min_max(pos2(panel.max.x - 6.0, panel.min.y + 4.0), panel.max - vec2(3.0, 4.0));
+    if groove.is_positive() {
+        let long = (groove.height() * panel.height() / tall).max(12.0).min(groove.height());
+        let down = (shown.state.offset.y / (tall - panel.height())).clamp(0.0, 1.0);
+        let top = groove.min.y + (groove.height() - long) * down;
+        let mark = Rect::from_min_size(pos2(groove.min.x, top), vec2(groove.width(), long));
+        ui.painter().rect_filled(mark, 1.5, SCREEN_DIM);
+    }
+    shown.inner
 }
 
 /// The one screen the preview looks at, if it looks at one.
@@ -7512,13 +7621,14 @@ const VIDEO_FOLD_HEIGHT: f32 = 2.0 * VIDEO_FOLD_PADDING
     + 3.0 * VIDEO_KEYS_ROW
     + VIDEO_VOLUME_ROW
     + 5.0 * VIDEO_FOLD_GAP;
-/// The box in a column too narrow for a row's keys beside its caption ([`video_box_stacked`]):
-/// the captions of AT THE END and JUMP on a line of their own over their keys, and START HERE
-/// and END HERE a row each.
+/// In a column too narrow for a row's keys beside its caption, AT THE END's stands on a line of
+/// its own over its keys, and START HERE and END HERE have a row each ([`VideoBoxForm`]).
 const VIDEO_CAPTION_ROW: f32 = 12.0;
 const VIDEO_CAPTION_OVER: f32 = VIDEO_CAPTION_ROW + 3.0;
-const VIDEO_FOLD_STACKED: f32 = VIDEO_FOLD_HEIGHT + 2.0 * VIDEO_CAPTION_OVER + VIDEO_KEYS_ROW + VIDEO_FOLD_GAP;
-/// The least room a key of the box leaves either side of its words before the box is stacked.
+/// The least room for the open box where the column makes way for it: its first row of keys, and
+/// the room under the box.
+const VIDEO_FOLD_LEAST: f32 = 2.0 * VIDEO_FOLD_PADDING + VIDEO_KEYS_ROW + VIDEO_FOLD_BELOW;
+/// The least room a key of the box leaves either side of its words before its row changes form.
 const VIDEO_KEY_CLEAR: f32 = 3.0;
 /// How much narrower the video's rows and its box are than the preview block: its inset and 2
 /// more on each side.
@@ -7536,11 +7646,32 @@ const VIDEO_KEY_EDGE: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1a);
 const FADER_LIT: Color32 = Color32::from_rgb(0xc4, 0xc4, 0xbe);
 const FADER_LIT_OFF: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x57);
 
-/// How tall the box is for `video`: without AT THE END while a media playlist decides how the
-/// video ends, and taller where its captions stand over its keys (`stacked`).
-fn video_fold_height(video: &crate::home::VideoLive, stacked: bool) -> f32 {
-    let (whole, over) = if stacked { (VIDEO_FOLD_STACKED, VIDEO_CAPTION_OVER) } else { (VIDEO_FOLD_HEIGHT, 0.0) };
-    if video.in_playlist { whole - over - VIDEO_KEYS_ROW - VIDEO_FOLD_GAP } else { whole }
+/// How the box's rows stand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VideoBoxForm {
+    /// The rows in the order they are needed in a service, JUMP's keys first and across the whole
+    /// box, for a narrower column and for a window where the box may have to scroll: JUMP, AT THE
+    /// END, VOLUME, the points, and then what is only read. The design's order otherwise.
+    jump_first: bool,
+    /// AT THE END's caption over its keys instead of beside them.
+    end_over: bool,
+    /// START HERE and END HERE on a row each.
+    points_apart: bool,
+}
+
+impl VideoBoxForm {
+    /// As the design has it.
+    #[cfg(test)]
+    const DESIGN: VideoBoxForm = VideoBoxForm { jump_first: false, end_over: false, points_apart: false };
+}
+
+/// How tall the box is for `video` in this form: without AT THE END while a media playlist
+/// decides how the video ends.
+fn video_fold_height(video: &crate::home::VideoLive, form: VideoBoxForm) -> f32 {
+    let over = if form.end_over { VIDEO_CAPTION_OVER } else { 0.0 };
+    let end = if video.in_playlist { -VIDEO_KEYS_ROW - VIDEO_FOLD_GAP } else { over };
+    let apart = if form.points_apart { VIDEO_KEYS_ROW + VIDEO_FOLD_GAP } else { 0.0 };
+    VIDEO_FOLD_HEIGHT + end + apart
 }
 
 /// The box's captions and the words on its keys, row by row: at the end, jump, and the points.
@@ -7576,39 +7707,38 @@ fn video_point_words() -> ([&'static str; 2], [&'static str; 2]) {
     )
 }
 
-/// Whether the video's box, `wide` across, is too narrow for its rows as the design has them,
-/// each caption beside its keys: any key would have less than [`VIDEO_KEY_CLEAR`] either side of
-/// its words. By the width and the language alone (as if the points' × and AT THE END were
-/// always there), so a video starting, ending or changing never changes the box's form; and
-/// never in the usual column.
-fn video_box_stacked(ui: &egui::Ui, wide: f32) -> bool {
+/// The form of the video's box, `wide` across; `makes_way`, in a window where the column makes way
+/// for it and it may scroll. A row changes its form where any key in it would have less than
+/// [`VIDEO_KEY_CLEAR`] either side of its words. By the window, the width and the language alone
+/// (as if the points' × and AT THE END were always there), so a video starting, ending or changing
+/// never changes the box's form.
+fn video_box_form(ui: &egui::Ui, wide: f32, makes_way: bool) -> VideoBoxForm {
     if wide >= RIGHT_WIDTH - 2.0 * RIGHT_INSET - VIDEO_ROWS_IN - 0.01 {
-        return false;
+        return VideoBoxForm { jump_first: makes_way, end_over: false, points_apart: false };
     }
-    let keys = |words: &[&str], gap: f32| {
-        let words: f32 =
-            words.iter().map(|words| video_key_words(ui, words, TEXT).size().x + 2.0 * VIDEO_KEY_CLEAR).sum();
-        words + gap
+    let keys = |words: &[&str]| -> f32 {
+        words.iter().map(|words| video_key_words(ui, words, TEXT).size().x + 2.0 * VIDEO_KEY_CLEAR).sum()
     };
     let (end, end_keys) = video_end_words();
-    let (jump, jump_keys) = video_jump_words();
     let (points, point_keys) = video_point_words();
-    let beside = |caption: &str| video_caption_words(ui, caption).size().x.max(kit::CAPTION) + 6.0;
+    let beside = video_caption_words(ui, end).size().x.max(kit::CAPTION) + 6.0;
     // A point is as wide as its caption, or as a time of the usual length under it.
     let time = spaced(ui, "00:00", fixed(13.0), TEXT, 0.0).size().x;
     let points: f32 = points.iter().map(|caption| video_point_caption(ui, caption).size().x.max(time)).sum();
-    let least = (beside(end) + keys(&end_keys, 3.0 * VIDEO_END_KEYS.0))
-        .max(beside(jump) + keys(&jump_keys, 4.0 * VIDEO_JUMP_KEYS.0))
-        .max(points + 5.0 * VIDEO_POINT_GAP + VIDEO_POINT_RESET + keys(&point_keys, 0.0));
-    wide - 2.0 * VIDEO_FOLD_PADDING < least
+    let inside = wide - 2.0 * VIDEO_FOLD_PADDING;
+    VideoBoxForm {
+        jump_first: true,
+        end_over: inside < beside + keys(&end_keys) + 3.0 * VIDEO_END_KEYS.0,
+        points_apart: inside < points + 5.0 * VIDEO_POINT_GAP + VIDEO_POINT_RESET + keys(&point_keys),
+    }
 }
 
-/// How far the open box pushes what is under the preview down: the box, `wide` across, and the
-/// room under it.
-fn video_fold_room(ui: &egui::Ui, state: &HomeState, wide: f32) -> f32 {
+/// How much room the open box wants under the preview: the box whole, `wide` across, and the
+/// room under it (`makes_way` as for [`video_box_form`]).
+fn video_fold_room(ui: &egui::Ui, state: &HomeState, wide: f32, makes_way: bool) -> f32 {
     match (row_video(state), &state.input_live) {
         (Some((_, video)), _) if state.video_controls_open && !state.identify => {
-            video_fold_height(video, video_box_stacked(ui, wide)) + VIDEO_FOLD_BELOW
+            video_fold_height(video, video_box_form(ui, wide, makes_way)) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
         (None, Some(live)) if state.input_stats_open && !state.identify && state.test_picture().is_none() => {
@@ -7757,10 +7887,10 @@ pub(crate) fn video_caption_about(ui: &egui::Ui, row: Rect, id: egui::Id, words:
     after
 }
 
-/// Where a row of the box's keys is, its caption drawn: beside it, or, in the box's stacked form
-/// ([`video_box_stacked`]), on a line of its own over it.
-fn video_keys_field(ui: &egui::Ui, row: Rect, id: egui::Id, stacked: bool, words: &str, about: &str) -> Rect {
-    if stacked {
+/// Where a row of the box's keys is, its caption drawn: beside it, or on a line of its own over it
+/// (`over`).
+fn video_keys_field(ui: &egui::Ui, row: Rect, id: egui::Id, over: bool, words: &str, about: &str) -> Rect {
+    if over {
         video_caption_about(ui, row.with_max_y(row.min.y + VIDEO_CAPTION_ROW), id, words, about);
         row.with_min_y(row.min.y + VIDEO_CAPTION_OVER)
     } else {
@@ -7941,8 +8071,7 @@ fn video_handle(
 }
 
 /// Where the box's rows are in `panel`, top to bottom, as the design has them; AT THE END only
-/// with `at_the_end`. The two points share a row, or have one each when `stacked`, where the
-/// rows of keys have their captions over them.
+/// with `at_the_end`. The two points share a row, or have one each ([`VideoBoxForm`]).
 struct VideoBoxRows {
     file: Rect,
     gone: Rect,
@@ -7952,7 +8081,7 @@ struct VideoBoxRows {
     points: [Rect; 2],
 }
 
-fn video_box_rows(panel: Rect, at_the_end: bool, stacked: bool) -> VideoBoxRows {
+fn video_box_rows(panel: Rect, at_the_end: bool, form: VideoBoxForm) -> VideoBoxRows {
     let inside = panel.shrink(VIDEO_FOLD_PADDING);
     let mut top = inside.min.y;
     let mut next = |tall: f32| {
@@ -7960,14 +8089,23 @@ fn video_box_rows(panel: Rect, at_the_end: bool, stacked: bool) -> VideoBoxRows 
         top += tall + VIDEO_FOLD_GAP;
         row
     };
+    let end = VIDEO_KEYS_ROW + if form.end_over { VIDEO_CAPTION_OVER } else { 0.0 };
+    if form.jump_first {
+        let jump = next(VIDEO_KEYS_ROW);
+        let at_the_end = at_the_end.then(|| next(end));
+        let volume = next(VIDEO_VOLUME_ROW);
+        let starts = next(VIDEO_KEYS_ROW);
+        let points = [starts, if form.points_apart { next(VIDEO_KEYS_ROW) } else { starts }];
+        let gone = next(VIDEO_GONE_ROW);
+        let file = next(VIDEO_FILE_ROW);
+        return VideoBoxRows { file, gone, at_the_end, jump, volume, points };
+    }
     let file = next(VIDEO_FILE_ROW);
     let gone = next(VIDEO_GONE_ROW);
-    let keys = VIDEO_KEYS_ROW + if stacked { VIDEO_CAPTION_OVER } else { 0.0 };
-    let at_the_end = at_the_end.then(|| next(keys));
-    let jump = next(keys);
+    let at_the_end = at_the_end.then(|| next(end));
+    let jump = next(VIDEO_KEYS_ROW);
     let volume = next(VIDEO_VOLUME_ROW);
-    let starts = next(VIDEO_KEYS_ROW);
-    let points = [starts, if stacked { next(VIDEO_KEYS_ROW) } else { starts }];
+    let points = [next(VIDEO_KEYS_ROW); 2];
     VideoBoxRows { file, gone, at_the_end, jump, volume, points }
 }
 
@@ -8006,14 +8144,14 @@ fn video_controls(
     video: &crate::home::VideoLive,
     level: u8,
     panel: Rect,
+    form: VideoBoxForm,
 ) -> Option<crate::home::VideoRequest> {
     use crate::home::VideoRequest;
     use sp_model::VideoEnd;
     let corner = egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 };
     ui.painter().rect(panel, corner, Color32::from_gray(16), Stroke::new(1.0, VIDEO_EDGE), StrokeKind::Inside);
     let id = ui.scope_id().with("video fold");
-    let stacked = video_box_stacked(ui, panel.width());
-    let rows = video_box_rows(panel, !video.in_playlist, stacked);
+    let rows = video_box_rows(panel, !video.in_playlist, form);
     let (start, end) = video.bounds();
     let time = |at: Option<f64>| at.map_or_else(|| "–".to_owned(), video_clock);
 
@@ -8026,10 +8164,10 @@ fn video_controls(
     );
     ui.painter().galley(pos2(field.min.x, field.center().y - name.size().y / 2.0), name, TEXT);
 
-    // GONE at the left, LENGTH and its time at the right. In the stacked form GONE takes no more
-    // than its words, and a time so long that LENGTH has no room beside it stands alone.
+    // GONE at the left, LENGTH and its time at the right. In a narrow box GONE takes no more than
+    // its words, and a time so long that LENGTH has no room beside it stands alone.
     let y = rows.gone.center().y;
-    let gone_least = if stacked { 0.0 } else { kit::CAPTION };
+    let gone_least = if form.points_apart { 0.0 } else { kit::CAPTION };
     let gone_at = video_caption_in(ui, rows.gone, t("videocontrols.gone", "GONE"), gone_least);
     let painter = ui.painter();
     let gone = painter.text(
@@ -8062,7 +8200,7 @@ fn video_controls(
     let end_action = rows.at_the_end.and_then(|row| {
         let (caption, [stop, clear, looping, next]) = video_end_words();
         let about = t("videocontrols.at_the_end.hint", "What the video does when it ends");
-        let field = video_keys_field(ui, row, id, stacked, caption, about);
+        let field = video_keys_field(ui, row, id, form.end_over, caption, about);
         video_keys(
             ui,
             field,
@@ -8083,14 +8221,18 @@ fn video_controls(
     // JUMP: START a little wider than the steps, never past the points.
     let (caption, [restart, back_ten, back_one, ahead_one, ahead_ten]) = video_jump_words();
     let about = t("videocontrols.jump.hint", "Move back or forward in the video");
-    let field = video_keys_field(ui, rows.jump, id, stacked, caption, about);
+    // Right under the place bar its keys say themselves what they do, and need all the width.
+    let field = if form.jump_first {
+        rows.jump
+    } else {
+        rows.jump.with_min_x(video_caption_about(ui, rows.jump, id, caption, about))
+    };
     let skip = |by| VideoRequest::Seek(video.clamp(video.position + by));
     let jump = video_keys(
         ui,
         field,
         id,
-        // (Closer together over the whole of a narrow box, where their words need all of it.)
-        if stacked { (4.0, VIDEO_JUMP_KEYS.1) } else { VIDEO_JUMP_KEYS },
+        if form.jump_first { (4.0, VIDEO_JUMP_KEYS.1) } else { VIDEO_JUMP_KEYS },
         &[
             (restart, VideoRequest::Restart, t("videocontrols.start.hint", "Back to where the video starts"), 1.2),
             (back_ten, skip(-10.0), t("videocontrols.back_ten.hint", "Back 10 seconds"), 1.0),
@@ -8255,8 +8397,7 @@ fn video_point_caption(ui: &egui::Ui, words: &str) -> Arc<egui::Galley> {
 /// whether it can be used), and × at the end while a point is set (`can_reset`), which plays the
 /// whole video again. The two keys share the room the rest leaves.
 ///
-/// `rows` is where each point is: the same row for both, or one each, one under the other (the
-/// stacked form), where each key starts at the same place and reaches the row's end, or ×.
+/// `rows` is where each point is: the same row for both, or one each, one under the other, where each key starts at the same place and reaches the row's end, or ×.
 fn video_points(
     ui: &egui::Ui,
     rows: [Rect; 2],
@@ -11200,7 +11341,7 @@ pub mod tests {
             let mut this = None;
             let output = ctx.run_ui(input, |ui| {
                 let transport = video_row(ui, video, TEST_VIDEO_ROW);
-                this = video_controls(ui, video, 100, test_video_box()).or(transport);
+                this = video_controls(ui, video, 100, test_video_box(), VideoBoxForm::DESIGN).or(transport);
             });
             output.drop_without_applying_deltas();
             asked.push(this);
@@ -11225,7 +11366,7 @@ pub mod tests {
         };
         let output = ctx.run_ui(input, |ui| {
             video_row(ui, video, TEST_VIDEO_ROW);
-            video_controls(ui, video, 100, test_video_box());
+            video_controls(ui, video, 100, test_video_box(), VideoBoxForm::DESIGN);
             ids = Some((ui.scope_id().with(name), ui.scope_id().with("video fold").with(name)));
         });
         output.drop_without_applying_deltas();
@@ -11528,7 +11669,7 @@ pub mod tests {
     #[test]
     fn the_videos_box_has_the_designs_rows() {
         let mut video = crate::home::VideoLive { duration: Some(100.0), ..announced_video("Walk-in") };
-        assert_eq!(video_fold_height(&video, false), 189.0);
+        assert_eq!(video_fold_height(&video, VideoBoxForm::DESIGN), 189.0);
         let inside = test_video_box().shrink(VIDEO_FOLD_PADDING);
         let rows: Vec<Vec<&str>> = vec![
             vec!["STOP", "CLEAR", "LOOP", "NEXT"],
@@ -11553,7 +11694,7 @@ pub mod tests {
         let (start, step) = (video_place(&video, "START").width(), video_place(&video, "+1 S").width());
         assert!(start > step, "{start} {step}");
         video.in_playlist = true;
-        assert_eq!(video_fold_height(&video, false), 189.0 - 28.0 - 7.0);
+        assert_eq!(video_fold_height(&video, VideoBoxForm::DESIGN), 189.0 - 28.0 - 7.0);
         assert!(video_drawn(&video, "STOP").is_none(), "no AT THE END in a media playlist");
         assert!(video_drawn(&video, "START").is_some());
     }
@@ -14664,7 +14805,7 @@ pub mod tests {
                     ] {
                         let what = format!("{language:?}, the column {column} wide, {name}");
                         let row = Rect::from_min_size(pos2(20.0, 20.0), vec2(wide, VIDEO_ROW));
-                        let (mut panel, mut ids, mut stacked) = (Rect::NOTHING, None, false);
+                        let (mut panel, mut ids, mut form) = (Rect::NOTHING, None, VideoBoxForm::DESIGN);
                         let mut texts = Vec::new();
                         for _ in 0..2 {
                             let raw = RawInput {
@@ -14673,22 +14814,22 @@ pub mod tests {
                             };
                             let output = ctx.run_ui(raw, |ui| {
                                 video_row(ui, video, row);
-                                stacked = video_box_stacked(ui, wide);
-                                let tall = video_fold_height(video, stacked);
+                                form = video_box_form(ui, wide, false);
+                                let tall = video_fold_height(video, form);
                                 panel = Rect::from_min_size(pos2(20.0, 60.0), vec2(wide, tall));
-                                video_controls(ui, video, 100, panel);
+                                video_controls(ui, video, 100, panel, form);
                                 ids = Some((ui.scope_id(), ui.scope_id().with("video fold")));
                             });
                             texts = texts_of(&output);
                             output.drop_without_applying_deltas();
                         }
-                        forms.push(stacked);
+                        forms.push(form);
                         let (in_row, in_box) = ids.expect("drawn");
                         let place = |id: egui::Id| ctx.read_response(id).unwrap_or_else(|| panic!("{what}")).rect;
                         let bar = place(in_row.with("video bar"));
                         assert!(bar.width() >= VIDEO_BAR_LEAST - 0.01, "{what}: the place bar {bar:?}");
                         // A video over an hour squeezes the usual box's points, as it always did.
-                        if name == "long" && !stacked {
+                        if name == "long" && !form.points_apart {
                             continue;
                         }
                         let (end, jump, points) = (video_end_words().1, video_jump_words().1, video_point_words().1);
@@ -14732,9 +14873,150 @@ pub mod tests {
                     }
                     // One form for every video, and the design's in the usual column.
                     assert!(forms.iter().all(|form| *form == forms[0]), "{language:?} {column}: {forms:?}");
-                    assert!(column < RIGHT_WIDTH || !forms[0], "{language:?}: the usual column keeps the design's box");
+                    let design = column < RIGHT_WIDTH || forms[0] == VideoBoxForm::DESIGN;
+                    assert!(design, "{language:?}: the usual column keeps the design's box");
                 }
             });
+        }
+    }
+
+    /// Clear All and the six layer keys are whole and inside the window without scrolling, with a
+    /// video's box open as with it closed: in every language, in the windows people have and in
+    /// the least the app allows (1056 × 600 as it is laid out, at 80, 90 and 100%), with six tabs
+    /// and with VoxLive's. The box's first keys (JUMP's) are in sight too, and opening it moves
+    /// the layer keys no further than the box is high.
+    #[test]
+    fn clear_all_and_the_layer_keys_are_in_sight_with_the_video_box_open_in_every_window() {
+        use crate::i18n::{Language, with_language};
+        let screens = vec![crate::voxlive::Screen {
+            id: "abc2345".to_owned(),
+            name: "Spanish".to_owned(),
+            url: "https://voxlive.app/listen/grace/screen/abc2345".to_owned(),
+            ..Default::default()
+        }];
+        let show = Show::new(vec![
+            Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n")),
+            Arc::new(crate::voxlive::item(&screens)),
+        ]);
+        let looping = announced_video("Walk-in.mp4");
+        let mut ordinary = crate::home::VideoLive {
+            looping: false,
+            end_action: sp_model::VideoEnd::Stop,
+            duration: Some(1500.0),
+            ..announced_video("Sermon.mp4")
+        };
+        ordinary.settings.starts_at = Some(1.0);
+        let windows = [
+            (0.8, vec2(1056.0, 600.0)),
+            (0.9, vec2(1056.0, 600.0)),
+            (1.0, vec2(1056.0, 600.0)),
+            (0.9, vec2(889.0, 533.0)),
+            (0.9, vec2(1022.0, 476.0)),
+            (0.9, vec2(1057.0, 600.0)),
+            (0.9, vec2(1171.0, 558.0)),
+            (0.9, vec2(1369.0, 667.0)),
+            (0.9, vec2(1012.0, 569.0)),
+            (1.0, vec2(1280.0, 800.0)),
+            (1.0, vec2(1366.0, 768.0)),
+            (1.0, vec2(1440.0, 738.0)),
+            (1.0, vec2(1440.0, 780.0)),
+            (1.0, vec2(1440.0, 900.0)),
+        ];
+        for language in Language::ALL {
+            with_language(language, || {
+                for (zoom, size) in windows {
+                    for (video, name) in [(&looping, "looping"), (&ordinary, "ordinary")] {
+                        let ctx = styled();
+                        ctx.options_mut(|options| options.zoom_factor = zoom);
+                        let mut state = HomeState { video_live: Some(video.clone()), ..HomeState::default() };
+                        let mut opened = Vec::new();
+                        for tabs in [6, 7] {
+                            if tabs == 7 {
+                                state.voxlive_slot = Some(1);
+                                state.voxlive.screens.clone_from(&screens);
+                            }
+                            let mut tops = Vec::new();
+                            for open in [false, true] {
+                                let what =
+                                    format!("{language:?} {size:?} at {zoom}, {name}, {tabs} tabs, open: {open}");
+                                state.video_controls_open = open;
+                                let drawn = column_texts(&ctx, &show, &mut state, size);
+                                let response = |id: egui::Id| {
+                                    ctx.read_response(id).unwrap_or_else(|| panic!("{what}: {id:?} isn't drawn"))
+                                };
+                                let mut keys: Vec<egui::Response> =
+                                    (0..6usize).map(|at| response(egui::Id::unique(("layer key", at)))).collect();
+                                let first = keys[0].rect;
+                                keys.push(response(egui::Id::unique("clear all")));
+                                for key in &keys {
+                                    let rect = key.rect;
+                                    assert!(rect.max.y <= size.y - GAP && rect.min.y >= TOP_BAR, "{what}: {rect:?}");
+                                    assert!(
+                                        key.interact_rect.expand(0.01).contains_rect(rect),
+                                        "{what}: cut: {rect:?}"
+                                    );
+                                    assert!(rect.height() >= LEAST_CLICK, "{what}: {rect:?}");
+                                }
+                                let handle = response(egui::Id::unique("video controls")).rect;
+                                assert!(handle.max.y <= first.min.y, "{what}: {handle:?} over {first:?}");
+                                if open && size.y < 900.0 {
+                                    let start = video_jump_words().1[0].to_uppercase();
+                                    let seen = drawn.iter().any(|(said, at)| {
+                                        *said == start && at.min.y >= handle.max.y && at.max.y <= first.min.y
+                                    });
+                                    assert!(seen, "{what}: {start} in sight under the handle: {drawn:?}");
+                                }
+                                tops.push(first.min.y);
+                            }
+                            let moved = tops[1] - tops[0];
+                            let room = if size.y < 900.0 { size.y / 5.0 } else { VIDEO_FOLD_HEIGHT + VIDEO_FOLD_BELOW };
+                            assert!((-0.01..=room + 0.01).contains(&moved), "{language:?} {size:?}: moved {moved}");
+                            opened.push(tops[1]);
+                        }
+                        assert_eq!(opened[0], opened[1], "{language:?} {size:?}: the seventh tab moves nothing");
+                    }
+                }
+            });
+        }
+    }
+
+    /// The second click of a double-click on the bar that opens the box, or closes it, falls on
+    /// whatever has come under the pointer: it asks nothing of the video.
+    #[test]
+    fn a_double_click_on_the_video_boxs_bar_never_reaches_what_comes_under_the_pointer() {
+        let mut show = Show::new(vec![Arc::new(sp_model::parse_song_text("Song", "One\n\nTwo\n"))]);
+        show.apply(Command::GoTo(SlideRef { presentation: 0, slide: 0 }));
+        for size in [vec2(1056.0, 600.0), vec2(1280.0, 800.0), vec2(1366.0, 768.0)] {
+            for open in [false, true] {
+                let ctx = styled();
+                let mut state = HomeState {
+                    video_live: Some(announced_video("Walk-in.mp4")),
+                    video_controls_open: open,
+                    ..HomeState::default()
+                };
+                let mut time = 0.0;
+                let mut draw = |state: &mut HomeState, events: Vec<Event>| {
+                    time += 0.05;
+                    let (commands, _) = right_column_in(&ctx, &show, state, events, time, size);
+                    assert!(commands.is_empty(), "{size:?}: {commands:?}");
+                };
+                draw(&mut state, vec![]);
+                draw(&mut state, vec![]);
+                let handle = ctx.read_response(egui::Id::unique("video controls")).expect("drawn").rect;
+                for at in
+                    [handle.center(), handle.left_center() + vec2(12.0, 0.0), handle.right_center() - vec2(12.0, 0.0)]
+                {
+                    state.video_controls_open = open;
+                    (0..12).for_each(|_| draw(&mut state, vec![]));
+                    draw(&mut state, vec![Event::PointerMoved(at)]);
+                    for pressed in [true, false, true, false] {
+                        draw(&mut state, vec![press(at, pressed)]);
+                    }
+                    assert!(state.video_request.is_none(), "{size:?}, open: {open}: {:?}", state.video_request);
+                    assert_eq!(state.video_level, 100, "{size:?}, open: {open}");
+                    assert!(state.menu_asked.is_none(), "{size:?}, open: {open}: the view stays where it is");
+                }
+            }
         }
     }
 
@@ -15019,7 +15301,7 @@ pub mod tests {
                 scope.set(Some(ui.scope_id()));
                 asked.extend(video_row(ui, &video, row));
                 let panel = Rect::from_min_size(pos2(20.0, 50.0), vec2(316.0, VIDEO_FOLD_HEIGHT));
-                asked.extend(video_controls(ui, &video, 100, panel));
+                asked.extend(video_controls(ui, &video, 100, panel, VideoBoxForm::DESIGN));
                 fold_scope.set(Some(ui.scope_id().with("video fold")));
             });
             output.drop_without_applying_deltas();
