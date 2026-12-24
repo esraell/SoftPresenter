@@ -1126,16 +1126,25 @@ fn follow_plan(seen: &Seen, name: &str, folder: &str) -> Result<Planned, String>
 }
 
 /// `media next|previous`: the next or previous picture or video in the media bin behind the
-/// words.
+/// words. One that can't be shown now (missing, not readable, an input that isn't there) is passed
+/// over; with no other to show, it is refused as `media show` refuses the first passed over.
 fn step_plan(seen: &Seen, forward: bool) -> Result<Planned, String> {
     let count = seen.bin.len();
     if count == 0 {
         return Err("The media bin is empty.".to_owned());
     }
-    let to = match seen.live {
+    let first = match seen.live {
         Some(at) if forward => (at + 1) % count,
         Some(at) => (at + count - 1) % count,
         None => 0,
+    };
+    let refusal = |at: usize| seen.state.and_then(|state| crate::media_refusal(state, &seen.bin[at]));
+    let to = match refusal(first) {
+        None => first,
+        Some(why) => (1..count)
+            .map(|on| if forward { (first + on) % count } else { (first + count - on) % count })
+            .find(|at| seen.live != Some(*at) && refusal(*at).is_none())
+            .ok_or(why)?,
     };
     let name = &seen.bin[to].name;
     Ok(planned(
@@ -1620,8 +1629,20 @@ impl crate::App {
                 Ok(Reply::done("Stopped the media playlist."))
             }
             Change::StepBin { to, said } => {
+                // As `media show`: an NDI source asked for while NDI is being made ready is kept,
+                // and shown once it is; one that can't be shown any more is refused.
+                let state = self.running.as_ref().map(|running| &running.home_state);
+                let asked = state.zip(self.show.media().get(to));
+                if let Some(why) = asked.and_then(|(state, item)| crate::media_refusal(state, item)) {
+                    return Err(why);
+                }
+                let kept = asked.is_some_and(|(state, item)| state.ndi.keeps_show_of(item));
                 self.apply(vec![sp_engine::Command::ShowMedia(to)]);
-                Ok(Reply::done(said))
+                Ok(if kept {
+                    Reply::with(crate::ndi_in::getting_ready_words(), json!({"ndi": "getting_ready"}))
+                } else {
+                    Reply::done(said)
+                })
             }
             Change::Look { at, fit, looping, said } => {
                 let changes = self.show.set_media_look(at, fit, looping);
@@ -1898,6 +1919,37 @@ mod tests {
                 other => panic!("not carried out on the bench: {other:?}"),
             }
         }
+    }
+
+    /// `media next` and `previous` pass over what can't be shown now, and are refused, as `media
+    /// show` is, when nothing else in the bin can be: never "Showing" a thing the screens don't.
+    #[test]
+    fn a_step_through_the_bin_passes_over_what_cannot_be_shown() {
+        let mut bench = Bench::new();
+        let item = |bench: &Bench, step: &str| {
+            bench.plan(&["media", step]).map(|planned| planned.data()["item"]["number"].as_u64())
+        };
+        bench.live = Some(0);
+        bench.state.media_unavailable.insert(bench.bin[1].id, crate::media::Unavailable::Missing);
+        assert_eq!(item(&bench, "next"), Ok(Some(3)), "past the second, which is missing");
+        bench.live = Some(2);
+        assert_eq!(item(&bench, "previous"), Ok(Some(1)));
+        // Only the one up can be shown: refused, in the words for the next one.
+        bench.live = Some(0);
+        bench.state.media_unavailable.insert(bench.bin[2].id, crate::media::Unavailable::Unreadable);
+        assert_eq!(item(&bench, "next"), Err(crate::media::Unavailable::Missing.refusal("Sky.png")));
+        assert_eq!(item(&bench, "previous"), Err(crate::media::Unavailable::Unreadable.refusal("Lectern")));
+        // Nothing up: the first that can be shown.
+        bench.live = None;
+        assert_eq!(item(&bench, "next"), Ok(Some(1)));
+        bench.state.media_unavailable.remove(&bench.bin[1].id);
+        bench.state.media_unavailable.insert(bench.bin[0].id, crate::media::Unavailable::Missing);
+        assert_eq!(item(&bench, "next"), Ok(Some(2)));
+        // One item, up already: shown again, as before.
+        bench.bin.truncate(1);
+        bench.state.media_unavailable.clear();
+        bench.live = Some(0);
+        assert_eq!(item(&bench, "next"), Ok(Some(1)));
     }
 
     /// Each row's plan changes nothing and says what it would do; carried out, it changes just
