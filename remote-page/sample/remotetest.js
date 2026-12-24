@@ -844,6 +844,18 @@
     find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80);
     ok('Enter opens the Bible page and looks it up, and shows nothing', state.mode === 'bible' && sentSince(i)[0] === 'bible text Romans 8:28' && shown(i).length === 0 && find.value === '');
   }));
+  await run('A long list of songs', async () => {
+    const box = document.createElement('div'), row = (title, tag) => { const b = document.createElement('button'), t = document.createElement('span'), tt = document.createElement('span'); b.className = 'rowbtn'; t.className = 't'; tt.className = 'tt'; tt.textContent = title; t.append(tt); if (tag) { const g = document.createElement('i'); g.className = 'sh-slot'; g.textContent = tag; t.append(g); } b.append(t); return b; };
+    const long = 'A song with a title far too long for the two lines a row of this list has for it, however wide the list may be drawn here, and so it is cut';
+    box.style.width = '260px'; box.append(...Array.from({ length: 2000 }, (_, n) => row(`Song number ${n + 1}`)), row(long), row('Short', 'changed'));
+    document.body.append(box);
+    try { const t = performance.now(); fitTitles(box); void box.offsetHeight; const took = performance.now() - t, two = box.children[2000], tag = box.children[2001];
+      ok(`2,000 titles are fitted at once (${Math.round(took)} ms)`, took < 1500 && [...box.querySelectorAll('.ln')].length >= 2002);
+      ok('a long one still takes two lines and is whole in its tooltip', two.querySelectorAll('.ln').length === 2 && /…$/.test(two.querySelector('.tt').textContent) && two.title === long);
+      ok('and a tag still follows a short one', tag.querySelector('.tt .sh-slot').textContent === 'changed' && tag.querySelector('.tt').dataset.full === 'Short');
+      fitTitles(box); ok('fitted again it stays the same', two.title === long && tag.querySelectorAll('.sh-slot').length === 1);
+    } finally { box.remove(); }
+  });
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
