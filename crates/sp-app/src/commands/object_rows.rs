@@ -34,7 +34,7 @@ use crate::i18n::{t, tf};
 use crate::images::Imported;
 use crate::object_cli::{HELD_OFF_SCREENS, Opened, Place, look_up, steady_box_ids};
 use crate::props::Prop;
-use crate::put_song::{Change as SongChange, Kind, Who};
+use crate::put_song::{Change as SongChange, Kind, SlideId, Who};
 use crate::removed::{ObjectsOf, Removed};
 use crate::slide_cli::object_name;
 
@@ -1012,13 +1012,90 @@ fn moved(desk: &impl Desk, planned: &Planned) -> Option<Refusal> {
 }
 
 /// `object add TARGET media ITEM [key=value…]`, which isn't on plan: the target opened (its song
-/// read again first if its file changed outside the app), the picture copied into the app's
-/// pictures, and the object put.
+/// read again first if its file changed outside the app), and the object put once its picture is in
+/// the app's pictures ([`crate::bringing`]): the reply waits for that. A mistake is told at once.
 pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply, String> {
-    let asked = asked_of("add", words)?;
+    let mut asked = asked_of("add", words)?;
     let opened = app.open_objects(asked.target.clone())?;
-    let built = build(app, opened, &asked, crate::images::import_from_bin)?;
-    put(app, built)
+    let (place, of) = (opened.place, opened.title.clone());
+    // Worked out with a stand-in first, which says what is wrong with the words and which item it is.
+    let mut item = None;
+    build(app, opened, &asked, |found| {
+        item = Some(found.clone());
+        let name = found.name.clone();
+        Ok(Imported { file: String::new(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+    })?;
+    let item = item.ok_or_else(|| usage_of("add"))?;
+    // A video stays where it is: with its still read, which gives its shape, it goes in now.
+    if let Some(still) = app.bin_pictures.small(item.id).filter(|_| crate::media::is_video(&item.path)) {
+        let video = crate::images::linked_video(&item, still);
+        let opened = app.open_objects(asked.target.clone())?;
+        let built = build(app, opened, &asked, |_| Ok(video))?;
+        return put(app, built);
+    }
+    // It goes where it was asked for by the ids of that, whatever they are called or numbered then.
+    let slide = pin(app, &mut asked.target, place)?;
+    let by = app.history.by.clone();
+    let job = app.bringing.start(
+        vec![item.name.clone()],
+        move || crate::images::bring(&item.path, Some(&item.name)),
+        move |app, job, brought| {
+            let made = brought.and_then(|brought| {
+                app.take_pending_edit();
+                app.take_theme_edit();
+                app.changed_by(by, |app| {
+                    let gone = || format!("{of} is gone, so nothing was added.");
+                    let song = match (&mut asked.target, slide) {
+                        (Target::Slide { slide: number, .. }, Some(id)) => {
+                            let state = app.running.as_ref().map(|running| &running.home_state);
+                            let at = id.place(&app.show, state).ok_or_else(gone)?;
+                            *number = (at.slide + 1).to_string();
+                            Some(at.presentation)
+                        }
+                        _ => None,
+                    };
+                    let opened = look_up(app, asked.target.clone(), song).map_err(|_| gone())?;
+                    let built = build(app, opened, &asked, |_| Ok(brought.picture().clone()))?;
+                    let reply = put(app, built)?;
+                    brought.keep();
+                    Ok(reply)
+                })
+            });
+            if let Some(running) = app.running.as_ref() {
+                running.home_window.request_redraw();
+            }
+            app.answer_brought(job, made);
+        },
+    );
+    app.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+    Ok(crate::bringing::being_copied())
+}
+
+/// Names a target by the ids of what is at `place`; for a slide, which has no id to be typed, gives
+/// it.
+fn pin(desk: &impl Desk, target: &mut Target, place: Place) -> Result<Option<SlideId>, String> {
+    let ready = "The app isn't ready.";
+    match (target, place) {
+        (Target::Slide { .. }, Place::Slide { song, slide }) => {
+            let song = desk.show().presentations().get(song).ok_or("That song is gone.")?;
+            let (_, slide) = song.slide(slide).ok_or("No such slide.")?;
+            return Ok(Some(SlideId { song: song.id, slide: slide.id }));
+        }
+        (Target::Prop { prop }, Place::Prop { at }) => {
+            *prop = desk.state().ok_or(ready)?.props.get(at).ok_or("That prop is gone.")?.id.to_string();
+        }
+        (Target::Template { theme, template }, Place::Template { theme: at, template: index }) => {
+            let found = desk.themes().get(at).ok_or("That theme is gone.")?;
+            *theme = found.id.to_string();
+            *template = found.templates.get(index).ok_or("That template is gone.")?.id.to_string();
+        }
+        (Target::StageLayout { layout }, Place::Stage { at }) => {
+            let layouts = &desk.state().ok_or(ready)?.stage_layouts;
+            *layout = layouts.get(at).ok_or("That stage layout is gone.")?.id.to_string();
+        }
+        _ => {}
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

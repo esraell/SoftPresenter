@@ -355,18 +355,60 @@ impl crate::App {
             if crate::media::is_video(&media[item].path) {
                 return Err(format!("{} is a video: a prop's picture is a picture.", media[item].name));
             }
-            crate::images::import_from_bin(&media[item])
+            Ok(media[item].clone())
         })?;
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        let was = state.props.get(index).ok_or("That prop is gone.")?.name.clone();
-        let mut said = prop_settled(state, index, name, clears);
-        let id = state.props[index].id;
-        if let Some(picture) = picture {
-            // As the tab's Picture; one still being copied for it comes too late.
-            state.picture_choices.remove(&id);
-            crate::placing::put_picture_as_prop(state, index, &picture);
-            said.push("shows the picture".to_owned());
+        let prop = state.props.get(index).ok_or("That prop is gone.")?;
+        let (id, was) = (prop.id, prop.name.clone());
+        let Some(item) = picture else {
+            let said = prop_settled(state, index, name, clears);
+            return Ok(prop_set_reply(state, id, &was, &said));
+        };
+        // Copied into the library while the window goes on: all of it is changed once it is there,
+        // and the reply waits for it.
+        let (called, by) = (item.name.clone(), self.history.by.clone());
+        let job = self.bringing.start(
+            vec![called.clone()],
+            move || crate::images::bring(&item.path, Some(&item.name)),
+            move |app, job, brought| {
+                let set = app.changed_by(by, |app| app.prop_set_with_picture(job, id, name, clears, brought));
+                app.answer_brought(job, set);
+            },
+        );
+        self.with_state(|state| {
+            state.picture_choices.insert(id, job);
+            state.prop_pictures.coming.insert(id, called);
+        });
+        self.bringing.reply_due = Some(crate::bringing::Due::copy(job));
+        Ok(crate::bringing::being_copied())
+    }
+
+    /// `prop set PROP picture=ITEM …` once the picture has come.
+    fn prop_set_with_picture(
+        &mut self,
+        job: u64,
+        id: sp_model::Uuid,
+        name: Option<String>,
+        clears: Option<Option<u32>>,
+        brought: Result<crate::images::Brought, String>,
+    ) -> Result<Reply, String> {
+        use crate::placing::{Onto, Put, put_media_in};
+        let running = self.running.as_mut().ok_or("The app isn't ready.")?;
+        running.home_window.request_redraw();
+        let state = &mut running.home_state;
+        if state.picture_choices.get(&id) != Some(&job) {
+            return Err("Another picture was chosen for the prop meanwhile, so nothing was changed.".to_owned());
         }
+        state.picture_choices.remove(&id);
+        state.prop_pictures.coming.remove(&id);
+        let brought = brought?;
+        let index = state.props.iter().position(|prop| prop.id == id).ok_or("That prop is gone.")?;
+        let was = state.props[index].name.clone();
+        if put_media_in(state, Onto::WholeProp(id), false, None, || vec![brought.keep()]) == Put::BeingEdited {
+            return Err(format!("The prop {was} is being edited at the computer, so nothing was changed."));
+        }
+        let mut said = prop_settled(state, index, name, clears);
+        said.push("shows the picture".to_owned());
         Ok(prop_set_reply(state, id, &was, &said))
     }
 

@@ -109,8 +109,8 @@ mod pack;
 mod pack_keep;
 mod picture_reading;
 mod pictures;
-#[cfg(target_os = "linux")]
 mod placing;
+#[cfg(target_os = "linux")]
 mod planes;
 mod pptx;
 mod private_folder;
@@ -11476,6 +11476,17 @@ impl App {
         // or every frame of a drag, each a whole file written on this thread), on leaving the
         // Edit view, and on quitting.
         self.put_own_song(&put_song::Change::new(at.presentation, edited, put_song::Kind::Slide));
+    }
+
+    /// Makes a change that a command asked for a while ago, as whoever sent it made it: for the
+    /// history, which lets each undo their own.
+    pub(crate) fn changed_by<T>(&mut self, by: By, change: impl FnOnce(&mut App) -> T) -> T {
+        self.keep_removed();
+        let now = std::mem::replace(&mut self.history.by, by);
+        let done = change(self);
+        self.keep_removed();
+        self.history.by = now;
+        done
     }
 
     /// Puts the editor's last change in its song, if it isn't there yet.

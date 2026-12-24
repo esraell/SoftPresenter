@@ -1062,10 +1062,18 @@ fn adds_media(args: &[String]) -> bool {
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
 }
 
-/// `backdrop set` and `prop new`: their reply waits until the picture has been copied.
-fn copies_a_picture(args: &[String]) -> bool {
-    let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
-    matches!((word(0).as_deref(), word(1).as_deref()), (Some("backdrop"), Some("set")) | (Some("prop"), Some("new")))
+/// What is answered once work on a thread of its own is done (`bringing`): `backdrop set`, `prop
+/// new`, `prop set … picture=` and `object add … media`, whose picture is copied first, and
+/// `media input add|set`, which waits to hear whether the camera may be used.
+fn waits_for_work(args: &[String]) -> bool {
+    let words: Vec<String> = args.iter().map(|word| word.to_lowercase()).collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["backdrop", "set", ..] | ["prop", "new", ..] | ["media", "input", "add" | "set", ..] => true,
+        ["prop", "set", rest @ ..] => rest.iter().any(|word| word.starts_with("picture=")),
+        ["object", "add", rest @ ..] => rest.contains(&"media"),
+        _ => false,
+    }
 }
 
 fn shows_media(args: &[String]) -> bool {
@@ -1220,7 +1228,7 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 _ if waits_for_audio(&request.args)
                     || shows_media(&request.args)
                     || adds_media(&request.args)
-                    || copies_a_picture(&request.args) =>
+                    || waits_for_work(&request.args) =>
                 {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =

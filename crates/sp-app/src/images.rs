@@ -155,6 +155,13 @@ impl Brought {
     }
 }
 
+impl Brought {
+    /// What is brought in, to work out what it becomes; it is kept once that is put.
+    pub fn picture(&self) -> &Imported {
+        &self.picture
+    }
+}
+
 impl From<Imported> for Brought {
     /// One that is there already.
     fn from(picture: Imported) -> Brought {

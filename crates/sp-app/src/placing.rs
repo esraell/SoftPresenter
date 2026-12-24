@@ -135,7 +135,7 @@ pub(crate) struct AwaitsStill {
 
 /// What came of putting media somewhere ([`App::put_media`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Put {
+pub(crate) enum Put {
     Done,
     /// What it was for isn't there any more.
     Gone,
@@ -679,7 +679,7 @@ impl App {
 
 /// [`App::put_media`] for what the window keeps itself: props, stage layouts, and a template open
 /// in the Theme Editor.
-fn put_media_in(
+pub(crate) fn put_media_in(
     state: &mut HomeState,
     onto: Onto,
     open: bool,
@@ -735,7 +735,7 @@ fn open_prop(state: &HomeState) -> Option<Uuid> {
 
 /// Makes a picture all that the prop at `at` shows: a step for Undo, and an editor open on the
 /// prop shows it as it now is.
-pub(crate) fn put_picture_as_prop(state: &mut HomeState, at: usize, picture: &Imported) {
+fn put_picture_as_prop(state: &mut HomeState, at: usize, picture: &Imported) {
     let now = Slide::new(vec![picture.object()]);
     let Some(was) = state.redesign_prop(at, now.clone(), false) else { return };
     let (prop, name) = (state.props[at].id, state.props[at].name.clone());
