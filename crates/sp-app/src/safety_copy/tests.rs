@@ -1091,6 +1091,7 @@ fn every_field_added_since_1_0_2_is_on_the_list() {
                 Holder::Timer => "Timer".to_owned(),
                 Holder::ObjectOf(kind) => kind_named(kind),
                 Holder::MediaPlaylist => "Playlist".to_owned(),
+                Holder::MediaItem => "Entry".to_owned(),
             };
             format!("{name} {}", added.field)
         })
@@ -1146,7 +1147,12 @@ fn all_filled() -> Vec<(&'static str, Value)> {
     .unwrap();
     let mut playlist = crate::media::Playlist::new("Before church".to_owned());
     (playlist.files, playlist.seconds, playlist.announce) = (vec!["/m/a.png".into()], Some(5), true);
-    let media = crate::media::List { playlists: vec![playlist], ..Default::default() };
+    let entry: crate::media::Entry = serde_json::from_value(json!({
+        "id": id(10), "path": "/stick/Sky.mp4", "name": "Sky.mp4 (evening)",
+        "to_library": {"wish": "asked", "file": {"size": 7, "changed": 8}},
+    }))
+    .unwrap();
+    let media = crate::media::List { entries: vec![entry], playlists: vec![playlist], ..Default::default() };
     let read = |text: String| serde_json::from_str(&text).unwrap();
     vec![
         (SONG, read(sp_model::to_library_json(&song))),
@@ -1169,6 +1175,7 @@ fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet
                 (PREFERENCES, "") => Some(known("Prefs")),
                 (SCREENS, "screens") => Some(known("Screen")),
                 (TIMERS, "") => Some(known("Timer")),
+                (MEDIA, "entries") => Some(known("Entry")),
                 // (A track list of the audio's has the same name: this is the media bin's.)
                 (MEDIA, "playlists") => shape()
                     .find(|(from, of, _)| from.ends_with("media.rs") && *of == "Playlist")
@@ -1242,6 +1249,7 @@ fn what_1_0_2_drops_comes_back_with_the_newer_version() {
                 Holder::Screen => "screens",
                 Holder::Object | Holder::ObjectOf(_) => "objects",
                 Holder::MediaPlaylist => "playlists",
+                Holder::MediaItem => "entries",
             };
             (list.to_owned(), added.field.to_owned())
         })
