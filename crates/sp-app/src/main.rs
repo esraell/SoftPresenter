@@ -15956,7 +15956,8 @@ impl App {
             // this thread that gives it one.
             surface_setup::Showing::ThenRest => {
                 home_window.request_redraw();
-                std::thread::sleep(2 * FRAME);
+                let refresh = home_window.current_monitor().and_then(|on| on.refresh_rate_millihertz());
+                std::thread::sleep(surface_setup::out_after(refresh));
             }
         }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window

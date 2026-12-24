@@ -93,6 +93,13 @@ pub(crate) enum Showing {
     Minimised,
 }
 
+/// How long after it was shown a picture is out ([`Showing::ThenRest`]): two refreshes of the
+/// window's display, given in thousandths of a hertz, and at most a tenth of a second.
+pub(crate) fn out_after(refresh: Option<u32>) -> Duration {
+    let one = refresh.filter(|rate| *rate > 0).map_or(FRAME, |rate| Duration::from_secs_f64(1000.0 / f64::from(rate)));
+    (2 * one).min(Duration::from_millis(100))
+}
+
 /// A surface's settings, and whether the surface really has them.
 pub(crate) struct SetUp {
     config: wgpu::SurfaceConfiguration,
@@ -865,6 +872,16 @@ mod tests {
         let set_up = SetUp::new(config, 1000, Instant::now(), |_| true);
         assert!(set_up.fits((800, 600)) && !set_up.fits((800, 601)) && !set_up.fits((1200, 600)));
         assert!(set_up.fits((0, 0)), "minimised: nothing to wait for");
+    }
+
+    #[test]
+    fn a_picture_is_out_after_two_refreshes_of_its_own_display() {
+        let ms = |refresh| out_after(refresh).as_secs_f64() * 1000.0;
+        assert!((ms(Some(60_000)) - 33.3).abs() < 0.1);
+        assert!((ms(Some(30_000)) - 66.7).abs() < 0.1);
+        assert!((ms(Some(144_000)) - 13.9).abs() < 0.1);
+        assert_eq!(ms(Some(10_000)), 100.0, "no longer than a tenth of a second");
+        assert!((ms(None) - 33.3).abs() < 0.1 && ms(Some(0)) == ms(None), "not said: as at 60");
     }
 
     #[test]
