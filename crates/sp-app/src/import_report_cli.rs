@@ -612,6 +612,7 @@ impl crate::App {
         back.lists = lists_go.iter().map(|at| state.services.list[*at].clone()).collect();
         if whole.by_hand.is_some() {
             back.by_hand = Some(Box::new(off.unwrap_or(Added::AllSongs(Vec::new()))));
+            back.all = Some(Box::new(whole.clone()));
             if undo {
                 self.history.went_in_part(&back);
             }

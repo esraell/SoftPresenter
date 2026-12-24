@@ -1024,6 +1024,7 @@ mod tests {
             lists: Vec::new(),
             replaced: Vec::new(),
             by_hand: None,
+            all: None,
         };
         state.libraries.clear();
         songs_back(&mut state, &[1], Some(&whole));

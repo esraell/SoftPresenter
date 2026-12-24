@@ -1085,7 +1085,8 @@ impl Removed {
             }
             Removed::Import(added) => {
                 let put = match &**added {
-                    Added::Whole(whole) => whole.by_hand.as_deref(),
+                    // (All of it, where Redo has only what went.)
+                    Added::Whole(whole) => whole.all.as_deref().unwrap_or(whole).by_hand.as_deref(),
                     added => Some(added),
                 };
                 matches!(put, Some(Added::Playlist(added)) if items(added))
@@ -1142,6 +1143,13 @@ impl Removed {
             Removed::Import(added) => match added.as_mut() {
                 Added::Whole(whole) => {
                     let still_put = whole.by_hand.as_mut().is_some_and(|added| added.forget_gone(gone, places, redo));
+                    // All of it is there once Redo has put back what went, which `places` are now as after.
+                    if let Some(all) = &mut whole.all {
+                        if let Some(added) = &mut all.by_hand {
+                            added.forget_gone(gone, &mut places.clone(), false);
+                        }
+                        all.forget(|at| gone.has_song(at), |key| gone.names_key(key));
+                    }
                     // Its playlists come after the others, and are there only once it is in.
                     if redo {
                         places.extend(whole.lists.iter().map(|list| gone.places_of(list)));
@@ -1898,6 +1906,7 @@ mod tests {
                 lists: Vec::new(),
                 replaced: Vec::new(),
                 by_hand: None,
+                all: None,
             })
         };
         let by_hand = |songs: &[&str]| match whole(&[1]) {
@@ -1931,6 +1940,27 @@ mod tests {
                 },
                 _ => unreachable!(),
             }
+        }
+        // One by hand taken back without Beta, now at 1: Undo, once Redo has put the others back, has neither
+        // Beta nor its place.
+        let onto = |items: RemovedItems| match whole(&[0, 1, 2]) {
+            Added::Whole(whole) => {
+                Whole { libraries: Vec::new(), by_hand: Some(Box::new(Added::Playlist(items))), ..whole }
+            }
+            _ => unreachable!(),
+        };
+        let mut went = added();
+        went.items.remove(1);
+        let mut step = import(Added::Whole(Whole { all: Some(Box::new(onto(added()))), ..onto(went) }));
+        assert!(step.names(&gone));
+        assert!(step.forget_gone(&gone, &mut list(&[1]), true));
+        let Removed::Import(step) = step else { unreachable!() };
+        let Added::Whole(went) = *step else { unreachable!() };
+        let all = went.all.as_deref().expect("all of it");
+        assert!(all.songs.iter().all(|song| song.at != 1));
+        for whole in [&went, all] {
+            let Some(Added::Playlist(items)) = whole.by_hand.as_deref() else { unreachable!() };
+            assert_eq!(items.items, [(1, item("a")), (3, item("c"))]);
         }
         let mut library = crate::libraries::Library::new("Christmas".to_owned());
         library.songs = keys(&["b", "c", "away"]);

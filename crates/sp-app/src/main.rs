@@ -1201,6 +1201,7 @@ impl ShowHistory {
             libraries: Vec::new(),
             lists: Vec::new(),
             by_hand: None,
+            all: None,
         });
         self.undo.retain_mut(|(step, _, _)| {
             if step.import().is_none_or(|whole| whole.report != report) {
@@ -1230,6 +1231,15 @@ impl ShowHistory {
             *step = ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(
                 went.clone(),
             )))));
+        }
+    }
+
+    /// The step being done again (now Undo's next) may be an import by hand: Undo then takes back all of it, also what
+    /// stayed the last time.
+    fn whole_again(&mut self) {
+        let Some((step, _, _)) = self.undo.last_mut() else { return };
+        if let Some(all) = step.import().and_then(|whole| whole.all.clone()) {
+            *step = ShowStep::Removed(Box::new(removed::Removed::Import(Box::new(file_import::Added::Whole(*all)))));
         }
     }
 
@@ -12277,6 +12287,7 @@ impl App {
             && let file_import::Added::Whole(whole) = &**added
         {
             let done = if redo {
+                self.history.whole_again();
                 self.put_import_back(whole).then_some(()).ok_or_else(|| removed.changed_since())
             } else {
                 self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
@@ -24712,6 +24723,7 @@ mod tests {
                 libraries: Vec::new(),
                 lists: Vec::new(),
                 by_hand: None,
+                all: None,
             };
             removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
         };
@@ -24728,6 +24740,7 @@ mod tests {
             libraries: Vec::new(),
             lists: Vec::new(),
             by_hand: None,
+            all: None,
         };
         history.took_back(went, Vec::new());
         assert_eq!(history.undo.len(), 2);
@@ -24750,6 +24763,7 @@ mod tests {
             libraries: Vec::new(),
             lists: Vec::new(),
             by_hand: None,
+            all: None,
         };
         let step = |whole| removed::Removed::Import(Box::new(file_import::Added::Whole(whole)));
         let places = |history: &ShowHistory, report| -> Vec<usize> {

@@ -927,6 +927,9 @@ pub struct Whole {
     /// Of an import by hand, which has no report: the playlist's items or the library's songs it added,
     /// new ones and ones that were here. [`Added::AllSongs`] where it added to neither.
     pub by_hand: Option<Box<Added>>,
+    /// Of an import by hand that Undo took back, for Redo to put back what went: all of it, with what
+    /// stayed. The next Undo is of that again.
+    pub all: Option<Box<Whole>>,
 }
 
 /// A song of an import, as it was brought in.
@@ -995,7 +998,7 @@ impl Whole {
             }
         }
         let lists = playlists_in::of_import(&state.services, report.id);
-        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists, by_hand: None }
+        Whole { report: report.id, songs, replaced: Vec::new(), libraries, lists, by_hand: None, all: None }
     }
 
     /// An import by hand: the new songs it brought, as they came, and the step it left (`added`).
@@ -1007,6 +1010,7 @@ impl Whole {
             libraries: Vec::new(),
             lists: Vec::new(),
             by_hand: Some(Box::new(added)),
+            all: None,
         }
     }
 
@@ -1322,6 +1326,7 @@ pub(crate) mod tests {
             }],
             lists: Vec::new(),
             by_hand: None,
+            all: None,
         };
         state.libraries = vec![youth];
         (Show::new(songs), state, whole)
