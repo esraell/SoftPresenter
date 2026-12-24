@@ -3360,9 +3360,9 @@ struct UiTarget<'a> {
     /// Testing aid: the size in pixels a capture run lays the window out at, drawn off the
     /// window (see `interface_size::capture_size`), instead of the window's own.
     offscreen: Option<[u32; 2]>,
-    /// The window has another size than its surface and is not to be shown a picture until it
-    /// has taken its own on (see `surface_setup::shown_only_when_it_fits`).
-    waits_for_its_size: bool,
+    /// Whether it is shown in the window: not while the window's size is still to be taken on
+    /// (see `surface_setup::SetUp::showing`).
+    shown: bool,
     /// Testing aid: a capture run, which draws the frame into a picture of its own afterwards
     /// (`capture`), so what the frame is drawn with goes to the GPU even when nothing is drawn
     /// into the window.
@@ -3376,7 +3376,7 @@ fn paint_ui(
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
-    let UiTarget { surface, set_up, renderer, ctx, label, offscreen, waits_for_its_size, captured } = target;
+    let UiTarget { surface, set_up, renderer, ctx, label, offscreen, shown, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -3401,7 +3401,7 @@ fn paint_ui(
     // for the window to be drawn again at once, so a surface that keeps refusing costs little.
     // Nor is a surface asked that kept this thread waiting for its last picture, until it is
     // due again: the window isn't being shown (see `surface_setup`).
-    let ask = offscreen.is_none() && !waits_for_its_size && set_up.drawable() && set_up.may_ask(Instant::now());
+    let ask = offscreen.is_none() && shown && set_up.drawable() && set_up.may_ask(Instant::now());
     // What the frame is drawn with (its triangles) goes to the GPU only for a frame that may be
     // drawn: into the window, when its surface is asked, or into a capture's picture. A surface
     // asked for its next picture waits until the GPU has got through the pictures before it,
@@ -3533,6 +3533,8 @@ struct Running {
     /// When the window's surface was last set up, and how long that took: what the steps of a
     /// drag held back go by (`surface_setup::takes_size_on`).
     home_last_set_up: surface_setup::LastSetUp,
+    /// When the window was last told a size.
+    home_size_changed: Option<Instant>,
     /// The windows audience screens are drawn in, one per screen that has one.
     screen_windows: Vec<ScreenWindow>,
     /// Windows of screens that were moved elsewhere or switched off, hidden, and dropped a
@@ -4749,6 +4751,7 @@ impl App {
             home_resize: None,
             home_resize_held_back: false,
             home_last_set_up: Default::default(),
+            home_size_changed: None,
             screen_windows: Vec::new(),
             retired: Vec::new(),
             ndi_sent: Vec::new(),
@@ -15643,6 +15646,7 @@ impl App {
             home_resize,
             home_resize_held_back,
             home_last_set_up,
+            home_size_changed,
             gpu,
             egui_ctx,
             egui_state,
@@ -15687,9 +15691,13 @@ impl App {
         let inner = home_window.inner_size();
         let window_size = (inner.width, inner.height);
         let in_steps = surface_setup::shown_only_when_it_fits(gpu.device.adapter_info().backend);
+        // In mid-drag: held back, and told a size within the last `SETTLE`.
+        let dragging =
+            in_steps && *home_resize_held_back && home_size_changed.is_some_and(|told| told.elapsed() < SETTLE);
+        let mut took_size_on = false;
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
-            // A drag that is held back goes on: its next size waits for its turn too.
-            let since = if in_steps && *home_resize_held_back { Duration::ZERO } else { SETTLE };
+            // The next size of a drag waits for its turn too; a set-up that was lost does not.
+            let since = if dragging && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
             *home_resize = Some((inner, Instant::now().checked_sub(since).unwrap_or_else(Instant::now)));
         }
         if let Some((size, changed)) = *home_resize {
@@ -15698,22 +15706,30 @@ impl App {
             let last = in_steps.then_some(*home_last_set_up);
             if surface_setup::takes_size_on(*home_resize_held_back, changed, last, Instant::now()) {
                 let configuring = Instant::now();
+                let behind = home_set_up.behind(size);
                 // Not yet its turn after a failure: kept, and looked at again at the next drawing.
-                if !home_set_up.behind(size) || home_set_up.due(size, configuring) {
-                    home_set_up
-                        .follow(size, configuring, |config| surface_setup::set_up(&gpu.device, home_surface, config));
-                    if settled {
+                if !behind || home_set_up.due(size, configuring) {
+                    took_size_on = home_set_up
+                        .follow(size, configuring, |config| surface_setup::set_up(&gpu.device, home_surface, config))
+                        && behind;
+                    if settled && !dragging {
                         *home_resize_held_back = false;
                     } else if configuring.elapsed() > LIVE_RESIZE_WAIT {
                         *home_resize_held_back = true;
                     }
                     steps.set_up = configuring.elapsed();
-                    home_last_set_up.note(Instant::now(), steps.set_up);
+                    if behind {
+                        home_last_set_up.note(Instant::now(), steps.set_up);
+                    }
                     *home_resize = None;
                 }
             } else {
                 home_window.request_redraw();
             }
+        }
+        // A step may have taken a drag's last size on: the drag is over once that size has rested.
+        if in_steps && !dragging && home_resize.is_none() && home_set_up.fits(window_size) && !took_size_on {
+            *home_resize_held_back = false;
         }
         // While the surface has another size than the window (a drag held back, a set-up still
         // to come, a window larger than a surface may be), the window is laid out for the
@@ -15909,7 +15925,12 @@ impl App {
 
         // Looked at anew: another program may have changed the size since the drawing began.
         let inner = home_window.inner_size();
-        let waits_for_its_size = in_steps && !home_set_up.fits((inner.width, inner.height));
+        let dragging = dragging || (in_steps && took_size_on && *home_resize_held_back);
+        let showing = if in_steps {
+            home_set_up.showing((inner.width, inner.height), dragging, took_size_on)
+        } else {
+            surface_setup::Showing::Now
+        };
         let target = UiTarget {
             surface: home_surface,
             set_up: home_set_up,
@@ -15917,16 +15938,26 @@ impl App {
             ctx: egui_ctx,
             label: "home window",
             offscreen,
-            waits_for_its_size,
+            shown: matches!(showing, surface_setup::Showing::Now | surface_setup::Showing::ThenRest),
             captured: self.options.capture_home.is_some(),
         };
         let (jobs, screen, times) = paint_ui(gpu, target, full);
-        // Drawn again until the size has been taken on. While the edge is held, Windows' own loop
-        // runs and only a drawing asked for at once comes, not one at a later time; and nothing
-        // shown, nothing waited for the display. So the rest of a frame is waited for here.
-        if waits_for_its_size {
-            home_window.request_redraw();
-            std::thread::sleep(FRAME.saturating_sub(laying_out.elapsed()));
+        // Drawn again until the last size has been taken on and has rested. While the edge is
+        // held, Windows' own loop runs and only a drawing asked for at once comes, not one at a
+        // later time; and nothing shown, nothing waited for the display. So the rest of a frame
+        // is waited for here.
+        match showing {
+            surface_setup::Showing::Now | surface_setup::Showing::Minimised => {}
+            surface_setup::Showing::Later => {
+                home_window.request_redraw();
+                std::thread::sleep(FRAME.saturating_sub(laying_out.elapsed()));
+            }
+            // Until the picture is out: the window can have no other size meanwhile, as it is
+            // this thread that gives it one.
+            surface_setup::Showing::ThenRest => {
+                home_window.request_redraw();
+                std::thread::sleep(2 * FRAME);
+            }
         }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.
@@ -19061,6 +19092,7 @@ impl ApplicationHandler<AppEvent> for App {
                 None => self.quit_asked(el),
             },
             WindowEvent::Resized(size) => {
+                running.home_size_changed = Some(Instant::now());
                 if running.home_window.is_minimized() == Some(true)
                     && let Some(output) = &running.output
                 {

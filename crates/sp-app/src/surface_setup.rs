@@ -80,6 +80,19 @@ const ASK_AGAIN_LONGEST: Duration = Duration::from_secs(30);
 const SHOWN_AFTER: u32 = 8;
 const SHOWN_WITHIN: Duration = Duration::from_secs(2);
 
+/// What becomes of a drawing of the window ([`SetUp::showing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Showing {
+    /// Shown as always.
+    Now,
+    /// Shown, and nothing else happens to the window until the picture is out.
+    ThenRest,
+    /// Not shown; the window is drawn again a frame on.
+    Later,
+    /// Not shown: the window is minimised, and drawn again once it is back.
+    Minimised,
+}
+
 /// A surface's settings, and whether the surface really has them.
 pub(crate) struct SetUp {
     config: wgpu::SurfaceConfiguration,
@@ -163,6 +176,24 @@ impl SetUp {
     /// worked), and for a minimised window.
     pub(crate) fn fits(&self, window: (u32, u32)) -> bool {
         self.wanted(window).is_none_or(|wanted| wanted == self.size())
+    }
+
+    /// Whether a drawing is shown, where a window is shown only pictures of its own size
+    /// ([`shown_only_when_it_fits`]). `dragging` while a drag is held back and its last size is
+    /// younger than [`SETTLE`]; `took_on` when this drawing set the surface up at a new size.
+    ///
+    /// Showing a picture only queues it: the driver copies it into the window a refresh or so
+    /// later, on a thread of its own, when the window may have its next size already. So in
+    /// mid-drag only the drawing that took a size on is shown, and the window's thread, which is
+    /// the one that gives the window its next size, rests until that picture is out.
+    pub(crate) fn showing(&self, window: (u32, u32), dragging: bool, took_on: bool) -> Showing {
+        match self.wanted(window) {
+            None => Showing::Minimised,
+            Some(wanted) if wanted != self.size() => Showing::Later,
+            Some(_) if !dragging => Showing::Now,
+            Some(_) if took_on && self.done => Showing::ThenRest,
+            Some(_) => Showing::Later,
+        }
     }
 
     /// How long after the last try the next may be made.
@@ -834,6 +865,26 @@ mod tests {
         let set_up = SetUp::new(config, 1000, Instant::now(), |_| true);
         assert!(set_up.fits((800, 600)) && !set_up.fits((800, 601)) && !set_up.fits((1200, 600)));
         assert!(set_up.fits((0, 0)), "minimised: nothing to wait for");
+    }
+
+    #[test]
+    fn in_mid_drag_only_the_drawing_that_took_a_size_on_is_shown() {
+        let mut set_up = SetUp::new(config(800, 600), 8192, Instant::now(), |_| true);
+        let (own, other) = ((800, 600), (801, 600));
+        // (dragging, took a size on)
+        for dragging in [false, true] {
+            for took_on in [false, true] {
+                assert_eq!(set_up.showing(other, dragging, took_on), Showing::Later, "never at another size");
+                assert_eq!(set_up.showing((0, 0), dragging, took_on), Showing::Minimised);
+            }
+        }
+        assert_eq!(set_up.showing(own, true, false), Showing::Later, "its next size may be on its way");
+        assert_eq!(set_up.showing(own, true, true), Showing::ThenRest);
+        assert_eq!(set_up.showing(own, false, false), Showing::Now);
+        assert_eq!(set_up.showing(own, false, true), Showing::Now, "a size that has rested");
+        // A set-up that was lost has nothing to show.
+        set_up.refused();
+        assert_eq!(set_up.showing(own, true, true), Showing::Later);
     }
 
     #[test]
