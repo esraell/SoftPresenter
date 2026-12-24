@@ -3421,25 +3421,59 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
     } else {
         vec![t("left.new_presentation", "New presentation"), import]
     };
+    let hint =
+        t("slides.empty.add_hint", "Presentations are added with Add to playlist, at the foot of the left column.");
     ui.vertical_centered(|ui| {
         // Nothing here is wider than the column: the words wrap, and the keys stand in a row as
         // wide as they are (longer names in some languages), in the middle, or in two rows
         // where the column is narrower than that. All of it keeps clear of the column's edges.
         const MARGIN: f32 = 16.0;
-        let room = (ui.available_width() - 2.0 * MARGIN).max(0.0);
-        ui.add_space((ui.available_height() * 0.3).max(40.0));
-        ui.label(egui::RichText::new(title).font(semibold(20.0)).color(TEXT));
-        ui.add_space(6.0);
-        ui.scope(|ui| {
-            ui.set_max_width(room.min(420.0));
-            ui.label(egui::RichText::new(words).size(13.0).color(TEXT_DIM));
-        });
-        ui.add_space(12.0);
+        let (room, tall) = ((ui.available_width() - 2.0 * MARGIN).max(0.0), ui.available_height());
         let font = egui::TextStyle::Button.resolve(ui.style());
-        let (pad, apart) = (ui.spacing().button_padding.x, ui.spacing().item_spacing.x);
-        let key_wide =
-            |name: &&str| ui.painter().layout_no_wrap((*name).to_owned(), font.clone(), TEXT).size().x + 2.0 * pad;
-        let wide = keys.iter().map(key_wide).sum::<f32>() + apart * (keys.len() - 1) as f32 + 2.0;
+        let (pad, apart) = (ui.spacing().button_padding, ui.spacing().item_spacing);
+        let key_sizes: Vec<egui::Vec2> = keys
+            .iter()
+            .map(|name| ui.painter().layout_no_wrap((*name).to_owned(), font.clone(), TEXT).size() + 2.0 * pad)
+            .collect();
+        let wide = key_sizes.iter().map(|key| key.x).sum::<f32>() + apart.x * (keys.len() - 1) as f32 + 2.0;
+        // Nothing is under the media strip either, in an area however low (a small window, the
+        // strip open): the keys always stand whole. The room over the title gives way first,
+        // then the line about the left column (the left column says the same), then the words
+        // under the title.
+        let body = egui::TextStyle::Body.resolve(ui.style()).family;
+        let lines = |words: &str, size: f32, across: f32| {
+            let font = egui::FontId::new(size, body.clone());
+            ui.painter().layout(words.to_owned(), font, TEXT, across).size().y + apart.y
+        };
+        let title_tall = ui.painter().layout(title.clone(), semibold(20.0), TEXT, ui.available_width()).size().y;
+        let key_tall = key_sizes.iter().map(|key| key.y).fold(ui.spacing().interact_size.y, f32::max);
+        let (mut rows, mut used) = (1.0_f32, 0.0_f32);
+        for key in &key_sizes {
+            if used > 0.0 && used + apart.x + key.x > wide.min(room) {
+                (rows, used) = (rows + 1.0, key.x);
+            } else {
+                used += key.x + if used > 0.0 { apart.x } else { 0.0 };
+            }
+        }
+        const LEAST_OVER: f32 = 12.0;
+        const UNDER: f32 = 8.0;
+        let must = title_tall + apart.y + 12.0 + rows * (key_tall + apart.y);
+        let words_tall = 6.0 + lines(words, 13.0, room.min(420.0));
+        let hint_tall = if playlist { 8.0 + lines(hint, 12.0, room) } else { 0.0 };
+        let left = tall - LEAST_OVER - UNDER - must;
+        let with_words = left >= words_tall;
+        let with_hint = playlist && left >= words_tall + hint_tall;
+        let all = must + if with_words { words_tall } else { 0.0 } + if with_hint { hint_tall } else { 0.0 };
+        ui.add_space((tall * 0.3).max(40.0).min((tall - UNDER - all).max(LEAST_OVER)));
+        ui.label(egui::RichText::new(title).font(semibold(20.0)).color(TEXT));
+        if with_words {
+            ui.add_space(6.0);
+            ui.scope(|ui| {
+                ui.set_max_width(room.min(420.0));
+                ui.label(egui::RichText::new(words).size(13.0).color(TEXT_DIM));
+            });
+        }
+        ui.add_space(12.0);
         let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
         ui.allocate_ui_with_layout(vec2(wide.min(room), 30.0), row, |ui| {
             if playlist {
@@ -3476,18 +3510,11 @@ fn nothing_open(ui: &mut egui::Ui, show: &Show, state: &mut HomeState) {
                 state.menu_asked = Some(Action::Import);
             }
         });
-        if playlist {
+        if with_hint {
             ui.add_space(8.0);
             ui.scope(|ui| {
                 ui.set_max_width(room);
-                ui.label(
-                    egui::RichText::new(t(
-                        "slides.empty.add_hint",
-                        "Presentations are added with Add to playlist, at the foot of the left column.",
-                    ))
-                    .size(12.0)
-                    .color(TEXT_FAINT),
-                );
+                ui.label(egui::RichText::new(hint).size(12.0).color(TEXT_FAINT));
             });
         }
     });

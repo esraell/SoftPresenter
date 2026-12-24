@@ -16572,6 +16572,102 @@ mod tests {
         }
     }
 
+    /// The columns drawn in a window laid out `laid_out` large, from the left: a column's plate
+    /// begins under the top bar; the slides' one ends where the media section begins.
+    fn columns_in(shapes: &[egui::epaint::ClippedShape], laid_out: egui::Vec2) -> Vec<Rect> {
+        let mut columns: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == crate::studio::PANEL => Some(rect.rect),
+                _ => None,
+            })
+            .filter(|rect| rect.min.y <= crate::studio::TOP_BAR + 1.0 && rect.height() > laid_out.y * 0.25)
+            .collect();
+        columns.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(b.height().total_cmp(&a.height())));
+        columns.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 1.0);
+        columns
+    }
+
+    /// An empty playlist, the first thing a new user sees, in the small windows: its title and
+    /// its three keys are whole inside the slides' column, clear of its edges and over the
+    /// media strip, in every language; no key stands on another.
+    #[test]
+    fn an_empty_playlists_keys_stay_whole_in_a_small_window() {
+        use crate::i18n::{Language, t, with_language};
+        use crate::interface_size::{InterfaceSize, home_zoom};
+        let show = three_songs();
+        let problems = std::cell::RefCell::new(Vec::<String>::new());
+        for language in [Language::English, Language::German, Language::Russian, Language::Spanish] {
+            with_language(language, || {
+                for (w, h) in SMALL_WINDOWS {
+                    let at = format!("{language:?} {w} × {h}");
+                    let zoom = home_zoom(InterfaceSize::Automatic, egui::vec2(w, h));
+                    let laid_out = egui::vec2(w, h) / zoom;
+                    let ctx = egui::Context::default();
+                    crate::studio::apply_style(&ctx);
+                    ctx.options_mut(|options| options.zoom_factor = zoom);
+                    let mut state = HomeState { playlist_open: true, ..HomeState::default() };
+                    let mut columns: Vec<Rect> = Vec::new();
+                    let mut texts: Vec<(String, Rect, f32)> = Vec::new();
+                    for frame in 0..3 {
+                        let raw = RawInput {
+                            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), laid_out)),
+                            time: Some(f64::from(frame) * 0.1),
+                            ..RawInput::default()
+                        };
+                        let output = ctx.run_ui(raw, |ui| {
+                            home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
+                        });
+                        columns = columns_in(&output.shapes, laid_out);
+                        texts.clear();
+                        output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
+                        output.drop_without_applying_deltas();
+                    }
+                    if columns.len() != 3 {
+                        problems.borrow_mut().push(format!("{at}: three columns: {columns:?}"));
+                        continue;
+                    }
+                    let slides = columns[1];
+                    let mut keys: Vec<Rect> = Vec::new();
+                    for name in [
+                        t("slides.empty.add_bible", "Add a Bible passage"),
+                        t("slides.empty.add_header", "Add a header"),
+                        t("slides.empty.import", "Import\u{2026}"),
+                    ] {
+                        let Some((_, drawn, _)) =
+                            texts.iter().find(|(words, drawn, _)| words == name && slides.contains(drawn.center()))
+                        else {
+                            problems.borrow_mut().push(format!("{at}: the key {name:?} is drawn in {slides:?}"));
+                            continue;
+                        };
+                        if !slides.shrink(8.0).contains_rect(*drawn) {
+                            problems
+                                .borrow_mut()
+                                .push(format!("{at}: the key {name:?} at {drawn:?} is whole in {slides:?}"));
+                        }
+                        keys.push(*drawn);
+                    }
+                    for (place, key) in keys.iter().enumerate() {
+                        if keys[place + 1..].iter().any(|other| key.intersects(*other)) {
+                            problems.borrow_mut().push(format!("{at}: a key's name at {key:?} is over another's"));
+                        }
+                    }
+                    // Whatever else the page says (its title, its words) is whole in the column too.
+                    let page = texts.iter().filter(|(words, drawn, _)| {
+                        !words.trim().is_empty() && slides.contains(drawn.center()) && drawn.min.y > slides.min.y + 4.0
+                    });
+                    for (words, drawn, _) in page {
+                        if !slides.shrink(4.0).contains_rect(*drawn) {
+                            problems.borrow_mut().push(format!("{at}: {words:?} at {drawn:?} is whole in {slides:?}"));
+                        }
+                    }
+                }
+            });
+        }
+        let problems = problems.into_inner();
+        assert!(problems.is_empty(), "{} things are wrong:\n{}", problems.len(), problems.join("\n"));
+    }
+
     #[test]
     fn a_small_window_shows_the_whole_layout_smaller_with_every_key_that_must_stay() {
         use crate::i18n::{Language, with_language};
@@ -16647,19 +16743,7 @@ mod tests {
                         let output = ctx.run_ui(raw, |ui| {
                             home_ui(ui, &show, &mut state, &Theme::builtin(), &mut |_| None, Preview::default(), None);
                         });
-                        panels = output
-                            .shapes
-                            .iter()
-                            .filter_map(|clipped| match &clipped.shape {
-                                egui::Shape::Rect(rect) if rect.fill == crate::studio::PANEL => Some(rect.rect),
-                                _ => None,
-                            })
-                            // A column begins under the top bar; the slides' one ends where the
-                            // media section begins.
-                            .filter(|rect| {
-                                rect.min.y <= crate::studio::TOP_BAR + 1.0 && rect.height() > laid_out.y * 0.25
-                            })
-                            .collect();
+                        panels = columns_in(&output.shapes, laid_out);
                         texts.clear();
                         output.shapes.iter().for_each(|clipped| sized_texts_in(&clipped.shape, &mut texts));
                         output.drop_without_applying_deltas();
@@ -16667,8 +16751,6 @@ mod tests {
                     // The three columns stand side by side inside the window, none over another,
                     // and the middle one, the slides, is the widest of the three in a window of
                     // the least size or more, with three tenths of it or more.
-                    panels.sort_by(|a, b| a.min.x.total_cmp(&b.min.x).then(b.height().total_cmp(&a.height())));
-                    panels.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 1.0);
                     if panels.len() != 3 {
                         problems.borrow_mut().push(format!("{at}: three columns: {panels:?}"));
                         continue;
