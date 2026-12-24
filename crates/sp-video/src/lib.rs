@@ -1584,8 +1584,7 @@ impl Player {
         }
         next.play();
         self.fps_told = next.fps();
-        self.pace.set_fps(self.fps_told);
-        self.pace.break_run();
+        self.pace.takes_over(self.fps_told);
         let old = std::mem::replace(&mut self.engine, next);
         *self.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = self.engine.source();
         self.opened = Instant::now();

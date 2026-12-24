@@ -225,6 +225,14 @@ impl Pace {
         self.counts().minute.fps = fps;
     }
 
+    /// Another file takes over, of this many pictures a second: the next picture begins a new
+    /// run, and whether it keeps up is looked at afresh.
+    pub(crate) fn takes_over(&self, fps: f64) {
+        self.set_fps(fps);
+        self.break_run();
+        self.counts().keeps_up = KeepsUp::default();
+    }
+
     /// FFmpeg has given a picture.
     pub(crate) fn decoded(&self) {
         let mut counts = self.counts();
@@ -491,6 +499,25 @@ mod tests {
         assert_eq!(look(60.0, &[21; 45]), [], "21 of the 30 a second that are smooth");
         every.set(Some(4.0));
         assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)), "half of what there is");
+    }
+
+    /// What one file did isn't held against the next, which takes over between two looks.
+    #[test]
+    fn the_file_that_takes_over_is_looked_at_afresh() {
+        let (pace, start) = (pace(30.0), Instant::now());
+        for second in 0..32u32 {
+            let shown = if second < 15 { 5 } else { 30 };
+            if second == 15 {
+                pace.takes_over(30.0);
+            }
+            pace.tick_now(true, start + Duration::from_secs(second.into()), &|_, _, _| None);
+            for n in 0..shown {
+                let at = f64::from(second) + f64::from(n) / f64::from(shown);
+                let due = start + Duration::from_secs_f64(at);
+                pace.taken_now(at, due, due);
+            }
+            assert_eq!(pace.take_behind(), None, "{second}");
+        }
     }
 
     #[test]
