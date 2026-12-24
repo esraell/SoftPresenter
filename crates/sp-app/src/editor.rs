@@ -414,6 +414,12 @@ pub fn holds_label(object: &Object) -> String {
     }
 }
 
+/// The box of a template that this object of its slide is, if it is one for a slide's words.
+fn words_box_of<'a>(template: &'a sp_model::ThemeTemplate, object: &Object) -> Option<&'a sp_model::BoxStyle> {
+    let role = object.role.as_ref().filter(|_| is_text(object) && !object.is_linked_text())?;
+    template.style_for(role)
+}
+
 /// What the window calls a template's text box that holds no slide's words.
 pub fn fixed_text_label() -> &'static str {
     t("editor.role.fixed_text", "Fixed text")
@@ -447,7 +453,30 @@ pub fn template_from_draft(
         .map(|object| object.id)
         .collect();
     draft.keep_layers(|id| !stepped && !known.contains(&id) && !fixed_text.contains(&id));
-    template.with_slide(&draft.slide)
+    let mut now = template.with_slide(&draft.slide);
+    // A size smaller than a box's least size takes that down with it; a bigger one, or a step back,
+    // gives it back.
+    for object in &draft.slide.objects {
+        let Some(role) = object.role.as_ref().filter(|_| is_text(object) && !object.is_linked_text()) else { continue };
+        let Some(look) = now.boxes.iter_mut().find(|look| look.role == *role) else { continue };
+        match draft.least_sizes.iter().find(|(id, _)| *id == object.id) {
+            Some((_, least)) => look.min_size = least.min(look.size),
+            None => draft.least_sizes.push((object.id, look.min_size)),
+        }
+    }
+    // Each text box keeps its whole look on the draft, as the template opens. A change leaves only
+    // what differs from the template as it was; the template has just taken that change, so an
+    // Undo step holding only the difference would give back nothing else.
+    for object in &mut draft.slide.objects {
+        let look = match object.role.as_ref().filter(|_| !object.is_linked_text()) {
+            Some(role) => now.style_for(role).map(TextStyle::all),
+            None => now.objects.iter().find(|kept| kept.id == object.id).and_then(Object::text_style).cloned(),
+        };
+        if let (Some(look), Some(style)) = (look, object.text_style_mut()) {
+            *style = look;
+        }
+    }
+    now
 }
 
 /// Settles what the text boxes of a template's slide hold after a change in the Theme Editor,
@@ -605,6 +634,9 @@ pub struct EditDraft {
     /// words there are the slide's own), so they move past the text boxes all at once, and a text
     /// box stays among the text boxes.
     pub layered: bool,
+    /// On a theme's layout, the least size each text box shrinks its words to, by the box's id, as it
+    /// was before a smaller size chosen here took it down: a size taken back gives it back.
+    least_sizes: Vec<(Uuid, f32)>,
 }
 
 /// What a look set for the whole box means for the words: a setting the controls changed from
@@ -679,6 +711,100 @@ pub fn clear_spans_for_changes(
     }
     if after.fill != before.fill {
         clear(spans, length, |s| s.fill = None);
+    }
+}
+
+/// What was chosen in the inspector in one frame, also where the box it shows had it already: with
+/// several boxes picked, the others take it all the same ([`EditDraft::share_change`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chosen {
+    /// The look of the words as the inspector has it, when one of these controls may have set it.
+    pub look: Option<sp_model::BoxStyle>,
+    /// The controls used, by the names the inspector's controls have (their salts).
+    pub controls: Vec<String>,
+}
+
+impl Chosen {
+    /// Gives another box's words what was chosen for them, and nothing beside it: the colour of a
+    /// shadow, or where a gradient runs to, only to a box that has one.
+    fn give_look(&self, look: &mut sp_model::BoxStyle) {
+        let Some(now) = &self.look else { return };
+        for control in &self.controls {
+            match control.as_str() {
+                "font family" => look.font_family.clone_from(&now.font_family),
+                "font weight" => look.weight = now.weight,
+                "text colour" => look.fill = now.fill,
+                "text gradient kind" if !now.gradient.on() || look.gradient.on() => {
+                    look.gradient.kind = now.gradient.kind;
+                }
+                "text gradient" if look.gradient.on() => look.gradient.to = now.gradient.to,
+                "align" => look.align = now.align,
+                "align down" => look.valign = now.valign,
+                "text outline" => look.outline_color = now.outline_color,
+                "text shadow" if look.shadow => look.shadow_look.color = now.shadow_look.color,
+                "scaling" => look.scaling = now.scaling,
+                "caps" => look.caps = now.caps,
+                "line transform" => look.line_transform = now.line_transform,
+                "list" => look.list = now.list,
+                "scroll" => look.scroll = now.scroll,
+                "band" => {
+                    look.line_fill.on = now.line_fill.on;
+                    if now.line_fill.on {
+                        look.line_fill.color = now.line_fill.color;
+                    }
+                }
+                "line fill" if look.line_fill.on => look.line_fill.full_width = now.line_fill.full_width,
+                _ => {}
+            }
+        }
+    }
+
+    /// The same for a box's gradient, which the first box has as `now`: its kind, or the colour it
+    /// runs to.
+    fn give_gradient(&self, now: Option<sp_model::Gradient>, gradient: &mut Option<sp_model::Gradient>) {
+        let kind = self.used(&["fill gradient kind"]);
+        match (now, gradient.as_mut()) {
+            (Some(now), Some(gradient)) => {
+                if kind {
+                    gradient.kind = now.kind;
+                }
+                if self.used(&["fill gradient"]) {
+                    gradient.to = now.to;
+                }
+            }
+            (None, Some(_)) if kind => *gradient = None,
+            _ => {}
+        }
+    }
+
+    /// The same for how a box comes on or goes off: its effect, its side and when it starts, by the
+    /// names of those three lists.
+    fn give_build(
+        &self,
+        [effect, side, start]: [&str; 3],
+        now: Option<sp_model::Build>,
+        build: &mut Option<sp_model::Build>,
+    ) {
+        match (now, build.as_mut()) {
+            (Some(now), Some(build)) => {
+                if self.used(&[effect]) {
+                    build.effect = now.effect;
+                }
+                if self.used(&[side]) {
+                    build.direction = now.direction;
+                }
+                if self.used(&[start]) {
+                    build.on_click = now.on_click;
+                }
+            }
+            (None, Some(_)) if self.used(&[effect]) => *build = None,
+            _ => {}
+        }
+    }
+
+    /// Whether one of these controls was used.
+    fn used(&self, controls: &[&str]) -> bool {
+        self.controls.iter().any(|control| controls.contains(&control.as_str()))
     }
 }
 
@@ -772,12 +898,16 @@ impl EditDraft {
             stepped: false,
             keeps_roles: false,
             layered: false,
+            least_sizes: Vec::new(),
         }
     }
 
     /// A draft of one of a theme's layouts, as the Theme Editor works on it (see `layered`).
     pub fn of_template(template: &sp_model::ThemeTemplate, which: usize) -> EditDraft {
-        EditDraft { layered: true, ..EditDraft::of_slide(template.as_slide(sample_words()), which) }
+        let slide = template.as_slide(sample_words());
+        let least = |object: &Object| Some((object.id, words_box_of(template, object)?.min_size));
+        let least_sizes = slide.objects.iter().filter_map(least).collect();
+        EditDraft { layered: true, least_sizes, ..EditDraft::of_slide(slide, which) }
     }
 
     /// Testing aid (`SOFTPRESENTER_TYPING_IN`): the first time the draft has a box of words called
@@ -817,6 +947,15 @@ impl EditDraft {
         if self.layered {
             for object in self.slide.objects.iter_mut().filter(|object| is_words_box(object)) {
                 if let Some(old) = was.slide.objects.iter().find(|old| is_words_box(old) && old.role == object.role) {
+                    let size = object.text_style().and_then(|style| style.size);
+                    let had = was.least_sizes.iter().find(|(id, _)| *id == old.id).map(|(_, least)| *least);
+                    if let Some((id, least)) = self.least_sizes.iter_mut().find(|(id, _)| *id == object.id) {
+                        *id = old.id;
+                        // At its size, it is there because the size took it down.
+                        if let Some(had) = had.filter(|_| size == Some(*least)) {
+                            *least = least.max(had);
+                        }
+                    }
                     object.id = old.id;
                 }
             }
@@ -1201,9 +1340,10 @@ impl EditDraft {
     /// Makes the change just made to the first selected object to every other selected one:
     /// the same change of look, of opacity, turn and fill, and the same move and change of
     /// size. `before` is the first selected object as it was. Words and names are not shared.
-    pub fn share_change(&mut self, theme: &Theme, before: &Object) {
+    /// What was `chosen` in the inspector goes to them all, also when the first had it already.
+    pub fn share_change(&mut self, theme: &Theme, before: &Object, chosen: &Chosen) {
         let Some(after) = self.selected_object().cloned() else { return };
-        if self.also.is_empty() || after == *before {
+        if self.also.is_empty() || (after == *before && *chosen == Chosen::default()) {
             return;
         }
         let template = theme.template_for(&self.slide);
@@ -1220,23 +1360,46 @@ impl EditDraft {
             if before.rotation != after.rotation {
                 object.rotation = after.rotation;
             }
-            if before.fill != after.fill {
+            if before.fill != after.fill || chosen.used(&["fill"]) {
                 object.fill = after.fill;
             }
+            // Of a line, a shadow, a gradient and a build, what was chosen though the first box had it
+            // goes alone, and only to a box that has one.
             if before.stroke != after.stroke {
                 object.stroke = after.stroke;
+            } else if chosen.used(&["box outline"])
+                && let (Some(line), Some(now)) = (object.stroke.as_mut(), after.stroke)
+            {
+                line.color = now.color;
             }
             if before.shadow != after.shadow {
                 object.shadow = after.shadow;
+            } else if chosen.used(&["box shadow"])
+                && let (Some(shadow), Some(now)) = (object.shadow.as_mut(), after.shadow)
+            {
+                shadow.color = now.color;
             }
             if before.gradient != after.gradient {
                 object.gradient = after.gradient;
+            } else {
+                chosen.give_gradient(after.gradient, &mut object.gradient);
             }
             if before.build_in != after.build_in {
                 object.build_in = after.build_in;
+            } else {
+                let lists = ["build in", "build in side", "build in start"];
+                chosen.give_build(lists, after.build_in, &mut object.build_in);
             }
             if before.build_out != after.build_out {
                 object.build_out = after.build_out;
+            } else {
+                chosen.give_build(["build out", "build out side", ""], after.build_out, &mut object.build_out);
+            }
+            if chosen.used(&["which shape"])
+                && before.kind == after.kind
+                && let ObjectKind::Shape { shape, .. } = &after.kind
+            {
+                object.kind.set_shape(*shape);
             }
             // What makes each the kind it is, where they are of one kind: which shape, how a
             // picture fits, an NDI source's settings.
@@ -1253,8 +1416,9 @@ impl EditDraft {
                     // plain rectangle whether the list or the corner made it so).
                     use sp_model::Shape::{Rectangle, RoundedRect};
                     let between_rectangles = was.is_rectangle() && now.is_rectangle();
-                    let listed =
-                        !between_rectangles || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
+                    let listed = chosen.used(&["which shape"])
+                        || !between_rectangles
+                        || (*was == Rectangle && *now == RoundedRect && now_corner.is_none());
                     if listed || shape.is_rectangle() {
                         (*shape, *corner) = (*now, *now_corner);
                     }
@@ -1263,7 +1427,7 @@ impl EditDraft {
                     ObjectKind::Image { fit: was, .. },
                     ObjectKind::Image { fit: now, .. },
                     ObjectKind::Image { fit, .. },
-                ) if was != now => {
+                ) if was != now || chosen.used(&["picture fit"]) => {
                     *fit = *now;
                 }
                 (
@@ -1271,10 +1435,10 @@ impl EditDraft {
                     ObjectKind::Mirror { scaling: now, sound: now_sound },
                     ObjectKind::Mirror { scaling, sound },
                 ) => {
-                    if was != now {
+                    if was != now || chosen.used(&["mirror fits"]) {
                         *scaling = *now;
                     }
-                    if was_sound != now_sound {
+                    if was_sound != now_sound || chosen.used(&["mirror sound"]) {
                         *sound = *now_sound;
                     }
                 }
@@ -1283,13 +1447,13 @@ impl EditDraft {
                     ObjectKind::Ndi { scaling: now_fit, quality: now_quality, sound: now_sound, .. },
                     ObjectKind::Ndi { scaling, quality, sound, .. },
                 ) => {
-                    if was_fit != now_fit {
+                    if was_fit != now_fit || chosen.used(&["ndi fits"]) {
                         *scaling = *now_fit;
                     }
-                    if was_quality != now_quality {
+                    if was_quality != now_quality || chosen.used(&["ndi quality"]) {
                         *quality = *now_quality;
                     }
-                    if was_sound != now_sound {
+                    if was_sound != now_sound || chosen.used(&["ndi sound"]) {
                         *sound = *now_sound;
                     }
                 }
@@ -1312,16 +1476,20 @@ impl EditDraft {
                 });
             }
             if let (Some(look_before), Some(look_after)) = (&look_before, &look_after)
-                && look_before != look_after
+                && (look_before != look_after || chosen.look.is_some())
             {
                 let role = object.role.clone();
                 if let ObjectKind::Text { style, .. } = &mut object.kind
                     && let Some(base) =
                         template.and_then(|template| template.text_style(role.as_ref(), &TextStyle::default()))
                 {
-                    let mut look = style.over(&base);
+                    let had = style.over(&base);
+                    let mut look = had.clone();
                     look.follow_change(look_before, look_after);
-                    *style = TextStyle::between(&base, &look);
+                    chosen.give_look(&mut look);
+                    if look != had {
+                        *style = TextStyle::between(&base, &look);
+                    }
                 }
             }
         }
@@ -2563,13 +2731,174 @@ mod tests {
         let ObjectKind::Text { style, .. } = &mut first.kind else { panic!("a text object") };
         style.italic = Some(true);
         let other_before = object_frame(&d.slide, &d.slide.objects[1], &theme);
-        d.share_change(&theme, &before);
+        d.share_change(&theme, &before, &super::Chosen::default());
         let other = &d.slide.objects[1];
         let ObjectKind::Text { style, .. } = &other.kind else { panic!("a text object") };
         assert_eq!((style.italic, other.opacity), (Some(true), 0.5));
         assert_eq!(other.frame.unwrap().y, other_before.y + 30.0);
         // Its own colour and size were not touched.
         assert_eq!((style.fill, style.size), (None, None));
+    }
+
+    /// A colour chosen that the first object picked has already goes to the others all the same;
+    /// one nobody chose goes nowhere.
+    #[test]
+    fn what_was_chosen_reaches_the_others_though_the_first_had_it() {
+        let theme = Theme::builtin();
+        let mut d = draft();
+        d.add_shape(sp_model::Shape::Ellipse);
+        let first = d.selected.expect("added");
+        d.add_shape(sp_model::Shape::Star);
+        let second = d.selected.expect("added");
+        d.select_only(Some(first));
+        d.toggle_selected(second);
+        let red = Some(sp_model::Rgba::rgb(200, 0, 0));
+        d.selected_object_mut().expect("picked").fill = red;
+        let before = d.selected_object().cloned().expect("picked");
+        let fill = |d: &EditDraft| d.slide.objects.iter().find(|o| o.id == second).expect("there").fill;
+        d.share_change(&theme, &before, &super::Chosen::default());
+        assert_ne!(fill(&d), red);
+        d.share_change(&theme, &before, &super::Chosen { controls: vec!["fill".to_owned()], ..Default::default() });
+        assert_eq!(fill(&d), red);
+    }
+
+    /// Of an outline, a shadow, a gradient and a build, a click on what the first box has already gives
+    /// the others that one value, and nothing to a box without one; the same for the words'.
+    #[test]
+    fn a_value_the_first_box_had_already_goes_alone_and_makes_nothing_new() {
+        use sp_model::{Build, BuildEffect, Gradient, GradientKind, Rgba, Shadow, StrokeLook};
+        let theme = Theme::builtin();
+        let mut d = draft();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            d.add_shape(sp_model::Shape::Ellipse);
+            ids.push(d.selected.expect("added"));
+        }
+        let (red, blue) = (Rgba::rgb(200, 0, 0), Rgba::rgb(0, 0, 200));
+        let linear = Gradient { kind: GradientKind::Linear, to: red, angle: 45.0 };
+        let radial = Gradient { kind: GradientKind::Radial, to: blue, angle: 10.0 };
+        let click = Build { on_click: true, seconds: 2.0, ..Build::of(BuildEffect::Fly) };
+        let other = Build { seconds: 1.0, ..Build::of(BuildEffect::Dissolve) };
+        let looks = [
+            (
+                Some(StrokeLook { width: 4.0, color: red }),
+                Some(Shadow { color: red, ..Shadow::default() }),
+                linear,
+                click,
+            ),
+            (
+                Some(StrokeLook { width: 9.0, color: blue }),
+                Some(Shadow { blur: 3.0, ..Shadow::default() }),
+                radial,
+                other,
+            ),
+        ];
+        for (id, (stroke, shadow, gradient, build)) in ids.iter().zip(looks) {
+            let object = d.slide.objects.iter_mut().find(|object| object.id == *id).expect("there");
+            (object.stroke, object.shadow) = (stroke, shadow);
+            (object.gradient, object.build_in) = (Some(gradient), Some(build));
+        }
+        let bare = d.slide.objects.iter_mut().find(|object| object.id == ids[2]).expect("there");
+        (bare.stroke, bare.shadow, bare.gradient, bare.build_in) = (None, None, None, None);
+        let bare = bare.clone();
+        d.select_only(Some(ids[0]));
+        d.toggle_selected(ids[1]);
+        d.toggle_selected(ids[2]);
+        let before = d.selected_object().cloned().expect("picked");
+        let controls = ["box outline", "box shadow", "fill gradient", "build in start"].map(str::to_owned).to_vec();
+        d.share_change(&theme, &before, &super::Chosen { controls, ..Default::default() });
+        let there = |d: &EditDraft, id| d.slide.objects.iter().find(|object| object.id == id).cloned().expect("there");
+        let second = there(&d, ids[1]);
+        assert_eq!(second.stroke, Some(StrokeLook { width: 9.0, color: red }));
+        assert_eq!(second.shadow, Some(Shadow { color: red, blur: 3.0, ..Shadow::default() }));
+        assert_eq!(second.gradient, Some(Gradient { to: red, ..radial }));
+        assert_eq!(second.build_in, Some(Build { on_click: true, ..other }));
+        assert_eq!(there(&d, ids[2]), bare);
+
+        let mut look = theme.templates[0].boxes[0].clone();
+        (look.shadow, look.gradient, look.line_fill.on) = (true, linear, true);
+        look.shadow_look.color = red;
+        let controls = ["text shadow", "text gradient", "line fill"].map(str::to_owned).to_vec();
+        let chosen = super::Chosen { look: Some(look), controls };
+        let mut own = theme.templates[0].boxes[1].clone();
+        (own.shadow, own.gradient, own.line_fill.on) = (false, Gradient::default(), false);
+        let had = own.clone();
+        chosen.give_look(&mut own);
+        assert_eq!(own, had);
+        (own.shadow, own.gradient) = (true, radial);
+        let blur = own.shadow_look.blur;
+        chosen.give_look(&mut own);
+        assert_eq!((own.shadow_look.color, own.shadow_look.blur), (red, blur));
+        assert_eq!(own.gradient, Gradient { to: red, ..radial });
+    }
+
+    /// A size below the least a box shrinks its words to takes that down with it; a step back gives
+    /// it back, also once the theme was changed from outside the editor meanwhile.
+    #[test]
+    fn undo_on_a_template_gives_back_the_least_size() {
+        use sp_model::Role;
+        let mut template = Theme::builtin().templates[0].clone();
+        let mut d = EditDraft::of_template(&template, 0);
+        let main = d.slide.objects.iter().find(|object| object.role == Some(Role::primary())).map(|o| o.id);
+        d.select_only(main);
+        let sizes = |template: &sp_model::ThemeTemplate| {
+            let look = template.style_for(&Role::primary()).expect("the Main box");
+            (look.size, look.min_size)
+        };
+        let (size, least) = sizes(&template);
+        assert!(least > 12.0 && size > least);
+        let theme = Theme { templates: vec![template.clone()], ..Theme::builtin() };
+        let before = d.slide.clone();
+        d.record();
+        assert!(d.restyle(&theme, |look| look.size = 12.0));
+        template = super::template_from_draft(&template, &before, &mut d);
+        assert_eq!(sizes(&template), (12.0, 12.0));
+        let (undo, redo) = (d.undo.clone(), d.redo.clone());
+        d = EditDraft { undo, redo, ..EditDraft::of_template(&template, 0).going_on(&d) };
+        for (redo, wanted) in [(false, (size, least)), (true, (12.0, 12.0)), (false, (size, least))] {
+            let before = d.slide.clone();
+            assert!(if redo { d.redo() } else { d.undo() });
+            template = super::template_from_draft(&template, &before, &mut d);
+            d.stepped = false;
+            assert_eq!(sizes(&template), wanted);
+        }
+    }
+
+    /// In the Theme Editor the template takes each change at once: a step back still gives the
+    /// box the look it had, and no more than the last change is undone.
+    #[test]
+    fn undo_on_a_template_gives_back_the_boxs_whole_look() {
+        use sp_model::{Align, Role, VAlign};
+        let mut template = Theme::builtin().templates[0].clone();
+        let mut d = EditDraft::of_template(&template, 0);
+        let main = d.slide.objects.iter().find(|object| object.role == Some(Role::primary())).map(|o| o.id);
+        d.select_only(main);
+        let lined_up = |template: &sp_model::ThemeTemplate| {
+            let look = template.style_for(&Role::primary()).expect("the Main box");
+            (look.align, look.valign)
+        };
+        assert_eq!(lined_up(&template), (Align::Center, VAlign::Middle));
+        let changes: [fn(&mut sp_model::BoxStyle); 2] =
+            [|look| look.align = Align::Left, |look| look.valign = VAlign::Top];
+        for change in changes {
+            let theme = Theme { templates: vec![template.clone()], ..Theme::builtin() };
+            let before = d.slide.clone();
+            d.record();
+            assert!(d.restyle(&theme, change));
+            template = super::template_from_draft(&template, &before, &mut d);
+        }
+        assert_eq!(lined_up(&template), (Align::Left, VAlign::Top));
+        let mut step = |redo: bool| {
+            let before = d.slide.clone();
+            assert!(if redo { d.redo() } else { d.undo() });
+            template = super::template_from_draft(&template, &before, &mut d);
+            d.stepped = false;
+            lined_up(&template)
+        };
+        assert_eq!(step(false), (Align::Left, VAlign::Middle));
+        assert_eq!(step(false), (Align::Center, VAlign::Middle));
+        assert_eq!(step(true), (Align::Left, VAlign::Middle));
+        assert_eq!(step(true), (Align::Left, VAlign::Top));
     }
 
     #[test]
@@ -2671,7 +3000,7 @@ mod tests {
             let before = d.selected_object().cloned().expect("picked");
             d.record();
             change(&mut d.selected_object_mut().expect("picked").kind);
-            d.share_change(&theme, &before);
+            d.share_change(&theme, &before, &super::Chosen::default());
         };
         // Rounder: every rectangle, the plain one too.
         change(&mut d, &|kind| kind.set_corner(0.4));
