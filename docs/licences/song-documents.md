@@ -94,8 +94,13 @@ slide's part and a marked empty one starts the next slide, and where the files a
 facts about the format; none of their code or text was copied. How each of those projects learnt
 them was not looked into.
 
+Version 2009 and older keep the songs in a Paradox table, `Songs.DB`, with the words in `Songs.MB`.
+How such a table is laid out is long published, and was checked by looking at files of that kind.
+SoftPresenter reads them with its own reader (`crates/sp-model/src/song_database/older.rs`); no
+Paradox library is linked.
+
 We did not open or study the EasyWorship program, and no database of anyone's is in this
-repository: the tests make their own, with words written for them. The files are read with
+repository: the tests make their own, with words written for them. The newer files are read with
 SoftPresenter's own SQLite reader (above). They are only ever read; SoftPresenter never writes the
 format. EasyWorship is a trademark of its owner, which has nothing to do with SoftPresenter; it is
 named only to say which songs can be brought across.

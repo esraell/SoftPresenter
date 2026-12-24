@@ -63,7 +63,10 @@ pub mod songbook_examples {
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use song_database::example as song_database_example;
-pub use song_database::{NoWords, StoredSong, read_song_database};
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use song_database::older::example as older_song_database_example;
+pub use song_database::{NoWords, older::read_older_song_database, read_song_database};
 pub use song_text::{
     GROUP_KEYS, clean_box_text, group_color, group_name_in_english, groups_for_key, key_for_group, parse_song_text,
     same_part, to_song_text,

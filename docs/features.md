@@ -505,8 +505,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   name gives (so importing both brings each song once). A songbook saved as XML
   is not read yet, and says so. SoftProjector's Bible files (`.spb`) install as other Bible
   files do (see the Bible page).
-- **Bringing songs across from EasyWorship** (6 and later), which keeps them in `Songs.db` and
-  `SongWords.db`. The
+- **Bringing songs across from EasyWorship**, which keeps them in `Songs.db` and `SongWords.db`
+  (6 and later) or in `Songs.DB` and `Songs.MB` (2009 and older). The
   two files are one library, side by side in the program's data folder. Import files, a drop, a folder
   chosen, Find songs on this computer and `sp song import` all take them, by either file. Each song
   comes with its title, author, copyright, slides and parts. A part keeps its name, in any language,
@@ -519,15 +519,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   locked or changed, and nothing is left beside them. While the program has them open with changes
   waiting, or they change as they are read, nothing comes in, and it says to close EasyWorship
   first. A song that can't come (no words, empty words, letters it can't read) is named with why.
-  The library of an older EasyWorship (`Songs.DB` with `Songs.MB`) is not read yet, and
-  says so. Files that are damaged or made to do harm are refused, or read within limits:
+  A library of 2009 or older doesn't say truly which alphabet its titles are in, so the titles are
+  compared with their songs' words, whose letters are certain. Where that doesn't settle it, the
+  import takes the likeliest and says so, and Find songs shows a title to check. Files that are damaged or made to do harm are refused, or read within limits:
   256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
   the tests, two of them by SQLite itself.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), EasyWorship's libraries (`Songs.db` and `SongWords.db`, above; on Windows also in Public Documents),
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
   folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
   Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose

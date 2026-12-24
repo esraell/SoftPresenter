@@ -629,7 +629,7 @@ pub struct ImportedFile {
     /// The other readings of this file that may already be in the library.
     pub other_keys: Vec<(String, String)>,
     /// The names of its parts that have no words, which aren't in the song
-    /// (`sp_model::StoredSong::wordless`).
+    /// (`sp_model::carried::CarriedSong::wordless`).
     pub wordless: Vec<String>,
 }
 

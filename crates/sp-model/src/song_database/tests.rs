@@ -7,12 +7,12 @@ use super::example::{Song, files, rich_text};
 use super::*;
 use crate::sqlite_read::make::{Table, database};
 
-fn read(songs: &[Song]) -> Vec<StoredSong> {
+fn read(songs: &[Song]) -> Vec<CarriedSong> {
     let (songs, words) = files(songs);
     read_files(&songs, &words).unwrap()
 }
 
-fn read_files(songs: &[u8], words: &[u8]) -> Result<Vec<StoredSong>, Reason> {
+fn read_files(songs: &[u8], words: &[u8]) -> Result<Vec<CarriedSong>, Reason> {
     let mut all = Vec::new();
     read_song_database(songs, words, &|| false, &mut |song| all.push(song))?;
     Ok(all)
@@ -229,7 +229,7 @@ fn a_song_with_letters_that_cant_be_made_out_is_left_out_and_named() {
     let at = words.windows(2).position(|pair| pair == b"XX").unwrap();
     assert!(read_files(&songs, &words).unwrap()[0].song.is_ok());
     words[at] = 0xd1;
-    assert_eq!(read_files(&songs, &words).unwrap(), [StoredSong::without("One".to_owned(), NoWords::Letters)]);
+    assert_eq!(read_files(&songs, &words).unwrap(), [carried("1".to_owned(), "One".to_owned(), Err(NoWords::Letters))]);
     // A sign its code page has no letter for, and a title that isn't text.
     let all = read(&[Song::new("Two", r"{\rtf1\ansi\ansicpg1252{\pard Light \'81\par}}".to_owned())]);
     assert_eq!(all[0].song, Err(NoWords::Letters));
@@ -288,10 +288,11 @@ fn words_of_no_song_listed_are_said_and_a_column_not_there_is_empty() {
     };
     let all = read_files(&database(&[songs]), &database(&[words])).unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(all[0], StoredSong::without(String::new(), NoWords::Unlisted));
+    assert_eq!(all[0], carried("words 5".to_owned(), String::new(), Err(NoWords::Unlisted)));
     assert_eq!(slides(all[1].song.as_ref().unwrap()), [("", "Слова", "")]);
     assert!(all[1].song.as_ref().unwrap().copyright.is_empty());
     assert_eq!(all[2].song, Err(NoWords::Unlisted));
+    assert_eq!(all.iter().map(|song| song.key.as_str()).collect::<Vec<_>>(), ["words 5", "5", "words 7"]);
 }
 
 #[test]

@@ -15,9 +15,12 @@
 //! Learnt from public descriptions of the files and from other programs that read them, with none
 //! of their code.
 
+pub mod older;
+
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use crate::carried::CarriedSong;
 use crate::import::{section_name, translated_lines, year_and_publisher};
 use crate::reason::Reason;
 use crate::rtf::{Paragraph, rtf_paragraphs};
@@ -56,21 +59,14 @@ pub enum NoWords {
     Damaged,
 }
 
-/// One song of the database: its title (empty when it has none), and the song or why it has no
-/// words.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StoredSong {
-    pub title: String,
-    pub song: Result<Presentation, NoWords>,
-    /// The names of its parts that have no words and aren't another part sung again: they aren't
-    /// in the song, so its order is short of them.
-    pub wordless: Vec<String>,
-}
-
-impl StoredSong {
-    fn without(title: String, why: NoWords) -> StoredSong {
-        StoredSong { title, song: Err(why), wordless: Vec::new() }
-    }
+/// A song as it is handed on: named by `key`, with what became of its words. (Its own title, empty
+/// when it has none, is said even when the words can't come.)
+fn carried(key: String, title: String, made: Result<(Presentation, Vec<String>), NoWords>) -> CarriedSong {
+    let (song, wordless) = match made {
+        Ok((song, wordless)) => (Ok(song), wordless),
+        Err(why) => (Err(why), Vec::new()),
+    };
+    CarriedSong { key, library: None, title, song, behind: Vec::new(), boxes: Vec::new(), wordless, left: Vec::new() }
 }
 
 /// What `Songs.db` says of a song.
@@ -80,13 +76,13 @@ struct Details {
 }
 
 /// Reads every song of the two files (their bytes, whole), handing each to `each` until `until`
-/// says to stop. An error is about a whole file: damaged, not of this kind, or holding more than
+/// says to stop, named by its row's number. An error is about a whole file: damaged, not of this kind, or holding more than
 /// any church's songs. A damaged one is found out before any song is handed on.
 pub fn read_song_database(
     songs: &[u8],
     words: &[u8],
     until: &dyn Fn() -> bool,
-    each: &mut dyn FnMut(StoredSong),
+    each: &mut dyn FnMut(CarriedSong),
 ) -> Result<(), Reason> {
     let mut listed = songs_listed(songs, until)?;
     if until() {
@@ -109,9 +105,9 @@ pub fn read_song_database(
             Some(Value::Text(id)) => id.trim().parse().ok(),
             _ => None,
         };
-        let Some(details) = id.and_then(|id| listed.remove(&id)) else {
+        let Some((id, details)) = id.and_then(|id| listed.remove_entry(&id)) else {
             // Words left by a song taken off the list (or a song's second words): said, not lost.
-            each(StoredSong::without(String::new(), NoWords::Unlisted));
+            each(carried(format!("words {}", row.rowid), String::new(), Err(NoWords::Unlisted)));
             return true;
         };
         let title = details.title.clone();
@@ -121,10 +117,7 @@ pub fn read_song_database(
             Some(Value::Blob(words)) => song_of(details, &words),
             _ => Err(NoWords::Empty),
         };
-        let stored = match song {
-            Ok((song, wordless)) => StoredSong { title, song: Ok(song), wordless },
-            Err(why) => StoredSong::without(title, why),
-        };
+        let stored = carried(id.to_string(), title, song);
         slides += stored.song.as_ref().map_or(0, Presentation::slide_count);
         too_many = slides > ALL_SLIDES;
         each(stored);
@@ -136,11 +129,11 @@ pub fn read_song_database(
     // The songs the words' file has nothing for, in the list's order.
     let mut without: Vec<(i64, Details)> = listed.into_iter().collect();
     without.sort_by_key(|(id, _)| *id);
-    for (_, details) in without {
+    for (id, details) in without {
         if until() {
             break;
         }
-        each(StoredSong::without(details.title, NoWords::Missing));
+        each(carried(id.to_string(), details.title, Err(NoWords::Missing)));
     }
     Ok(())
 }
@@ -216,7 +209,7 @@ struct Part {
 }
 
 /// One song, from what is said of it and its words as they are kept, with the names of its parts
-/// that have no words (see [`StoredSong::wordless`]).
+/// that have no words (see [`CarriedSong::wordless`]).
 fn song_of(details: Details, words: &[u8]) -> Result<(Presentation, Vec<String>), NoWords> {
     let read = rtf_paragraphs(words);
     // Bytes that are no letter (in the words' code page, or the database's own encoding) come as

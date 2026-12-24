@@ -53,6 +53,14 @@ pub enum Reason {
     /// A table with more columns than any.
     TooManyColumns,
 
+    // A song library in tables of the older kind (`song_database::older`).
+    /// It isn't a table of the kind an older song library is.
+    NotOlderLibrary,
+    /// An older song library cut short or damaged.
+    OlderDamaged,
+    /// An older song library kept with a password.
+    Password,
+
     // SoftProjector's songbooks.
     /// A songbook saved as XML.
     XmlSongbook,
@@ -142,6 +150,9 @@ impl fmt::Display for Reason {
             Reason::ComputedColumns => "it has computed columns, which aren't read",
             Reason::UnclearTable => "how it was made isn't a statement SoftPresenter can follow",
             Reason::TooManyColumns => "it has more columns than any table",
+            Reason::NotOlderLibrary => "it isn't a song library SoftPresenter can read",
+            Reason::OlderDamaged => "the library is damaged or cut short",
+            Reason::Password => "it is protected with a password",
             Reason::XmlSongbook => "it is a songbook saved as XML, which SoftPresenter doesn't read yet",
             Reason::TextTooLarge => "it is larger than any songbook",
             Reason::TooManySongs => "it has more songs than any songbook",
@@ -241,6 +252,9 @@ pub fn one_of_each() -> Vec<Reason> {
         Reason::ComputedColumns,
         Reason::UnclearTable,
         Reason::TooManyColumns,
+        Reason::NotOlderLibrary,
+        Reason::OlderDamaged,
+        Reason::Password,
         Reason::XmlSongbook,
         Reason::TextTooLarge,
         Reason::TooManySongs,
@@ -280,6 +294,9 @@ pub fn one_of_each() -> Vec<Reason> {
             | Reason::ComputedColumns
             | Reason::UnclearTable
             | Reason::TooManyColumns
+            | Reason::NotOlderLibrary
+            | Reason::OlderDamaged
+            | Reason::Password
             | Reason::XmlSongbook
             | Reason::TextTooLarge
             | Reason::TooManySongs

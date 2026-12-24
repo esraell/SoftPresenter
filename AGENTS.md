@@ -405,9 +405,10 @@ process, and nextest gives each test a process of its own). One test alone:
   and column names, how a song's text is split, the lines of a Bible file); none of its code is
   used, and SoftProjector may be named where the importer says what it reads. SoftProjector's
   saved schedules (`.spsc`) are allowed as a source on the same terms, and so, agreed by the
-  owner on 23 December 2026, are EasyWorship's song libraries (`Songs.db` and `SongWords.db`):
+  owner on 23 December 2026, are EasyWorship's song libraries (`Songs.db` and `SongWords.db`, and
+  the older `Songs.DB` and `Songs.MB`, a Paradox table):
   their layout is learnt from public descriptions of the files and from open-source programs that
-  read them, as facts, with none of their code or text. The databases are SQLite files, read by
+  read them, as facts, with none of their code or text. The newer databases are SQLite files, read by
   SoftPresenter's own reader
   (`crates/sp-model/src/sqlite_read.rs`), written from SQLite's published description of the
   file: no SQLite library is linked and no SQLite tool is run, on any system. For people

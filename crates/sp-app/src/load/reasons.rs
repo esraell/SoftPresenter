@@ -29,8 +29,6 @@ pub enum Why {
     OpenElsewhere,
     /// A library kept in two files side by side, without the other one.
     OtherFileMissing,
-    /// A library of an older version of the program, kept another way.
-    OlderLibrary,
     /// What the songbook's reader said.
     Reader(Reason),
 }
@@ -65,11 +63,6 @@ impl Why {
             Why::OtherFileMissing => t(
                 "notices.import.why.other_file_missing",
                 "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
-            )
-            .to_owned(),
-            Why::OlderLibrary => t(
-                "notices.import.why.older_library",
-                "it is from an older version of EasyWorship, which SoftPresenter doesn't read yet",
             )
             .to_owned(),
             Why::System(said) => said.clone(),
@@ -156,6 +149,11 @@ pub fn words(reason: &Reason) -> String {
         Reason::TooManyColumns => {
             fixed(t("notices.import.reason.too_many_columns", "it has more columns than any table"))
         }
+        Reason::NotOlderLibrary => {
+            fixed(t("notices.import.reason.not_older_library", "it isn't a song library SoftPresenter can read"))
+        }
+        Reason::OlderDamaged => fixed(t("notices.import.reason.older_damaged", "the library is damaged or cut short")),
+        Reason::Password => fixed(t("notices.import.reason.password", "it is protected with a password")),
         Reason::XmlSongbook => fixed(t(
             "notices.import.reason.xml_songbook",
             "it is a songbook saved as XML, which SoftPresenter doesn't read yet",
@@ -355,7 +353,6 @@ mod tests {
             Why::NotAllowed,
             Why::OpenElsewhere,
             Why::OtherFileMissing,
-            Why::OlderLibrary,
         ] {
             let english = why.english();
             for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {

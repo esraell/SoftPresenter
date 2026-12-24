@@ -1,5 +1,6 @@
-//! A song library EasyWorship (6 and later) keeps in two databases side by side, `Songs.db` and
-//! `SongWords.db` (`sp_model::read_song_database` reads them): telling the pair from any other
+//! A song library EasyWorship keeps in two databases side by side, `Songs.db` and `SongWords.db`
+//! (6 and later: `sp_model::read_song_database` reads them) or `Songs.DB` and `Songs.MB` (2009 and
+//! older: `sp_model::read_older_song_database`): telling the pair from any other
 //! file, and reading it without a trace. Both files are opened for reading only and read whole
 //! into memory at once, so nothing of theirs is changed or locked, and no file is left beside
 //! them. While the program has them open with changes not yet in them (a `-wal` or `-journal`
@@ -11,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use super::{Caution, EachSong, Refused, Why};
 use crate::i18n::{count, t, tf, tn};
-use sp_model::{NoWords, StoredSong};
+use sp_model::NoWords;
+use sp_model::carried::{Carried, CarriedSong, Said};
 
 /// The two files' names, in any case.
 const SONGS: &str = "songs.db";
@@ -58,12 +60,12 @@ pub fn is_one(path: &Path) -> bool {
 /// True for a `Songs.db` with its other file beside it, of this kind or the older one: what a
 /// search of the computer lists. Any other `Songs.db` may be any program's.
 pub fn is_library(path: &Path) -> bool {
-    is_named(path, SONGS) && (beside(path, WORDS).is_some() || beside(path, OLDER_WORDS).is_some())
+    is_named(path, SONGS) && words_file(path).is_some()
 }
 
 /// The other file of a `Songs.db`, when it is there.
 pub fn words_file(songs: &Path) -> Option<PathBuf> {
-    beside(songs, WORDS)
+    beside(songs, WORDS).or_else(|| beside(songs, OLDER_WORDS))
 }
 
 /// Takes each `SongWords.db` whose `Songs.db` is among the files too out of them: the two are one
@@ -80,7 +82,10 @@ fn folder_of(file: &Path) -> Option<PathBuf> {
 
 /// Every song of the library `path` is a file of, handed to `each` as it is made, with those
 /// that can't come and why. `until` is asked while the files are read too, a piece at a time.
-pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(StoredSong)) -> Result<(), Refused> {
+/// After them, that it isn't certain which alphabet the titles are in, when it isn't.
+pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Carried)) -> Result<(), Refused> {
+    /// The longest title given to show, in letters.
+    const EXAMPLE: usize = 60;
     let refused = |why: Why| {
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         let said = match &why {
@@ -99,12 +104,19 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Sto
     };
     let songs = if is_named(path, WORDS) { beside(path, SONGS) } else { Some(path.to_owned()) };
     let Some(songs) = songs else { return Err(refused(Why::OtherFileMissing)) };
-    let Some(words) = beside(&songs, WORDS) else {
-        let older = beside(&songs, OLDER_WORDS).is_some();
-        return Err(refused(if older { Why::OlderLibrary } else { Why::OtherFileMissing }));
-    };
+    let Some(words) = words_file(&songs) else { return Err(refused(Why::OtherFileMissing)) };
+    let older = is_named(&words, OLDER_WORDS);
     let Some((songs, words)) = read_both(&songs, &words, until, &|| {}).map_err(refused)? else { return Ok(()) };
-    sp_model::read_song_database(&songs, &words, until, each).map_err(|reason| refused(Why::Reader(reason)))
+    let mut song = |song: CarriedSong| each(Carried::Song(Box::new(song)));
+    let read = if older {
+        sp_model::read_older_song_database(&songs, &words, until, &mut song)
+    } else {
+        sp_model::read_song_database(&songs, &words, until, &mut song).map(|()| None)
+    };
+    if let Some(title) = read.map_err(|reason| refused(Why::Reader(reason)))? {
+        each(Carried::Said(Said::UnsureLetters { example: title.chars().take(EXAMPLE).collect() }));
+    }
+    Ok(())
 }
 
 /// What a file looks like from outside, to tell whether it changed.
@@ -179,10 +191,23 @@ pub fn no_words(why: NoWords) -> &'static str {
         NoWords::Empty => t("notices.import.no_words.empty", "its words are empty"),
         NoWords::TooLong => t("notices.import.no_words.too_long", "it is too long to be a song"),
         NoWords::Letters => t("notices.import.no_words.letters", "some of its letters can\u{2019}t be read"),
+        NoWords::Damaged => t("notices.import.no_words.damaged", "its words are damaged in the file"),
         NoWords::Unlisted => {
             t("notices.import.no_words.unlisted", "words left there of a song that is no longer in the list")
         }
     }
+}
+
+/// What an import of files says when it isn't certain which alphabet a library's titles are in.
+/// Without one of them, as what it says goes into the log too (Find's row shows one,
+/// `load::said_words`).
+fn titles_unsure(path: &Path) -> String {
+    let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    tf(
+        "notices.import.titles_unsure",
+        "It isn\u{2019}t certain which alphabet the titles in {name} are in: check that they came in right.",
+        &[("name", &name)],
+    )
 }
 
 /// The title a song left out is named by.
@@ -218,18 +243,24 @@ pub fn wordless_words(songs: &[(String, Vec<String>)]) -> Option<String> {
 pub(super) fn import(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     const NAMED: usize = 5;
     let (mut came, mut left, mut wordless) = (0_usize, Vec::new(), Vec::new());
-    read_each(path, until, &mut |stored| match stored.song {
-        Ok(song) => {
-            came += 1;
-            if !stored.wordless.is_empty() {
-                wordless.push((song.title.clone(), stored.wordless));
+    let mut unsure = None;
+    read_each(path, until, &mut |carried| match carried {
+        Carried::Song(stored) => match stored.song {
+            Ok(song) => {
+                came += 1;
+                if !stored.wordless.is_empty() {
+                    wordless.push((song.title.clone(), stored.wordless));
+                }
+                each(song, None);
             }
-            each(song, None);
-        }
-        Err(why) => left.push((stored.title, why)),
+            Err(why) => left.push((stored.title, why)),
+        },
+        Carried::Said(Said::UnsureLetters { .. }) => unsure = Some(titles_unsure(path)),
+        // This reader hands over nothing else.
+        Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
     })?;
     let caution = |said: String| Caution { short: said.clone(), said, whole_file: false };
-    let mut cautions: Vec<Caution> = wordless_words(&wordless).map(caution).into_iter().collect();
+    let mut cautions: Vec<Caution> = unsure.into_iter().chain(wordless_words(&wordless)).map(caution).collect();
     if left.is_empty() {
         if came == 0 && !until() {
             let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
