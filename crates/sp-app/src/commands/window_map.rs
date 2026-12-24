@@ -936,6 +936,7 @@ mod tests {
             S::DeleteMany(vec![0]),
             S::PasteAfter(vec![slide()]),
             S::InsertMedia { items: vec![0], after: true },
+            S::InsertSlides { slides: vec![slide()], after: true },
             S::AddAfter(vec![slide()]),
             S::Group(vec![0], "Chorus".to_owned()),
             S::Edit(vec![(0, slide())]),

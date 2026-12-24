@@ -424,8 +424,11 @@ impl App {
             if !coming.names.is_empty() {
                 let names = coming.names.join(", ");
                 let words = [("name", names.as_str()), ("n", &counts[0]), ("all", &counts[1])];
-                let part = "{name} ({n} of {all} songs are in the library)";
-                lost.push(crate::i18n::tf("notices.import.part_in", part, &words));
+                lost.push(crate::i18n::tf(
+                    "notices.import.part_in",
+                    "{name} ({n} of {all} songs are in the library)",
+                    &words,
+                ));
             }
         }
         self.with_state(|state| state.libraries_changed |= unsaved);
