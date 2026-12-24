@@ -695,6 +695,12 @@ impl Door {
         self.turn(|state| state.2 = true);
     }
 
+    /// Whether this device's pictures are taken now, without waiting for an answer.
+    fn lets_in(&self, session: u32) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 == Some(session) && !state.2
+    }
+
     /// Waits until this device is let in: true, or false once it has gone. `None` when the
     /// helper has.
     fn enter(&self, session: u32) -> Option<bool> {
@@ -812,9 +818,175 @@ fn read_events(errors: impl Read, to: &Sender<Event>, lines: &Lines, wake: &Wake
     }
 }
 
+/// Held pictures are handed on early beyond this many bytes of them, the oldest first, and past
+/// twice as many the oldest whole ones are left out: six of 1920 x 1080 in colours, all that come
+/// in a tenth of a second at 60 a second.
+const HELD_BYTES: usize = 48 << 20;
+
+/// A picture on its way to the screens: its bytes, when it belongs, and until when it is held.
+struct Coming {
+    picture: Header,
+    bytes: Vec<u8>,
+    at: Option<Instant>,
+    until: Instant,
+}
+
+/// The pictures held until their sound can be heard (`DeviceSound::picture`), so that the thread
+/// that reads the helper goes on to that sound.
+#[derive(Default)]
+struct Holding {
+    waiting: std::collections::VecDeque<Coming>,
+    bytes: usize,
+    /// One is being handed on.
+    handing: bool,
+    /// Nothing more is: the helper has gone, or a picture could not be taken.
+    over: bool,
+    /// Buffers to read the next pictures into.
+    spare: Vec<Vec<u8>>,
+}
+
+impl Holding {
+    fn push(&mut self, coming: Coming) {
+        self.bytes += coming.bytes.len();
+        self.waiting.push_back(coming);
+        while self.bytes > 2 * HELD_BYTES && self.leave_out() {}
+    }
+
+    /// Leaves out the oldest, unless it is the only one, or coded: those after it need it.
+    fn leave_out(&mut self) -> bool {
+        if self.waiting.len() < 2 || self.waiting[0].picture.kind == Kind::Coded {
+            return false;
+        }
+        if let Some(oldest) = self.pop() {
+            self.spare.push(oldest.bytes);
+        }
+        true
+    }
+
+    fn pop(&mut self) -> Option<Coming> {
+        let coming = self.waiting.pop_front()?;
+        self.bytes -= coming.bytes.len();
+        Some(coming)
+    }
+
+    /// The picture to hand on now, or when to look again. Of several whose time has come, the
+    /// newest that needs none of the others.
+    fn next(&mut self, now: Instant) -> Result<Coming, Option<Instant>> {
+        while self.waiting.get(1).is_some_and(|second| second.until <= now) && self.leave_out() {}
+        match self.waiting.front() {
+            Some(first) if first.until <= now || self.bytes > HELD_BYTES => self.pop().ok_or(None),
+            first => Err(first.map(|first| first.until)),
+        }
+    }
+}
+
+/// Between the thread that reads the helper and the screens.
+#[derive(Default)]
+struct Held {
+    holding: Mutex<Holding>,
+    turned: Condvar,
+    taker: Mutex<Taker>,
+}
+
+impl Held {
+    fn holding(&self) -> std::sync::MutexGuard<'_, Holding> {
+        self.holding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self, coming: &mut Coming, shared: &Arc<Shared>, wake: &Waker) -> bool {
+        let Coming { picture, bytes, at, .. } = coming;
+        self.taker.lock().unwrap_or_else(PoisonError::into_inner).take(*picture, *at, bytes, shared, wake)
+    }
+
+    /// A picture came: handed on now, or held; its buffer is changed for another. False when
+    /// nothing is handed on any more.
+    fn came(&self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+        let now = Instant::now();
+        let (at, until) = shared.sound.picture(picture.session, picture.stamp, now);
+        let mut coming = Coming { picture, bytes: std::mem::take(bytes), at, until: until.unwrap_or(now) };
+        let mut holding = self.holding();
+        if holding.over {
+            return false;
+        }
+        // Nothing is held, and none held before it is still on its way.
+        if until.is_none() && holding.waiting.is_empty() && !holding.handing {
+            holding.spare.clear();
+            drop(holding);
+            let taken = self.take(&mut coming, shared, wake);
+            *bytes = coming.bytes;
+            return taken;
+        }
+        holding.push(coming);
+        self.turned.notify_all();
+        // Only coded pictures, none of which can be left out, and a decoder that far behind.
+        while holding.bytes > 2 * HELD_BYTES && holding.waiting.len() > 1 && !holding.over {
+            holding = self.turned.wait(holding).unwrap_or_else(PoisonError::into_inner);
+        }
+        *bytes = holding.spare.pop().unwrap_or_default();
+        !holding.over
+    }
+
+    /// Hands on what is held, each picture at its time, until the reading ends.
+    fn hand_on(&self, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
+        let mut timer = sp_winapi::FineTimer::new();
+        let mut holding = self.holding();
+        while !holding.over {
+            let now = Instant::now();
+            match holding.next(now) {
+                Ok(mut coming) => {
+                    holding.handing = true;
+                    drop(holding);
+                    // Its device may have gone meanwhile.
+                    let taken = !door.lets_in(coming.picture.session) || self.take(&mut coming, shared, wake);
+                    holding = self.holding();
+                    holding.handing = false;
+                    holding.over |= !taken;
+                    if coming.bytes.capacity() > 0 {
+                        holding.spare.push(coming.bytes);
+                    }
+                    self.turned.notify_all();
+                }
+                Err(None) => {
+                    timer.lower();
+                    holding = self.turned.wait(holding).unwrap_or_else(PoisonError::into_inner);
+                }
+                Err(Some(until)) => {
+                    timer.raise();
+                    let wait = until.saturating_duration_since(now);
+                    holding = self.turned.wait_timeout(holding, wait).unwrap_or_else(PoisonError::into_inner).0;
+                }
+            }
+        }
+    }
+}
+
+/// Ends the handing on when the reading ends, however it does.
+struct Reading<'a>(&'a Held);
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.0.holding().over = true;
+        self.0.turned.notify_all();
+    }
+}
+
 /// Reads the helper's messages until it has gone, or sent what is no message.
-fn read_pictures(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
-    let mut taker = Taker::default();
+fn read_pictures(pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker) {
+    let held = Held::default();
+    std::thread::scope(|scope| {
+        let _reading = Reading(&held);
+        let hands_on = std::thread::Builder::new().name("mirror held".to_owned());
+        if let Err(why) = hands_on.spawn_scoped(scope, || held.hand_on(shared, door, wake)) {
+            crate::applog::problem("mirror", &format!("no thread for its pictures: {why}"));
+            shared.broken.store(true, Ordering::Release);
+            wake();
+            return;
+        }
+        read_messages(pictures, shared, door, wake, &held);
+    });
+}
+
+fn read_messages(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wake: &Waker, held: &Held) {
     // The picture that comes in parts, whether it is taken, and how much of it has come.
     let mut open: Option<(Header, bool, usize)> = None;
     let (mut bytes, mut sound) = (Vec::new(), Vec::new());
@@ -870,7 +1042,7 @@ fn read_pictures(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wak
             (Kind::Other(_), _) => None,
             (Kind::Sound, _) => {
                 if taken {
-                    shared.sound.piece(header.session, header.width, header.stamp, &sound);
+                    shared.sound.piece(header.session, header.width, header.stamp, &sound, Instant::now());
                 }
                 None
             }
@@ -887,7 +1059,7 @@ fn read_pictures(mut pictures: impl Read, shared: &Arc<Shared>, door: &Door, wak
             }
         };
         if let Some(picture) = whole
-            && !taker.take(picture, &mut bytes, shared, wake)
+            && !held.came(picture, &mut bytes, shared, wake)
         {
             return;
         }
@@ -909,10 +1081,18 @@ impl Default for Taker {
 }
 
 impl Taker {
-    /// Takes a whole picture; false when the computer's own decoder has failed on it.
-    fn take(&mut self, picture: Header, bytes: &mut Vec<u8>, shared: &Arc<Shared>, wake: &Waker) -> bool {
+    /// Takes a whole picture, which belongs at `stamped`; false when the computer's own decoder has
+    /// failed on it.
+    fn take(
+        &mut self,
+        picture: Header,
+        stamped: Option<Instant>,
+        bytes: &mut Vec<u8>,
+        shared: &Arc<Shared>,
+        wake: &Waker,
+    ) -> bool {
         let Header { kind, width, height, session, stamp, .. } = picture;
-        let stamped = shared.sound.picture(session, stamp);
+        shared.sound.handed(session, stamp, Instant::now());
         match kind {
             Kind::Rgba => {
                 let turn = shared.screen().turn;
@@ -2498,6 +2678,197 @@ mod tests {
         assert_eq!(shared.pictures.load(Ordering::Acquire), 1, "only the next device's");
         assert_eq!(shared.newest().unwrap().1.pixels()[0], 9);
         assert_eq!(shared.sound.take_peaks(), [0.0; 2]);
+    }
+
+    /// A picture of `len` bytes held until `until`, its number in the stamp.
+    fn coming(number: u64, kind: Kind, len: usize, until: Instant) -> Coming {
+        let picture = Header { kind, width: 16, height: 16, session: 1, len, in_parts: false, stamp: number };
+        Coming { picture, bytes: vec![0; len], at: None, until }
+    }
+
+    /// The numbers of the pictures handed on at `now`.
+    fn handed(holding: &mut Holding, now: Instant) -> Vec<u64> {
+        std::iter::from_fn(|| holding.next(now).ok().map(|coming| coming.picture.stamp)).collect()
+    }
+
+    #[test]
+    fn held_pictures_go_on_at_their_times_and_the_last_without_another_behind_it() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut holding = Holding::default();
+        assert!(matches!(holding.next(now), Err(None)));
+        for (number, until) in [(1, 30), (2, 60), (3, 70)] {
+            holding.push(coming(number, Kind::Planes, 384, now + ms(until)));
+        }
+        assert!(matches!(holding.next(now), Err(Some(until)) if until == now + ms(30)));
+        assert_eq!(handed(&mut holding, now + ms(30)), [1]);
+        // Two whose time has come: the newer. (One whose sound is no longer heard waits behind
+        // those before it, never past them.)
+        holding.push(coming(4, Kind::Planes, 384, now + ms(31)));
+        assert!(handed(&mut holding, now + ms(59)).is_empty());
+        assert_eq!(handed(&mut holding, now + ms(75)), [4]);
+        assert!(matches!(holding.next(now + ms(75)), Err(None)) && holding.bytes == 0);
+        // Coded ones all go on, in their order: each needs the one before.
+        for number in 5..9 {
+            holding.push(coming(number, Kind::Coded, 100, now + ms(80)));
+        }
+        assert_eq!(handed(&mut holding, now + ms(90)), [5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn what_is_held_is_bounded_and_a_computer_that_keeps_up_loses_none() {
+        let (now, later) = (Instant::now(), Instant::now() + Duration::from_secs(1));
+        let mut holding = Holding::default();
+        // The largest picture there may be is held alone; with another, the first goes on early.
+        holding.push(coming(1, Kind::Rgba, 40 << 20, later));
+        assert!(handed(&mut holding, now).is_empty());
+        holding.push(coming(2, Kind::Rgba, 40 << 20, later));
+        assert_eq!(handed(&mut holding, now), [1]);
+        // None is taken at all: the oldest are left out, and the newest is there.
+        for number in 3..20 {
+            holding.push(coming(number, Kind::Rgba, 40 << 20, later));
+            assert!(holding.bytes <= 2 * HELD_BYTES);
+        }
+        assert_eq!(holding.waiting.back().unwrap().picture.stamp, 19);
+    }
+
+    /// A small picture of this device's held for this long.
+    fn held_for(ms: u64) -> Coming {
+        coming(1, Kind::Planes, sp_video::Planes::bytes(16, 16), Instant::now() + Duration::from_millis(ms))
+    }
+
+    #[test]
+    fn a_held_picture_is_shown_unless_its_device_has_gone_or_the_helper_has() {
+        let run = |what: &(dyn Fn(&Held, &Door) + Sync)| {
+            let (shared, door, held) = (Arc::new(Shared::default()), Door::default(), Held::default());
+            door.open(1);
+            held.holding().push(held_for(100));
+            std::thread::scope(|scope| {
+                let hands_on = scope.spawn(|| held.hand_on(&shared, &door, &quiet_waker()));
+                what(&held, &door);
+                let since = Instant::now();
+                while !held.holding().over && (!held.holding().waiting.is_empty() || held.holding().handing) {
+                    assert!(since.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                drop(Reading(&held));
+                hands_on.join().unwrap();
+            });
+            shared.pictures.load(Ordering::Acquire)
+        };
+        assert_eq!(run(&|_, _| {}), 1, "the last picture comes by itself");
+        assert_eq!(run(&|_, door| door.over(1)), 0, "its device has gone");
+        assert_eq!(run(&|_, door| door.open(2)), 0, "another device's turn");
+        assert_eq!(run(&|_, door| door.close()), 0, "switched off");
+        assert_eq!(run(&|held, _| drop(Reading(held))), 0, "the helper has gone");
+    }
+
+    /// What a run of [`beside_each_other`] found in each ten seconds, in milliseconds after their
+    /// times: when pictures were handed on, and when the sound was heard.
+    fn beside_each_other(seconds: u64, held_up: impl Fn(u64) -> u64) -> Vec<(f64, f64)> {
+        let (mut live, mut deck) = crate::audio::live::Live::without_a_card(48_000);
+        let sound = DeviceSound::default();
+        sound.sync(&mut live, true);
+        let began = Instant::now() + Duration::from_secs(10);
+        // Each sample says which it is, so what is played says when it was taken.
+        let sample = |at: u64| 0.25 + (at % 48_000) as f32 / 96_000.0;
+        let (mut packets, mut pictures, mut played) = (0_u64, 0_u64, 0_u64);
+        let mut holding = Holding::default();
+        let (mut found, mut shown, mut heard) = (Vec::new(), Vec::new(), Vec::new());
+        let middle = |of: &mut Vec<f64>| {
+            of.sort_by(f64::total_cmp);
+            let middle = of.get(of.len() / 2).copied().unwrap_or(f64::NAN);
+            of.clear();
+            middle
+        };
+        let stamp = |micros: u64| 1_000_000_000 + micros * 1000;
+        for ms in 0..seconds * 1000 {
+            let now = began + Duration::from_millis(ms);
+            // Pictures 30 times a second, there 15 ms after they were taken, and pieces of sound of
+            // 10 ms, there after 18; later when something held them up.
+            while pictures * 100 / 3 + 15 + held_up(pictures * 100 / 3 + 15) <= ms {
+                let stamp = stamp(pictures * 100_000 / 3);
+                pictures += 1;
+                let until = sound.picture(1, stamp, now).1.unwrap_or(now);
+                holding.push(coming(stamp, Kind::Planes, 384, until));
+            }
+            while let Ok(coming) = holding.next(now) {
+                sound.handed(1, coming.picture.stamp, now);
+                shown.push(ms as f64 - (coming.picture.stamp - 1_000_000_000) as f64 / 1e6);
+            }
+            while packets * 10 + 18 + held_up(packets * 10 + 18) <= ms {
+                let bytes: Vec<u8> = (packets * 480..packets * 480 + 480)
+                    .flat_map(|at| [sample(at), sample(at)].map(f32::to_le_bytes))
+                    .flatten()
+                    .collect();
+                sound.piece(1, 48_000, stamp(packets * 10_000), &bytes, now);
+                packets += 1;
+            }
+            // The card takes 512 at a time.
+            while played + 512 <= ms * 48 {
+                for at in played + 512..played + 1024 {
+                    let (left, _) = (deck.next().unwrap(), deck.next());
+                    if left >= 0.25 {
+                        let taken = (f64::from(left - 0.25) * 96_000.0).round() as u64;
+                        heard.push(((at + 48_000 - taken) % 48_000) as f64 / 48.0);
+                    }
+                }
+                played += 512;
+            }
+            if ms % 10_000 == 9_999 {
+                found.push((middle(&mut shown), middle(&mut heard)));
+            }
+        }
+        found
+    }
+
+    /// The owner's rule: sound and picture always in step. Measured from what is handed on and
+    /// what is played, not from what the code thinks of itself.
+    #[test]
+    fn the_sound_is_heard_as_its_picture_is_handed_on_over_a_good_link_and_a_bad_one() {
+        let good = beside_each_other(60, |_| 0);
+        // Everything that should come within these 60 ms, three times in the first minute, comes
+        // after them; then nothing is late again.
+        let bad = beside_each_other(400, |due| match (due / 20_000, due % 20_000) {
+            (1..=3, since @ 0..60) => 60 - since,
+            _ => 0,
+        });
+        for (what, found) in [("good", &good), ("bad", &bad)] {
+            for (at, (shown, heard)) in found.iter().enumerate().skip(1) {
+                assert!((heard - shown).abs() < 15.0, "{what}, from {at}0 s: {shown} and {heard}: {found:?}");
+            }
+            // Nobody waits longer than the link asks for: at the end as on a good one.
+            let (shown, heard) = found.last().unwrap();
+            assert!((heard - shown).abs() < 6.0 && *shown < 50.0, "{what}: {found:?}");
+        }
+        let most = bad.iter().fold(0.0, |most: f64, (shown, _)| most.max(*shown));
+        assert!((70.0..=115.0).contains(&most), "held for the late ones: {bad:?}");
+    }
+
+    #[test]
+    fn no_picture_is_held_while_its_sound_is_not_heard() {
+        let (mut live, _deck) = crate::audio::live::Live::without_a_card(48_000);
+        let (sound, began) = (DeviceSound::default(), Instant::now() + Duration::from_secs(10));
+        let held = |ms: std::ops::Range<u64>, comes: bool| {
+            let mut held = 0;
+            for n in ms.start / 10..ms.end / 10 {
+                let (stamp, now) = (1_000_000_000 + n * 10_000_000, began + Duration::from_millis(n * 10));
+                if comes {
+                    sound.piece(1, 48_000, stamp, &0.5_f32.to_le_bytes().repeat(960), now);
+                }
+                held += u32::from(sound.picture(1, stamp, now).1.is_some());
+            }
+            held
+        };
+        assert_eq!(held(0..3000, true), 0, "off");
+        sound.sync(&mut live, true);
+        assert!(held(3000..6000, true) > 150, "heard");
+        // It sends no more sound: a second later none is held. Nor once it is cleared.
+        held(6000..7010, false);
+        assert_eq!(held(7010..9000, false), 0, "none comes");
+        assert!(held(9000..12_000, true) > 150);
+        sound.sync(&mut live, false);
+        assert_eq!(held(12_000..14_000, true), 0, "cleared");
     }
 
     /// A device's sound may be here before the app knows it is connected, as its pictures may.

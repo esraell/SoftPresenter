@@ -3,9 +3,11 @@
 //!
 //! The helper hands over each piece of sound and each picture with its time on the device's own
 //! clock ([`SenderClock`] puts both on this computer's, one that never jumps: setting the time of
-//! day changes nothing). How long after its time a picture is shown is measured as it is handed
-//! to the screens, and the sound is moved to that; never the picture, which would show whoever
-//! holds the phone a lag.
+//! day changes nothing). Sound needs a little waiting so that a late packet makes no gap, a picture
+//! none: while the sound is heard, each picture is held until its sound can be
+//! ([`DeviceSound::picture`]), at most [`HELD_MOST`]. When pictures are then handed to the screens
+//! is measured, and the sound's pace steered to that. What decides the hold is only how late
+//! things come and how long the card takes, never the hold itself or how much sound waits.
 //!
 //! It is heard only while the app says so ([`DeviceSound::sync`]): the device's screen is on the
 //! audience's screens, as the Media layer's input or in a box on the slide. Anything else that
@@ -15,7 +17,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::audio::live::{Live, Writer};
+use crate::audio::live::{Live, MOST_TRIM, Writer};
 
 /// The most samples (of each channel) in one piece: far more than the helper sends.
 const FRAMES_MOST: usize = 48_000;
@@ -32,6 +34,14 @@ const OTHER_CLOCK: f64 = 10.0;
 /// second does not drag the sound along, and pictures that all come sooner or later from now on
 /// (what was behind is left out) take it along once they are the more, half a second of them.
 const LATELY: usize = 31;
+/// The most a picture is held after it came, in seconds.
+const HELD_MOST: f64 = 0.100;
+/// How much later pictures may be shown from one second to the next, in seconds: no faster than the
+/// sound follows by its pace. Sooner again is no hurry, and the sound stays closer. (Of a still
+/// screen's long time between two pictures, so much counts.)
+const LATER: f64 = MOST_TRIM;
+const SOONER: f64 = MOST_TRIM / 3.0;
+const BETWEEN_MOST: f64 = 10.0;
 
 /// The device's clock on this computer's ([`Instant`], which never jumps): one moment of each,
 /// which the rest are counted from. Pictures and sound share it, so whatever it is off by, they
@@ -39,8 +49,13 @@ const LATELY: usize = 31;
 #[derive(Debug, Default)]
 struct SenderClock {
     same: Option<(u64, Instant)>,
-    /// How long after its time each of the last pictures was shown, in seconds.
+    /// How long after its time each of the last pictures came, and was handed to the screens, in
+    /// seconds.
     lately: VecDeque<f64>,
+    handed: VecDeque<f64>,
+    /// How long after its time a picture is to be handed to the screens, in seconds, and since when;
+    /// none while they are not held.
+    held: Option<(f64, Instant)>,
     /// How far pictures have moved it, in seconds, and that it was begun again, since the sound
     /// was last told.
     moved: f64,
@@ -48,11 +63,36 @@ struct SenderClock {
 }
 
 impl SenderClock {
-    /// How long after its time a picture is shown now, in seconds.
+    /// How long after its time a picture comes now, in seconds; and is handed to the screens.
+    fn comes(&self) -> Option<f64> {
+        middle(&self.lately)
+    }
+
     fn shown(&self) -> Option<f64> {
-        let mut lately: Vec<f64> = self.lately.iter().copied().collect();
-        let middle = lately.len() / 2;
-        (!lately.is_empty()).then(|| *lately.select_nth_unstable_by(middle, f64::total_cmp).1)
+        middle(&self.handed)
+    }
+
+    /// A picture was handed to the screens.
+    fn hand(&mut self, stamp: u64, now: Instant) {
+        if let Some((_, late)) = self.at(stamp, now).filter(|(_, late)| stamp != 0 && late.abs() < OTHER_CLOCK) {
+            keep(&mut self.handed, late);
+        }
+    }
+
+    /// How long after its time a picture that comes now is to be handed to the screens, in seconds,
+    /// for sound that can be heard `needs` after its own. `None`: at once.
+    fn hold(&mut self, needs: Option<f64>, now: Instant) -> Option<f64> {
+        let (Some(needs), Some(comes)) = (needs, self.comes()) else {
+            self.held = None;
+            return None;
+        };
+        let want = needs.clamp(comes, comes + HELD_MOST);
+        let held = self.held.map_or(want, |(held, at)| {
+            let since = now.saturating_duration_since(at).as_secs_f64().min(BETWEEN_MOST);
+            held + (want - held).clamp(-SOONER * since, LATER * since)
+        });
+        self.held = Some((held, now));
+        (held - comes > 0.0005).then_some(held)
     }
 
     /// This time of the device's, and how long ago that was at `now`, in seconds.
@@ -65,6 +105,12 @@ impl SenderClock {
             None => -at.duration_since(now).as_secs_f64(),
         };
         Some((at, late))
+    }
+
+    fn forget(&mut self) {
+        self.lately.clear();
+        self.handed.clear();
+        self.held = None;
     }
 
     fn begin(&mut self, stamp: u64, now: Instant) -> Option<Instant> {
@@ -92,13 +138,13 @@ impl SenderClock {
         match self.at(stamp, now) {
             Some((at, late)) if late.abs() < OTHER_CLOCK => Some(at),
             _ => {
-                self.lately.clear();
+                self.forget();
                 self.begin(stamp, now)
             }
         }
     }
 
-    /// When a picture belongs, being handed to the screens now.
+    /// When a picture that comes now belongs.
     fn picture(&mut self, stamp: u64, now: Instant) -> Option<Instant> {
         if stamp == 0 {
             return None;
@@ -111,7 +157,7 @@ impl SenderClock {
                 let ahead = if late < SOONEST {
                     late - FIRST_AFTER
                 } else if late > LATEST {
-                    self.shown().unwrap_or(late) - FIRST_AFTER
+                    self.comes().unwrap_or(late) - FIRST_AFTER
                 } else {
                     0.0
                 };
@@ -120,21 +166,40 @@ impl SenderClock {
                 if ahead != 0.0 {
                     self.same = Some((stamp, at));
                     self.moved += ahead;
-                    self.lately.iter_mut().for_each(|shown| *shown -= ahead);
+                    self.lately.iter_mut().chain(&mut self.handed).for_each(|after| *after -= ahead);
+                    if let Some((held, _)) = &mut self.held {
+                        *held -= ahead;
+                    }
                 }
                 (at, late - ahead)
             }
             _ => {
-                self.lately.clear();
+                self.forget();
                 (self.begin(stamp, now)?, FIRST_AFTER)
             }
         };
-        if self.lately.len() == LATELY {
-            self.lately.pop_front();
-        }
-        self.lately.push_back(late);
+        keep(&mut self.lately, late);
         Some(at)
     }
+}
+
+/// The middle one of these.
+fn middle(of: &VecDeque<f64>) -> Option<f64> {
+    let mut of: Vec<f64> = of.iter().copied().collect();
+    let middle = of.len() / 2;
+    (!of.is_empty()).then(|| *of.select_nth_unstable_by(middle, f64::total_cmp).1)
+}
+
+fn keep(lately: &mut VecDeque<f64>, late: f64) {
+    if lately.len() == LATELY {
+        lately.pop_front();
+    }
+    lately.push_back(late);
+}
+
+/// How long after their times the display says its pictures reach it, where it says so.
+fn reached() -> Option<Duration> {
+    sp_video::shown_after(true).filter(|_| crate::ndi_in::planes_route())
 }
 
 #[derive(Default)]
@@ -163,7 +228,7 @@ struct Traced {
 }
 
 impl Traced {
-    fn came(&mut self, late: f64, now: Instant, shown: Option<f64>) {
+    fn came(&mut self, late: f64, now: Instant, clock: &SenderClock) {
         if self.pieces == 0 {
             (self.soonest, self.latest) = (late, late);
         }
@@ -172,11 +237,13 @@ impl Traced {
         self.latest = self.latest.max(late);
         if now.duration_since(*self.since.get_or_insert(now)) >= Duration::from_secs(1) {
             sp_video::trace_sync(format!(
-                "sync airplay {} pieces of sound came {:.1} to {:.1} ms after their times, pictures are shown {} after theirs",
+                "sync airplay {} pieces of sound came {:.1} to {:.1} ms after their times, pictures are shown {} after \
+                 theirs, held {:.1} ms",
                 self.pieces,
                 self.soonest * 1000.0,
                 self.latest * 1000.0,
-                shown.map_or("(none) ".to_owned(), |shown| format!("{:.1} ms", shown * 1000.0))
+                clock.shown().map_or("(none) ".to_owned(), |shown| format!("{:.1} ms", shown * 1000.0)),
+                clock.held.zip(clock.comes()).map_or(0.0, |((held, _), comes)| (held - comes) * 1000.0)
             ));
             *self = Traced { since: Some(now), ..Traced::default() };
         }
@@ -202,20 +269,36 @@ impl DeviceSound {
         Some(now)
     }
 
-    /// A picture is handed to the screens: when it belongs, on this computer's clock.
-    pub fn picture(&self, session: u32, stamp: u64) -> Option<Instant> {
-        let mut now = self.of(session)?;
-        let Sounding { clock, writer, .. } = &mut *now;
-        let at = clock.picture(stamp, Instant::now());
-        if let Some(writer) = writer {
-            clock.tell(writer);
+    /// A picture came: when it belongs, on this computer's clock, and until when it is to be held;
+    /// none while the sound isn't heard, or none comes.
+    pub fn picture(&self, session: u32, stamp: u64, now: Instant) -> (Option<Instant>, Option<Instant>) {
+        let Some(mut sounding) = self.of(session) else { return (None, None) };
+        let Sounding { clock, writer, .. } = &mut *sounding;
+        let Some(at) = clock.picture(stamp, now) else { return (None, None) };
+        let Some(writer) = writer else {
+            clock.held = None;
+            return (Some(at), None);
+        };
+        clock.tell(writer);
+        // From where it is handed over a picture may take a while yet, to be decoded and to reach
+        // a display that says when it did.
+        let way = reached().zip(clock.shown()).map_or(0.0, |(reached, shown)| (reached.as_secs_f64() - shown).max(0.0));
+        let held = clock.hold(writer.needs(now).map(|needs| needs - way), now);
+        let most = now + Duration::from_secs_f64(HELD_MOST);
+        let until = held.and_then(|held| at.checked_add(Duration::try_from_secs_f64(held).ok()?));
+        (Some(at), until.map(|until| until.min(most)).filter(|until| *until > now))
+    }
+
+    /// A picture is handed to the screens.
+    pub fn handed(&self, session: u32, stamp: u64, now: Instant) {
+        if let Some(mut sounding) = self.0.lock().ok().filter(|sounding| sounding.session == session) {
+            sounding.clock.hand(stamp, now);
         }
-        at
     }
 
     /// A piece of sound came: 32-bit floats, left and right in turn; with none, what waits is to
     /// be forgotten.
-    pub fn piece(&self, session: u32, rate: u32, stamp: u64, bytes: &[u8]) {
+    pub fn piece(&self, session: u32, rate: u32, stamp: u64, bytes: &[u8], came: Instant) {
         let Some(mut now) = self.of(session) else { return };
         let Sounding { clock, writer, peaks, sides, traced, .. } = &mut *now;
         let pairs = bytes.as_chunks::<8>().0;
@@ -225,7 +308,6 @@ impl DeviceSound {
             }
             return;
         }
-        let came = Instant::now();
         let at = clock.sound(stamp, came);
         if let Some(writer) = writer {
             clock.tell(writer);
@@ -233,7 +315,7 @@ impl DeviceSound {
         if sp_video::sync_tracing()
             && let Some((_, late)) = clock.at(stamp, came)
         {
-            traced.came(late, came, clock.shown());
+            traced.came(late, came, clock);
         }
         sides.iter_mut().for_each(Vec::clear);
         for [a, b, c, d, e, f, g, h] in pairs {
@@ -247,10 +329,9 @@ impl DeviceSound {
         if let Some(writer) = writer {
             // Where a display says when its pictures reached it, by that: later than when they
             // were handed to the screens. (What it said last may be another source's, sooner.)
-            let reached = sp_video::shown_after(true).filter(|_| crate::ndi_in::planes_route());
             let shown = clock.shown().and_then(|shown| Duration::try_from_secs_f64(shown).ok());
-            let shown = shown.map(|shown| reached.map_or(shown, |reached| reached.max(shown)));
-            writer.stamped(rate, [&sides[0], &sides[1]], at, shown);
+            let shown = shown.map(|shown| reached().map_or(shown, |reached| reached.max(shown)));
+            writer.stamped((rate, [&sides[0], &sides[1]]), came, at, shown);
         }
     }
 
@@ -313,7 +394,7 @@ mod tests {
 
     fn send(sound: &DeviceSound, session: u32, from: u64, count: u64) {
         for n in from..from + count {
-            sound.piece(session, RATE, 1 + n * 480 * 1_000_000_000 / u64::from(RATE), &piece(n));
+            sound.piece(session, RATE, 1 + n * 480 * 1_000_000_000 / u64::from(RATE), &piece(n), Instant::now());
         }
     }
 
@@ -381,17 +462,24 @@ mod tests {
         sound.sync(&mut live, true);
         send(&sound, 1, 0, 60);
         assert!(loudest(&mut deck, 4800) > 0.45);
-        sound.piece(1, RATE, 0, &[]);
+        sound.piece(1, RATE, 0, &[], Instant::now());
         loudest(&mut deck, 1000);
         assert_eq!(loudest(&mut deck, 9600), 0.0, "what waited was forgotten");
         let rubbish: Vec<u8> = [f32::NAN, f32::INFINITY, -f32::INFINITY, 0.0].map(f32::to_le_bytes).concat();
         for _ in 0..2000 {
-            sound.piece(1, RATE, u64::MAX, &rubbish);
+            sound.piece(1, RATE, u64::MAX, &rubbish, Instant::now());
         }
         assert_eq!(loudest(&mut deck, 9600), 0.0);
-        sound.piece(1, RATE, 5, &[1, 2, 3]);
-        sound.piece(1, 0, 5, &rubbish);
-        sound.piece(1, u32::MAX, 5, &rubbish);
+        sound.piece(1, RATE, 5, &[1, 2, 3], Instant::now());
+        sound.piece(1, 0, 5, &rubbish, Instant::now());
+        sound.piece(1, u32::MAX, 5, &rubbish, Instant::now());
+    }
+
+    /// A picture that comes and is handed to the screens at once.
+    fn shown(clock: &mut SenderClock, stamp: u64, now: Instant) -> Instant {
+        let at = clock.picture(stamp, now).unwrap();
+        clock.hand(stamp, now);
+        at
     }
 
     /// Pictures and sound of the same moments, on a clock that began at any number: the sound's
@@ -408,7 +496,7 @@ mod tests {
         for n in 0..180_000_u64 {
             let now = began + Duration::from_millis(n * 100);
             let taken = 7 * second + (n * 100_000_000) / 1_000_000 * 999_700;
-            let picture = clock.picture(taken, now).unwrap();
+            let picture = shown(&mut clock, taken, now);
             assert_eq!(clock.sound(taken, now), Some(picture));
             let late = now.duration_since(picture).as_secs_f64();
             let shown = clock.shown().unwrap();
@@ -423,17 +511,17 @@ mod tests {
             |clock: &SenderClock| clock.at(taken, now).unwrap().0 + Duration::from_secs_f64(clock.shown().unwrap());
         let before = shown_at(&clock);
         for _ in 0..15 {
-            clock.picture(taken, now + Duration::from_secs(1));
+            shown(&mut clock, taken, now + Duration::from_secs(1));
         }
         let after = shown_at(&clock);
         assert!(after.max(before) - after.min(before) < Duration::from_millis(1));
         // One more, and that is when pictures are shown now; and back as soon.
         for _ in 0..16 {
-            clock.picture(taken, now + Duration::from_secs(1));
+            shown(&mut clock, taken, now + Duration::from_secs(1));
         }
         assert!(shown_at(&clock) - before > Duration::from_millis(990));
         for _ in 0..16 {
-            clock.picture(taken, now);
+            shown(&mut clock, taken, now);
         }
         let again = shown_at(&clock);
         assert!(again.max(before) - again.min(before) < Duration::from_millis(60));
@@ -452,10 +540,37 @@ mod tests {
         // Half a second of the first one's sound still waits.
         sound.sync(&mut live, true);
         send(&sound, 1, 0, 50);
-        assert!(sound.picture(1, 5_000_000_000).is_some());
+        assert!(sound.picture(1, 5_000_000_000, Instant::now()).0.is_some());
+        sound.handed(1, 5_000_000_000, Instant::now());
         assert!(sound.0.lock().unwrap().clock.shown().is_some());
         send(&sound, 2, 0, 1);
         assert!(sound.0.lock().unwrap().clock.shown().is_none());
         assert!(deck.by_ref().take(48_000).filter(|sample| sample.abs() > 0.45).count() < 960, "only the second's");
+    }
+
+    #[test]
+    fn pictures_are_held_as_long_as_the_sound_needs_and_no_longer_once_it_does_not() {
+        let began = Instant::now() + Duration::from_secs(100);
+        let mut clock = SenderClock::default();
+        let mut hold = |n: u64, needs: Option<f64>| {
+            // They come 30 ms after their times, every 40 ms.
+            let now = began + Duration::from_millis(n * 40);
+            let at = shown(&mut clock, 1_000_000_000 + n * 40_000_000, now);
+            let comes = now.duration_since(at).as_secs_f64();
+            (clock.hold(needs.map(|needs| comes + needs), now)).map(|held| ((held - comes) * 1000.0).round() as i64)
+        };
+        let mut after = |pictures: std::ops::RangeInclusive<u64>, needs| pictures.fold(None, |_, n| hold(n, needs));
+        // Not while no sound is heard; then at once what it needs; never more than a tenth.
+        assert_eq!(after(0..=0, None), None);
+        assert_eq!(after(1..=1, Some(0.020)), Some(20));
+        // More of it no faster than the sound can follow: 3 ms a second.
+        assert_eq!(after(2..=2, Some(0.060)), Some(20));
+        assert_eq!(after(3..=27, Some(0.060)), Some(23));
+        assert_eq!(after(28..=500, Some(0.060)), Some(60));
+        assert_eq!(after(501..=1500, Some(5.0)), Some(100));
+        // And down again, however long it was; sound that comes ahead of its pictures holds none.
+        assert_eq!(after(1501..=4000, Some(0.010)), Some(10));
+        assert_eq!(after(4001..=5000, Some(-2.0)), None);
+        assert_eq!(after(5001..=5001, None), None);
     }
 }

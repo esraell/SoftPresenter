@@ -208,8 +208,20 @@ impl Writer {
     /// Sound whose stamps are on this computer's clock already, one slice for each channel;
     /// `picture` is how long after their stamps the pictures beside it are shown, `None` with
     /// none.
-    pub fn stamped(&mut self, rate: u32, channels: [&[f32]; 2], stamped: Option<Instant>, picture: Option<Duration>) {
-        self.push(rate, channels.into_iter(), Instant::now(), stamped, picture);
+    pub fn stamped(
+        &mut self,
+        (rate, channels): (u32, [&[f32]; 2]),
+        now: Instant,
+        stamped: Option<Instant>,
+        picture: Option<Duration>,
+    ) {
+        self.push(rate, channels.into_iter(), now, stamped, picture);
+    }
+
+    /// How long after its stamp this sound can be heard, in seconds, so its pictures are held until
+    /// then: see [`Align::needs`].
+    pub fn needs(&self, now: Instant) -> Option<f64> {
+        self.align.as_ref()?.needs(now)
     }
 
     /// The clock the stamps are put on was moved: they are this much later, in seconds; or, with
@@ -381,9 +393,9 @@ impl Writer {
 /// behind it.
 ///
 /// Sound that must be in step on every computer ([`Live::start_in_step`]) is moved at once when it
-/// is more than [`FAR`] off its picture, what waits thrown away where it is late: at the pace alone that would take most of a minute. It is
-/// always the sound that moves, never the picture: a picture held back would show whoever holds
-/// the phone a lag.
+/// is more than [`FAR`] off its picture, what waits thrown away where it is late: at the pace alone
+/// that would take most of a minute. Where the picture is shown sooner than that floor allows, its
+/// pictures are held until then ([`Writer::needs`]).
 struct Align {
     /// The card's delay.
     heard_after: Duration,
@@ -406,7 +418,7 @@ const SMOOTH: f64 = 1.0;
 /// How much the pace changes for each second the sound is off its picture: 20 ms off, 0.2%.
 const GAIN: f64 = 0.1;
 /// The most the pace changes: 0.3%, a twentieth of a semitone.
-const MOST_TRIM: f64 = 0.003;
+pub const MOST_TRIM: f64 = 0.003;
 /// The least sound kept waiting in the ring, in seconds, and the most.
 const FLOOR: f64 = 0.020;
 const CEILING: f64 = 0.150;
@@ -417,14 +429,12 @@ const HELD_CEILING: f64 = 2.8;
 /// with, before anything is known.
 const LOWEST: f64 = 0.005;
 const LOWEST_FIRST: f64 = 0.010;
-/// The worst of each of this many seconds is remembered. What came late once or twice in them is
-/// waited for when it was no later than `COVERED` (a gap is heard, sound a few hundredths of a
-/// second later is not); what came late more often than that, up to `COVERED_OFTEN`. Later still is
-/// not waited for however often: no wait in reason covers it, and it would only make all else late.
+/// The worst of each of this many seconds is remembered, and waited for unless it is later than
+/// `COVERED`: no wait in reason covers that, and it would only make all else late.
 const SECONDS: usize = 180;
-const NOT_OFTEN: usize = 2;
-const COVERED: f64 = 0.040;
-const COVERED_OFTEN: f64 = 0.075;
+const COVERED: f64 = 0.075;
+/// How fast the uneven part of what waits is learned: a tenth of what a second shows.
+const UNEVEN: f64 = 0.1;
 /// Nothing for this long and then a packet that isn't late: the sender itself had nothing to send.
 const PAUSED: Duration = Duration::from_millis(100);
 /// How far off its picture sound is moved at once, in seconds; and the farthest it is held for
@@ -460,6 +470,10 @@ struct Late {
     latest: f64,
     /// The least that waited in the second before and in this one, as if no packet were late.
     level: (f64, f64),
+    /// What waited in this second beside that, all told and for how many packets, and how much more
+    /// than the least it is on the whole: the card and the sender take and give in blocks.
+    waited: (f64, u32),
+    uneven: Option<f64>,
     /// How often the ring had run dry, and that it did in this second with no packet so late: the
     /// card or the computer itself was. (Not when the sender sent nothing, or what waited was
     /// thrown away: `last` is when a packet came last, `anew` the first second after that.)
@@ -477,7 +491,7 @@ impl Late {
     fn came(&mut self, after: f64, waits: f64, dry: u64, floor: f64, now: Instant) -> (f64, Option<f64>) {
         let since = *self.since.get_or_insert_with(|| {
             (self.soonest, self.latest, self.level) = ((after, after), 0.0, (waits, waits));
-            (self.missed, self.anew) = (false, true);
+            (self.waited, self.missed, self.anew) = ((0.0, 0), false, true);
             now
         });
         let paused = self.last.replace(now).is_some_and(|last| now.duration_since(last) > PAUSED);
@@ -485,6 +499,7 @@ impl Late {
         let late = after - self.soonest.0.min(self.soonest.1);
         self.latest = self.latest.max(late);
         self.level.1 = self.level.1.min(waits + late);
+        self.waited = (self.waited.0 + waits + late, self.waited.1 + 1);
         if dry > self.dry {
             self.dry = dry;
             self.missed |= self.latest < floor && !paused && !self.anew;
@@ -496,6 +511,11 @@ impl Late {
         if self.worst.len() == SECONDS {
             self.worst.pop_front();
         }
+        if self.latest <= COVERED {
+            let more = (self.waited.0 / f64::from(self.waited.1) - self.level.1).max(0.0);
+            self.uneven = Some(self.uneven.map_or(more, |uneven| uneven + UNEVEN * (more - uneven)));
+        }
+        self.waited = (0.0, 0);
         self.worst.push_back(if self.missed { floor + LOWEST } else { self.latest });
         (self.since, self.missed, self.anew) = (Some(now), false, false);
         self.soonest = (self.soonest.1, after);
@@ -507,10 +527,7 @@ impl Late {
 
     /// How late a packet may come and still be waited for.
     fn covered(&self) -> f64 {
-        let mut worst: Vec<f64> = self.worst.iter().copied().filter(|late| *late <= COVERED_OFTEN).collect();
-        worst.sort_by(|a, b| b.total_cmp(a));
-        let often = worst.get(NOT_OFTEN).copied().unwrap_or(0.0);
-        worst.first().map_or(0.0, |most| most.min(COVERED).max(often))
+        self.worst.iter().copied().filter(|late| *late <= COVERED).fold(0.0, f64::max)
     }
 
     /// The clock the stamps are put on was moved: they are this much later from now on (sooner,
@@ -554,6 +571,17 @@ impl Align {
         let (least, floor) = self.late.came(after.unwrap_or(0.0), waits, dry, self.floor, now);
         self.floor = floor.unwrap_or(self.floor);
         least
+    }
+
+    /// How long after its stamp the sound can be heard, in seconds: what comes soonest, with the
+    /// least waiting, and the card. It says nothing of how much waits now, so what is timed by it
+    /// can't drive it. `None` until a second of it is known, and once nothing has come for one.
+    fn needs(&self, now: Instant) -> Option<f64> {
+        let Late { since, soonest, uneven, last, anew, .. } = &self.late;
+        let comes = last.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(1));
+        let known = self.moves && since.is_some() && !anew && comes;
+        let soonest = soonest.0.min(soonest.1);
+        known.then(|| soonest + self.floor + uneven.unwrap_or(0.0) + self.heard_after.as_secs_f64())
     }
 
     /// Whether the sound is so far off its picture that it is moved at once, with `waiting` frames
@@ -1075,11 +1103,9 @@ mod tests {
     fn how_much_waits_follows_from_how_late_the_packets_come_and_from_that_alone() {
         let close = |kept: f64, wanted: f64| assert!((kept - wanted).abs() < 0.5, "{kept} ms, not {wanted}");
         close(kept_for(300, |_| None), 5.0);
-        // Now and then: waited for up to forty, and no more for the later ones.
         close(kept_for(300, |second| (second % 120 == 30).then_some(30)), 35.0);
-        close(kept_for(300, |second| (second % 120 == 30).then_some(70)), 45.0);
-        // Often: all of it. Far too late: not at all, however often.
-        close(kept_for(300, |second| (second % 20 == 5).then_some(70)), 75.0);
+        close(kept_for(300, |second| (second % 120 == 30).then_some(70)), 75.0);
+        // Far too late: not at all, however often.
         close(kept_for(300, |second| (second % 20 == 5).then_some(150)), 5.0);
         // The same an hour later, and as before once it has been even for three minutes.
         close(kept_for(3600, |second| (second % 20 == 5).then_some(70)), 75.0);

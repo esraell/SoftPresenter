@@ -493,18 +493,27 @@ decode, one with too few samples, or a computer that stands still moves none of 
 
 **In step.** The helper stamps each picture and each piece of sound with the sender's own time.
 The app puts both on its own clock, one that never jumps, so setting the computer's time of day
-changes nothing, and measures how long after its time a picture is handed to the screens. **The
-sound is moved to the picture, never the picture to the sound**: a picture held back would show
-whoever holds the phone a lag. It is moved by playing up to 0.3% faster or slower, as an NDI
+changes nothing. Sound has to wait a little so that a late packet makes no gap; a picture does not.
+**So while the sound is heard, each picture is held until its sound can be heard**: 25 ms or so on a
+good link, more on a bad one, never more than 100 ms after it came. Whoever holds the phone sees
+their own screen at once; the room sees and hears both together. How long follows only from how late
+packets come and how long the sound card takes, never from how much sound happens to wait, so
+neither drives the other; it changes by no more than 3 ms a second, which the sound can follow
+unheard. Nothing is held while the sound isn't heard or none comes. Held pictures wait before they
+are decoded or copied to the display's memory, at most 48 MB of them before the oldest go on early.
+After Clear those held go to the media bin's tile, not to the screens; when the device leaves, or
+AirPlay is switched off, they are dropped.
+
+How long after its time a picture is then handed to the screens is measured, and the sound is
+steered to that. It is moved by playing up to 0.3% faster or slower, as an NDI
 source's is on a Room box; more than 60 ms off, the sound that waits is thrown away as far as
 needed, or a silence put in, with its edges faded. Where pictures are shown is the middle one of
 the last 31, so one picture held up moves nothing. Beyond two and a half seconds the sound is not
 held any longer. On a Room box the display itself says when a picture reached it.
-Where the picture is shown sooner than the sound card can play, the sound stays that much behind.
 How much sound waits, so that a late packet makes no gap, follows from how late the packets came in
-the last three minutes, each against the soonest around it: 5 ms more than the latest. One or two
-that came later than 40 ms are not waited for in full, and none later than 75 ms. It comes down
-again by itself, and the same network always gives the same wait.
+the last three minutes, each against the soonest around it: 5 ms more than the latest, leaving
+out those later than 75 ms, which no wait in reason covers. It comes down again by itself, and the
+same network always gives the same wait.
 
 **Volume.** The volume keys on the phone change nothing here: the operator's volume and mute are
 the ones that count.
