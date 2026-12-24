@@ -460,6 +460,7 @@ impl Output {
                 if let Onto::Planes(planes) = &mut self.targets[index].onto {
                     planes.direct = true;
                 }
+                let busy = shown.as_ref().is_err_and(|e| e.raw_os_error() == Some(16));
                 let shown = shown.map_err(|e| {
                     PaintError::NotNow(match e.raw_os_error() {
                         Some(16) => format!("the display is still taking the picture before ({e})"),
@@ -467,7 +468,7 @@ impl Output {
                     })
                 });
                 if shown.is_err() {
-                    self.round.refusal();
+                    self.round.refusal(index, busy);
                 }
                 Some(shown)
             }

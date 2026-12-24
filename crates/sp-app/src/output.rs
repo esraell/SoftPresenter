@@ -871,6 +871,9 @@ struct Round {
     /// True once a display has refused a picture of this drawing (`Round::refusal`): it is drawn
     /// again as after a slow GPU, but the pictures of the other screens are still asked for.
     refused: bool,
+    /// The screen whose display refused a picture of this drawing for another reason than being
+    /// busy: it may take one plane where it won't take two (`step_never_drawn`).
+    unfit: Option<usize>,
     /// True when any picture of this drawing was not painted.
     failed: bool,
     /// True when a picture of this drawing was shown in a window.
@@ -912,9 +915,13 @@ impl Round {
 
     /// A display would not take a picture painted for it. Whatever its reason, the screen would
     /// keep the picture before until something else is drawn, a Clear's too: it is tried again.
-    fn refusal(&mut self) {
+    /// `busy`: it was still taking the one before, and nothing else was wrong.
+    fn refusal(&mut self, screen: usize, busy: bool) {
         self.failed = true;
         self.refused = true;
+        if !busy {
+            self.unfit = Some(screen);
+        }
     }
 
     /// The drawing is over. After one the GPU was too slow in, or in which a display refused a
@@ -2841,10 +2848,11 @@ struct OverVideoRoad {
 
 /// Whether a step of a fade failed for good: it was not shown, and not for want of time (a
 /// step the display or the GPU was too slow for is tried again). Its kept pictures are then
-/// let go and the fade goes on from its two slides; a fade all of whose steps fail so is
-/// paced, not spun.
-fn step_never_drawn(painted: bool, undrawn: Option<Undrawn>) -> bool {
-    !painted && undrawn == Some(Undrawn::Failed)
+/// let go and the fade goes on from its two slides, one picture on one plane; so it does where
+/// the display refused the step's planes for more than being busy (`unfit`). A fade all of
+/// whose steps fail so is paced, not spun.
+fn step_never_drawn(painted: bool, undrawn: Option<Undrawn>, unfit: bool) -> bool {
+    !painted && (unfit || undrawn == Some(Undrawn::Failed))
 }
 
 /// Whether the slide's part over a video is painted ahead while the video opens
@@ -2885,6 +2893,11 @@ impl Onto {
             #[cfg(target_os = "linux")]
             Onto::Planes(_) => None,
         }
+    }
+
+    /// Whether it is the display's own planes.
+    fn on_planes(&self) -> bool {
+        !matches!(self, Onto::Window(_))
     }
 }
 
@@ -7813,6 +7826,17 @@ impl Output {
         self.preview_screen.is_some_and(|id| self.is_stage(id))
     }
 
+    /// Every screen a picture is painted for: in a window, on a display, over NDI or DeckLink,
+    /// and the one the operator's preview is painted for, which may be the only one (a service
+    /// prepared on a laptop).
+    fn audience_painted(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let preview = (self.preview_targets.len() >= 2 && !copies_preview()).then(|| self.preview_audience());
+        (self.targets.iter().map(|target| target.id))
+            .chain(self.ndi.iter().map(|(id, _)| *id))
+            .chain(self.decklink.iter().map(|(id, _)| *id))
+            .chain(preview)
+    }
+
     /// The screen the audience's preview picture is drawn for: the audience screen looked at,
     /// or what the room sees (nil), which it also is while a stage screen is looked at.
     fn preview_audience(&self) -> Uuid {
@@ -8525,11 +8549,8 @@ impl Output {
             let _ = self.from_ndi.send(OutputMsg::Redraw);
         }
         // (Nor where no screen shows the layer.)
-        let shown_somewhere = |shown: &Announcement| {
-            let ids = self.targets.iter().map(|target| target.id);
-            let ids = ids.chain(self.ndi.iter().map(|(id, _)| *id)).chain(self.decklink.iter().map(|(id, _)| *id));
-            ids.into_iter().any(|id| shown.shows_on(&self.look_of(id)))
-        };
+        let shown_somewhere =
+            |shown: &Announcement| self.audience_painted().any(|id| shown.shows_on(&self.look_of(id)));
         let announcement = self.announcement.as_ref().filter(|_| self.behind.is_none() && !self.stand_in_waits);
         let announcement = announcement.filter(|shown| shown_somewhere(shown));
         let announcement = announcement.and_then(|shown| shown.video.as_ref());
@@ -9289,6 +9310,10 @@ impl Output {
                 //
                 // A see-through screen's on a display's planes is the new picture's pixels,
                 // which a plane shows already.
+                //
+                // The new picture gets all its tries: steps a display refused have used them up,
+                // and the picture before would stay for seconds more, after a Clear too.
+                self.round.new_picture();
                 let whole = match self.step_road_of(index, &fade) {
                     StepRoad::Painted => None,
                     StepRoad::Planes => fade.clear_step(look, 1.0),
@@ -9328,7 +9353,8 @@ impl Output {
                     // window draws from) never will be: the fade goes on drawn from its two
                     // slides. Left as it was, every step failed at once, with nothing to wait
                     // for: tens of thousands of them in a 0.4 s fade, and none shown.
-                    if step_never_drawn(painted, self.targets[index].state.undrawn) {
+                    let unfit = self.round.unfit == Some(index);
+                    if step_never_drawn(painted, self.targets[index].state.undrawn, unfit) {
                         (fade.cache, fade.over, fade.leaves) = (None, None, None);
                     }
                     // (A dissolve from another video kept on a plane of its own has shown its
@@ -9348,7 +9374,7 @@ impl Output {
                     self.held.since(Part::Scene, For::Window(id), mixing);
                     self.present(index, &scene)
                 };
-                failed |= step_never_drawn(painted, self.targets[index].state.undrawn);
+                failed |= step_never_drawn(painted, self.targets[index].state.undrawn, self.round.unfit == Some(index));
                 stepped.extend(painted.then_some(index));
                 self.targets[index].fade = Some(fade);
             }
@@ -9638,6 +9664,10 @@ impl Output {
         }
         if show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until) {
             round.presented = true;
+        } else if target.onto.on_planes() {
+            // (Its keys stay as they are too, showing the picture before, as the screen does.)
+            not_taken(target, round, index);
+            return false;
         }
         // The keys of this picture, made from it now, so they never show another moment. (A
         // picture not painted leaves its keys as they are, showing the picture before, as this
@@ -9829,9 +9859,18 @@ impl Output {
             target.state.painted();
             if show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until) {
                 round.presented = true;
+            } else if target.onto.on_planes() {
+                not_taken(target, round, key);
             }
         }
     }
+}
+
+/// A display on planes would not take a picture read back from the GPU (the log has why): tried
+/// again, and not counted as shown.
+fn not_taken(target: &mut Target, round: &mut Round, index: usize) {
+    target.state.failed(&sp_render::PaintError::NotNow("the display did not take the picture".to_owned()));
+    round.refusal(index, false);
 }
 
 /// What a fade cut short by a new picture is followed from: the whole picture nearer to what the
@@ -10387,12 +10426,15 @@ mod tests {
 
     #[test]
     fn a_fade_step_that_can_never_be_drawn_is_told_from_one_that_was_late() {
-        assert!(step_never_drawn(false, Some(Undrawn::Failed)));
+        assert!(step_never_drawn(false, Some(Undrawn::Failed), false));
+        // A display that won't take the step's planes: painted from here on, unless it was busy.
+        assert!(step_never_drawn(false, Some(Undrawn::NotInTime), true));
+        assert!(!step_never_drawn(true, None, true));
         // Shown, or only late (to be tried again), or too much to draw: the fade keeps its pictures.
-        assert!(!step_never_drawn(true, Some(Undrawn::Failed)));
-        assert!(!step_never_drawn(false, Some(Undrawn::NotInTime)));
-        assert!(!step_never_drawn(false, Some(Undrawn::TooMuch)));
-        assert!(!step_never_drawn(false, None));
+        assert!(!step_never_drawn(true, Some(Undrawn::Failed), false));
+        assert!(!step_never_drawn(false, Some(Undrawn::NotInTime), false));
+        assert!(!step_never_drawn(false, Some(Undrawn::TooMuch), false));
+        assert!(!step_never_drawn(false, None, false));
     }
 
     #[test]
@@ -10835,21 +10877,38 @@ mod tests {
         assert!(!draw.takes_screen(Uuid::new_v4(), true, true));
     }
 
-    /// A prop that shows a value's picture, the value given another twenty times with no new slide:
-    /// the renderer's texture of pictures keeps its ordinary size, the old ones making room.
-    #[test]
-    fn pictures_from_live_values_make_room_for_each_other() {
+    /// The screens' thread's drawing with no screen yet; `None`, said, with no GPU here.
+    fn with_no_screens(test: &str) -> Option<(Output, wgpu::Device)> {
         let mut cx = sp_render::vello::util::RenderContext::new();
         let Some(id) = pollster::block_on(cx.device(None)) else {
-            println!("SKIPPED: pictures_from_live_values_make_room_for_each_other: no GPU here");
-            return;
+            println!("SKIPPED: {test}: no GPU here");
+            return None;
         };
         let (device, queue) = (cx.devices[id].device.clone(), cx.devices[id].queue.clone());
         let painter = Painter::new(&device).expect("a painter");
         let (tell, _told) = std::sync::mpsc::channel();
         let theme = Arc::new(Theme::builtin());
         let preview = Arc::<LivePreview>::default();
-        let mut output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
+        let output = Output::new(device.clone(), queue, painter, theme, tell, Default::default(), preview, None);
+        Some((output, device))
+    }
+
+    /// With no screen connected, what plays on the Announcements layer moves in the operator's
+    /// preview: its pictures are taken for the preview's sake.
+    #[test]
+    fn the_operators_preview_counts_as_a_screen_that_shows_a_video() {
+        let Some((mut output, device)) = with_no_screens("the_operators_preview_counts_as_a_screen") else { return };
+        assert_eq!(output.audience_painted().count(), 0, "no window either");
+        output.preview_targets = (0..2).map(|_| sp_render::target_texture(&device, 64, 36)).collect();
+        assert_eq!(output.audience_painted().collect::<Vec<_>>(), [Uuid::nil()]);
+    }
+
+    /// A prop that shows a value's picture, the value given another twenty times with no new slide:
+    /// the renderer's texture of pictures keeps its ordinary size, the old ones making room.
+    #[test]
+    fn pictures_from_live_values_make_room_for_each_other() {
+        let test = "pictures_from_live_values_make_room_for_each_other";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
         if output.painter.paints_on_processor() {
             println!("SKIPPED: pictures_from_live_values_make_room_for_each_other: painted on the processor here");
             return;
@@ -11779,8 +11838,9 @@ mod tests {
         let now = Instant::now();
         for tried in 0..DRAW_AGAIN_TRIES + 3 {
             round.begin();
-            round.refusal();
+            round.refusal(1, tried % 2 == 0);
             assert!(!round.slow, "the other screens are still drawn");
+            assert_eq!(round.unfit, (tried % 2 == 1).then_some(1), "a busy display takes its planes later");
             round.note(&Ok(()));
             let (ended, after) = match tried < DRAW_AGAIN_TRIES {
                 true => (Ended::TryAgain, DRAW_AGAIN_AFTER),
@@ -11791,7 +11851,7 @@ mod tests {
         // Another picture (a Clear) gets all its tries, and one taken ends them.
         round.new_picture();
         round.begin();
-        round.refusal();
+        round.refusal(0, true);
         assert_eq!((round.end(now), round.again_at), (Ended::TryAgain, Some(now + DRAW_AGAIN_AFTER)));
         round.begin();
         assert_eq!((round.end(now), round.again_at, round.tries), (Ended::Drawn, None, 0));
