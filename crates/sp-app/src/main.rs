@@ -3530,9 +3530,6 @@ struct Running {
     /// Set when taking on a size live held the GPU for longer than `LIVE_RESIZE_WAIT`: the rest
     /// of that drag waits for the size to settle again, as before, until it ends.
     home_resize_held_back: bool,
-    /// How long the last set-up of the window's surface took: with Vulkan on Windows a drag is
-    /// held back from its first size on where that was long.
-    home_set_up_took: Duration,
     /// Since when a new size has waited to be taken on.
     home_resize_since: Option<Instant>,
     /// When the window was last told a size.
@@ -4683,11 +4680,9 @@ impl App {
             &home_surface.get_capabilities(handle.adapter()).present_modes,
         );
         let longest_side = gpu.device.limits().max_texture_dimension_2d;
-        let setting_up = Instant::now();
         let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
             surface_setup::set_up(&gpu.device, &home_surface, config)
         });
-        let home_set_up_took = setting_up.elapsed();
         start_steps::mark("window's surface configured");
 
         let egui_ctx = egui::Context::default();
@@ -4754,7 +4749,6 @@ impl App {
             home_set_up,
             home_resize: None,
             home_resize_held_back: false,
-            home_set_up_took,
             home_resize_since: None,
             home_size_changed: None,
             screen_windows: Vec::new(),
@@ -15650,7 +15644,6 @@ impl App {
             home_set_up,
             home_resize,
             home_resize_held_back,
-            home_set_up_took,
             home_resize_since,
             home_size_changed,
             gpu,
@@ -15682,10 +15675,10 @@ impl App {
         // stopped changing for `SETTLE` (the window is stretched until then): the audience must
         // not see the operator resizing a window.
         // With Vulkan on Windows the window is shown nothing while its surface has another size
-        // (see `surface_setup::shown_only_when_it_fits`), a drag is held back from its first size
-        // where the last set-up took long, and one that never rests has a size taken on every
-        // two seconds.
-        use surface_setup::{LIVE_RESIZE_WAIT, SETTLE};
+        // (see `surface_setup::shown_only_when_it_fits`), every drag is held back from its first
+        // size on, and one that never rests has a size taken on every two seconds.
+        use surface_setup::SETTLE;
+        const LIVE_RESIZE_WAIT: Duration = Duration::from_millis(8);
         // The surface always follows the window. A size the window took without a resize being
         // handled (moved onto the work area as it opened, on a slow computer) left egui drawing
         // for one size onto a surface of another, which the GPU refuses on every frame; the
@@ -15697,7 +15690,13 @@ impl App {
         let inner = home_window.inner_size();
         let window_size = (inner.width, inner.height);
         let only_when_it_fits = surface_setup::shown_only_when_it_fits(gpu.device.adapter_info().backend);
-        if only_when_it_fits && home_resize.is_some() && *home_set_up_took > LIVE_RESIZE_WAIT {
+        if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
+            // A new size waits for its turn there, also one nothing told of yet; a set-up that
+            // was lost does not.
+            let since = if only_when_it_fits && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
+            *home_resize = Some((inner, Instant::now().checked_sub(since).unwrap_or_else(Instant::now)));
+        }
+        if only_when_it_fits && home_resize.is_some() {
             *home_resize_held_back = true;
         }
         // In mid-drag: held back, and told a size within the last `SETTLE`.
@@ -15706,11 +15705,6 @@ impl App {
             && home_size_changed.is_some_and(|told| told.elapsed() < SETTLE);
         let mut took_size_on = false;
         let mut take_on_at = None;
-        if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
-            // The next size of a drag waits for its turn too; a set-up that was lost does not.
-            let since = if dragging && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
-            *home_resize = Some((inner, Instant::now().checked_sub(since).unwrap_or_else(Instant::now)));
-        }
         if let Some((size, changed)) = *home_resize {
             let settled = changed.elapsed() >= SETTLE;
             let size = (size.width, size.height);
@@ -15732,9 +15726,6 @@ impl App {
                         *home_resize_held_back = true;
                     }
                     steps.set_up = configuring.elapsed();
-                    if behind {
-                        *home_set_up_took = steps.set_up;
-                    }
                     (*home_resize, *home_resize_since) = (None, None);
                 }
             } else {

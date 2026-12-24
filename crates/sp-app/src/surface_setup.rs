@@ -761,16 +761,14 @@ pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
 
 /// How long a window has to keep its size for a drag to count as at rest.
 pub(crate) const SETTLE: Duration = Duration::from_millis(120);
-/// The longest a set-up may take for the rest of a drag to be followed live.
-pub(crate) const LIVE_RESIZE_WAIT: Duration = Duration::from_millis(8);
 /// The longest a drag that is held back and never rests goes without a size taken on, where the
 /// window is shown nothing meanwhile: so it doesn't look as if it had stopped.
 const LONGEST_HELD: Duration = Duration::from_secs(2);
 
 /// When a new size of the operator's window is taken on; `None` for at once, as it is unless the
-/// drag is held back because a set-up took long. Held back, that is once the size, which came at
-/// `changed`, has kept for [`SETTLE`]. `waiting_since`, given where the window is shown nothing
-/// meanwhile ([`shown_only_when_it_fits`]), is when the surface was first behind since its last
+/// drag is held back: because a set-up took long, or because the window is
+/// [`shown_only_when_it_fits`], where every drag is. Held back, that is once the size, which came
+/// at `changed`, has kept for [`SETTLE`]. `waiting_since`, given only for such a window, is when the surface was first behind since its last
 /// set-up ended: [`LONGEST_HELD`] after that a size is taken on all the same.
 ///
 /// No more often: each set-up is another chance for a driver to hold the window's thread (on an
@@ -781,9 +779,9 @@ pub(crate) fn taken_on_at(held_back: bool, changed: Instant, waiting_since: Opti
 }
 
 /// Whether the operator's window is shown nothing while its surface has another size than it, and
-/// a drag held back from its first size where the last set-up took long, so that it never shows a
-/// picture of a size it no longer has: with Vulkan on Windows, where a driver may still copy such a picture into the window on a
-/// thread of its own as the size changes again.
+/// every drag held back from its first size on, so that it never shows a picture of a size it no
+/// longer has: with Vulkan on Windows, where a driver may still copy such a picture into the
+/// window on a thread of its own as the size changes again.
 pub(crate) fn shown_only_when_it_fits(backend: wgpu::Backend) -> bool {
     cfg!(windows) && backend == wgpu::Backend::Vulkan
 }
@@ -795,7 +793,7 @@ mod tests {
     /// How the set-ups of a window go.
     #[derive(Clone, Copy)]
     struct Way {
-        /// How long each takes, in milliseconds, the one before these as well.
+        /// How long each takes, in milliseconds.
         took: u64,
         /// The window is shown only pictures of its own size.
         only_when_it_fits: bool,
@@ -811,7 +809,6 @@ mod tests {
     fn set_ups(sizes: &[(u64, u32)], way: Way) -> Vec<(u64, u32)> {
         let start = Instant::now();
         let ms = |ms| start + Duration::from_millis(ms);
-        let slow = Duration::from_millis(way.took) > LIVE_RESIZE_WAIT;
         let (mut has, mut made) = (0, Vec::new());
         let (mut held_back, mut waiting, mut heard, mut wake) = (false, None, 0, None);
         let (mut now, end) = (0, sizes.last().expect("a size").0 + 10_000);
@@ -822,7 +819,7 @@ mod tests {
                 let (changed, size) = sizes[told - 1];
                 let pending = told > heard || waiting.is_some();
                 (heard, wake) = (told, None);
-                held_back |= pending && way.only_when_it_fits && slow;
+                held_back |= pending && way.only_when_it_fits;
                 if pending {
                     let since = *waiting.get_or_insert(ms(now));
                     let at = taken_on_at(held_back, ms(changed), way.only_when_it_fits.then_some(since));
@@ -832,7 +829,7 @@ mod tests {
                             made.push((now, size));
                             has = size;
                             now += way.took;
-                            held_back = slow;
+                            held_back = way.took > 8;
                         }
                     } else {
                         wake = at;
@@ -898,10 +895,13 @@ mod tests {
     }
 
     #[test]
-    fn a_computer_that_sets_up_quickly_follows_a_drag_live() {
+    fn a_drag_is_followed_live_only_where_pictures_of_another_size_may_be_shown() {
+        // However quick its set-ups are: one of them says nothing of the next.
         let quick = Way { took: 2, ..SLOW };
-        assert!(set_ups(&drag(2000), quick).len() > 100);
-        assert_eq!(set_ups(&[(0, 7)], quick), [(0, 7)], "one size, at once");
+        assert_eq!(set_ups(&drag(1600), quick).len(), 1);
+        let live = Way { only_when_it_fits: false, ..quick };
+        assert!(set_ups(&drag(1600), live).len() > 80);
+        assert_eq!(set_ups(&[(0, 7)], live), [(0, 7)], "one size, at once");
     }
 
     #[test]
