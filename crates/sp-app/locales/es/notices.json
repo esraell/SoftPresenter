@@ -66,7 +66,7 @@
   "notices.images.place_gone": "{name} no se añadió: aquello para lo que era ya no existe.",
   "notices.images.being_edited": "{name} no se puso: el gráfico para el que era se está editando.",
   "notices.images.coming": "Añadiendo {name}…",
-  "notices.images.quit_before": "SoftPresenter se cerró antes de terminar de copiar esto, así que no se añadió: {names}",
+  "notices.images.quit_before": "SoftPresenter se cerró antes de que todo esto se añadiera por completo: {names}",
   "notices.images.item_gone": "{name} no se añadió a la diapositiva: ya no está en la mediateca.",
   "notices.find.bible_tag": "BIBLIA",
   "notices.find.bible_tag.from": "BIBLIA · {bible}",

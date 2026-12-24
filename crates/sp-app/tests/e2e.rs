@@ -15225,7 +15225,7 @@ fn the_window_goes_on_while_the_songs_a_pack_replaces_are_copied() {
     assert!(song_file_with(&run.data, "River before the quit").is_some(), "{}", run.context());
     let copy = run.start(&[]);
     let said = copy.ok(&["notices"]).text;
-    assert!(said.contains("it wasn\u{2019}t added: Home.sppack"), "{said}");
+    assert!(said.contains("closed before all of this had come in: Home.sppack"), "{said}");
     copy.quit().assert_clean(&run);
 }
 
@@ -25246,6 +25246,74 @@ fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_
     assert!(copied >= 8 + came, "the copies stay: {copied}{}", run.context());
     let notices = copy.ok(&["notices"]).text;
     assert!(notices.contains(&format!("Lamps.sppack ({came} of 8 songs are in the library)")), "{notices}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A quit while a pack is being opened, and while it waits for what to do with songs here already:
+/// the next start names it.
+#[test]
+fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
+    let Some(run) = Run::new("a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start") else { return };
+    let folder = songs_in(&run, "Lamp", 2);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "--to", &pack]);
+    copy.quit().assert_clean(&run);
+    let named = "closed before all of this had come in: Lamps.sppack";
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_SLOW_FILES", "5000")]);
+    copy.ok(&["menu", "Import"]);
+    wait_for(&run, "it is being opened", &|| copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"));
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_IMPORT_FILES", &pack), ("SOFTPRESENTER_DIALOGS_UNSEEN", "1")]);
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(named), "as it was opened: {said}");
+    let from = run.log().len();
+    copy.ok(&["menu", "Import"]);
+    wait_for_log(&run, from, "isn't shown, nor answered (a test)", Duration::from_secs(20));
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[]);
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains(named), "as it waited for an answer: {said}");
+    assert_eq!(titles_like(&copy, "Lamp"), 2);
+    copy.quit().assert_clean(&run);
+}
+
+/// A crash while a pack's songs come in beside those here is told of at the next start; Keep both
+/// again brings only what is missing, and once that is whole, another copy.
+#[test]
+fn a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on() {
+    let Some(run) = Run::new("a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on") else { return };
+    let folder = songs_in(&run, "Lamp", 6);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let lamps: Vec<String> = (0..6).map(|n| format!("Lamp {n:04}")).collect();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    copy.quit().assert_clean(&run);
+
+    let mut copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "1500")]);
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--keep-both"]));
+        wait_for(&run, "some songs are in", &|| titles_like(&copy, "Lamp") >= 9);
+        copy.kill();
+        let _ = import.join();
+    });
+    let copy = run.start(&[]);
+    let came = titles_like(&copy, "Lamp");
+    assert!((7..12).contains(&came), "{came}{}", run.context());
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Lamps.sppack (some of its songs may be in the library)"), "{said}");
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 12, "the rest{}", run.context());
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 18, "and once more{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
