@@ -1083,8 +1083,8 @@ answers keep a more exact status (`410` for a code run out, `403` for a wrong ro
 ### Commands that ask before making a change
 
 For a command that needs confirmation, a page or program with the Control role gets an
-`ask` reply in the app's language. So does a room phone for `media delete`, the one thing it may
-delete. Nothing changes. The text and the question are the same.
+`ask` reply in the app's language. So does a room phone, for what it may send of these:
+`media delete`, `song reload SONG --now` and `song keep`. Nothing changes. The text and the question are the same.
 Show `question` with a Cancel button and a button labelled `yes` from the reply.
 
     {"type":"command","id":8,"args":["theme","delete","Evening"]}

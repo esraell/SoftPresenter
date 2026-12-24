@@ -157,16 +157,11 @@ impl Pending {
     }
 }
 
-/// Whether a page in this role is asked before `args` is carried out: one with Control as the window
-/// asks, and a room phone about the one thing it may delete, media.
-pub(super) fn asked_of(role: super::Role, args: &[String]) -> bool {
-    match role {
-        super::Role::Control => true,
-        super::Role::Room => {
-            crate::commands::resolve::resolve(args).is_some_and(|parsed| parsed.spec.id == "media.delete")
-        }
-        _ => false,
-    }
+/// Whether a page in this role is asked the window's question ([`window_asks`]) before a command
+/// that has one: a page with Control, and a room phone, which may delete media and read a song
+/// again from its file or write over it.
+pub(crate) fn asked_of(role: super::Role) -> bool {
+    matches!(role, super::Role::Control | super::Role::Room)
 }
 
 /// Looks at the app's current names without reloading or changing anything.
@@ -413,18 +408,28 @@ fn question(app: Option<&App>, args: &[String], names_as: Names) -> Option<Ask> 
 mod tests {
     use super::*;
 
-    /// A room phone is asked about the one thing it may delete, by any of its words; a page with
-    /// Control about all the window asks about; others never.
+    /// A room phone is asked what a page with Control is asked, of what it may send: deleting
+    /// media, and a song's file read again or written over, which nothing takes back.
     #[test]
-    fn a_room_phone_is_asked_about_deleting_media_alone() {
+    fn a_room_phone_is_asked_before_what_cannot_be_taken_back() {
         use super::super::Role;
+        use crate::commands::{catalog::CATALOG, policy::row_open};
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        assert!(asked_of(Role::Room, &words("media delete Sky")));
-        for line in ["song delete Hymn", "media show Sky", "next"] {
-            assert!(!asked_of(Role::Room, &words(line)), "{line}");
+        for line in ["media delete Sky", "song keep Hymn", "song reload Hymn --now"] {
+            assert!(asked_of(Role::Room) && asks_in_window(&words(line)), "{line}");
         }
-        assert!(asked_of(Role::Control, &words("song delete Hymn")));
-        assert!(!asked_of(Role::Buttons, &words("media delete Sky")));
+        for line in ["song reload Hymn", "media show Sky", "next"] {
+            assert!(!asks_in_window(&words(line)), "{line}");
+        }
+        assert!(asked_of(Role::Control) && !asked_of(Role::Buttons) && !asked_of(Role::Read));
+        let mut asked: Vec<&str> = Vec::new();
+        for spec in CATALOG.iter().filter(|spec| row_open(Role::Room, spec)) {
+            if spec.examples.iter().any(|example| asks_in_window(&words(example))) {
+                asked.push(spec.id);
+            }
+        }
+        asked.sort_unstable();
+        assert_eq!(asked, ["media.delete", "song.keep", "song.reload"]);
     }
 
     #[test]

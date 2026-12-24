@@ -2259,7 +2259,7 @@ impl crate::App {
                 let now = Instant::now();
                 // Spend the token even if the command is later refused (for example by expect);
                 // never on a dry run, which asks nothing and carries nothing out.
-                let confirmation = if asks::asked_of(caller.role, &args) && !dry_run {
+                let confirmation = if asks::asked_of(caller.role) && !dry_run {
                     self.remote.asks.take(ask.as_deref(), now)
                 } else {
                     None
@@ -2294,7 +2294,7 @@ impl crate::App {
                     // needs no change looked at; nothing carried out.
                     // What the window asks first is said, never asked (no token is made or spent).
                     None if dry_run => {
-                        let asks_first = asks::asked_of(caller.role, &args) && asks::window_asks(self, &args).is_some();
+                        let asks_first = asks::asked_of(caller.role) && asks::window_asks(self, &args).is_some();
                         let reader = Reader::Page { role: caller.role, via: caller.via };
                         // A page's, while it is planned as while it is carried out: what is only
                         // for the computer is refused in its plan.
@@ -2329,7 +2329,7 @@ impl crate::App {
                                 return;
                             }
                         }
-                        if asks::asked_of(caller.role, &args)
+                        if asks::asked_of(caller.role)
                             && let Some(ask) = asks::window_asks(self, &args)
                         {
                             if let Err(answer) =
