@@ -20,7 +20,7 @@ SoftPresenter now checks a video as you add it, and tells you at once when this 
 - **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
 - **Videos on a Mac that played without sound.** MP4 videos with MP3, MP2 or DTS sound, and MP4 and MOV videos with Vorbis sound, now play with their sound.
 - **Upright videos.** A video filmed upright on a phone, or whose pixels aren't square, is no longer stretched when FFmpeg plays it, as on Windows and Linux.
-- **Videos stay with their sound.** When a computer is a little too slow for a video that FFmpeg plays, the pictures no longer fall further and further behind the sound. They can still stutter.
+- **Videos catch up with their sound.** When a computer is too slow for a video that FFmpeg plays, the pictures are brought back to the sound instead of falling further behind for good. They can still stutter, and be behind for some seconds.
 - **Videos on Intel Macs.** A 1080p video at 60 pictures a second loses far fewer pictures while SoftPresenter's window shows its preview. On a 2015 iMac, about half were lost before and about 1 in 100 now, in one minute of each.
 - **Sound follows the computer's output.** Music, NDI sound and videos played through FFmpeg move to the new sound output when you change it or switch it on after starting SoftPresenter. With no output, these videos keep playing, silently.
 - **NDI sound after a pause of the sound output.** If the computer's sound output stops for a moment and goes on by itself, an NDI source's sound is in step with its picture again.
