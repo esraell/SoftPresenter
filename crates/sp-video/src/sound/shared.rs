@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use super::{
     Broken, FORM_WITHOUT_OUTPUT, Form, GONE_LOOKS, Gone, Heard, HeardNow, Hold, KEEPER_LOOKS, KEEPER_STANDS_IN, Kept,
     OPENED_AGAIN_APART, OPENED_AGAIN_MOST, Output, RATE, ROOM_BUFFER, Reader, SAID_APART, Stops, Tap, card,
-    catch_panic, let_go, say, set_gone, wait_after,
+    catch_panic, gone_for, let_go, say, set_gone, wait_after,
 };
 
 /// Told of this many errors while they kept coming, look after look, an output is broken: its
@@ -45,6 +45,9 @@ const BROKEN_RESTS: Duration = Duration::from_millis(20);
 
 /// How long an output that is to move is tried once a second (see [`keep`]).
 const MOVES_WITHIN: Duration = Duration::from_secs(10);
+
+/// How often the computer's sound cards are looked at while none is open.
+const CARDS_LOOKS: Duration = Duration::from_millis(500);
 
 /// Opens an output: a part of the one opening the app holds, opened now if none is held. With no
 /// card that opens it is no error (see [`Output::gone`]), nor with only keys on displays, when no
@@ -197,6 +200,32 @@ fn hold_by_name(tell: &SyncSender<Answer>, held: &Receiver<()>, gone: &Gone, hea
     card::note_open(None);
 }
 
+/// Why the output is to be opened at once: what `moved` says, or, while there is none (`gone`), a
+/// sound card that was plugged in, by the ids `cards` gives. A card pulled out and put back a
+/// minute later would else be tried only when the wait since the last try is over, up to
+/// [`OPENED_AGAIN_MOST`]. Nothing is looked at while an output is open.
+fn moved_or_plugged_in(
+    mut moved: impl FnMut() -> Option<String>,
+    gone: Gone,
+    mut cards: impl FnMut() -> Vec<String>,
+) -> impl FnMut() -> Option<String> {
+    let mut before = None::<(Instant, Vec<String>)>;
+    move || {
+        let moving = moved();
+        if gone_for(&gone).is_none() {
+            before = None;
+            return moving;
+        }
+        if before.as_ref().is_some_and(|(looked, _)| looked.elapsed() < CARDS_LOOKS) {
+            return moving;
+        }
+        let now = cards();
+        let came = before.as_ref().is_some_and(|(_, had)| now.iter().any(|card| !had.contains(card)));
+        before = Some((Instant::now(), now));
+        moving.or_else(|| came.then(|| "to a sound card that was plugged in".to_owned()))
+    }
+}
+
 /// Opens the card with `open`, tells what to play into, and looks after it until the opening is
 /// let go (`held`). `open` is given the form of what plays, once that is settled. `gone` is told
 /// when there is none, and `heard` says how long after a card takes sound it is heard.
@@ -260,7 +289,8 @@ fn hold<S>(
         }
         kept.turn.offered.load(Ordering::Relaxed) != 0
     };
-    keep(stream, held, broken, moved, stands_in, || {
+    let cards = || card::card_ids(&std::fs::read_to_string("/proc/asound/cards").unwrap_or_default());
+    keep(stream, held, broken, moved_or_plugged_in(moved, gone.clone(), cards), stands_in, || {
         let ready = catch_panic(|| open(Some(form)))?;
         let opened = ready.form;
         let reader = kept.next_reader();
@@ -671,6 +701,30 @@ mod tests {
         assert!(tries[3] - tries[2] < Duration::from_secs(3), "and soon again: {:?}", tries[3] - tries[2]);
         drop(hold);
         assert_eq!(keeper.join().unwrap(), 1);
+    }
+
+    /// With no output open, a sound card plugged in is a reason to open one at once, one time; the
+    /// cards there already, and one pulled out, are none, nor is any while an output is open.
+    #[test]
+    fn a_card_plugged_in_while_none_is_open_is_opened_at_once() {
+        let (gone, cards) = (Gone::default(), Arc::new(Mutex::new(Vec::new())));
+        let mut moved = moved_or_plugged_in(|| None, gone.clone(), {
+            let cards = cards.clone();
+            move || cards.lock().unwrap().clone()
+        });
+        let mut look = |there: &[&str]| {
+            *cards.lock().unwrap() = there.iter().map(|&card| card.to_owned()).collect();
+            std::thread::sleep(CARDS_LOOKS);
+            moved().is_some()
+        };
+        assert!(!look(&["PCH"]) && !look(&["PCH", "USB"]), "an output is open");
+        set_gone(&gone, true);
+        assert!(!look(&["PCH", "USB"]), "there already");
+        assert!(!look(&["PCH"]), "pulled out");
+        assert!(look(&["PCH", "USB"]), "put back");
+        assert!(!look(&["PCH", "USB"]), "one time");
+        set_gone(&gone, false);
+        assert!(!look(&["PCH"]) && !look(&["PCH", "USB"]), "an output is open again");
     }
 
     /// No card opens as the first sound is asked for: a video's sound goes by the clock from its
