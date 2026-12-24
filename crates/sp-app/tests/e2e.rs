@@ -12064,6 +12064,37 @@ fn the_screens_that_cannot_start_again_keep_their_outputs() {
     assert_held_and_quit(copy, &run, at, 2);
 }
 
+/// The output's end is told at once in the Edit view too, where nothing has the window drawn: the
+/// screens' thread waking the app is enough. It is said once, and not again once the person has
+/// cleared it. (The log is read, not `sp notices`: a command may have the window drawn.)
+#[test]
+fn the_output_stopping_is_told_at_once_while_the_edit_view_rests() {
+    let Some(run) = Run::new("the_output_stopping_is_told_at_once_while_the_edit_view_rests") else { return };
+    // The screens' thread gives up three seconds after the second slide: the window rests by then.
+    let copy = copy_whose_screens_panic(&run, "draw@2;slow-restart;restart", &[]);
+    copy.ok(&["go", "Brighter"]);
+    copy.ok(&["view", "edit"]);
+    // `redo` takes the Edit view's step while it is open, and changes nothing either way here.
+    let editing = || copy.sp(&["redo"]).text.contains("Edit view");
+    let began = Instant::now();
+    while !editing() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the Edit view never opened{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!run.log().contains("[crash]"), "the screens panicked before the second slide{}", run.context());
+    copy.ok(&["next"]);
+    assert!(editing(), "the Edit view is still open{}", run.context());
+    let stopped = "The output has stopped. Restart SoftPresenter to bring it back.";
+    let gave_up = wait_for_log(&run, 0, "could not be started again", Duration::from_secs(60));
+    wait_for_log(&run, gave_up, stopped, Duration::from_secs(5));
+    copy.ok(&["notices", "clear"]);
+    copy.ok(&["previous"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!copy.ok(&["notices"]).text.contains(stopped), "cleared, it came back{}", run.context());
+    assert_eq!(run.log().matches(stopped).count(), 1, "said once{}", run.context());
+    assert_clean_but_for_panics(&copy.quit(), &run, 2);
+}
+
 /// A panic as the screens' thread is told the app is closing: the message was taken, so a thread
 /// started again would wait for good, and the app with it. It is not started again; the NDI
 /// source is still stopped before the program goes, and the copy quits in its usual time.

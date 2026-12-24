@@ -16663,10 +16663,6 @@ impl App {
         thumbs.begin_frame();
         thumbs.set_timers(&running.home_state.timers);
         running.home_state.bible.keep_read_ahead();
-        // The output gone (not taken away for quitting) is trouble, said once.
-        if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
-            running.home_state.output_has_stopped();
-        }
         let mut commands = take_off_commands(&mut running.home_state, running.output.as_ref());
         // How far the preview's fade has got: the same time and easing as the output's.
         let seconds = running.home_state.dissolve_seconds();
@@ -20616,6 +20612,12 @@ impl App {
         self.windowless_pass(el);
         // A take-off wakes the loop even when the operator's window isn't drawing.
         if let Some(running) = self.running.as_mut() {
+            // Nor does the output's end (its thread wakes the loop as it gives up: `hold`): gone,
+            // and not taken away for quitting, it is trouble, said once. The window is drawn for
+            // the notice below, whatever it shows.
+            if running.output.as_ref().is_some_and(OutputHandle::is_finished) {
+                running.home_state.output_has_stopped();
+            }
             let commands = take_off_commands(&mut running.home_state, running.output.as_ref());
             if !commands.is_empty() {
                 self.apply(commands);
