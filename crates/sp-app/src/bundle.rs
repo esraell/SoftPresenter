@@ -720,7 +720,7 @@ impl Watch {
             let there = self.ask(|| std::fs::symlink_metadata(from)).ok();
             match (there.as_ref().map(FileMark::of), self.seen()) {
                 (None, Some(_)) => return Err(NotCopied::Gone),
-                (Some(now), Some(seen)) if !now.same(seen) => return Err(NotCopied::Changed),
+                (Some(now), Some(seen)) if !now.same(seen) => return Err(NotCopied::Another(now)),
                 _ => {}
             }
         }
@@ -750,7 +750,9 @@ impl Watch {
 pub(crate) enum NotCopied {
     /// The file isn't there (any more): its drive was taken out.
     Gone,
-    /// The file changed since it was added, or while it was read: it is being written itself.
+    /// The file isn't as it was at the last look, but like this: it is still being written, or is another's.
+    Another(FileMark),
+    /// The file changed while it was read.
     Changed,
     /// The disk would have less left than is `kept` free: what the file needs, and what is free.
     NoRoom { needed: u64, free: u64, kept: u64 },
@@ -768,7 +770,7 @@ const ROOM_EVERY: u64 = 64;
 
 /// Copies a person's own file into `dir`, for one that may be large and may go away meanwhile: `watch` holds
 /// and stops it, and the disk always keeps `keep_free` bytes (`free` says what it has). A file there that
-/// isn't the one `known` counts as changed. The person's file is only read. Whatever goes wrong, nothing is left
+/// isn't as `known` is not begun with. The person's file is only read. Whatever goes wrong, nothing is left
 /// of the copy.
 pub(crate) fn copy_watched(
     from: &Path,
@@ -786,7 +788,7 @@ pub(crate) fn copy_watched(
         Err(_) => return Err(not_read(from, watch)),
     };
     if known.is_some_and(|known| !known.same(before)) {
-        return Err(NotCopied::Changed);
+        return Err(NotCopied::Another(before));
     }
     let _ = watch.seen.set(before);
     watch.pass(from)?;
@@ -1228,10 +1230,10 @@ pub(crate) mod tests {
     use super::*;
 
     /// A fresh folder under the system temporary folder, removed when dropped.
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
-        fn new(name: &str) -> TempDir {
+        pub(crate) fn new(name: &str) -> TempDir {
             let dir = crate::test_folder::folder().join(format!("softpresenter-bundle-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1783,7 +1785,7 @@ pub(crate) mod tests {
         // One that isn't as it was when it was added: still being written, or another stick's.
         std::fs::write(&from, b"another picture").unwrap();
         let copied = copy_watched(&from, &media, watch.seen(), &Watch::default(), 100, &free(1_000_000));
-        assert!(matches!(copied, Err(NotCopied::Changed)), "{copied:?}");
+        assert!(matches!(copied, Err(NotCopied::Another(now)) if now.size == 15), "{copied:?}");
         assert_eq!(files_in(&media), vec![media.join("Sky.png")]);
         // The clock change moves the times of a FAT stick's files by an hour.
         let (one, hour) = (FileMark { size: 7, changed: 8_000_000 }, 60 * 60 * 1000);
@@ -1804,7 +1806,7 @@ pub(crate) mod tests {
                 std::thread::yield_now();
             }
             std::fs::write(&from, [picture(), picture()].concat()).unwrap();
-            assert!(matches!(copy.join().unwrap(), Err(NotCopied::Changed)));
+            assert!(matches!(copy.join().unwrap(), Err(NotCopied::Another(_))));
         });
         assert!(!media.exists());
     }

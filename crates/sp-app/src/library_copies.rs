@@ -39,8 +39,8 @@ const KEEP_FREE: u64 = crate::remote::server::upload::KEEP_FREE;
 /// More than this to copy by itself in one go is asked about first.
 const ASK_ABOVE: u64 = 20 * GB;
 
-/// How long until a file that was changing, or a drive that is gone, is looked at again; for a drive, twice
-/// as long each time it still isn't there, up to the most.
+/// How long until a file that was changing, or a drive that is gone, is looked at again: twice as long each
+/// time, up to the most.
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
 const MOST_PAUSE: Duration = Duration::from_secs(300);
 
@@ -141,6 +141,8 @@ struct Waits {
     after: Option<Instant>,
     /// How often its file changed while it was copied.
     changes: u8,
+    /// How long it waited since its file was last found changed.
+    settles: Duration,
     /// The notice that says it waits for its drive.
     notice: Option<String>,
 }
@@ -226,7 +228,7 @@ impl LibraryCopies {
         if let Some(waits) = self.waiting.iter_mut().find(|waits| waits.id == id && waits.from == from) {
             waits.told_of = true;
             if to_come.wish == Wish::Asked {
-                waits.was_away = false;
+                (waits.was_away, waits.settles) = (false, Duration::ZERO);
                 (waits.to_come, waits.after, waits.away) = (to_come, None, Duration::ZERO);
             }
             return;
@@ -241,6 +243,7 @@ impl LibraryCopies {
             was_away: false,
             after: None,
             changes: 0,
+            settles: Duration::ZERO,
             notice: None,
         });
     }
@@ -317,9 +320,19 @@ impl LibraryCopies {
         self.waiting[at].to_come.file.replace(file) != Some(file)
     }
 
-    /// Whether the file found changed for the one at this place is another drive's of the same name.
-    fn is_anothers(&self, at: usize, copy: &UnderWay) -> bool {
-        self.waiting[at].was_away && copy.watch.seen().is_none()
+    /// The file of the item at this place isn't as it was at the last look (`found`), or changed while it was
+    /// read, which counts as a try. It is looked at again after a while, twice as long each time, and copied
+    /// once it is as at the look before. False after too many tries.
+    fn changed(&mut self, at: usize, found: Option<FileMark>, now: Instant) -> bool {
+        let waits = &mut self.waiting[at];
+        match found {
+            Some(found) => waits.to_come.file = Some(found),
+            None if waits.changes >= MOST_CHANGES => return false,
+            None => waits.changes += 1,
+        }
+        waits.settles = (waits.settles * 2).clamp(AGAIN_AFTER, MOST_PAUSE);
+        waits.after = Some(now + waits.settles);
+        true
     }
 
     /// The file of the item at this place isn't there: its drive has gone. All from that drive wait, twice as
@@ -449,7 +462,7 @@ fn why_not(name: &str, why: &NotCopied) -> String {
             );
         }
         NotCopied::NoPlainFile => t("notices.copies.link", "it is a link to another file").to_owned(),
-        NotCopied::Changed => t("notices.copies.changed", "the file kept changing").to_owned(),
+        NotCopied::Another(_) | NotCopied::Changed => t("notices.copies.changed", "the file kept changing").to_owned(),
         NotCopied::Gone | NotCopied::Stopped => t("notices.copies.not_read", "the file could not be read").to_owned(),
         NotCopied::Failed(why) => why.clone(),
     };
@@ -729,19 +742,19 @@ impl App {
             Err(why) => why,
         };
         crate::applog::event("media", &format!("{} isn't in the library: {why:?}", copy.from.display()));
-        let anothers = why == NotCopied::Changed && self.library_copies.is_anothers(at, &copy);
-        let held = self.library_copies.held.is_some();
-        let waits = &mut self.library_copies.waiting[at];
         match why {
-            NotCopied::Changed if anothers => self.went_away(at, &copy, false),
+            NotCopied::Another(_) if self.library_copies.waiting[at].was_away => {
+                // (Told after a restart too: the bin shows it as there.)
+                self.library_copies.waiting[at].told_of = true;
+                self.went_away(at, &copy, false);
+            }
+            NotCopied::Another(found) => {
+                self.library_copies.changed(at, Some(found), Instant::now());
+                self.save_media_list();
+            }
+            NotCopied::Changed if self.library_copies.changed(at, None, Instant::now()) => {}
             // (Its item was gone, and is back.)
             NotCopied::Stopped => {}
-            NotCopied::Changed if held || waits.changes < MOST_CHANGES => {
-                // (While it is held nothing was tried yet.)
-                waits.changes += u8::from(!held);
-                waits.to_come.file = None;
-                waits.after = Some(Instant::now() + AGAIN_AFTER);
-            }
             NotCopied::Gone => self.went_away(at, &copy, false),
             why => {
                 let waits = self.library_copies.waiting.remove(at);
@@ -963,18 +976,33 @@ mod tests {
         assert!(next(&copies, now).is_some() && copies.shown().put_off.is_empty());
     }
 
-    /// A file that isn't as it was when it was added is still being written, and tried again; after its drive
-    /// was away, or a restart, it is another stick's.
+    /// An export still being written when it is added is looked at less and less often, which is no try, and
+    /// copied once it has stopped growing. One that changes each time it is read is given up.
     #[test]
-    fn a_changed_file_is_anothers_only_once_its_drive_was_away() {
-        let mut copies = LibraryCopies::default();
-        copies.add(id(1), "/Volumes/Stick/a.mp4".into(), BY_ITSELF);
-        copies.go_on_with(id(2), "/Volumes/Stick/b.mp4".into(), BY_ITSELF);
-        copying(&mut copies, 1, "/Volumes/Stick/a.mp4", 7);
-        let copy = copies.under_way.take().unwrap();
-        assert!(!copies.is_anothers(0, &copy) && copies.is_anothers(1, &copy));
-        copies.put_off(1, false, Instant::now());
-        assert!(copies.is_anothers(0, &copy));
+    fn a_file_that_grows_for_long_is_copied_in_the_end() {
+        let dir = crate::bundle::tests::TempDir::new("grows");
+        let (from, media) = (dir.0.join("Export.mp4"), dir.0.join("Media"));
+        let (mut copies, mut now) = (LibraryCopies::default(), Instant::now());
+        std::fs::write(&from, "a").unwrap();
+        let file = Some(FileMark::of(&std::fs::metadata(&from).unwrap()));
+        copies.add(id(1), from.clone(), ToCome { file, ..BY_ITSELF });
+        let mut pauses = Vec::new();
+        for looks in 1..20 {
+            if looks <= 7 {
+                std::fs::write(&from, "a".repeat(1 + looks)).unwrap();
+            }
+            let known = copies.next(now).expect("it is due").to_come.file;
+            let copied = crate::bundle::copy_watched(&from, &media, known, &Watch::default(), 0, &|_| None);
+            let Err(why) = copied else { break };
+            let NotCopied::Another(found) = why else { panic!("{why:?}") };
+            assert!(copies.changed(0, Some(found), now));
+            let then = copies.look_again(now).expect("it is looked at again");
+            pauses.push(then.duration_since(now).as_secs());
+            now = then;
+        }
+        assert_eq!(pauses, [10, 20, 40, 80, 160, 300, 300], "and at the eighth look it is copied");
+        let tries = (0..9).take_while(|_| copies.changed(0, None, now)).count();
+        assert_eq!(tries, usize::from(MOST_CHANGES));
     }
 
     /// One whose drive wasn't known at the quit is looked at again at the next start; no other is.
