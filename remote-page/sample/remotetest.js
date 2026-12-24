@@ -1236,11 +1236,11 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     } finally { if (state.inOpen) A.inFold(); if (state.sheet) closeSheet(); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] }, live: was.live }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });
   await run('No name of a video input is cut', async () => {
-    const was = { bin: REMOTE.parts.bin, inputs: REMOTE.parts.inputs }, tab = document.body.dataset.ph, change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    const was = { bin: REMOTE.parts.bin, inputs: REMOTE.parts.inputs, media: REMOTE.parts.media }, tab = document.body.dataset.ph, low = new CSSStyleSheet(), lower = on => { document.adoptedStyleSheets = [...document.adoptedStyleSheets.filter(x => x !== low), ...(on ? [low] : [])]; }, change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
     const L = [['SFT - CHURCH LIVESTREAM (#00 (A406250812044))', 'SFT - CHURCH LIVESTREAM'], ['MINI-SERVER.RMV (RMV - ATEM Program)', 'MINI-SERVER.RMV'], ['Camera 1', 'HALL-BOX']].map(([name, computer], n) => ({ id: 'lin' + n, source: name, name, computer }));
     const cut = es => es.filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible' || e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY !== 'visible' || e.getBoundingClientRect().right > e.closest('.ndi-card, .clip').getBoundingClientRect().right + 1).map(e => e.textContent);
     try {
-      change({ inputs: { ndi: 'found', sources: L }, bin: { ...was.bin, items: [...((was.bin || {}).items || []), { id: 'lclip', number: 85, name: L[0].name, kind: 'input', poster: null, input: { ...L[0], kind: 'network' } }] } });
+      change({ inputs: { ndi: 'found', sources: L }, bin: { ...was.bin, items: [...((was.bin || {}).items || []), { id: 'lshort1', number: 84, name: 'home', kind: 'image', poster: null }, { id: 'lclip', number: 85, name: L[0].name, kind: 'input', poster: null, input: { ...L[0], kind: 'network' } }, { id: 'lshort2', number: 86, name: 'home', kind: 'image', poster: null }] } });
       if (phApp()) A.phTab(['media']); A.addInput([]); await wait(60);
       const grid = q('#sheet .ndi-grid'), cards = () => all('#sheet .ndi-card'), names = () => all('#sheet .ndi-nm b, #sheet .ndi-sub');
       for (const w of ['', ...(phApp() ? ['280px', '320px'] : [])]) { grid.style.width = w; const c = cut(names()); ok(`every input’s name and place is whole${w ? ` in a list ${w} wide` : ''}${c.length ? ` (cut: ${c.join('; ')})` : ''}`, cards().length === 3 && !c.length); }
@@ -1250,9 +1250,18 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
         ok('the line under a name starts where the name does', cards().every(e => Math.abs(e.querySelector('.ndi-nm b').getBoundingClientRect().left - e.querySelector('.ndi-sub').getBoundingClientRect().left) < 1));
         { const s = q('#sheet .ui-sheet'); s.style.maxHeight = '300px'; ok('and on a phone held sideways the list ends above the line and the key under it', q('#sheet .ui-sb').getBoundingClientRect().bottom <= q('#sheet .ui-sf').getBoundingClientRect().top + 1); s.style.maxHeight = ''; }
         ok('with no room kept for a picture that isn’t sent, and nothing to scroll sideways', all('#sheet .ndi-pic').every(e => e.getBoundingClientRect().height < 40) && all('#sheet, #sheet *').every(e => e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).overflowX === 'visible')); }
+      // what the open list says of the one on the media layer follows the app, and the list stays where it was
+      low.replaceSync('#sheet .ndi-sheet .ui-sb { min-height: 0 !important; height: 90px; }'); lower(true); cards()[2].focus({ preventScroll: true }); q('#sheet .ui-sb').scrollTop = 40;
+      const says = async up => { change({ media: { ...was.media, showing: { id: 'lclip' }, video: null, input: { id: 'lclip', state: up } } }); await wait(60); return (cards()[0].querySelector('.ndi-known') || { textContent: '' }).textContent; };
+      { const s = [await says('waiting'), await says('showing'), await says('none')], top = q('#sheet .ui-sb').scrollTop; ok(`the open list follows whether the input has a picture (${s.join(' | ')})`, /Waiting for a picture/.test(s[0]) && s[1] === '' && /No picture/.test(s[2]));
+        ok(`and stays scrolled where it was, with the same row in focus (${top})`, top === 40 && document.activeElement === cards()[2]); }
+      lower(false); change({ media: was.media, inputs: { ndi: 'found', sources: [{ ...L[0], name: 'Stage' }] } }); await UI.set('ru'); await wait(60);
+      ok('an input’s name is its own in every language', q('#sheet .ndi-nm b').textContent === 'Stage'); await UI.set('en'); change({ inputs: { ndi: 'found', sources: L } }); await wait(60);
       closeSheet(); await wait(60);
+      if (phApp()) { const at = e => e.getBoundingClientRect(), long = q('.clip[data-a="media:lclip"]'), by = ['lshort1', 'lshort2'].map(id => q(`.clip[data-a="media:${id}"]`)).find(e => e && Math.abs(at(e).top - at(long).top) < 1);
+        ok('the picture beside a long name starts at the same height as its own', !!by && at(long.querySelector('.nm')).height > at(by.querySelector('.nm')).height + 8 && Math.abs(at(long.querySelector('.pic')).top - at(by.querySelector('.pic')).top) < 1); }
       if (phApp()) { const c = cut([q('.clip[data-a="media:lclip"] .nm')]); ok(`nor is its tile’s name on a phone${c.length ? ` (cut: ${c.join('; ')})` : ''}`, !c.length); }
-    } finally { if (state.sheet) closeSheet(); change({ bin: was.bin, inputs: was.inputs || { ndi: 'looking', sources: [] } }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
+    } finally { if (state.sheet) closeSheet(); lower(false); await UI.set('en'); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] } }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });
   await run('What the app’s test of the page found (14 December)', async () => {
     const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };

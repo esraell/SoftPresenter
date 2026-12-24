@@ -3545,7 +3545,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="media"] .media-h { margin-bottom: 10px; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { min-height: 48px; justify-content: space-between; padding: 0 16px; border-radius: 12px; }
   body.ph2[data-ph="media"] .bin.rows { gap: 10px; align-content: start; }
-  body.ph2[data-ph="media"] .bin.rows .clip { width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
+  body.ph2[data-ph="media"] .bin.rows .clip { display: flex; flex-direction: column; justify-content: flex-start; align-items: stretch; width: auto; padding: 6px 6px 8px; border-radius: 12px; background: var(--key); box-shadow: 0 2px 0 var(--key-edge, #111); }
   body.ph2[data-ph="media"] .bin.rows .clip .pic { border-radius: 8px; overflow: hidden; outline: 0; box-shadow: none; }
   body.ph2[data-ph="media"] .bin.rows .clip .nm { font: 600 14px/1.2 var(--font); text-transform: none; letter-spacing: 0; color: var(--ink); margin: 8px 4px 0; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
   body.ph2[data-ph="media"] .bin.rows .clip.on { box-shadow: inset 0 0 0 2px var(--hot); background: color-mix(in srgb, var(--hot) 16%, var(--key)); }

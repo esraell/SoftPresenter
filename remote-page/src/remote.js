@@ -293,7 +293,8 @@ function remoteApply(all, changed = []) {
     for (const name of Object.keys(REMOTE.libs)) if (REMOTE.libs[name].rev !== rev) remoteFetchLibrary(name); }
   if (has('playlist') || has('playlists') || has('bin') || has('library') || has('passages')) remotePlaylists();
   if (has('notices')) remoteNotices();
-  remoteLive();
+  const upWas = remoteInputUp(); remoteLive();
+  if (upWas !== remoteInputUp() && state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);      // the open list says whether the one on the media layer has a picture
   remoteOpen(all ? 'connected' : '');
   remoteTimes();
   fixState(); render();
@@ -406,6 +407,7 @@ const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'as
   return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
+const remoteInputUp = () => [state.mediaOn, state.inputNow && state.inputNow.id, state.inputNow && state.inputNow.state].join(' ');
 function remoteLive() {
   const L = REMOTE.parts.live || {}, on = L.live;
   state.audience = L.audience_on !== false; state.stage = L.stage_on !== false; state.identify = !!L.identify; DOC.settings.continuous = !!L.continuous;

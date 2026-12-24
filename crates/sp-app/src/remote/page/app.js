@@ -2019,7 +2019,7 @@ const inputKnown = x => { const m = DOC.media.find(m => m.input === x.id && inpu
 const inputSheet = id => { const m = id && mediaById(id), now = inputOf(m), st = ndiState(), all = videoInputs();
   const card = x => { const on = !!m && m.input === x.id, used = !m && inputUsed(x.id); return html`<button class="ndi-card ${on ? 'on' : ''}" data-a="inputPick:${x.id}" title="${m ? `Show ${x.name} in this tile` : `Add ${x.name} to the media strip`}${x.fmt ? ` (${x.fmt})` : ''}${used ? '. It is already in the strip' : ''}">
       <span class="ndi-pic ${x.live && !onApp() ? 'ndi-mov ndi-mov' + x.look % 3 : 'ndi-dark'}" style="background:${x.live && !onApp() ? NDI_BG[x.look] : '#0c0c0c'}">${onApp() ? html`<i class="ndi-nosig rm-content">${x.device || x.plug}</i>` : x.live ? html`<i class="ndi-fig"></i>` : x.kind === 'airplay' ? '' : html`<i class="ndi-nosig">No signal</i>`}${on || used ? html`<i class="ndi-tick" title="${on ? 'This tile shows it' : 'Already in the strip'}">${I.check}</i>` : ''}</span>
-      <span class="ndi-nm">${onApp() ? '' : html`<i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i>`}<b>${x.name}</b></span><span class="ndi-sub">${x.kind === 'airplay' ? x.from : [x.plug, x.from.replace(' · ', ', ')].filter(Boolean).join(' · ')}${inputKnown(x)}</span></button>`; };
+      <span class="ndi-nm">${onApp() ? '' : html`<i class="lamp ${x.live ? 'run' : ''}" title="${x.live ? 'It has a picture now' : 'No picture now'}"></i>`}<b class="rm-content" dir="auto">${x.name}</b></span><span class="ndi-sub">${x.kind === 'airplay' ? x.from : [x.plug, x.from.replace(' · ', ', ')].filter(Boolean).join(' · ')}${inputKnown(x)}</span></button>`; };
   openSheet({ key: 'inputPick', wide: true, cls: 'ndi-sheet', inputFor: id || null, title: m ? `Choose the input for “${m.name}”` : 'Add a video input',
     body: html`${now && now.gone ? html`<div class="ndi-lost"><i class="nk ask">!</i><span><b>${now.name}</b>: ${now.gone.charAt(0).toLowerCase() + now.gone.slice(1)}. The tile shows it again as soon as it is back; or choose another.</span></div>` : ''}
       ${all.length ? html`<div class="ndi-grid">${all.map(card)}</div>` : html`<div class="ndi-empty"><b>${st === 'looking' ? 'Looking for video inputs…' : 'No video inputs yet'}</b><span>${typeof REMOTE !== 'undefined' && REMOTE.on ? 'A camera or computer sending over NDI shows here as soon as it is there.' : 'A camera or computer sending over NDI, a capture card or a USB capture device shows here as soon as it is there.'}</span></div>`}
@@ -10387,7 +10387,8 @@ function remoteApply(all, changed = []) {
     for (const name of Object.keys(REMOTE.libs)) if (REMOTE.libs[name].rev !== rev) remoteFetchLibrary(name); }
   if (has('playlist') || has('playlists') || has('bin') || has('library') || has('passages')) remotePlaylists();
   if (has('notices')) remoteNotices();
-  remoteLive();
+  const upWas = remoteInputUp(); remoteLive();
+  if (upWas !== remoteInputUp() && state.sheet && state.sheet.key === 'inputPick') inputSheet(state.sheet.inputFor);      // the open list says whether the one on the media layer has a picture
   remoteOpen(all ? 'connected' : '');
   remoteTimes();
   fixState(); render();
@@ -10500,6 +10501,7 @@ const remoteAsks = () => (REMOTE.parts.notices || []).filter(n => n.kind === 'as
   return { kind: 'ask', text: n.text, html: atOnce ? html`${n.text} <b class="ask-now">An AirPlay box is on the screens now, so its picture will show at once, with its sound if the box has Sound on.</b>` : null, actions: ok.map(a => [a.label, `remoteAnswer:${n.id},${a.id}`]) }; });
 A.remoteAnswer = ([id, action]) => remoteSend(['notices', 'answer', id, action]);
 // What is on screen, and the switches beside it.
+const remoteInputUp = () => [state.mediaOn, state.inputNow && state.inputNow.id, state.inputNow && state.inputNow.state].join(' ');
 function remoteLive() {
   const L = REMOTE.parts.live || {}, on = L.live;
   state.audience = L.audience_on !== false; state.stage = L.stage_on !== false; state.identify = !!L.identify; DOC.settings.continuous = !!L.continuous;
