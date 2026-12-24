@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use crate::coming_in::Known;
+use crate::coming_in::{Known, Pace};
 use crate::control::Reply;
 use crate::find_songs::{self, Ask, Brought, Ended, Found, Phase, Source};
 use crate::i18n::{t, tf};
@@ -51,7 +51,7 @@ impl std::fmt::Debug for Finding {
 impl Finding {
     /// The app quits: no more songs come in. True when a library with those that did isn't saved.
     pub(crate) fn stop_import(&mut self) -> bool {
-        self.importing.take().is_some_and(|importing| importing.known.unsaved())
+        self.importing.take().is_some_and(|importing| importing.pace.unsaved)
     }
 
     /// The JSON a finished job gives besides its words, if it was a search's.
@@ -81,6 +81,7 @@ struct Importing {
     names: Vec<String>,
     /// The library's songs, and whether the thread has worked out what they are yet.
     known: Known,
+    pace: Pace,
     looked: bool,
     queue: VecDeque<(usize, VecDeque<find_songs::ReadSong>, Box<pack::Brought>)>,
     done: crate::Imported,
@@ -338,6 +339,7 @@ impl crate::App {
             rx,
             names: sources.iter().map(|source| source.name.clone()).collect(),
             known,
+            pace: Pace::default(),
             looked: false,
             queue: VecDeque::new(),
             done: crate::Imported::default(),
@@ -426,8 +428,12 @@ impl crate::App {
             }
         }
         if importing.looked {
-            let Importing { known, queue, names, done, came, brought_at, twice, left_out, taken, .. } = &mut importing;
-            self.take_slice(known, |app, known| {
+            let Importing { known, pace, queue, names, done, came, brought_at, twice, left_out, taken, .. } =
+                &mut importing;
+            self.take_slice(pace, |app, until| {
+                if !app.keep_up(known, until) {
+                    return true;
+                }
                 let Some((at, songs, brought)) = queue.front_mut() else { return false };
                 let at = *at;
                 let Some((read, path)) = songs.pop_front() else {
@@ -446,6 +452,7 @@ impl crate::App {
                     brought,
                     done,
                 );
+                known.come(app);
                 // Where it landed tells a song that came in now (from another source, or earlier
                 // in this one) from one the library had before.
                 let at_now = done.landed.get(landed).copied();

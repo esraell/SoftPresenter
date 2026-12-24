@@ -1,6 +1,7 @@
 //! Songs coming into the library a little at a time.
 //!
-//! What was read on a thread (`import_ahead`, a free songbook, Settings › Song files' Find) is
+//! What was read on a thread (`import_ahead`, a song pack, a free songbook, Settings › Song files'
+//! Find) is
 //! taken into the library on the window's thread, which carries out Next and Clear too: thousands
 //! of songs in one go would hold those up. So every import takes its songs in by
 //! [`App::take_slice`], a few milliseconds' worth a pass, with the loop going round in between.
@@ -20,6 +21,7 @@ use sp_model::Uuid;
 use crate::import_ahead::Read;
 use crate::load::import_key;
 use crate::pack::Brought;
+use crate::pack_keep::Waiting;
 use crate::{App, Bring, Bringing, By, Imported, IntoLibrary, SongRead, SongsTo, bundle, read_import_layout};
 
 /// How long each pass of taking songs in may take, before the window and everything else have
@@ -38,13 +40,37 @@ pub(crate) struct Known {
     pub(crate) have: HashMap<(String, String), usize>,
     /// Every id given out.
     pub(crate) ids: HashSet<Uuid>,
-    /// The songs looked at so far; those added since are looked at as the next pass begins.
+    /// The songs looked at so far; those added since are looked at before the next comes in.
     upto: usize,
     /// The songs deleted, as of the last look.
     removed: Vec<usize>,
+}
+
+/// How songs come in, pass by pass ([`App::take_slice`]).
+#[derive(Default)]
+pub(crate) struct Pace {
     /// The libraries have songs that aren't written yet, and when they last were.
-    unsaved: bool,
-    saved: Instant,
+    pub(crate) unsaved: bool,
+    saved: Option<Instant>,
+    /// The passes so far, how long they took together and the longest.
+    passes: u32,
+    all: Duration,
+    longest: Duration,
+}
+
+impl Pace {
+    /// How long it took, for the log.
+    pub(crate) fn said(&self) -> String {
+        let (all, passes, longest) = (self.all.as_millis(), self.passes, self.longest.as_millis());
+        format!("{all} ms on the window's thread, in {passes} passes, the longest {longest} ms")
+    }
+}
+
+/// What comes into the library: one after another, in the order they were read.
+pub(crate) enum Coming {
+    Songs(Box<ComingIn>),
+    /// A song pack (`pack_in`).
+    Pack(Box<Waiting>),
 }
 
 /// Where the operator is in the window: an import leaves one who has gone elsewhere since alone.
@@ -93,8 +119,7 @@ pub(crate) struct ComingIn {
     library: Option<Option<Uuid>>,
     stood: Option<Stand>,
     busy: bool,
-    /// The passes so far, how long they took together and the longest.
-    passes: (u32, Duration, Duration),
+    pace: Pace,
     then: Option<Then>,
 }
 
@@ -127,7 +152,7 @@ impl ComingIn {
             library,
             stood: app.stand(),
             busy: state.is_some_and(|state| state.unfinished()),
-            passes: Default::default(),
+            pace: Pace::default(),
             then: Some(Box::new(then)),
         }
     }
@@ -170,14 +195,12 @@ impl Known {
             ids: app.import_ids(),
             upto: app.show.presentations().len(),
             removed: app.removed_songs().to_vec(),
-            unsaved: false,
-            saved: Instant::now(),
         }
     }
 
-    /// Whether the libraries have songs that aren't written yet.
-    pub(crate) fn unsaved(&self) -> bool {
-        self.unsaved
+    /// The song that came in now is known already.
+    pub(crate) fn come(&mut self, app: &App) {
+        self.upto = app.show.presentations().len();
     }
 
     /// The songs there were at [`Known::now`], by their keys; `None` has them looked at here, a
@@ -210,7 +233,7 @@ impl App {
 
     /// Looks at the songs added, deleted and brought back since the last look. False when there
     /// was no time to look at all of them.
-    fn keep_up(&self, known: &mut Known, until: Instant) -> bool {
+    pub(crate) fn keep_up(&self, known: &mut Known, until: Instant) -> bool {
         let songs = self.show.presentations();
         let removed = self.removed_songs();
         if known.removed != removed {
@@ -236,34 +259,36 @@ impl App {
         true
     }
 
-    /// One pass of an import: `next` takes one song in, and says whether there is another. The
-    /// one way songs come into the library for every import. False once none is left.
-    pub(crate) fn take_slice(&mut self, known: &mut Known, mut next: impl FnMut(&mut App, &mut Known) -> bool) -> bool {
-        let until = Instant::now() + SLICE;
-        if !self.keep_up(known, until) {
-            return true;
-        }
+    /// One pass of an import: `next` takes one song in, given when the pass is to end, and says
+    /// whether there is another. The one way songs come into the library, for every import. False
+    /// once none is left.
+    pub(crate) fn take_slice(&mut self, pace: &mut Pace, mut next: impl FnMut(&mut App, Instant) -> bool) -> bool {
+        let began = Instant::now();
+        let until = began + SLICE;
         let (mut waiting, mut changed) = (false, false);
         self.with_state(|state| waiting = std::mem::take(&mut state.libraries_changed));
-        let mut more = true;
-        while more && Instant::now() < until {
-            more = next(self, known);
+        let one = slow_songs().is_some();
+        let mut more = next(self, until);
+        while more && !one && Instant::now() < until {
+            more = next(self, until);
         }
-        known.upto = self.show.presentations().len();
         // The libraries are written whole: not at each pass, but now and then, and at the end.
         self.with_state(|state| changed = state.libraries_changed);
-        known.unsaved |= changed;
-        let save = known.unsaved && (!more || known.saved.elapsed() >= LIBRARIES_SAVED_EVERY);
+        pace.unsaved |= changed;
+        let due = pace.saved.get_or_insert(began).elapsed() >= LIBRARIES_SAVED_EVERY;
+        let save = pace.unsaved && (!more || due);
         if save {
-            (known.unsaved, known.saved) = (false, Instant::now());
+            (pace.unsaved, pace.saved) = (false, Some(Instant::now()));
         }
         self.with_state(|state| state.libraries_changed = waiting || save);
+        let took = began.elapsed();
+        (pace.passes, pace.all, pace.longest) = (pace.passes + 1, pace.all + took, pace.longest.max(took));
         more
     }
 
     /// Songs read start coming in, after those of the imports before.
     pub(crate) fn come_in(&mut self, coming: ComingIn) {
-        self.coming_in.push_back(coming);
+        self.coming_in.push_back(Coming::Songs(Box::new(coming)));
     }
 
     /// A pass of the import coming in, if one is; or, when all its songs are in, what is done once.
@@ -273,28 +298,35 @@ impl App {
         if self.quitting.is_some() {
             return (None, false);
         }
-        let Some(mut coming) = self.coming_in.pop_front() else { return (None, false) };
+        let Some(coming) = self.coming_in.pop_front() else { return (None, false) };
         let _stall = crate::stall::inside(crate::stall::Doing::Importing);
-        let ended = coming.is_in();
-        let mut pause = NEXT;
-        if ended {
-            self.all_in(coming);
-        } else {
-            // Testing aid: SOFTPRESENTER_SLOW_SONGS=<ms> takes in one song a pass, that long apart.
-            let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_SONGS").and_then(|ms| ms.trim().parse().ok());
-            let began = Instant::now();
-            let ComingIn { songs, bundle, brought, done, known, into, to, .. } = &mut coming;
-            self.take_slice(known, |app, known| {
-                let more = app.take_next(songs, bundle, *into, to.by_command, known, brought, done);
-                more && slow.is_none()
-            });
-            let took = began.elapsed();
-            let (passes, all, longest) = coming.passes;
-            coming.passes = (passes + 1, all + took, longest.max(took));
-            pause = slow.map_or(NEXT, Duration::from_millis);
-            self.coming_in.push_front(coming);
+        let (rest, ended) = match coming {
+            Coming::Songs(coming) if coming.is_in() => {
+                self.all_in(*coming);
+                (None, true)
+            }
+            Coming::Songs(mut coming) => {
+                let ComingIn { songs, bundle, brought, done, known, into, to, pace, .. } = &mut *coming;
+                self.take_slice(pace, |app, until| {
+                    if !app.keep_up(known, until) {
+                        return true;
+                    }
+                    let more = app.take_next(songs, bundle, *into, to.by_command, known, brought, done);
+                    known.come(app);
+                    more
+                });
+                (Some(Coming::Songs(coming)), false)
+            }
+            Coming::Pack(waiting) => {
+                let (rest, ended) = self.tick_pack(waiting);
+                (rest.map(Coming::Pack), ended)
+            }
+        };
+        if let Some(rest) = rest {
+            self.coming_in.push_front(rest);
         }
-        ((!self.coming_in.is_empty()).then(|| Instant::now() + pause), ended)
+        let next = (!self.coming_in.is_empty()).then(|| Instant::now() + slow_songs().unwrap_or(NEXT));
+        (next, ended)
     }
 
     /// Takes in the next song of an import. False when that was the last.
@@ -358,7 +390,7 @@ impl App {
     fn all_in(&mut self, coming: ComingIn) {
         let began = Instant::now();
         let stood = coming.stood == self.stand();
-        let ComingIn { job, mut done, files, mut to, by, library, busy, passes, then, brought, .. } = coming;
+        let ComingIn { job, mut done, files, mut to, by, library, busy, pace, then, brought, .. } = coming;
         // What no song came to show goes again.
         drop(brought);
         self.changed_by(by, |app| {
@@ -383,18 +415,9 @@ impl App {
                 let line = crate::imported_line(done.titles.len(), files, ms, refused, here);
                 crate::applog::event("songs", &line);
                 app.say_imported(&done);
-                let (passes, all, longest) = passes;
-                crate::applog::event(
-                    "songs",
-                    &format!(
-                        "read in {} ms; {} ms on the window's thread, in {passes} passes, the longest {} ms, and {} ms \
-                         at the end",
-                        read.as_millis(),
-                        all.as_millis(),
-                        longest.as_millis(),
-                        began.elapsed().as_millis()
-                    ),
-                );
+                let (read, end) = (read.as_millis(), began.elapsed().as_millis());
+                let took = format!("read in {read} ms; {}, and {end} ms at the end", pace.said());
+                crate::applog::event("songs", &took);
             }
             app.import_library_override = given;
             if let Some(then) = then {
@@ -409,7 +432,15 @@ impl App {
         let mut unsaved = self.finding.stop_import();
         let mut lost = Vec::new();
         for coming in std::mem::take(&mut self.coming_in) {
-            unsaved |= coming.known.unsaved;
+            let coming = match coming {
+                Coming::Songs(coming) => *coming,
+                Coming::Pack(waiting) => {
+                    unsaved |= waiting.going.unsaved();
+                    lost.extend(self.stop_pack(*waiting));
+                    continue;
+                }
+            };
+            unsaved |= coming.pace.unsaved;
             if coming.is_in() {
                 self.all_in(coming);
                 continue;
@@ -420,17 +451,29 @@ impl App {
                 let said = format!("SoftPresenter is quitting: {came} songs came in, and {left} more didn't.");
                 self.answer_brought(coming.job, Err(said));
             }
-            let counts = [came, came + left].map(|n| crate::i18n::count(n as u64));
             if !coming.names.is_empty() {
-                let names = coming.names.join(", ");
-                let words = [("name", names.as_str()), ("n", &counts[0]), ("all", &counts[1])];
-                let part = "{name} ({n} of {all} songs are in the library)";
-                lost.push(crate::i18n::tf("notices.import.part_in", part, &words));
+                lost.push(part_in(&coming.names.join(", "), came, came + left));
             }
         }
+        // A pack some of whose songs are in, and others being copied again.
+        let parts = self.packs_copying.iter().filter_map(|copying| copying.part.as_ref());
+        lost.extend(parts.map(|(name, came, all)| part_in(name, *came, *all)));
         self.with_state(|state| state.libraries_changed |= unsaved);
         lost
     }
+}
+
+/// What the next start says of an import a quit cut short.
+pub(crate) fn part_in(name: &str, came: usize, all: usize) -> String {
+    let [came, all] = [came, all].map(|n| crate::i18n::count(n as u64));
+    let words = [("name", name), ("n", came.as_str()), ("all", all.as_str())];
+    crate::i18n::tf("notices.import.part_in", "{name} ({n} of {all} songs are in the library)", &words)
+}
+
+/// Testing aid: SOFTPRESENTER_SLOW_SONGS=<ms> takes in one song a pass, that long apart.
+fn slow_songs() -> Option<Duration> {
+    let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_SONGS")?;
+    slow.trim().parse().ok().map(Duration::from_millis)
 }
 
 /// What the bundle left out, said once for it.

@@ -14888,7 +14888,7 @@ fn five_hundred_songs_replaced_by_a_pack_timed() {
         );
     }
     copy.quit().assert_clean(&run);
-    for line in run.log().lines().filter(|line| line.contains("before a pack's go over") || line.contains("[stall]")) {
+    for line in run.log().lines().filter(|line| line.contains(" of a pack came in") || line.contains("[stall]")) {
         eprintln!("e2e: {line}");
     }
 }
@@ -24636,17 +24636,119 @@ fn five_thousand_songs_come_in_and_clear_is_carried_out_meanwhile() {
     let log = run.log();
     let took = log.lines().find(|line| line.contains("ms on the window's thread")).expect("how long it took");
     eprintln!("a Clear takes {usual:?}; the slowest during the import {longest:?}\n{took}");
+    in_short_passes(took);
+    assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+    copy.quit().assert_clean(&run);
+}
+
+/// Checks what the log says of an import: its songs came in in many passes, each of them short.
+fn in_short_passes(took: &str) {
     let after = |words: &str| -> u64 {
         let rest = took.split_once(words).unwrap_or_else(|| panic!("no \"{words}\" in {took}")).1;
         rest.trim_start().split(' ').next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{took}"))
     };
-    // (A busy computer can take the thread away in the middle of a pass; never in most of them.)
+    let all = took.split_once(" ms on the window's thread").expect("in all").0.rsplit(' ').next();
+    let all: u64 = all.and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{took}"));
     let passes = after("thread, in");
     assert!(passes >= 5, "in passes: {took}");
-    assert!(after("; ") / passes <= 20, "each pass is short: {took}");
+    assert!(all / passes <= 20, "each pass is short: {took}");
     assert!(after("the longest") <= 50 && after("ms, and") <= 50, "{took}");
-    assert!(longest < (usual * 10).clamp(Duration::from_millis(1000), Duration::from_secs(3)), "{longest:?}");
+}
+
+/// A big song pack comes in as other imports do: a few milliseconds' worth at a time.
+#[test]
+fn a_pack_of_two_thousand_songs_comes_in_in_short_passes() {
+    let Some(run) = Run::new("a_pack_of_two_thousand_songs_comes_in_in_short_passes") else { return };
+    let elsewhere = run.beside();
+    let pack = run.file("Hymns.sppack").to_string_lossy().into_owned();
+    let other = elsewhere.start(&[]);
+    other.ok(&["song", "import", &songs_in(&elsewhere, "Hymn", 2000)]);
+    let titles: Vec<String> = (0..2000).map(|n| format!("Hymn {n:04}")).collect();
+    let mut export = vec!["song", "export"];
+    export.extend(titles.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    other.ok(&export);
+    other.quit().assert_clean(&elsewhere);
+
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &pack]);
+    assert_eq!(titles_like(&copy, "Hymn"), 2000);
+    let log = run.log();
+    let took = log.lines().find(|line| line.contains("2000 songs of a pack came in")).expect("how long it took");
+    eprintln!("{took}");
+    in_short_passes(took);
     copy.quit().assert_clean(&run);
+}
+
+/// Everything goes on while a pack's songs come in. One changed meanwhile is copied before it is
+/// gone over; and a quit leaves whole songs, which the next start tells of.
+#[test]
+fn a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_songs() {
+    let name = "a_song_changed_while_a_pack_comes_in_is_copied_first_and_a_quit_leaves_whole_songs";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700")]);
+    let folder = songs_in(&run, "Lamp", 8);
+    copy.ok(&["song", "import", &folder]);
+    let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    let mut export = vec!["song", "export"];
+    export.extend(lamps.iter().map(String::as_str));
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    let here = |copy: &Copy<'_>| {
+        for title in &lamps {
+            copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+        }
+        // Saved: a song holding changes would wait on Reload or Keep mine.
+        let saved = || lamps.iter().all(|title| song_file_with(&run.data, &format!("{title} at church")).is_some());
+        wait_for(&run, "the words saved", &saved);
+    };
+    let words = |copy: &Copy<'_>, title: &str| copy.ok(&["song", "text", title]).text;
+    here(&copy);
+    let reply = std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_for(&run, "the first song is in", &|| words(&copy, "Lamp 0000").contains("in the morning"));
+        copy.ok(&["song", "words", "Lamp 0007", "[Verse 1]\nLamp in between"]);
+        assert!(words(&copy, "Lamp 0006").contains("at church"), "it was still coming in{}", run.context());
+        import.join().expect("the import")
+    });
+    assert!(reply.ok, "{}{}", reply.text, run.context());
+    for title in &lamps {
+        assert!(words(&copy, title).contains("in the morning"), "{title}{}", run.context());
+    }
+    let copies = || -> Vec<String> {
+        let folders = std::fs::read_dir(&run.data).expect("the data folder").flatten().map(|entry| entry.path());
+        let folders = folders.filter(|path| path.to_string_lossy().contains("Backup before replacing "));
+        let files = folders.flat_map(|folder| std::fs::read_dir(folder).expect("the copies").flatten());
+        files.map(|file| std::fs::read_to_string(file.path()).expect("a copy")).collect()
+    };
+    assert!(copies().iter().any(|text| text.contains("Lamp in between")), "{}", run.context());
+
+    // A quit in the middle.
+    here(&copy);
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        wait_for(&run, "some songs are in", &|| words(&copy, "Lamp 0001").contains("in the morning"));
+        copy.quit().assert_clean(&run);
+        let _ = import.join();
+    });
+    let left = std::fs::read_dir(&run.data).expect("the data folder").flatten();
+    let left: Vec<_> = left.filter(|entry| entry.file_name().to_string_lossy().starts_with(".opening-pack-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+    let copy = run.start(&[]);
+    let came = lamps.iter().filter(|title| words(&copy, title).contains("in the morning")).count();
+    let kept = lamps.iter().filter(|title| words(&copy, title).contains("at church")).count();
+    assert!((2..8).contains(&came) && came + kept == 8, "{came} came, {kept} stayed{}", run.context());
+    let copied = copies().iter().filter(|text| text.contains("at church")).count();
+    assert!(copied >= 8 + came, "the copies stay: {copied}{}", run.context());
+    let notices = copy.ok(&["notices"]).text;
+    assert!(notices.contains(&format!("Lamps.sppack ({came} of 8 songs are in the library)")), "{notices}");
+    copy.quit().assert_clean(&run);
+}
+
+/// How many of the library's songs have titles that start so.
+fn titles_like(copy: &Copy<'_>, start: &str) -> usize {
+    titles(copy).iter().filter(|title| title.starts_with(start)).count()
 }
 
 /// A folder of songs, "NAME 0000" and on, to import.
