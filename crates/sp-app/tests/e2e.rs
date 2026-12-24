@@ -263,7 +263,12 @@ impl Run {
     /// Another folder, inside this run's and in its turn: a data folder and socket of its own,
     /// for a copy that runs beside this run's.
     fn beside(&self) -> Run {
-        let root = self.root.join("b");
+        self.beside_in("b")
+    }
+
+    /// The same, in a folder of that name: for a copy after another that ran beside this run's.
+    fn beside_in(&self, folder: &str) -> Run {
+        let root = self.root.join(folder);
         std::fs::create_dir_all(root.join("files")).expect("the other folder");
         let socket = root.join("s").join("ctl.sock");
         assert!(socket.as_os_str().len() <= SOCKET_PATH_MOST, "the socket's path is too long: {}", socket.display());
@@ -3654,7 +3659,7 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
     // gives no picture each time it is asked; and the window is drawn again at once, always.
     let copy = run.start(&[("SOFTPRESENTER_WINDOW_NOT_SHOWN", "3"), ("SOFTPRESENTER_STRESS", "1")]);
     let usual = copy.ok(&["status"]).took;
-    const SAID: &str = "the operator's window isn't being shown";
+    const SAID: &str = "The operator's window isn't being shown";
     let began = Instant::now();
     while !run.log().contains(SAID) {
         if began.elapsed() > Duration::from_secs(20) {
@@ -3697,6 +3702,246 @@ fn a_window_that_is_not_shown_does_not_hold_up_sp() {
         .map(|(_, line)| line)
         .collect();
     assert!(said.len() <= 1, "each drawing that waited was said in the log: {said:?}{}", run.context());
+}
+
+/// How the operator's window's pictures are asked for in these tests: as each system does
+/// unasked (a Mac on a thread of the window's own, Windows and Linux briefly on the window's
+/// thread), and on a Mac the others' way too.
+const PICTURES_ASKED: &[&str] = if cfg!(target_os = "macos") { &["", "brief"] } else { &[""] };
+
+/// A window resized while its pictures come late is still drawn, at its size, afterwards. Every
+/// picture of the operator's window comes 150 ms late (SOFTPRESENTER_WINDOW_PICTURE_LATE)
+/// while the window is resized there and back twice, forty sizes each way, some of them the
+/// size it already has (SOFTPRESENTER_RESIZE_AID). A picture that came late was once let go at
+/// each new size, set-up or not, and one let go with no set-up after it is not given back
+/// everywhere: the window could be left with none to draw into. `sp` is answered meanwhile.
+///
+/// It shows this only where the window is given pictures (not on a Mac whose quiet copy is
+/// covered, which it says).
+#[test]
+fn a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after() {
+    let name = "a_window_resized_while_its_pictures_are_late_is_drawn_at_its_size_after";
+    let Some(run) = Run::new(name) else { return };
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
+        resized_while_late(name, &run.beside_in(folder), how);
+    }
+}
+
+/// The test above, with the window's pictures asked for `how`.
+fn resized_while_late(name: &str, run: &Run, how: &str) {
+    const RESIZED: &str = "Testing aid: the operator's window was resized ";
+    const DREW: &str = "Testing aid: the operator's window was drawn at its window's size after its resizes";
+    let copy = run.start(&[
+        ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "150"),
+        ("SOFTPRESENTER_RESIZE_AID", "900x1400x2@2"),
+        ("SOFTPRESENTER_STRESS", "1"),
+        ("SOFTPRESENTER_WINDOW_WAITS", how),
+    ]);
+    let said = |what: &str| run.log().contains(what);
+    let began = Instant::now();
+    let (mut asked, mut slow, mut longest) = (0, 0, Duration::ZERO);
+    let mut resized_at = None;
+    let drew = loop {
+        let took = copy.ok(&["status"]).took;
+        asked += 1;
+        slow += usize::from(took >= Duration::from_millis(300));
+        longest = longest.max(took);
+        if resized_at.is_none() && said(RESIZED) {
+            resized_at = Some(Instant::now());
+        }
+        let over = match resized_at {
+            Some(at) => at.elapsed() > Duration::from_secs(10),
+            None => began.elapsed() > Duration::from_secs(120),
+        };
+        if said(DREW) || over {
+            break said(DREW);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    say(&format!(
+        "{name} (asked for {how:?}): status answered {asked} times, {slow} of them in 300 ms or more, the slowest in {longest:?}; \
+         resized: {}, drawn after: {drew}",
+        resized_at.is_some()
+    ));
+    let quitted = copy.quit();
+    assert!(resized_at.is_some(), "the window was resized there and back twice within two minutes{}", run.context());
+    // Not asserted on a Mac that asks on the window's thread: Metal's own wait for a picture (up
+    // to a second, for a window that is covered, as a quiet copy's comes to be) can't be cut
+    // short, and is not the 150 ms played here. Asked for on a thread of the window's own, as a
+    // Mac does unasked, that wait is the other thread's.
+    assert!(
+        (cfg!(target_os = "macos") && how == "brief") || (slow <= 3 && asked >= 20 * slow),
+        "{slow} of {asked} answers waited 300 ms or more while the window was resized (the slowest {longest:?}){}",
+        run.context()
+    );
+    quitted.assert_clean(run);
+    if !drew {
+        // Told apart from a window left without a picture by whether it was ever given one:
+        // every picture that comes late is said in the log.
+        assert!(
+            !quitted.log.contains("was given its next picture after"),
+            "the window was given pictures, and none was drawn at its size after the resizes{}",
+            run.context()
+        );
+        say_skipped(name, "the copy's window was given no picture to draw into (covered, or the display is asleep)");
+    }
+}
+
+/// A window whose next picture is late doesn't hold up `sp`. Each drawing waited on the window's
+/// own thread for the window's next picture, for as long as the system kept it (a second at
+/// most), with every key and command behind it: seen in the drawing log at a display change on
+/// a Mac. Here every picture of the operator's window comes 0.9 s late
+/// (SOFTPRESENTER_WINDOW_PICTURE_LATE) while the window asks to be drawn all the time. The
+/// window's thread waits for it a short while only, so every `status` is answered as fast
+/// as ever; with the way back (SOFTPRESENTER_WINDOW_WAITS=1), which waits on the window's
+/// thread as before, answers wait behind a drawing for most of that time: that copy is run too,
+/// to show the aid holds what it says it holds.
+#[test]
+fn a_window_whose_picture_is_late_does_not_hold_up_sp() {
+    let name = "a_window_whose_picture_is_late_does_not_hold_up_sp";
+    let Some(run) = Run::new(name) else { return };
+    const LATE: (&str, &str) = ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "900");
+    const ALWAYS: (&str, &str) = ("SOFTPRESENTER_STRESS", "1");
+    // How `status` is answered for eight seconds: how many, how many of them late, the slowest.
+    let answers = |copy: &Copy<'_>| {
+        let held_up = Duration::from_millis(300);
+        let watching = Instant::now();
+        let (mut asked, mut slow, mut longest) = (0, 0, Duration::ZERO);
+        while watching.elapsed() < Duration::from_secs(8) {
+            let took = copy.ok(&["status"]).took;
+            asked += 1;
+            slow += usize::from(took >= held_up);
+            longest = longest.max(took);
+        }
+        (asked, slow, longest)
+    };
+    for (folder, how) in ["c", "d"].into_iter().zip(PICTURES_ASKED.iter().copied()) {
+        let run = run.beside_in(folder);
+        let copy = run.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", how)]);
+        let (asked, slow, longest) = answers(&copy);
+        say(&format!(
+            "{name} (asked for {how:?}): with each window picture 0.9 s late, status answered {asked} times in 8 s, {slow} of them in \
+         300 ms or more, the slowest in {longest:?}"
+        ));
+        // (A few may be late for reasons of the computer's own, as in the test of a window not shown.)
+        assert!(
+            slow <= 3 && asked >= 20 * slow,
+            "{slow} of {asked} answers waited 300 ms or more behind the window's picture (the slowest {longest:?}){}",
+            run.context()
+        );
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        // Only the first is waited for as long as it takes, as the window opens. (Waits after one
+        // said a moment ago are counted together, "busy again 8 times".)
+        let waited: Vec<&str> = quitted
+            .log
+            .lines()
+            .filter(|line| line.contains("[stall] the window's thread was busy") && line.contains("drawing the window"))
+            .collect();
+        assert!(
+            waited.len() <= 1 && !waited.iter().any(|line| line.contains("busy again")),
+            "the window's thread waited for the window's picture: {waited:?}{}",
+            run.context()
+        );
+    }
+    // The way back, in a copy of its own: the same aid holds the window's thread.
+    let before = run.beside();
+    let copy = before.start(&[LATE, ALWAYS, ("SOFTPRESENTER_WINDOW_WAITS", "1")]);
+    let (asked, slow, longest) = answers(&copy);
+    say(&format!(
+        "{name}: the way back, waiting on the window's thread: status answered {asked} times in 8 s, {slow} of them \
+         in 300 ms or more, the slowest in {longest:?}"
+    ));
+    // Not every answer: on Linux a picture this late counts as a window not shown, whose
+    // surface is then asked less and less often (see the test above), with answers at once
+    // between.
+    assert!(
+        slow >= 1 && longest >= Duration::from_millis(600),
+        "the aid held up {slow} of {asked} answers the way back, the slowest {longest:?}: it shows nothing{}",
+        before.context()
+    );
+    copy.quit().assert_clean(&before);
+}
+
+/// Next reaches the audience at once while the operator's window can't draw. Every picture of
+/// that window comes 0.9 s late (SOFTPRESENTER_WINDOW_PICTURE_LATE) and it asks to be drawn all
+/// the time; the song's two slides are shown in turn, and what NDI and DeckLink are sent must
+/// change as fast as ever each time. The press is `sp`'s, which is handled on the window's thread as a
+/// key is. With the way back (SOFTPRESENTER_WINDOW_WAITS=1) the same presses must reach them late:
+/// the fault this is about, which shows that the test would see it.
+#[test]
+fn next_reaches_the_audience_at_once_while_the_window_cannot_draw() {
+    let name = "next_reaches_the_audience_at_once_while_the_window_cannot_draw";
+    let Some(run) = Run::new(name) else { return };
+    let ways = PICTURES_ASKED.iter().map(|how| (*how, false)).chain([("1", true)]);
+    for (folder, (how, held)) in ["c", "d", "e"].into_iter().zip(ways) {
+        let run = run.beside_in(folder);
+        let copy = copy_whose_screens_panic(
+            &run,
+            "",
+            &[
+                ("SOFTPRESENTER_WINDOW_PICTURE_LATE", "900"),
+                ("SOFTPRESENTER_STRESS", "1"),
+                ("SOFTPRESENTER_WINDOW_WAITS", how),
+            ],
+        );
+        let (_, mut shown) = first_slide_goes_on(&run, &copy);
+        let mut took = Vec::new();
+        for press in 0..10 {
+            // At another moment of the window's 0.9 s each time: pressed as soon as the slide before
+            // had rested, each came at the same one.
+            std::thread::sleep(Duration::from_millis(90) * press);
+            let from = run.log().len();
+            let pressed = Instant::now();
+            copy.ok(&[if press % 2 == 0 { "next" } else { "previous" }]);
+            // The first picture unlike the slide before it, on either.
+            while !sent_pictures(run.log().get(from..).unwrap_or_default())
+                .iter()
+                .any(|(id, mean)| shown.get(id).is_some_and(|before| (before - mean).abs() >= 0.3))
+            {
+                assert!(pressed.elapsed() < Duration::from_secs(20), "press {press} never came{}", run.context());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            took.push(pressed.elapsed());
+            shown = sent_leaves(&run, from, &shown, "the slide pressed for");
+        }
+        took.sort();
+        say(&format!("{name} (asked for {how:?}): the presses reached NDI or DeckLink after {took:?}"));
+        if held {
+            assert!(
+                took[9] >= Duration::from_millis(500),
+                "no press was held by the window, so this shows nothing: {took:?}{}",
+                run.context()
+            );
+        } else {
+            // One may be late for reasons of the computer's own.
+            assert!(
+                took[8] < Duration::from_millis(400),
+                "presses reached the audience late: {took:?}{}",
+                run.context()
+            );
+        }
+        copy.quit().assert_clean(&run);
+    }
+}
+
+/// Quitting doesn't wait for a picture of the operator's window that is still on its way. From
+/// two seconds after the start a picture asked for comes eight seconds late
+/// (SOFTPRESENTER_WINDOW_PICTURE_LATE), and the copy is told to quit a second into that wait. On
+/// a Mac the picture is on its way on a thread of the window's own then, which nothing may wait
+/// for: the copy must be gone long before the picture would have come.
+#[test]
+fn quitting_does_not_wait_for_the_windows_picture_on_its_way() {
+    let name = "quitting_does_not_wait_for_the_windows_picture_on_its_way";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_WINDOW_PICTURE_LATE", "8000@2"), ("SOFTPRESENTER_STRESS", "1")]);
+    std::thread::sleep(Duration::from_secs(3));
+    let quitting = Instant::now();
+    let quitted = copy.quit();
+    let took = quitting.elapsed();
+    say(&format!("{name}: with the window's picture eight seconds late, the copy had quit after {took:?}"));
+    assert!(took < Duration::from_secs(4), "quitting took {took:?}: it waited for the picture{}", run.context());
+    quitted.assert_clean(&run);
 }
 
 /// Runs `sp` with these words, `--json` and the timing switch (`SOFTPRESENTER_TRACE_CLI=1`), as a

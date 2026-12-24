@@ -16,7 +16,7 @@ mod debt;
 mod decklink;
 mod gpu_memory;
 mod held;
-mod next_picture;
+pub(crate) mod next_picture;
 use crate::reports::drawing::NotShown;
 #[cfg(target_os = "linux")]
 mod planes;
