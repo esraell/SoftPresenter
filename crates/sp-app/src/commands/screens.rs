@@ -44,6 +44,8 @@ pub struct Planned(Change);
 enum Change {
     /// A test pattern on the audience screens, or none.
     Test(Option<TestPattern>),
+    /// The wall test picture on every screen, or on the one named.
+    Wall(Option<(Uuid, String)>),
     Identify(bool),
     /// A new screen; it gets its id as it is made. `said`: where it goes, in the reply's words;
     /// `waits`: that is a display not connected as it was planned.
@@ -135,6 +137,14 @@ impl Planned {
             Change::Test(None) => {
                 t("control.plan.screen.test_off", "Take the test pattern off the audience screens.").to_owned()
             }
+            Change::Wall(None) => {
+                t("control.plan.screen.test_wall", "Show the wall test picture on every screen.").to_owned()
+            }
+            Change::Wall(Some((_, name))) => tf(
+                "control.plan.screen.test_wall_one",
+                "Show the wall test picture on the screen {screen}.",
+                &[("screen", name)],
+            ),
             Change::Identify(true) => t("control.plan.screen.identify_on", "Show each screen's name on it.").to_owned(),
             Change::Identify(false) => {
                 t("control.plan.screen.identify_off", "Stop showing each screen's name on it.").to_owned()
@@ -173,6 +183,11 @@ impl Planned {
     pub fn data(&self) -> Value {
         match &self.0 {
             Change::Test(pattern) => json!({"does": "test", "pattern": pattern.map(pattern_word)}),
+            Change::Wall(one) => json!({
+                "does": "test",
+                "pattern": "wall",
+                "screen": one.as_ref().map(|(id, name)| json!({"id": id, "name": name})),
+            }),
             Change::Identify(on) => json!({"does": "identify", "on": on}),
             Change::Add { kind, name, output, said, .. } => json!({
                 "does": "add",
@@ -192,7 +207,7 @@ impl Planned {
     /// as the real call names it.
     pub fn changed(&self) -> Vec<Value> {
         match &self.0 {
-            Change::Test(_) | Change::Identify(_) => Vec::new(),
+            Change::Test(_) | Change::Wall(_) | Change::Identify(_) => Vec::new(),
             Change::Add { name, .. } => vec![json!({"kind": "screen", "name": name})],
             Change::Set { against, at, after, .. } => {
                 let mut screens = against.clone();
@@ -212,6 +227,8 @@ fn named(screen: &Screen) -> Value {
     json!({"id": screen.id, "name": screen.name})
 }
 
+const TEST_USAGE: &str = "test bars | grid | white | wall [SCREEN] | off";
+
 fn pattern_word(pattern: TestPattern) -> &'static str {
     match pattern {
         TestPattern::ColorBars => "bars",
@@ -221,18 +238,30 @@ fn pattern_word(pattern: TestPattern) -> &'static str {
 }
 
 /// `test bars|grid|white|off` (a test pattern on the audience screens, for lining up a
-/// projector) and `identify on|off`: read from their words alone.
-pub(crate) fn read_live(args: &[String]) -> Result<Planned, String> {
+/// projector), `test wall [SCREEN]` (the wall test picture, on every screen or one, which `find`
+/// looks up) and `identify on|off`.
+pub(crate) fn read_live(
+    args: &[String],
+    find: impl Fn(&str) -> Result<(Uuid, String), String>,
+) -> Result<Planned, String> {
     let word = args.get(1);
     if args.first().is_some_and(|first| first.eq_ignore_ascii_case("identify")) {
         return crate::control::on_off(word).map(|on| Planned(Change::Identify(on)));
+    }
+    let screen = args.get(2..).unwrap_or_default().join(" ");
+    if word.is_some_and(|word| word.eq_ignore_ascii_case("wall")) {
+        let one = if screen.is_empty() { None } else { Some(find(&screen)?) };
+        return Ok(Planned(Change::Wall(one)));
+    }
+    if !screen.is_empty() {
+        return Err(TEST_USAGE.to_owned());
     }
     Ok(Planned(Change::Test(match word.map(|word| word.to_lowercase()).as_deref() {
         Some("bars" | "colorbars" | "colourbars") => Some(TestPattern::ColorBars),
         Some("grid") => Some(TestPattern::Grid),
         Some("white") => Some(TestPattern::White),
         Some("off") => None,
-        _ => return Err("test bars | grid | white | off".to_owned()),
+        _ => return Err(TEST_USAGE.to_owned()),
     })))
 }
 
@@ -668,11 +697,18 @@ fn set(look: &Look<'_>, words: &[String]) -> Result<Planned, String> {
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     let word = parsed.spec.words.first().copied().unwrap_or_default();
     let planned = match word {
-        "test" | "identify" => read_live(&parsed.words),
+        "test" | "identify" => read_live(&parsed.words, |name| screen_named(app, name)),
         _ => Look::of(app).and_then(|look| read(&look, &parsed.words)),
     };
     let planned = planned.map_err(|text| Refusal::of(text, word))?;
     Ok(Plan { id: parsed.spec.id, step: Step::Screen(planned) })
+}
+
+/// A screen by its name or number, as every screen command finds one.
+pub(crate) fn screen_named(app: &crate::App, name: &str) -> Result<(Uuid, String), String> {
+    let look = Look::of(app)?;
+    let at = look.screen(name)?;
+    Ok((look.screens[at].id, look.screens[at].name.clone()))
 }
 
 fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
@@ -686,13 +722,28 @@ fn apply(app: &mut crate::App, plan: Plan, _by: &crate::By) -> Outcome {
 pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
     match planned.0 {
         Change::Test(pattern) => {
-            app.with_state(|state| state.test_pattern = pattern);
+            app.with_state(|state| {
+                state.test_pattern = pattern;
+                state.wall_test = None;
+            });
             app.sync_overlay();
             Ok(Reply::done(match pattern {
                 Some(TestPattern::ColorBars) => "Colour bars on the audience screens.",
                 Some(TestPattern::Grid) => "A grid on the audience screens.",
                 Some(TestPattern::White) => "White on the audience screens.",
                 None => "The test pattern is off.",
+            }))
+        }
+        Change::Wall(one) => {
+            use crate::wall_test::WallTest;
+            app.with_state(|state| {
+                state.test_pattern = None;
+                state.wall_test = Some(one.as_ref().map_or(WallTest::All, |(id, _)| WallTest::One(*id)));
+            });
+            app.sync_overlay();
+            Ok(Reply::done(match one {
+                None => "The wall test picture is on every screen.".to_owned(),
+                Some((_, name)) => format!("The wall test picture is on the screen {name}."),
             }))
         }
         Change::Identify(on) => {
@@ -710,7 +761,9 @@ pub(crate) fn carry_out(app: &mut crate::App, planned: Planned) -> Outcome {
 fn change(state: &mut HomeState, change: Change) -> Outcome {
     let moved = |name: &str| Refusal::moved("screens", name);
     match change {
-        Change::Test(_) | Change::Identify(_) => Err(Refusal(Reply::failed("The app shows that itself."))),
+        Change::Test(_) | Change::Wall(_) | Change::Identify(_) => {
+            Err(Refusal(Reply::failed("The app shows that itself.")))
+        }
         Change::Add { kind, name, output, said, .. } => {
             if taken(&state.screens, &name) {
                 return Err(moved(&name));
@@ -941,9 +994,28 @@ mod tests {
         ] {
             let parsed = resolved(&words);
             assert_eq!(parsed.spec.id, id);
-            let planned = read_live(&parsed.words).expect("planned");
+            let planned = read_live(&parsed.words, |_| panic!("no screen is named")).expect("planned");
             assert_eq!(planned.words(), says);
             assert!(planned.changed().is_empty());
         }
+    }
+
+    /// `test wall` is every screen's, `test wall SCREEN` the one named; a screen that isn't there
+    /// is refused, and so is one after any other pattern.
+    #[test]
+    fn the_wall_test_picture_is_planned_for_every_screen_or_one() {
+        let wall = Uuid::from_u128(7);
+        let find = |name: &str| {
+            if name == "Main Wall" { Ok((wall, name.to_owned())) } else { Err(format!("no screen {name}")) }
+        };
+        let read = |words: &[&str]| read_live(&resolved(words).words, find).map(|planned| planned.words());
+        assert_eq!(read(&["test", "wall"]).as_deref(), Ok("Show the wall test picture on every screen."));
+        assert_eq!(
+            read(&["test", "wall", "Main", "Wall"]).as_deref(),
+            Ok("Show the wall test picture on the screen Main Wall.")
+        );
+        assert_eq!(read(&["test", "wall", "Lobby"]).unwrap_err(), "no screen Lobby");
+        let after = ["test", "grid", "Main"].map(str::to_owned);
+        assert_eq!(read_live(&after, find).unwrap_err(), TEST_USAGE);
     }
 }

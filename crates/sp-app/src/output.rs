@@ -582,6 +582,9 @@ pub enum OutputMsg {
     /// How each screen of another shape than the slides shows them (`Placings`). It changes at
     /// once, as a screen's look does.
     Placings(Placings),
+    /// The screens that show the wall test picture (`wall_test`), none when it is off. It comes
+    /// and goes at once.
+    WallTest(Vec<crate::wall_test::Tested>),
     /// The Backdrop: the one picture that stands where the audience screens would be black
     /// (`crate::screens::shows_backdrop` says on which), or `None` for black. It changes at
     /// once, as a screen's look does.
@@ -3559,6 +3562,11 @@ struct Output {
     /// started, for the wash of colour that breathes over it.
     identify: Vec<(Uuid, Arc<Slide>, sp_model::Rgba)>,
     identify_since: Instant,
+    /// The screens that show the wall test picture, since when, and what stands still of each,
+    /// built once for its size.
+    wall_test: Vec<crate::wall_test::Tested>,
+    wall_since: Instant,
+    wall_scenes: Vec<(Uuid, (u32, u32), vello::Scene)>,
     identify_theme: Arc<Theme>,
     /// The slide whose end of a song's mark the log has said was left out for want of room, so
     /// it says so once while that slide is up.
@@ -4659,6 +4667,9 @@ impl Output {
             decklink_status,
             identify: Vec::new(),
             identify_since: Instant::now(),
+            wall_test: Vec::new(),
+            wall_since: Instant::now(),
+            wall_scenes: Vec::new(),
             identify_theme: Arc::new(Theme::builtin()),
             end_mark_left_out: None,
             dark: Vec::new(),
@@ -4793,7 +4804,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         // otherwise sleep until there is one.
         let first = if waiting.is_some() {
             waiting
-        } else if output.fading.is_some() || output.building() || output.scrolling() || output.identify_breathing() {
+        } else if output.fading.is_some() || output.building() || output.scrolling() || output.marks_move() {
             match rx.try_recv() {
                 Ok(msg) => Some(msg),
                 Err(TryRecvError::Empty) => None,
@@ -5124,6 +5135,18 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 OutputMsg::Stage { screens, on } => {
                     output.stage = screens;
                     output.stage_on = on;
+                }
+                OutputMsg::WallTest(screens) => {
+                    if output.wall_test.is_empty() {
+                        output.wall_since = Instant::now();
+                    }
+                    output.wall_test = screens;
+                    output.wall_scenes.clear();
+                    output.set_fading(None);
+                    for target in &mut output.targets {
+                        target.fade = None;
+                        target.shown = None;
+                    }
                 }
                 OutputMsg::Identify(names) => {
                     output.identify = names
@@ -5937,6 +5960,12 @@ impl Output {
         fresh.dark = std::mem::take(&mut self.dark);
         fresh.identify = std::mem::take(&mut self.identify);
         fresh.identify_since = self.identify_since;
+        // The wall test picture stays, unless it may be what they stopped on.
+        fresh.wall_test = std::mem::take(&mut self.wall_test);
+        if take_off {
+            fresh.wall_test.clear();
+        }
+        fresh.wall_since = self.wall_since;
         // The builds already played stay played.
         fresh.slide_on = self.slide_on;
         fresh.step_at = self.step_at;
@@ -6368,7 +6397,8 @@ impl Output {
     /// a key itself. (While the key is being identified it shows its own name instead.)
     fn fill_of(&self, key: Uuid) -> Option<Uuid> {
         let fill = self.key_of(key)?;
-        let identified = self.identify.iter().any(|(have, ..)| *have == key);
+        // (So does one with the wall test picture on it.)
+        let identified = self.identify.iter().any(|(have, ..)| *have == key) || self.tested(key).is_some();
         // A key switched off, or of a fill switched off, follows nothing: it is black.
         let dark = self.dark.contains(&key) || self.dark.contains(&fill);
         (fill != key && !self.is_stage(fill) && self.key_of(fill).is_none() && !identified && !dark).then_some(fill)
@@ -6432,7 +6462,11 @@ impl Output {
         // A key shows nothing of its own: its picture is made from its fill's, where that is
         // painted (`present_keys_of`, `send_ndi`). One with no fill to follow is black, which
         // keys nothing in, so a switcher shows its camera untouched.
-        let mut scene = if self.key_of(id).is_some() { black(w, h) } else { self.show_for(id, frame, w, h) };
+        let mut scene = match self.wall_test_for(id, w, h) {
+            Some(test) => test,
+            None if self.key_of(id).is_some() => black(w, h),
+            None => self.show_for(id, frame, w, h),
+        };
         // Its colour and border, then its name on top, clear of the colour.
         if let Some((name, color)) = identified {
             // (On the screen itself, where a preview shows it with black beside it.)
@@ -6445,6 +6479,43 @@ impl Output {
             scene.append(&marks, onto);
         }
         scene
+    }
+
+    /// The screen as it shows the wall test picture, if it does (not one switched off).
+    fn tested(&self, id: Uuid) -> Option<&crate::wall_test::Tested> {
+        self.wall_test.iter().find(|tested| tested.id == id && !self.dark.contains(&tested.of))
+    }
+
+    /// The wall test picture of a screen that shows it: drawn at the size the screen really
+    /// has, and only then made smaller for a preview, keeping its shape.
+    fn wall_test_for(&mut self, id: Uuid, w: u32, h: u32) -> Option<vello::Scene> {
+        let tested = self.tested(id)?.clone();
+        let target = self.targets.iter().find(|target| target.id == tested.of);
+        let own = target.map_or_else(|| self.ndi_size(tested.of), |target| (target.wide(), target.high()));
+        let whole = target.map_or(NDI_SIZE, |target| (target.config.width, target.config.height));
+        if !self.wall_scenes.iter().any(|(have, size, _)| *have == tested.of && *size == own) {
+            let size = |(w, h): (u32, u32)| format!("{w} \u{d7} {h}");
+            // (Numbers and Hz alone, the same in every language: "1920 × 384 / 1920 × 1080, 60 Hz".)
+            let part = if own == whole { String::new() } else { format!(" / {}", size(whole)) };
+            let rate = if tested.rate.is_empty() { String::new() } else { format!(", {}", tested.rate) };
+            let about = format!("{}{part}{rate}", size(own));
+            let still = crate::wall_test::still(&mut self.fonts, &self.identify_theme, &tested.name, &about, own);
+            self.wall_scenes.retain(|(have, ..)| *have != tested.of);
+            self.wall_scenes.push((tested.of, own, still));
+        }
+        let still = &self.wall_scenes.iter().find(|(have, ..)| *have == tested.of)?.2;
+        let mut picture = still.clone();
+        crate::wall_test::bar(&mut picture, self.wall_since.elapsed().as_secs_f64(), own);
+        if own == (w, h) {
+            return Some(picture);
+        }
+        let scale = (f64::from(w) / f64::from(own.0)).min(f64::from(h) / f64::from(own.1));
+        let (left, top) =
+            ((f64::from(w) - f64::from(own.0) * scale) / 2.0, (f64::from(h) - f64::from(own.1) * scale) / 2.0);
+        let mut scene = black(w, h);
+        let place = vello::kurbo::Affine::translate((left, top)) * vello::kurbo::Affine::scale(scale);
+        scene.append(&picture, Some(place));
+        Some(scene)
     }
 
     /// The show as a screen shows it, for a target of a size: its layers, its theme, its
@@ -6520,6 +6591,7 @@ impl Output {
             && (self.announced_video().is_none() || self.over_may_move(id))
             && self.overlay.test_pattern.is_none()
             && self.identify.is_empty()
+            && self.tested(id).is_none()
             && !self.dark.contains(&id)
             && !self.is_stage(id)
             && self.key_of(id).is_none()
@@ -6733,10 +6805,12 @@ impl Output {
         Ok(())
     }
 
-    /// True while the wash over identified screens is still breathing, so they are drawn at
-    /// each refresh until it settles.
-    fn identify_breathing(&self) -> bool {
-        !self.identify.is_empty() && self.identify_since.elapsed().as_secs_f32() < IDENTIFY_BREATHS * IDENTIFY_BREATH
+    /// True while the wash over identified screens is still breathing, or the wall test
+    /// picture's bar moves, so they are drawn at each refresh until it settles.
+    fn marks_move(&self) -> bool {
+        !self.wall_test.is_empty()
+            || !self.identify.is_empty()
+                && self.identify_since.elapsed().as_secs_f32() < IDENTIFY_BREATHS * IDENTIFY_BREATH
     }
 
     /// Draws the picture at NDI's size for every NDI source anyone is watching and starts
@@ -7051,6 +7125,7 @@ impl Output {
                 || self.looks.iter().any(|(have, _)| have == id)
                 || self.themes.iter().any(|(have, _)| have == id)
                 || self.placings.parts.iter().any(|(have, _)| have == id)
+                || self.tested(*id).is_some()
                 || keys.iter().any(|(_, fill)| fill == id)
         };
         let ndi = self.ndi.iter().map(|(id, ndi)| NdiSeen {
@@ -7164,7 +7239,7 @@ impl Output {
         let row = w as usize * 4;
         // Whether anything on the screens moves by itself now: a fade, a build, scrolling
         // words, a screen being identified.
-        let moving = self.fading.is_some() || self.building() || self.scrolling() || self.identify_breathing();
+        let moving = self.fading.is_some() || self.building() || self.scrolling() || self.marks_move();
         let mut still = Vec::new();
         let mut lost: Vec<Uuid> = Vec::new();
         for readback in std::mem::take(&mut self.ndi_pending) {
@@ -7362,7 +7437,7 @@ impl Output {
             && self.targets.iter().all(|target| target.fade.is_none())
             && !self.building()
             && !self.scrolling()
-            && !self.identify_breathing();
+            && !self.marks_move();
         self.drawing_picture_changes = true;
         self.draw_with(false, video_drawing(steady, time_moves, self.audience_ticks()));
         self.drawing_picture_changes = false;
@@ -7485,7 +7560,7 @@ impl Output {
             || now.saturating_duration_since(owed.since) >= OWED_MOST
             || self.building()
             || self.scrolling()
-            || self.identify_breathing();
+            || self.marks_move();
         if at_once {
             return Some(owed);
         }
@@ -7696,7 +7771,7 @@ impl Output {
         if self.owed.is_some() || self.no_waiting || !self.frame.enabled {
             return;
         }
-        if self.building() || self.scrolling() || self.identify_breathing() {
+        if self.building() || self.scrolling() || self.marks_move() {
             return;
         }
         let asking = Instant::now();
@@ -8488,7 +8563,7 @@ impl Output {
             && self.fading.is_none()
             && !self.building()
             && !self.scrolling()
-            && !self.identify_breathing()
+            && !self.marks_move()
             && !self.ndi_waiting()
     }
 
@@ -9001,6 +9076,7 @@ impl Output {
                 || self.looks.iter().any(|(have, _)| *have == id)
                 || self.themes.iter().any(|(have, _)| *have == id)
                 || self.placings.parts.iter().any(|(have, _)| *have == id)
+                || self.tested(id).is_some()
         };
         // (A window showing the waiting screen never holds it: no NDI picture has that. A screen
         // on planes may have its picture in no texture: its NDI picture is painted.)

@@ -166,6 +166,7 @@ mod versions;
 mod video_inputs;
 mod video_wait;
 mod voxlive;
+mod wall_test;
 mod web_notices;
 mod went_back;
 mod whats_new;
@@ -3783,6 +3784,7 @@ struct Running {
     decklink_notice_states: HashMap<Uuid, decklink_notices::Status>,
     /// The names the screens were last told to show while being identified.
     identify_sent: Option<Vec<(Uuid, String, sp_model::Rgba)>>,
+    wall_test_sent: Vec<wall_test::Tested>,
     /// The screen looks last sent to the output.
     looks_sent: Vec<(Uuid, screens::Look)>,
     placings_sent: output::Placings,
@@ -3898,7 +3900,7 @@ fn capture_visibility(
     screen_active: impl Fn(Uuid) -> bool,
     layer_shown: impl Fn(&screens::Look) -> bool,
 ) -> CaptureVisibility {
-    if !output_enabled || state.test_pattern.is_some() {
+    if !output_enabled || state.test_covers_all() {
         return CaptureVisibility::Hidden;
     }
     let shows_layer = |screen: &screens::Screen| screen.look.key_of.is_none() && layer_shown(&screen.look);
@@ -5097,6 +5099,7 @@ impl App {
             decklink_sent: Vec::new(),
             decklink_notice_states: HashMap::new(),
             identify_sent: None,
+            wall_test_sent: Vec::new(),
             looks_sent: Vec::new(),
             placings_sent: output::Placings::default(),
             stage_sent: None,
@@ -15196,6 +15199,7 @@ impl App {
             ndi_silent_sent,
             dark_sent,
             identify_sent,
+            wall_test_sent,
             home_state,
             looks_sent,
             placings_sent,
@@ -15369,6 +15373,31 @@ impl App {
         if names != *identify_sent {
             output.send(OutputMsg::Identify(names.clone().unwrap_or_default()));
             *identify_sent = names;
+        }
+
+        // The wall test picture, on the screens asked for, each with its display's refresh or
+        // the rate it is sent at; and in the preview, where that stands for one of them.
+        let tested: Vec<wall_test::Tested> = home_state.wall_test.map_or_else(Vec::new, |asked| {
+            let room = screens::room_screen(&list).map(|screen| screen.id);
+            let of = |screen: &screens::Screen| {
+                let window = running.screen_windows.iter().find(|have| have.screen == screen.id);
+                let refresh = window
+                    .and_then(|have| have.window.current_monitor()?.refresh_rate_millihertz())
+                    .map(|rate| format!("{} Hz", (f64::from(rate) / 10.0).round() / 100.0));
+                let rate = match &screen.output {
+                    screens::Output::Ndi(_) => format!("NDI {}", screen.rate.name()),
+                    screens::Output::DeckLink(out) => out.mode.clone(),
+                    _ => refresh.unwrap_or_default(),
+                };
+                wall_test::Tested { id: screen.id, of: screen.id, name: screen.name.clone(), rate }
+            };
+            let screens: Vec<_> = list.iter().filter(|screen| asked.covers(screen.id)).map(of).collect();
+            let preview = screens.iter().find(|tested| Some(tested.id) == room).cloned();
+            screens.into_iter().chain(preview.map(|room| wall_test::Tested { id: Uuid::nil(), ..room })).collect()
+        });
+        if tested != *wall_test_sent {
+            output.send(OutputMsg::WallTest(tested.clone()));
+            *wall_test_sent = tested;
         }
 
         // What each screen is doing, for Settings › Screens.
@@ -17649,6 +17678,7 @@ impl App {
                     _ => props::TestPattern::White,
                 };
                 state.test_pattern = if state.test_pattern == Some(pattern) { None } else { Some(pattern) };
+                state.wall_test = None;
             }
             A::IdentifyScreens => state.identify = !state.identify,
             A::KeysOnButtons => state.keys_on_buttons = !state.keys_on_buttons,

@@ -40,6 +40,7 @@
   "settings.screens.identify.hint": "Каждый экран показывает своё название и цвет. Это видят зал и трансляция.",
   "settings.screens.pattern": "Тестовая картинка",
   "settings.screens.pattern.off": "Нет",
+  "settings.screens.pattern.wall": "Стена",
   "settings.screens.seen": "Это видят все, кто смотрит",
   "settings.groups.about": "Части песни: их названия, цвета и клавиши перехода",
   "settings.keys.do.clear_all": "Очистить всё",

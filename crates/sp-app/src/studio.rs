@@ -1394,7 +1394,7 @@ fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
                 let layout = stage::layout_for(&state.stage_layouts, screen.stage_layout);
                 ids.extend(stage::objects(&layout).iter().filter_map(|object| linked_timer(object, &state.timers)));
             }
-            Kind::Audience if show.output_enabled() && state.test_pattern.is_none() && screen.look.key_of.is_none() => {
+            Kind::Audience if show.output_enabled() && !state.test_covers_all() && screen.look.key_of.is_none() => {
                 messages |= screen.look.messages;
                 props |= screen.look.props;
                 slides |= screen.look.slides && (screen.look.voxlive || !captions);
@@ -7000,7 +7000,9 @@ fn preview_block(
         if let Some(asked) = asked {
             of.ask(state, asked);
         }
-    } else if let Some(live) = state.input_live.clone().filter(|_| state.test_pattern.is_none()) {
+    } else if let Some(live) =
+        state.input_live.clone().filter(|_| state.test_pattern.is_none() && state.wall_test.is_none())
+    {
         // A video input on the Media layer has the video's two rows: its sound meter and its
         // SOUND key, then the bar its stats hang from.
         let handle = Rect::from_min_size(pos2(row.min.x, row.max.y + VIDEO_GAP), vec2(row.width(), VIDEO_HANDLE));
@@ -7032,7 +7034,23 @@ fn preview_block(
             }
             rest.max.x = sound.min.x - 8.0;
         }
-        if let Some(pattern) = state.test_pattern {
+        if let Some(test) = state.wall_test {
+            let one = state.screens.iter().find(|screen| test == crate::wall_test::WallTest::One(screen.id));
+            let on = one.map_or_else(
+                || t("right.playing.wall_all", "on every screen").to_owned(),
+                |screen| screen.name.clone(),
+            );
+            if playing_line(
+                ui,
+                rest,
+                t("right.playing.wall", "Wall test picture:"),
+                &on,
+                t("right.playing.off", "Off"),
+                t("right.playing.wall_off", "Take the wall test picture off"),
+            ) {
+                state.wall_test = None;
+            }
+        } else if let Some(pattern) = state.test_pattern {
             let name = match pattern {
                 crate::props::TestPattern::ColorBars => t("right.playing.bars", "Colour bars"),
                 crate::props::TestPattern::Grid => t("right.playing.grid", "Grid"),
@@ -7179,7 +7197,12 @@ fn video_fold_room(state: &HomeState) -> f32 {
             video_fold_height(video) + VIDEO_FOLD_BELOW
         }
         // A video input's stats box, in the same place.
-        (None, Some(live)) if state.input_stats_open && !state.identify && state.test_pattern.is_none() => {
+        (None, Some(live))
+            if state.input_stats_open
+                && !state.identify
+                && state.test_pattern.is_none()
+                && state.wall_test.is_none() =>
+        {
             crate::video_inputs::stats_height(live) + VIDEO_FOLD_BELOW
         }
         _ => 0.0,

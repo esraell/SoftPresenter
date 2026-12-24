@@ -1319,12 +1319,15 @@ pub const CATALOG: &[Spec] = &[
     row("test", Screens, &["test"], Live, Everyone).beside()
         .runs(&SCREEN_ROWS)
         .room()
-        .params(&[Param::Choice {
-            key: "pattern",
-            values: &["bars", "grid", "white", "off", "colorbars", "colourbars"],
-        }])
-        .says("A test pattern on the audience screens, or none.")
-        .ex(&["test bars", "test off"]),
+        .params(&[
+            Param::Choice {
+                key: "pattern",
+                values: &["bars", "grid", "white", "wall", "off", "colorbars", "colourbars"],
+            },
+            Param::Optional(&SCREEN),
+        ])
+        .says("A test pattern on the audience screens, the wall test picture on every screen or one, or none.")
+        .ex(&["test bars", "test wall", "test wall Main", "test off"]),
     row("go", Show, &["go"], Live, Everyone).shows()
         .runs(&SHOW)
         .room()

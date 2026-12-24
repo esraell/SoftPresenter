@@ -359,6 +359,8 @@
   "control.plan.screen.test_grid": "Показать сетку на экранах для зала.",
   "control.plan.screen.test_white": "Показать белый цвет на экранах для зала.",
   "control.plan.screen.test_off": "Убрать тестовое изображение с экранов для зала.",
+  "control.plan.screen.test_wall": "Показать тестовую картинку для стен на всех экранах.",
+  "control.plan.screen.test_wall_one": "Показать тестовую картинку для стен на экране {screen}.",
   "control.plan.screen.identify_on": "Показать на каждом экране его название.",
   "control.plan.screen.identify_off": "Убрать с каждого экрана его название.",
   "control.plan.screen.add_stage": "Добавить экран для сцены «{screen}».",

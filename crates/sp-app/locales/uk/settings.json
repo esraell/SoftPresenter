@@ -114,6 +114,7 @@
   "settings.screens.identify.stop": "Зупинити",
   "settings.screens.pattern": "Тестове зображення",
   "settings.screens.pattern.off": "Немає",
+  "settings.screens.pattern.wall": "Стіна",
   "settings.screens.seen": "Це бачать усі, хто дивиться",
   "settings.screens.summary": "Показують {on} з {all}",
   "settings.screens.attention": ["{n} потребує уваги", "{n} потребують уваги", "{n} потребують уваги"],

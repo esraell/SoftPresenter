@@ -3458,6 +3458,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (one played at 720p is made smaller by its card). A key follows the screen it is the key of. On
   a display driven with no window system, a video is then painted with the slide, not shown on a
   plane of its own. `sp screen set SCREEN part=1920,384,0,348` (`off`, `on`).
+- **A test picture for walls.** Any screen, audience or stage, can show a picture made for
+  lining up an LED wall, drawn at the screen's own size and never as a slide: its outermost
+  pixels as a white line, a cross through the exact middle, numbered squares counted from the top
+  left, a circle that must look round, eleven steps of grey, lines one pixel wide (they blur if
+  anything on the way scales the picture), a bar that moves eight pixels at each refresh of a
+  60 Hz display, and the screen's name, size and refresh (with a part of a display, the
+  display's size too). **Test picture: On this screen** in the screen's own settings puts it on
+  that one; **Wall** beside the test patterns in Settings › Screens puts it on every screen. It
+  shows only when somebody asks for it, says so under the preview with **Off**, and goes at once.
+  A screen switched off shows none, and one test takes the place of another. The preview shows
+  it as the screen does, smaller. `sp test wall [SCREEN]`, `sp test off`; the commands count as
+  changing what people see, so Hold and the live lock apply to them.
 - **VoxLive captions, per screen.** While VoxLive is connected and has screens, each audience
   screen's look has a line of its own under the layers in the screen editor in Settings › Screens: VoxLive captions,
   On or Off, with a sentence saying what it does ("On: this screen shows the captions while
@@ -4466,7 +4478,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `continuous on|off`, `video play|pause|restart|seek|loop|mute`, `media next|previous`, `media
   set ITEM scaling=… loop=…`, `stage message TEXT|clear`, `stage layout SCREEN LAYOUT`, `stage
   objects LAYOUT`, `stage picture LAYOUT main|SCREEN|off` (a picture of an audience screen on a
-  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|off`. `sp status` also says what is on the Announcements layer, the media
+  stage layout), `stage frame LAYOUT OBJECT x= y= w= h=`, and `test bars|grid|white|wall|off`. `sp status` also says what is on the Announcements layer, the media
   playlist playing, the stage message while it is up, the timers running, the audio, the playlist
   and item open, the continuous playlist, Identify and the main theme; `timers`, `messages`, `props` and `macros` list each
   with its state, and `slide SONG N` and `slides` show what a slide sets for itself (off, label,

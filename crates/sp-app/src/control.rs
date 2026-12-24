@@ -2487,6 +2487,8 @@ Running the show
   stage layout delete LAYOUT   at once, as the editor's Delete; undo puts it back
   stage layout rename LAYOUT to NAME | stage layout move LAYOUT up|down|N
   test bars|grid|white|off     a test pattern on the audience screens
+  test wall [SCREEN]           the wall test picture on every screen or one: its true edge,
+                               middle, size and rate, for lining up an LED wall
   go SONG [SLIDE]              put a slide on screen (SONG by name or number; SLIDE from 1)
   select SONG                  show a song's slides without putting anything on screen
   clear [all|slide|media|props|messages|audio|announcements]

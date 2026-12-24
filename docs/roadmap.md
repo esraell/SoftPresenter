@@ -151,8 +151,8 @@ feature, but no church on Windows can use the app without them.
 - **Syphon output (Mac).** · M · Low
 - **Placeholder screen with a resolution.** Comes after other screen sizes. (started: a screen whose output is off stays in the list) · S · Low
 - **Windowed output of a chosen screen.** (started: New Windowed Output makes a new audience screen) · S · Low
-- **Richer Identify.** Each layer named on the screens, and each output's device, resolution and frame rate shown. (started: Identify Screens shows the name, a border and a colour) · S · Low
-- **Test pattern window.** About ten patterns with options, a logo, and a choice of screen. (started: colour bars, a grid and white in the Screens menu) · S–M · Low
+- **Richer Identify.** Each layer named on the screens, and each output's device, resolution and frame rate shown. (started: Identify Screens shows the name, a border and a colour, and the wall test picture the size and rate) · S · Low
+- **Test pattern window.** About ten patterns with options, a logo, and a choice of screen. (started: colour bars, a grid and white in the Screens menu, and a wall test picture on every screen or one) · S–M · Low
 - **Screens settings.** A performance overlay, the timing source, 10-bit colour and HDR. · S–L · Low
 - **Recording or streaming a screen.** Capture to disk, or stream over RTMP or to Resi, with a Live menu in the toolbar and capture actions. · L · Low
 - **Blackmagic SDI and HDMI outputs.** Dissolves on a DeckLink output, a video's sound over SDI, and DeckLink on Windows. (started: any screen played out of a DeckLink output on the card's own clock, in the format chosen, with the card's keyer sending fill and key or keying over its input; checked here with pretend devices, a real card to be checked) · M · Low

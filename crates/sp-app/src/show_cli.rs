@@ -792,7 +792,8 @@ impl crate::App {
     /// `test …` or `identify …` in words their rows don't take (`test zzz`), refused with how
     /// they are used; read and carried out as their rows are (`commands::screens`).
     pub(crate) fn ctl_test(&mut self, args: &[String]) -> Result<Reply, String> {
-        let planned = crate::commands::screens::read_live(args)?;
+        let planned =
+            crate::commands::screens::read_live(args, |name| crate::commands::screens::screen_named(self, name))?;
         Ok(crate::commands::screens::carry_out(self, planned).unwrap_or_else(|refused| refused.0))
     }
 }

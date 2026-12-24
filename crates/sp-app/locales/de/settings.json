@@ -40,6 +40,7 @@
   "settings.screens.identify.hint": "Jeder Bildschirm zeigt seinen Namen und seine Farbe. Der Saal und der Stream sehen es.",
   "settings.screens.pattern": "Testbild",
   "settings.screens.pattern.off": "Aus",
+  "settings.screens.pattern.wall": "Wand",
   "settings.screens.seen": "Für alle sichtbar",
   "settings.groups.about": "Die Teile eines Lieds: ihre Namen, Farben und Sprungtasten",
   "settings.keys.do.clear_all": "Alles ausblenden",

@@ -589,7 +589,7 @@ impl crate::App {
         // Its test pattern goes (one a phone left mustn't stand over the main's picture); an
         // admin's put up afterwards shows over it (`output::OverFollowed`).
         if let Some(running) = self.running.as_mut()
-            && running.home_state.test_pattern.take().is_some()
+            && (running.home_state.test_pattern.take().is_some() | running.home_state.wall_test.take().is_some())
         {
             crate::applog::event("room", "The room's own test pattern is off under the main computer's picture.");
         }

@@ -318,14 +318,21 @@ fn check_strip(ui: &mut egui::Ui, state: &mut HomeState) {
         idle: TEXT_DIM,
         edge: None,
     };
+    // (The wall test picture is on every screen here; on one, from that screen's own settings.)
     let patterns = [
         (None, t("settings.screens.pattern.off", "Off")),
         (Some(TestPattern::ColorBars), t("right.playing.bars", "Colour bars")),
         (Some(TestPattern::Grid), t("right.playing.grid", "Grid")),
         (Some(TestPattern::White), t("right.playing.white", "White")),
     ];
-    let labels: Vec<&str> = patterns.iter().map(|(_, label)| *label).collect();
-    let chosen = patterns.iter().position(|(pattern, _)| *pattern == state.test_pattern);
+    let wall = patterns.len();
+    let labels: Vec<&str> =
+        patterns.iter().map(|(_, label)| *label).chain([t("settings.screens.pattern.wall", "Wall")]).collect();
+    let chosen = match state.wall_test {
+        None => patterns.iter().position(|(pattern, _)| *pattern == state.test_pattern),
+        Some(crate::wall_test::WallTest::All) => Some(wall),
+        Some(crate::wall_test::WallTest::One(_)) => None,
+    };
     let caption = parts::words(
         ui,
         &t("settings.screens.pattern", "Test pattern").to_uppercase(),
@@ -371,10 +378,20 @@ fn check_strip(ui: &mut egui::Ui, state: &mut HomeState) {
         ui.allocate_exact_size(vec2(width, 30.0), Sense::hover()).0.min
     };
     let test = t("quickhelp.screens.test", "Put a test picture on the screens, for lining them up.");
-    let hints = [t("quickhelp.screens.test_off", "Take the test picture off the screens."), test, test, test];
+    let hints = [
+        t("quickhelp.screens.test_off", "Take the test picture off the screens."),
+        test,
+        test,
+        test,
+        t(
+            "quickhelp.screens.test_wall",
+            "Put the wall test picture on every screen, stage screens too: each screen\u{2019}s true edge, middle, size and rate. For one screen, use Test picture in that screen\u{2019}s settings.",
+        ),
+    ];
     let (track, clicked) = crate::studio::pill_switch(ui, "test pattern", switch_at, &labels, &hints, chosen, &look);
     if let Some(at) = clicked {
-        state.test_pattern = patterns[at].0;
+        state.test_pattern = patterns.get(at).and_then(|(pattern, _)| *pattern);
+        state.wall_test = (at == wall).then_some(crate::wall_test::WallTest::All);
     }
     // The note goes beside the switch where there is room, on two lines if it must, as the
     // design's; else under it.

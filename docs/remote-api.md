@@ -1539,8 +1539,11 @@ ticks (`timers`, `audio`, `token`), plus:
      "live_item": 3, "last_item": 3, "next_item": 3, "advance_at": 1795370004000,
      "next": {"kind": "slide", "title": "River Song", "group": "Chorus", "words": "…"},
      "layers": {"slides": true, "media": true, "props": true, "messages": true, "audio": false, "announcements": false},
-     "test_pattern": "ColorBars", "stage_message": {"text": "…", "on": false}, "captions": false,
+     "test_pattern": "ColorBars", "wall_test": null, "stage_message": {"text": "…", "on": false}, "captions": false,
      "version_id": "<uuid>"}
+
+`wall_test` is null while the wall test picture is off, `{"screen": null}` while it is on every
+screen, and `{"screen": "<uuid>"}` while it is on one.
 
 `live.item`/`live.playlist` say which item of the playlist in front it was opened from (as the
 window would), `live_item` which item the slide on screen is from (also when a page started it

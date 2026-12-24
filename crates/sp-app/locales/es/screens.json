@@ -58,6 +58,10 @@
   "screens.picture.whole.taller": "Esta pantalla es más alta que las diapositivas: queda vacía arriba y abajo.",
   "screens.picture.fill.wider": "Esta pantalla es más ancha que las diapositivas: se corta parte de su altura.",
   "screens.picture.fill.taller": "Esta pantalla es más alta que las diapositivas: se corta parte de su anchura.",
+  "screens.wall_test": "Imagen de prueba",
+  "screens.wall_test.off": "Apagada",
+  "screens.wall_test.on": "En esta pantalla",
+  "screens.wall_test.hint": "Una imagen para comprobar una pared LED o cualquier pantalla, dibujada a su tamaño real: el borde exacto de la pantalla, una cruz por el centro, cuadros numerados, un círculo que debe verse redondo, pasos de gris, líneas de un píxel que se ven borrosas si algo escala la imagen, una barra en movimiento, y el nombre, el tamaño y la frecuencia de la pantalla. La ven todos.",
 
   "screens.output.automatic": "Aún sin elegir",
   "screens.output.main_display": "{name}   (pantalla principal)",

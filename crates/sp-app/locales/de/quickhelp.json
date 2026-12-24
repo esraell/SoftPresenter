@@ -159,6 +159,7 @@
   "quickhelp.screens.row": "Diesen Bildschirm wählen, um ihn einzurichten.",
   "quickhelp.screens.switch": "Diesen Bildschirm ein- oder ausschalten.",
   "quickhelp.screens.test": "Ein Testbild auf die Bildschirme bringen, um sie auszurichten.",
+  "quickhelp.screens.test_wall": "Das Wand-Testbild auf alle Bildschirme legen, auch auf die Bühnenbildschirme: wahrer Rand, Mitte, Größe und Frequenz jedes Bildschirms. Für einen einzelnen gibt es „Testbild“ in dessen Einstellungen.",
   "quickhelp.screens.test_off": "Das Testbild von den Bildschirmen nehmen.",
   "quickhelp.settings.page": "Diese Seite der Einstellungen öffnen.",
   "quickhelp.setup.back": "Einen Schritt zurückgehen.",

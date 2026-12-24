@@ -819,6 +819,8 @@ pub struct HomeState {
     pub end_mark: bool,
     /// A test pattern shown on the audience screens in place of everything else.
     pub test_pattern: Option<crate::props::TestPattern>,
+    /// The wall test picture, on every screen or one. Never on with a test pattern.
+    pub wall_test: Option<crate::wall_test::WallTest>,
     /// True while the notes of the slide on screen are shown above the slides.
     pub show_notes: bool,
     /// The props, and true when they have changed and are to be saved.
@@ -2882,6 +2884,7 @@ impl Default for HomeState {
             start_at_login: None,
             end_mark: false,
             test_pattern: None,
+            wall_test: None,
             props: Vec::new(),
             props_changed: false,
             macros: Vec::new(),
@@ -3022,6 +3025,11 @@ impl HomeState {
             self.ndi_draft = None;
         }
         self.screen_details_open = true;
+    }
+
+    /// Whether a test picture stands over the show on every audience screen.
+    pub fn test_covers_all(&self) -> bool {
+        self.test_pattern.is_some() || self.wall_test == Some(crate::wall_test::WallTest::All)
     }
 
     pub fn close_settings(&mut self) {
@@ -3787,6 +3795,7 @@ impl HomeState {
     pub fn output_took_off(&mut self, times: u32) -> bool {
         let again = times > self.output_taken_off;
         if again {
+            self.wall_test = None;
             self.notices.trouble(t(
                 "right.preview.taken_off",
                 "The screens could not draw what was on them, so it was taken off. Show a slide to go on.",
@@ -9435,6 +9444,7 @@ pub fn screens_ui(ui: &mut egui::Ui, state: &mut HomeState, output_on: bool) -> 
                 }
             });
             changed |= crate::screens::picture_rows(ui, &mut state.screens, index, size);
+            test_picture_row(ui, state, &screen);
         });
         ui.add_space(10.0);
         let about = match &screen.output {
@@ -12002,6 +12012,32 @@ const TITLE_ROW: f32 = 44.0;
 /// and left): the room inside its margins.
 fn canvas_inner(area: Rect, ruler: f32) -> Rect {
     Rect::from_min_max(area.min + vec2(ruler, ruler), area.max).shrink(CANVAS_MARGIN)
+}
+
+/// The row that puts the wall test picture on one screen, and takes it off again.
+fn test_picture_row(ui: &mut egui::Ui, state: &mut HomeState, screen: &crate::screens::Screen) {
+    use crate::wall_test::WallTest;
+    let hint = t(
+        "screens.wall_test.hint",
+        "A picture for checking an LED wall or any screen, drawn at its true size: the screen\u{2019}s very edge, a cross through the middle, numbered squares, a circle that must look round, grey steps, lines one pixel wide that blur if anything scales the picture, a moving bar, and the screen\u{2019}s name, size and rate. Everyone watching sees it.",
+    );
+    let on = state.wall_test.is_some_and(|test| test.covers(screen.id));
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(t("screens.wall_test", "Test picture")).color(DIM)).hint(hint);
+        ui.add_space(8.0);
+        // (Both words always there, the one in use lit, as every row above.)
+        for (show, words) in
+            [(false, t("screens.wall_test.off", "Off")), (true, t("screens.wall_test.on", "On this screen"))]
+        {
+            if ui.add(egui::Button::selectable(on == show, words)).hint(hint).clicked() && on != show {
+                state.wall_test = show.then_some(WallTest::One(screen.id));
+                if show {
+                    state.test_pattern = None;
+                }
+            }
+        }
+    });
 }
 
 /// The room the Edit view's canvas keeps clear inside its rulers and edges.
@@ -25767,6 +25803,21 @@ mod tests {
             screens_window(&ctx, &mut state, 1100.0, click(place(&part, "The whole display").center()));
             assert_eq!(state.screens[0].used_part(), None);
             assert_eq!(state.screens[0].part.map(|part| part.wide), Some(2432), "its numbers are kept");
+            // The test picture is on this screen alone, and goes the way it came.
+            state.screens_changed = false;
+            screens_window(&ctx, &mut state, 1100.0, click(place(&part, "On this screen").center()));
+            let wall = state.screens[0].id;
+            assert_eq!(state.wall_test, Some(crate::wall_test::WallTest::One(wall)));
+            let off = {
+                let row = place(&part, "On this screen");
+                let same = |(text, rect, _): &&(String, Rect, usize)| {
+                    text == "Off" && (rect.center().y - row.center().y).abs() < 4.0
+                };
+                part.iter().find(same).expect("its Off").1.center()
+            };
+            screens_window(&ctx, &mut state, 1100.0, click(off));
+            assert_eq!(state.wall_test, None);
+            assert!(!state.screens_changed, "it is no setting");
             screens_window(&ctx, &mut state, 1100.0, click(place(&filled, "Bottom").center()));
             assert_eq!(state.screens[0].picture, Placing::Fill(Keep::End));
             assert!(state.screens[1..].iter().all(|screen| screen.picture.is_whole()), "that screen alone");

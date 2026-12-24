@@ -40,6 +40,7 @@
   "settings.screens.identify.hint": "Cada pantalla muestra su nombre y su color. Lo ven la sala y la retransmisión.",
   "settings.screens.pattern": "Patrón de prueba",
   "settings.screens.pattern.off": "Ninguno",
+  "settings.screens.pattern.wall": "Pared",
   "settings.screens.seen": "Lo ve todo el que esté mirando",
   "settings.groups.about": "Las partes de una canción: sus nombres, colores y teclas para saltar",
   "settings.keys.do.clear_all": "Borrar todo",

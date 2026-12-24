@@ -297,6 +297,14 @@ pub const SECTIONS: &[Section] = &[
                 &[],
             ),
             line("test bars|grid|white|off", &["test"], &["a test pattern on the audience screens"]),
+            line(
+                "test wall [SCREEN]",
+                &["test"],
+                &[
+                    "the wall test picture on every screen or one: its true edge,",
+                    "middle, size and rate, for lining up an LED wall",
+                ],
+            ),
             line("go SONG [SLIDE]", &["go"], &["put a slide on screen (SONG by name or number; SLIDE from 1)"]),
             line("select SONG", &["select"], &["show a song's slides without putting anything on screen"]),
             line("clear [all|slide|media|props|messages|audio|announcements]", &["clear"], &[]),
@@ -2272,10 +2280,10 @@ mod tests {
         // log`, 1 for the lists with each thing's id (`media --ids`…) and 3 for live values on a
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
-        // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
-        // computer (`room release|take|main`), less the one that gives the general names (`presentation
+        // hold|live-lock|stop|undo`), 3 for a room let go, taken again and its box's main
+        // computer (`room release|take|main`), and 1 for the wall test picture, less the one that gives the general names (`presentation
         // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 353, "the help's command lines");
+        assert_eq!(commands, 354, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }
