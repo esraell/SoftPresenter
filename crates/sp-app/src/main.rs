@@ -3371,12 +3371,12 @@ struct UiTarget<'a> {
 }
 
 /// Draws one frame of the interface in a window and returns what was drawn, for a capture.
-/// Also says where the time went (for `repaints`).
+/// Also says where the time went (for `repaints`), and whether the frame was shown.
 fn paint_ui(
     gpu: &Gpu,
     target: UiTarget<'_>,
     mut full: egui::FullOutput,
-) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
+) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes, bool) {
     let UiTarget { surface, set_up, renderer, ctx, label, offscreen, shown, captured } = target;
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
@@ -3462,6 +3462,7 @@ fn paint_ui(
             None
         }
     };
+    let presented = frame.is_some();
     if let Some(frame) = frame {
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         {
@@ -3505,7 +3506,7 @@ fn paint_ui(
     let _ = gpu.device.poll(wgpu::PollType::Poll);
     // The toolkit insists on being told its texture changes were applied.
     full.textures_delta.clear();
-    (jobs, screen, times)
+    (jobs, screen, times, presented)
 }
 
 /// Everything that exists once the windows are open.
@@ -3520,6 +3521,8 @@ struct Running {
     home_occluded: bool,
     /// Holds the operator's window to its display's pace where its pictures don't wait for it.
     home_paced: surface_setup::Paced,
+    /// Has a picture of it that came after a rest followed by one more, on an Intel Mac.
+    home_paired: surface_setup::Paired,
     home_surface: wgpu::Surface<'static>,
     /// How the home window's surface is set up (see `surface_setup`).
     home_set_up: surface_setup::SetUp,
@@ -4746,6 +4749,7 @@ impl App {
             home_window: repaints::HomeWindow::new(home_window),
             home_occluded: false,
             home_paced: surface_setup::Paced::default(),
+            home_paired: surface_setup::Paired::default(),
             home_surface,
             home_set_up,
             home_resize: None,
@@ -15952,7 +15956,7 @@ impl App {
             shown: matches!(showing, surface_setup::Showing::Now | surface_setup::Showing::ThenRest),
             captured: self.options.capture_home.is_some(),
         };
-        let (jobs, screen, times) = paint_ui(gpu, target, full);
+        let (jobs, screen, times, presented) = paint_ui(gpu, target, full);
         // Drawn again until the last size has been taken on and has rested. While the edge is
         // held, Windows' own loop runs and only a drawing asked for at once comes, not one at a
         // later time; and nothing shown, nothing waited for the display. So the rest of a frame
@@ -15980,6 +15984,12 @@ impl App {
         // drawn again when its next try is due, never sooner than a frame from now.
         if let Some(at) = home_set_up.next_try(window_size, Instant::now()) {
             repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
+        }
+        // A picture shown after a rest has the window drawn once more (see `surface_setup::Paired`),
+        // whatever this drawing set the next one to.
+        let here = surface_setup::pairs_here();
+        if let Some(at) = running.home_paired.drawn(here, presented, laying_out, Instant::now()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Second);
         }
         // A surface left alone because the window isn't being shown has the window drawn again
         // when it is next asked for a picture, so the window is up to date once it is shown.

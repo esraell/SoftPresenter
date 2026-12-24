@@ -75,6 +75,9 @@ pub enum Timer {
     NotShown,
     /// Its last drawing is less than a refresh of its display old (`surface_setup::Paced`).
     Refresh,
+    /// Its last picture came after a rest and is to be followed by one more
+    /// (`surface_setup::Paired`).
+    Second,
 }
 
 impl Timer {
@@ -88,6 +91,7 @@ impl Timer {
             Timer::OutputStarting => "an output starting",
             Timer::NotShown => "a window not shown asking for a picture again",
             Timer::Refresh => "the display's next refresh",
+            Timer::Second => "the second picture after a rest",
         }
     }
 }
