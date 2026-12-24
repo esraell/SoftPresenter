@@ -12362,21 +12362,13 @@ impl App {
             self.writer.flush(file);
         }
         self.finish_saves();
-        let copied = files.iter().try_for_each(|(at, file)| {
-            let file = file.as_ref().filter(|file| file.is_file());
-            if let Some(file) = file {
-                writer::keep_copy(file, &folder)?;
-            }
+        let songs_to_keep = files.into_iter().map(|(at, file)| {
+            let file = file.filter(|file| file.is_file());
             // The app's version too, while it isn't the file's.
-            if (file.is_none() || self.unsaved.contains(at) || self.held_songs.contains(at))
-                && let Some(song) = self.show.presentations().get(*at)
-            {
-                std::fs::create_dir_all(&folder)?;
-                let json = sp_model::to_library_json(song);
-                write_beside(&folder, &song.id.to_string(), load::SONG_EXTENSION, json.as_bytes())?;
-            }
-            Ok(())
+            let own = file.is_none() || self.unsaved.contains(&at) || self.held_songs.contains(&at);
+            (file, self.show.presentations().get(at).filter(|_| own).cloned())
         });
+        let copied = copy_songs_into(&folder, songs_to_keep);
         if let Err(error) = copied {
             // Only this copy's own folder: it wasn't there a moment ago.
             let _ = std::fs::remove_dir_all(&folder);
@@ -20318,6 +20310,25 @@ fn room_in_not_saved() -> std::io::Result<()> {
     tried
 }
 
+/// Copies songs into `folder` (made for them): each one's file, and the song as the app has it.
+/// Stops at the first that can't be copied.
+fn copy_songs_into(
+    folder: &std::path::Path,
+    songs: impl IntoIterator<Item = (Option<PathBuf>, Option<Arc<sp_model::Presentation>>)>,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    for (file, song) in songs {
+        if let Some(file) = file {
+            writer::keep_copy(&file, folder)?;
+        }
+        if let Some(song) = song {
+            let json = sp_model::to_library_json(&song);
+            write_beside(folder, &song.id.to_string(), load::SONG_EXTENSION, json.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 /// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
 fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
@@ -21209,6 +21220,29 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A pack's Replace copies what it goes over on the window's thread, so what 500 songs take is
+    /// said; every one is there after, those the app has another version of twice.
+    #[test]
+    fn five_hundred_songs_are_copied_before_a_pack_goes_over_them() {
+        let dir = crate::whole_file::tests::TestDir::new("before-replacing");
+        let words = "Morning on the water, slow and wide\nLights along the harbour wall\n\n".repeat(12);
+        let songs: Vec<_> = (0..500)
+            .map(|n| {
+                let song = std::sync::Arc::new(sp_model::parse_song_text(&format!("Song {n}"), &words));
+                let file = dir.0.join(format!("{}.{}", song.id, crate::load::SONG_EXTENSION));
+                std::fs::write(&file, sp_model::to_library_json(&song)).unwrap();
+                (Some(file), (n % 100 == 0).then_some(song))
+            })
+            .collect();
+        let folder = dir.0.join("Backup before replacing 2026-12-23");
+        let began = std::time::Instant::now();
+        super::copy_songs_into(&folder, songs).unwrap();
+        println!("500 songs copied in {} ms", began.elapsed().as_millis());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 505);
+        // One that isn't there stops it.
+        assert!(super::copy_songs_into(&folder, [(Some(dir.0.join("gone.sppres")), None)]).is_err());
+    }
+
     /// Two kept in "Not saved" under one name in the same second (songs with the same title, or
     /// themes) are both there, each with its own words.
     #[test]

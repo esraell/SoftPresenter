@@ -12485,8 +12485,19 @@ fn songs_a_pack_replaces_are_copied_first() {
     copy.ok(&["song", "import", &pack]);
     copy.ok(&["song", "import", &pack, "--keep-both"]);
     assert_eq!(backups().len(), 2);
-    // (Lantern waits on a choice, so the reply to Quit may be a refusal.)
-    copy.sp(&["song", "reload", "Lantern", "--now"]);
+    copy.ok(&["song", "reload", "Lantern", "--now"]);
+    // The copies are never taken for songs: not when the songs are read again, nor at a start.
+    let listed = |copy: &Copy<'_>| {
+        let mut all = titles(copy);
+        all.sort();
+        all
+    };
+    let before = listed(&copy);
+    copy.ok(&["song", "reload"]);
+    assert_eq!(listed(&copy), before, "read again{}", run.context());
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert_eq!(listed(&copy), before, "after a restart{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
