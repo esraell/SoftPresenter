@@ -31,6 +31,14 @@ pub(super) const DRAW_AGAIN_TRIES: u8 = 5;
 /// that stays stuck the thread waits four tenths of every second.
 pub(super) const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
 
+/// How soon the thread looks again whether the GPU has room for the preview's owed picture. The
+/// look only asks how far the GPU has got.
+pub(super) const BEHIND_AGAIN_AFTER: Duration = Duration::from_millis(20);
+
+/// The same for a picture that was only a playing video's next one: by then the video's own next
+/// pictures have normally taken its place, and only its last is ever owed so long.
+pub(super) const BEHIND_A_VIDEO_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
 /// Why a screen doesn't show what it should.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Why {
@@ -57,6 +65,9 @@ pub(super) enum Why {
     Uncovered,
     /// A picture or a font it shows has been read since it was drawn.
     Changed,
+    /// The operator's preview: the GPU has not finished the preview's pictures before this one,
+    /// and nobody waits for a preview. Nothing was tried, so it counts no try.
+    Behind,
 }
 
 impl Why {
@@ -129,6 +140,7 @@ impl Debt {
             (Ok(()), Pace::Step) if self.changed() => {}
             (Ok(()), Pace::Step) => *self = Debt::default(),
             (Err(Why::Late), _) => self.wait_for_its_window(pace),
+            (Err(Why::Behind), _) => self.leave_behind(BEHIND_AGAIN_AFTER, now),
             // Tried again by the next step; should there be none, once the fade has ended.
             (Err(why), Pace::Step) => self.owe(why, now),
             (Err(why), Pace::Whole) => self.not_shown(why, now),
@@ -146,6 +158,14 @@ impl Debt {
         }
         self.why = Some(Why::Late);
         self.again_at = None;
+    }
+
+    /// The GPU has no room for its picture yet ([`Why::Behind`]): looked at again `after` that long,
+    /// or sooner if that was due for one left out before it.
+    pub(super) fn leave_behind(&mut self, after: Duration, now: Instant) {
+        let due = self.again_at.filter(|at| self.behind() && *at > now);
+        self.why = Some(Why::Behind);
+        self.again_at = Some(due.map_or(now + after, |due| due.min(now + after)));
     }
 
     /// Its picture could not be shown. A few quick tries, then the operator is told, and it is
@@ -198,6 +218,11 @@ impl Debt {
     /// Whether what it shows was read anew since it was drawn.
     pub(super) fn changed(self) -> bool {
         self.why == Some(Why::Changed)
+    }
+
+    /// Whether the GPU was still at work on the pictures before the one it owes.
+    pub(super) fn behind(self) -> bool {
+        self.why == Some(Why::Behind)
     }
 
     /// When it is to be drawn again.
@@ -266,6 +291,35 @@ mod tests {
             whole(&mut debt, Ok(()), now);
             assert_eq!(debt, Debt::default());
         }
+    }
+
+    #[test]
+    fn a_picture_the_gpu_has_no_room_for_counts_no_try() {
+        let now = Instant::now();
+        let mut debt = Debt::default();
+        for _ in 0..DRAW_AGAIN_TRIES * 4 {
+            whole(&mut debt, Err(Why::Behind), now);
+            assert_eq!((debt.again_at(), debt.told()), (Some(now + BEHIND_AGAIN_AFTER), None));
+        }
+        assert!(debt.behind() && debt.unpainted());
+        whole(&mut debt, Err(Why::Slow), now);
+        assert_eq!((debt.again_at(), debt.told()), (Some(now + DRAW_AGAIN_AFTER), None), "its first try");
+        whole(&mut debt, Ok(()), now);
+        assert_eq!(debt, Debt::default());
+    }
+
+    #[test]
+    fn a_videos_picture_left_out_is_owed_later_and_puts_off_no_slide() {
+        let (now, ms) = (Instant::now(), Duration::from_millis);
+        let mut debt = Debt::default();
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now);
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now + ms(40));
+        assert_eq!(debt.again_at(), Some(now + BEHIND_A_VIDEO_AGAIN_AFTER), "not put off for ever");
+        debt.leave_behind(BEHIND_AGAIN_AFTER, now + ms(50));
+        let slide = Some(now + ms(50) + BEHIND_AGAIN_AFTER);
+        assert_eq!(debt.again_at(), slide, "a slide is owed at once");
+        debt.leave_behind(BEHIND_A_VIDEO_AGAIN_AFTER, now + ms(60));
+        assert_eq!(debt.again_at(), slide);
     }
 
     #[test]

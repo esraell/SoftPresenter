@@ -1502,6 +1502,30 @@ impl Painter {
         self.renderer.gpu_waited()
     }
 
+    /// Whether what is painted from now on is painted aside, and whether it was until now: a
+    /// picture nobody must wait for (the operator's preview). Where the early stages run on the
+    /// processor ([`early_stages_on_processor`]) it then never waits for the graphics, and no
+    /// other picture waits for it. Ask [`Painter::room_aside`] first.
+    pub fn set_aside(&mut self, aside: bool) -> bool {
+        self.renderer.set_aside(aside)
+    }
+
+    /// Whether pictures are painted aside now (see [`Painter::set_aside`]).
+    pub fn is_aside(&self) -> bool {
+        self.renderer.is_aside()
+    }
+
+    /// Whether the graphics have finished everything painted aside. Never waits.
+    pub fn room_aside(&self, device: &wgpu::Device) -> bool {
+        self.renderer.room_aside(device)
+    }
+
+    /// Counts pictures the graphics never finish, `asides` of them painted aside, for as long as
+    /// what this gives back is kept. For tests of graphics that stand still.
+    pub fn pretend_unfinished(&self, others: usize, asides: usize) -> impl Send + use<> {
+        self.renderer.pretend_unfinished(others, asides)
+    }
+
     /// Where the painter's own time has gone, in all, apart from waiting for the GPU: running
     /// totals, to be read before and after some painting (see [`vello::PaintWork`]).
     pub fn work(&self) -> vello::PaintWork {
