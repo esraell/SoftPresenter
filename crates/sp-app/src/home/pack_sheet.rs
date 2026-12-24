@@ -1,12 +1,12 @@
 //! A song pack's two windows, in Choose a Backdrop's look (the page dimmed behind).
 //!
 //! **Take to Another Computer**, from a playlist's menu: what the file will hold, what it can't
-//! hold (fonts, messages, Bibles), whether the videos go in it, and SAVE TO A FILE….
+//! hold (fonts, messages, Bibles), whether the videos go in it, and Save to a File….
 //!
 //! **Bring In**, once a pack is opened and before anything of it is in the library: what is new,
 //! what is the same and what is missing here; each song that is different here, slide by slide
 //! beside the one here, with what is to come of it (both are kept unless it is said otherwise);
-//! and BRING IT IN. Closing it any other way brings in nothing. It opens by itself only when nothing
+//! and Bring It In. Closing it any other way brings in nothing. It opens by itself only when nothing
 //! has been on the screens for ten minutes, no field has the keyboard and no other window is open:
 //! otherwise the pack waits in the notices, whose Look Inside opens it, so that it never comes
 //! between the operator and the show.
@@ -27,7 +27,9 @@ use crate::on_screen::LastUp;
 use crate::pack::{Export, Opened, Same};
 use crate::pack_look::{Found, Look, SlideBeside};
 use crate::quick_help::Hint;
-use crate::studio::{LINE, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, semibold, spaced_within};
+use crate::studio::{
+    Flat, LINE, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, flat_button, flat_button_width, semibold, spaced_within,
+};
 
 /// The room inside a window's frame (`kit::sheet_frame` adds 18 each side).
 const INSIDE: f32 = 684.0;
@@ -47,6 +49,8 @@ const COLUMN_HEAD: f32 = 20.0;
 const BETWEEN: f32 = 10.0;
 /// A key: this tall, and at least this wide.
 const KEY: egui::Vec2 = vec2(96.0, 32.0);
+/// How tall the two keys at the foot are, as in the app's other windows.
+const FOOT_KEY: f32 = 30.0;
 
 /// A song pack opened, waiting for an answer.
 pub(crate) struct Bringing {
@@ -402,13 +406,22 @@ fn sentences(ui: &mut egui::Ui, all: &[String], tall: f32) {
     });
 }
 
-/// The two keys at the foot: Cancel at the right, and the one that goes on beside it.
+/// The two keys at the foot, as in the app's other windows: Cancel, and at the right the one that goes
+/// on, which is the main one.
 fn foot(ui: &mut egui::Ui, (go, hint): (&str, &str), cancel_hint: &str) -> Option<bool> {
     let (foot, _) = ui.allocate_exact_size(vec2(INSIDE, KEY.y + 2.0), Sense::hover());
     let mut right = foot.max.x;
-    let cancel = t("dialogs.new_song.cancel", "Cancel");
-    let cancelled = key_left_of(ui, &mut right, foot.min.y, "cancel", cancel).hint(cancel_hint).clicked();
-    let gone = key_left_of(ui, &mut right, foot.min.y, "go", go).hint(hint).clicked();
+    let mut key = |id: &str, words: &str, look: Flat, hint: &str| {
+        let font = FontId::proportional(12.5);
+        let wide = flat_button_width(ui, &[words], &font, 13.0);
+        let rect = Rect::from_min_size(pos2(right - wide, foot.min.y), vec2(wide, FOOT_KEY));
+        right = rect.min.x - 8.0;
+        let response = flat_button(ui, rect, ui.scope_id().with(id), words, font, look, true);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, words));
+        response.hint(hint).clicked()
+    };
+    let gone = key("go", go, Flat::Main, hint);
+    let cancelled = key("cancel", t("dialogs.new_song.cancel", "Cancel"), Flat::Plain, cancel_hint);
     if gone { Some(true) } else { cancelled.then_some(false) }
 }
 
@@ -655,16 +668,18 @@ mod tests {
                     let screen = Rect::from_min_size(egui::Pos2::ZERO, size);
                     let title = state.packs_to_bring[0].title().to_uppercase();
                     let (_, at) = drawn.iter().find(|(said, _)| *said == title).unwrap_or_else(|| panic!("{title}"));
-                    assert!(screen.contains_rect(*at), "{size}, {title}: {at:?}");
+                    assert!(screen.contains_rect(*at), "{size:?}, {title}: {at:?}");
                     let mut keys = vec![t("pack.in.bring", "Bring It In"), t("dialogs.new_song.cancel", "Cancel")];
                     if songs > 1 {
                         keys.push(t("pack.in.for_all", "Same for All"));
                         keys.push(t("pack.in.next", "Next Song"));
                     }
                     for key in keys {
-                        let key = key.to_uppercase();
-                        let (_, at) = drawn.iter().find(|(said, _)| *said == key).unwrap_or_else(|| panic!("{key}"));
-                        assert!(screen.contains_rect(*at), "{size}, {songs} songs, {key}: {at:?}");
+                        let (_, at) = drawn
+                            .iter()
+                            .find(|(said, _)| *said == key || *said == key.to_uppercase())
+                            .unwrap_or_else(|| panic!("{key}"));
+                        assert!(screen.contains_rect(*at), "{size:?}, {songs} songs, {key}: {at:?}");
                     }
                 }
             });
@@ -680,7 +695,7 @@ mod tests {
             let ids: Vec<Uuid> = state.packs_to_bring[0].look.songs.iter().map(|song| song.id).collect();
             click(&ctx, &mut state, "NEXT SONG");
             click(&ctx, &mut state, "Use the One from Home");
-            click(&ctx, &mut state, "BRING IT IN");
+            click(&ctx, &mut state, "Bring It In");
             let bringing = state.packs_to_bring.pop_front().unwrap();
             assert_eq!(bringing.answer, Some(true));
             let how = crate::pack_look::How::Each(bringing.look.choices(&bringing.picked));
@@ -691,7 +706,7 @@ mod tests {
             click(&ctx, &mut state, "SAME FOR ALL");
             let picked = &state.packs_to_bring[0].picked;
             assert!(picked.len() == 3 && picked.values().all(|same| *same == Same::Skip), "{picked:?}");
-            click(&ctx, &mut state, "CANCEL");
+            click(&ctx, &mut state, "Cancel");
             assert_eq!(state.packs_to_bring[0].answer, Some(false));
             let mut state = asking(1);
             settled(&ctx, &mut state);
@@ -834,7 +849,7 @@ mod tests {
             assert!(
                 has("BRING IN SUNDAY.SPPACK")
                     && has("1 song is new: \u{201c}River Song\u{201d}.")
-                    && has("BRING IT IN"),
+                    && has("Bring It In"),
                 "{drawn:?}"
             );
             assert!(!has("Keep Both"), "{drawn:?}");
@@ -851,7 +866,7 @@ mod tests {
             let drawn = settled(&ctx, &mut state);
             assert!(drawn.iter().any(|(said, _)| said == "Put the videos in (1.8 GB)"), "{drawn:?}");
             click(&ctx, &mut state, "OFF");
-            click(&ctx, &mut state, "SAVE TO A FILE\u{2026}");
+            click(&ctx, &mut state, "Save to a File\u{2026}");
             let taking = state.pack_to_take.take().unwrap();
             assert_eq!((taking.videos, taking.answer), (false, Some(true)));
         });
