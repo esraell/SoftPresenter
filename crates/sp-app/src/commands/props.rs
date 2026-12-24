@@ -612,7 +612,8 @@ mod tests {
         let mut draft = crate::studio::prop_draft(&state, 1).expect("open");
         (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
         state.editing = Some(draft);
-        let why = "Banner is open in the editor at the computer, so nothing was changed.";
+        let why =
+            "Banner is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
         assert_eq!(plan_on(Some(&state), &words("prop delete Banner")).expect_err("open"), why);
         assert_eq!(carry_out(&mut state, &early).expect_err("open"), why);
         let again = crate::removed::Removed::Prop { at: 1, prop: banner.clone() };

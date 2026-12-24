@@ -1348,7 +1348,12 @@ mod tests {
         };
         let refused = |bench: &Bench, line: &str| {
             let why = bench.plan(line).expect_err(line);
-            assert!(why.ends_with("is open in the editor at the computer, so nothing was changed."), "{line}: {why}");
+            assert!(
+                why.ends_with(
+                    "is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+                ),
+                "{line}: {why}"
+            );
         };
         let early = bench.planned("theme template delete Evening 1");
         open(&mut bench, None);

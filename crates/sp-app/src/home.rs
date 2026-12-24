@@ -2598,7 +2598,9 @@ fn place_of_template(
 /// The refusal of a command that would delete what the editor has open, called `name`, with its
 /// code noted.
 fn open_refused(name: &str) -> String {
-    let refused = format!("{name} is open in the editor at the computer, so nothing was changed.");
+    let refused = format!(
+        "{name} is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+    );
     crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
     refused
 }
@@ -3187,7 +3189,7 @@ impl HomeState {
             };
             if !after.objects.iter().any(same) {
                 let refused = format!(
-                    "{of}: {} is being edited at the computer, so nothing was changed.",
+                    "{of}: {} is being edited at the computer, so nothing was changed. Close it there, then try again.",
                     crate::slide_cli::object_name(object)
                 );
                 let code = crate::commands::codes::Code::EditingAtComputer;
@@ -3219,7 +3221,7 @@ impl HomeState {
     /// its code noted.
     fn open_slide_refused(open: &EditDraft, now: &sp_model::Presentation) -> String {
         let refused = format!(
-            "Slide {} of {} is open in the editor at the computer, so nothing was changed.",
+            "Slide {} of {} is open in the editor at the computer, so nothing was changed. Close it there, then try again.",
             open.at.slide + 1,
             now.title
         );
@@ -15411,7 +15413,12 @@ mod tests {
         assert!(state.leaves_open_template(&theme).is_ok());
         theme.templates.remove(copy - 1);
         let refused = state.leaves_open_template(&theme).expect_err("the open one would go");
-        assert!(refused.ends_with("is open in the editor at the computer, so nothing was changed."), "{refused}");
+        assert!(
+            refused.ends_with(
+                "is open in the editor at the computer, so nothing was changed. Close it there, then try again."
+            ),
+            "{refused}"
+        );
     }
 
     /// Where the Objects list (at the foot of the left column) draws the names of the objects

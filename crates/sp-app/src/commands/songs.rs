@@ -1710,7 +1710,7 @@ mod tests {
             (&["catalog", "use-newer", "Morning"], MORNING, 0, "Morning"),
         ] {
             let why = format!(
-                "Slide {} of {title} is open in the editor at the computer, so nothing was changed.",
+                "Slide {} of {title} is open in the editor at the computer, so nothing was changed. Close it there, then try again.",
                 slide + 1
             );
             let mut bench = a_bench();
@@ -1732,7 +1732,7 @@ mod tests {
     /// first slide other words: refused while it is open in the editor, before anything changes.
     #[test]
     fn a_verse_put_in_front_is_refused_with_the_first_slide_open_in_the_editor() {
-        let why = "Slide 1 of River is open in the editor at the computer, so nothing was changed.";
+        let why = "Slide 1 of River is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
         let path = std::env::temp_dir().join(format!("sp-song-verse-in-front-{}.txt", std::process::id()));
         std::fs::write(&path, VERSE_IN_FRONT).expect("the file");
         let file = path.to_string_lossy().into_owned();
