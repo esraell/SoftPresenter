@@ -421,19 +421,19 @@ impl FailedRound {
 
     /// Looks every few seconds, on a thread of its own (a drive or share can keep a look waiting a
     /// long time), whether the playlist's files that are on are still those that wouldn't play. Says
-    /// when to look again.
-    pub fn look(&mut self, files: impl FnOnce() -> Vec<PathBuf>) -> Instant {
+    /// when to look again, and which files are others than they were.
+    pub fn look(&mut self, files: impl FnOnce() -> Vec<PathBuf>) -> (Instant, Vec<PathBuf>) {
         use std::sync::mpsc::TryRecvError;
         let now = Instant::now();
         let soon = now + Duration::from_secs(1);
-        match self.look.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
-            Some(Err(TryRecvError::Empty)) => return soon,
+        let changed = match self.look.as_ref().map(std::sync::mpsc::Receiver::try_recv) {
+            Some(Err(TryRecvError::Empty)) => return (soon, Vec::new()),
             Some(Ok(found)) => self.found(found),
-            Some(Err(TryRecvError::Disconnected)) | None => {}
-        }
+            Some(Err(TryRecvError::Disconnected)) | None => Vec::new(),
+        };
         self.look = None;
         if let Some(due) = self.looked.map(|at| at + MISSING_LOOK_EVERY).filter(|due| now < *due) {
-            return due;
+            return (due, changed);
         }
         self.looked = Some(now);
         let files = files();
@@ -446,15 +446,18 @@ impl FailedRound {
             let _ = tx.send(files.into_iter().map(stamped).collect());
         });
         self.look = started.is_ok().then_some(rx);
-        soon
+        (soon, changed)
     }
 
-    /// The files as a look found them: counted anew when they aren't as they were.
-    fn found(&mut self, files: Vec<(PathBuf, Option<crate::outside::Stamp>)>) {
-        if !self.files.is_empty() && self.files != files {
-            (self.in_a_row, self.stopped) = (0, false);
+    /// The files as a look found them: counted anew when they aren't as they were. Returns those that
+    /// are others than they were.
+    fn found(&mut self, files: Vec<(PathBuf, Option<crate::outside::Stamp>)>) -> Vec<PathBuf> {
+        let before = std::mem::replace(&mut self.files, files);
+        if before.is_empty() || before == self.files {
+            return Vec::new();
         }
-        self.files = files;
+        (self.in_a_row, self.stopped) = (0, false);
+        self.files.iter().filter(|file| !before.contains(file)).map(|(path, _)| path.clone()).collect()
     }
 }
 
@@ -1316,7 +1319,7 @@ mod tests {
         round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
         round.found(vec![file("a.mp4", 1), file("b.mp4", 1)]);
         assert!(round.has_stopped(), "nothing has changed");
-        round.found(vec![file("a.mp4", 1), file("b.mp4", 2)]);
+        assert_eq!(round.found(vec![file("a.mp4", 1), file("b.mp4", 2)]), [PathBuf::from("b.mp4")]);
         assert_eq!(round.done(true, 2), AfterItem::GoesOn, "one was put in place of another: it is tried");
         assert_eq!(round.done(true, 2), AfterItem::Stops);
         round.found(vec![file("a.mp4", 1), file("c.mp4", 2)]);

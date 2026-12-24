@@ -4457,6 +4457,58 @@ fn an_announcement_loop_goes_on_from_a_video_that_cant_play_and_stops_after_a_ro
     copy.quit().assert_clean(&run);
 }
 
+/// A video that fails on the Announcements layer is refused as one that fails behind the words is: the
+/// bin says why beside its name, and `media show` too. Put right, it plays there again: by itself in a
+/// media playlist, though it is the only item, and once it is asked for when it plays alone.
+#[test]
+fn a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right() {
+    let name = "a_video_that_fails_on_the_announcements_is_refused_until_it_is_put_right";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let whole = std::fs::read(&made).expect("the video");
+    let files = ["Junk one.mkv", "Junk two.mkv"];
+    // Testing aid: they decode fast enough, so a slow computer's "May stutter" isn't taken for the failure.
+    let copy = run.start(&[("SOFTPRESENTER_DECODE_SPEED", "Junk one.mkv=9,Junk two.mkv=9")]);
+    for file in files {
+        std::fs::write(run.file(file), &whole).expect("a video");
+        copy.ok(&["media", "add", &run.file(file).to_string_lossy()]);
+    }
+    bin_read(&run);
+    for file in files {
+        // (Looked at while it is whole: what the bin says of it from here on is that it failed.)
+        wait_for_log(&run, 0, &format!("{file} plays"), Duration::from_secs(40));
+    }
+    copy.ok(&["media-playlist", "new", "Alone"]);
+    copy.ok(&["media-playlist", "add", "junk one", "to", "Alone"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "media", "Junk two.mkv"]);
+    for (file, what) in files.into_iter().zip([["media-playlist", "Alone"], ["media", "junk two"]]) {
+        let path = run.file(file);
+        replace_file(&run, &path, b"not a video at all");
+        copy.ok(&["announce", what[0], what[1]]);
+        let marked = || copy.ok(&["media"]).text.contains(&format!("{file} ("));
+        wait_until(&run, "the bin saying that it failed", Duration::from_secs(30), marked);
+        copy.refused(&["media", "show", file], file);
+        // (Asked for, it is tried again, and fails again. Its playlist has looked at it by then too.)
+        std::thread::sleep(Duration::from_secs(10));
+        wait_until(&run, "it failing again", Duration::from_secs(30), marked);
+        let up = copy.status();
+        assert!(up["announcements"].as_str().is_some_and(|up| up.contains(file)), "it stays: {up}{}", run.context());
+        assert!(up["media"].is_null(), "it isn't put behind the words: {up}{}", run.context());
+        replace_file(&run, &path, &whole);
+        if what[0] == "media" {
+            // As a click on its tile does: it is up there already, but failed, so it is tried anew.
+            copy.ok(&["playlist", "go", "1", "1"]);
+        }
+        wait_until(&run, "it playing", Duration::from_secs(40), || {
+            copy.sp(&["video", "status", "--layer", "announcements"]).data["position"].as_f64() > Some(0.0)
+        });
+        assert!(!marked(), "nothing is wrong with it now{}", run.context());
+        copy.ok(&["clear", "announcements"]);
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A video that needs longer to its first picture than one is waited for (10 s) isn't passed over in
 /// silence: on either layer, a media playlist that goes on from it says so, naming it, once.
 #[test]
@@ -4485,6 +4537,8 @@ fn a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_la
         assert!(run.log().lines().any(gone_on), "{layer}: the log says why{}", run.context());
     }
     assert_eq!(not_started_notices(&copy), [said], "{}", run.context());
+    let listed = copy.ok(&["media"]).text;
+    assert!(!listed.contains("Slow.mkv ("), "slow isn't broken: {listed}{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

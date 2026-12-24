@@ -5578,14 +5578,13 @@ impl App {
         }
     }
 
-    /// Whether `layer` itself has a player for this media bin item. A file's failure to play is one
-    /// record, wherever it failed (the other layer, a box on a slide or on a stage screen): it says
-    /// nothing of a player that has the file open already and plays on.
-    fn layer_plays(&self, layer: followed::OnLayer, item: Uuid) -> bool {
+    /// The media bin item that `layer` itself shows.
+    fn shown_on(&self, layer: followed::OnLayer) -> Option<&MediaItem> {
         match layer {
-            followed::OnLayer::Media => self.video.as_ref().is_some_and(|(id, _)| *id == item),
+            followed::OnLayer::Media => self.show.live_media().and_then(|at| self.show.media().get(at)),
             followed::OnLayer::Announcements => {
-                self.announcing.as_ref().is_some_and(|on| on.item == Some(item) && on.video.is_some())
+                let shown = self.announcing.as_ref()?.item?;
+                self.show.media().iter().find(|item| item.id == shown)
             }
         }
     }
@@ -5605,14 +5604,14 @@ impl App {
     }
 
     /// Whether a media playlist on `layer` goes past this item: its file is missing or can't be read
-    /// and the layer doesn't show its video already, or playing it failed and the layer doesn't play it.
-    /// (One that failed on the Media layer itself is still the item shown until the playlist goes on from
-    /// it: a whole round of those stops it.)
+    /// and the layer doesn't show its video already, or playing it failed and it isn't what the layer shows.
+    /// (A file's failure to play is one record, wherever it failed: a player of the layer's own that has
+    /// the file open already plays on, and one that failed on the layer itself is still the item shown
+    /// until the playlist goes on from it: a whole round of those stops it.)
     fn playlist_goes_past(&self, state: &home::HomeState, item: &MediaItem, layer: followed::OnLayer) -> bool {
-        let shown = self.show.live_media().and_then(|at| self.show.media().get(at));
-        let failed_there = layer == followed::OnLayer::Media && shown.is_some_and(|shown| shown.id == item.id);
+        let shown = self.shown_on(layer).is_some_and(|shown| shown.id == item.id);
         state.files.unavailable(&item.path).is_some() && !self.layer_shows_video(layer, item.id)
-            || state.files.failed_to_play(&item.path) && !failed_there && !self.layer_plays(layer, item.id)
+            || state.files.failed_to_play(&item.path) && !shown
     }
 
     /// The media bin places of a media playlist's files, in its order (as its view shows them), for
@@ -6804,7 +6803,7 @@ impl App {
             }
             Err(problem) => {
                 applog::event("video", &format!("could not open {}: {problem}", item.path.display()));
-                self.refuse_video(&item.path, problem);
+                self.refuse_video(followed::OnLayer::Media, &item.path, problem);
             }
         }
     }
@@ -6813,46 +6812,57 @@ impl App {
         self.running.as_ref().is_some_and(|running| running.home_state.files.failed_to_play(path))
     }
 
-    /// The video on the media layer can't be played, by the system or by FFmpeg: kept, with why, so
+    /// The video that `layer` shows can't be played, by the system or by FFmpeg: kept, with why, so
     /// it isn't opened again while it stays up and a playing media playlist goes on from it
-    /// (`tick_media_cycle`); and the operator is told.
-    fn refuse_video(&mut self, path: &std::path::Path, problem: String) {
+    /// (`tick_media_cycle`, `tick_announcements`); and the operator is told.
+    fn refuse_video(&mut self, layer: followed::OnLayer, path: &std::path::Path, problem: String) {
         // A file just taken out of a followed folder: the layer goes on to what is left (see
         // `followed`), with nothing to tell the operator.
         if self.gone_from_followed_folder(path) {
             return;
         }
+        // A media playlist comes back to it every round: said once.
+        let in_playlist = match layer {
+            followed::OnLayer::Media => self.playlist_shows_live_media(),
+            followed::OnLayer::Announcements => {
+                let what = self.announcing.as_ref().map(|on| on.what);
+                matches!(what, Some(announcements::Announce::MediaPlaylist(_)))
+            }
+        };
+        self.keep_failure(path, problem, in_playlist);
+    }
+
+    /// Puts it in the file's record that playing it failed, and tells the operator: the one way, for a
+    /// video on either layer or in a box. `once` for one that is come back to, and tried each time.
+    fn keep_failure(&mut self, path: &std::path::Path, problem: String, once: bool) {
         // FFmpeg missing: fetched again where it can be, and said so.
         let problem = self.video_problem(path, problem);
-        let in_playlist = self.playlist_shows_live_media();
         let Some(running) = self.running.as_mut() else { return };
         running.home_state.files.play_failed(path, problem.clone());
-        // A media playlist comes back to it every round: said once.
-        if in_playlist {
+        if once {
             running.home_state.notices.lasting_trouble(problem);
         } else {
             running.home_state.notices.trouble(problem);
         }
+        running.home_window.request_redraw();
     }
 
     /// The same for a video in a box on a slide, which comes back with its slide: said once.
     fn refuse_box_video(&mut self, path: &std::path::Path, problem: String) {
         applog::event("video", &format!("could not play {} in a box on the slide: {problem}", path.display()));
-        let problem = self.video_problem(path, problem);
-        let Some(running) = self.running.as_mut() else { return };
-        running.home_state.files.play_failed(path, problem.clone());
-        running.home_state.notices.lasting_trouble(problem);
+        self.keep_failure(path, problem, true);
     }
 
-    /// Lets go of the failures to play of files no longer up, on the media layer or in a box, so they
-    /// are tried again when they are next shown.
+    /// Lets go of the failures to play of files no longer up, on either layer or in a box, so they are
+    /// tried again when they are next shown.
     fn forget_failures_gone(&mut self) {
         if !self.running.as_ref().is_some_and(|running| running.home_state.files.any_failure()) {
             return;
         }
-        let live = self.show.live_media().and_then(|at| self.show.media().get(at)).map(|item| item.path.clone());
+        let on_layers = followed::OnLayer::BOTH.into_iter().filter_map(|layer| self.shown_on(layer));
+        let on_layers = on_layers.map(|item| item.path.clone());
         let boxes = self.box_videos_up();
-        let up: Vec<_> = live.into_iter().chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
+        let up: Vec<_> = on_layers.chain(boxes.iter().filter_map(|(file, _)| images::resolve(file))).collect();
         if let Some(running) = self.running.as_mut() {
             running.home_state.files.forget_failures_but(&up);
         }
@@ -8215,7 +8225,7 @@ impl App {
                     }
                     Err(problem) => {
                         running.home_state.video_live = None;
-                        self.refuse_video(&item.path, problem);
+                        self.refuse_video(followed::OnLayer::Media, &item.path, problem);
                     }
                 }
                 return Some(Instant::now() + Duration::from_millis(100));
@@ -8229,7 +8239,7 @@ impl App {
             // it is opened.
             let path = self.show.media().iter().find(|item| item.id == id).map(|item| item.path.clone());
             if let Some(path) = path {
-                self.refuse_video(&path, problem);
+                self.refuse_video(followed::OnLayer::Media, &path, problem);
             }
             return None;
         }
@@ -9529,6 +9539,7 @@ impl App {
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
         self.sync_slide_video();
+        self.sync_announcement_video();
         self.sync_web_pages();
         // VoxLive's live page just gone on the screens and not drawn yet (it is opened anew
         // each time it goes on them): the screens keep the slide they showed until it has, or

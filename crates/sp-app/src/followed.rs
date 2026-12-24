@@ -144,7 +144,7 @@ pub enum OnLayer {
 }
 
 impl OnLayer {
-    const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
+    pub(crate) const BOTH: [OnLayer; 2] = [OnLayer::Media, OnLayer::Announcements];
 
     /// The log's name for what happens on it.
     fn area(self) -> &'static str {

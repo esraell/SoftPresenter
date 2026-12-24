@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use sp_model::{MediaItem, Slide, Theme, Uuid, VideoEnd};
 
+use crate::followed::OnLayer;
 use crate::i18n::{t, tf};
 use crate::media::AfterItem;
 use crate::output::{Announcement, OutputMsg};
@@ -519,7 +520,7 @@ impl crate::App {
     }
 
     pub(crate) fn announcement_playlist_media(&self, id: Uuid, all: bool) -> Vec<usize> {
-        let layer = crate::followed::OnLayer::Announcements;
+        let layer = OnLayer::Announcements;
         let mut items = if all { self.playlist_media_all_on(id, layer) } else { self.playlist_media_on(id, layer) };
         items.retain(|&at| self.show.media()[at].ndi.is_none());
         items
@@ -532,10 +533,14 @@ impl crate::App {
 
     /// Plays on the layer what a click on a picture, video or media playlist that belongs to the
     /// announcements asked for (a media playlist from the item clicked, when one was), unless the
-    /// layer shows it already. Refused, it says why, and returns it.
+    /// layer shows it already (one that failed there is tried anew). Refused, it says why, and returns it.
     pub(crate) fn announce_clicked(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         let on = self.announcing.as_ref().map(|on| (on.what, on.item, on.on_slide_screens));
-        if shows_already(on, what, from) {
+        let failed = self.announcing.as_ref().is_some_and(|on| on.video.is_none())
+            && self
+                .shown_on(OnLayer::Announcements)
+                .is_some_and(|item| from == Some(item.id) && self.failed_to_play(&item.path));
+        if !failed && shows_already(on, what, from) {
             return Ok(());
         }
         self.start_announcement(what, from)
@@ -547,8 +552,15 @@ impl crate::App {
     fn start_announcement(&mut self, what: Announce, from: Option<Uuid>) -> Result<(), String> {
         match self.place_to_announce(what, from) {
             Ok((at, first)) => {
+                // Asked for, it is tried anew, though playing it had failed.
+                if !matches!(what, Announce::Song(_))
+                    && let (Some(item), Some(running)) = (self.show.media().get(first), self.running.as_mut())
+                {
+                    running.home_state.files.forget_failure(&item.path);
+                }
                 // A fresh start, so it is over the slides again.
                 self.announcing = None;
+                self.forget_failures_gone();
                 match what {
                     Announce::Song(song) => self.show_announcement_slide(song, first),
                     Announce::Media(_) | Announce::MediaPlaylist(_) => self.show_media_announcement(what, at, first),
@@ -582,7 +594,7 @@ impl crate::App {
             // One missing, or that can't be read, is refused: another of the playlist is not what
             // was asked for.
             let item = &self.show.media()[index];
-            if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.media_refusal(item)) {
+            if let Some(why) = self.running.as_ref().and_then(|r| r.home_state.announcement_refusal(item)) {
                 return Err(why);
             }
             let (items, all) =
@@ -609,7 +621,7 @@ impl crate::App {
                 Some(index) => {
                     let item = &self.show.media()[index];
                     // One missing, or that can't be read, isn't shown: said, as a click on it is.
-                    match self.running.as_ref().and_then(|running| running.home_state.media_refusal(item)) {
+                    match self.running.as_ref().and_then(|running| running.home_state.announcement_refusal(item)) {
                         _ if item.ndi.is_some() => tf(
                             "tools.announce.input",
                             "{name} is a video input; it can\u{2019}t play on the Announcements layer.",
@@ -690,7 +702,7 @@ impl crate::App {
             Announce::MediaPlaylist(id) => self.announcement_playlist_has_others(id, index),
             Announce::Song(_) | Announce::Media(_) => false,
         };
-        let mut video = None;
+        let (mut video, mut refused) = (None, None);
         let asked = Instant::now();
         if crate::media::is_video(&item.path) {
             // Its still stands in until the video's first picture comes. On a Mac, use black
@@ -714,13 +726,7 @@ impl crate::App {
                 Ok(player) => video = Some(player),
                 Err(problem) => {
                     crate::applog::problem("announcements", &problem);
-                    // A file just taken out of a followed folder: the layer goes on to what is
-                    // left (see `followed`), with nothing to tell the operator.
-                    if !self.gone_from_followed_folder(&item.path) {
-                        // FFmpeg missing: fetched again where it can be, and said so.
-                        let problem = self.video_problem(&item.path, problem);
-                        self.say_announcement_trouble(what, problem);
-                    }
+                    refused = Some(problem);
                 }
             }
         } else {
@@ -759,8 +765,33 @@ impl crate::App {
             video_time: crate::media::VideoTime::default(),
             failed: crate::media::FailedRound::default(),
         });
+        // The one that was up is tried again at its next turn; this one's failure is kept while it is up.
+        self.forget_failures_gone();
+        if let Some(problem) = refused {
+            self.refuse_video(OnLayer::Announcements, &item.path, problem);
+        }
         self.refresh_preview(false);
         self.read_ahead_on_layer();
+    }
+
+    /// Opens the layer's video again once the failure to play its file has been let go of (it was asked
+    /// for, read anew or changed, or FFmpeg has come), as `sync_video` does the Media layer's. How long
+    /// the item has been up, and what its playlist has counted, go on as they were.
+    pub(crate) fn sync_announcement_video(&mut self) {
+        let Some(item) = self.announcing.as_ref().filter(|on| on.video.is_none()).and_then(|on| on.item) else {
+            return;
+        };
+        let Some(index) = self.show.media().iter().position(|have| have.id == item) else { return };
+        let path = &self.show.media()[index].path;
+        if !crate::media::is_video(path) || self.failed_to_play(path) {
+            return;
+        }
+        let Some(on) = self.announcing.as_mut() else { return };
+        let (what, at, since, failed) = (on.what, on.at, on.since, std::mem::take(&mut on.failed));
+        self.show_media_announcement(what, at, index);
+        if let Some(on) = self.announcing.as_mut() {
+            (on.since, on.failed) = (since, failed);
+        }
     }
 
     /// Whether what goes on round on the layer is still on the screens that show slides: a
@@ -916,7 +947,7 @@ impl crate::App {
                 // A picture or video that has left the media bin leaves the layer, as does one
                 // found missing or unreadable (put there by a macro at the start, before its file
                 // was found not to be there). A video on the screens plays on from the file it has open.
-                let shown = self.layer_shows_video(crate::followed::OnLayer::Announcements, id);
+                let shown = self.layer_shows_video(OnLayer::Announcements, id);
                 let there = self.running.as_ref().is_some_and(|running| {
                     let item = self.show.media().iter().find(|have| have.id == id);
                     item.is_some_and(|item| shown || running.home_state.files.unavailable(&item.path).is_none())
@@ -971,13 +1002,19 @@ impl crate::App {
                 let timed = crate::media::video_timed(played, video_seconds);
                 // One that won't play is gone on from once it has been up as long as a picture, and the
                 // playlist's files are looked at meanwhile: one put right is tried again.
-                let layer = crate::followed::OnLayer::Announcements;
+                let layer = OnLayer::Announcements;
                 let wont_play = is_video && item.is_some_and(|item| self.video_wont_play(layer, item));
+                // (All that are on in it, one that failed elsewhere too.)
                 let files = || {
-                    let media = items.iter().filter_map(|at| self.show.media().get(*at));
-                    media.map(|item| item.path.clone()).collect()
+                    let playlists = self.running.as_ref().map(|running| &running.home_state.media_playlists);
+                    let playlist = playlists.and_then(|playlists| playlists.iter().find(|p| p.id == id));
+                    playlist.map(|playlist| playlist.files_on().cloned().collect::<Vec<_>>()).unwrap_or_default()
                 };
-                let look_due = self.announcing.as_mut().filter(|_| wont_play).map(|on| on.failed.look(files));
+                let looked = self.announcing.as_mut().filter(|_| wont_play).map(|on| on.failed.look(files));
+                let (look_due, changed) = looked.unzip();
+                if self.failed_files_changed(&changed.unwrap_or_default()) {
+                    return Some(Instant::now() + Duration::from_millis(50));
+                }
                 let dwell = Duration::from_secs(u64::from(crate::media::PICTURE_SECONDS));
                 let dwelt = since.elapsed() >= dwell;
                 // The item shown has gone from the playlist, or has had its time: the next one.
@@ -1064,7 +1101,7 @@ impl crate::App {
                 let item = item.and_then(|id| self.show.media().iter().find(|i| i.id == id));
                 if item.is_some_and(|item| item.path != path) {
                     // Another item, from a followed folder: it is the one on screen now.
-                    self.followed_took_over(crate::followed::OnLayer::Announcements, &path);
+                    self.followed_took_over(OnLayer::Announcements, &path);
                 } else if let Some(name) = item.map(|i| i.name.clone()) {
                     // The window names the new file (its media bin item has its name now).
                     let title = self.media_announcement_title(what, &name);
@@ -1088,11 +1125,8 @@ impl crate::App {
         let player = on.video.as_mut()?;
         crate::applog::problem("announcements", &problem);
         let uses_ffmpeg = player.uses_ffmpeg();
-        let item = self
-            .announcing
-            .as_ref()
-            .and_then(|on| on.item)
-            .and_then(|id| self.show.media().iter().find(|item| item.id == id));
+        let item = self.shown_on(OnLayer::Announcements);
+        let path = item.map(|item| item.path.clone());
         let fallback = match item {
             Some(item) if !uses_ffmpeg => {
                 let looping = if matches!(what, Announce::MediaPlaylist(_)) {
@@ -1125,20 +1159,27 @@ impl crate::App {
                 on.video = None;
                 // What was said of it not having started is over (`show_announcement_in_window`).
                 on.first_picture = None;
-                self.say_announcement_trouble(what, problem);
-                None
+                if let Some(path) = path {
+                    self.refuse_video(OnLayer::Announcements, &path, problem);
+                }
+                // Its playlist goes on from it, or has its files looked at, from the next look.
+                Some(Instant::now() + Duration::from_millis(50))
             }
         }
     }
 
-    /// Tells the operator that a video can't play on the layer: once for one of a media playlist,
-    /// which comes back to it every round.
-    fn say_announcement_trouble(&mut self, what: Announce, problem: String) {
-        let Some(running) = self.running.as_mut() else { return };
-        match what {
-            Announce::MediaPlaylist(_) => running.home_state.notices.lasting_trouble(problem),
-            Announce::Song(_) | Announce::Media(_) => running.home_state.notices.trouble(problem),
+    /// Files of the layer's playlist have changed: those that had failed to play are tried again, at
+    /// once where one is up. True when there were any.
+    fn failed_files_changed(&mut self, changed: &[std::path::PathBuf]) -> bool {
+        let Some(running) = self.running.as_mut() else { return false };
+        let mut any = false;
+        for path in changed {
+            any |= running.home_state.files.forget_failure(path);
         }
+        if any {
+            self.refresh_output();
+        }
+        any
     }
 
     /// Opens the layer's video again when the screens would now take its pictures another way
@@ -1367,7 +1408,7 @@ impl crate::App {
     /// operator is told that, as on the Media layer. Says when to look again.
     fn look_at_announcement_first_picture(&mut self) -> Option<Instant> {
         use crate::video_wait::Change;
-        let goes_on = self.playlist_goes_on_from_video(crate::followed::OnLayer::Announcements, false);
+        let goes_on = self.playlist_goes_on_from_video(OnLayer::Announcements, false);
         let on = self.announcing.as_mut()?;
         let (what, item) = (on.what, on.item);
         let player = on.video.as_ref()?;

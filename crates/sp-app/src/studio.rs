@@ -8190,7 +8190,9 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     }
     // One that can't be shown goes nowhere (the media layer or the announcements): a cue says why,
     // and the screens stay as they are.
-    if let Some(why) = state.media_refusal(item) {
+    let announced = crate::announcements::for_media(state, item);
+    let refused = if announced.is_some() { state.announcement_refusal(item) } else { state.media_refusal(item) };
+    if let Some(why) = refused {
         state.asked_for_refused(item);
         state.notices.refuse(why);
         return;
@@ -8198,7 +8200,7 @@ pub fn show_media_item(show: &Show, state: &mut HomeState, index: usize, command
     if item.ndi_source().is_some_and(crate::ndi_in::is_capture) {
         state.camera.asked_for();
     }
-    match crate::announcements::for_media(state, item) {
+    match announced {
         Some(click) => state.announcement_click = Some(click),
         None => commands.push(Command::ShowMedia(index)),
     }
@@ -12069,6 +12071,14 @@ pub mod tests {
             show_media_item(&show, &mut state, at, &mut commands);
             assert_eq!(commands.is_empty(), refused.is_some(), "{at}");
             assert_eq!(state.look_again.take(), looked_at.then(|| path(at)), "{at}");
+        }
+        // One of the announcements that only failed as it played is tried by the click itself.
+        for (at, plays) in [(0, false), (2, true)] {
+            let id = show.media()[at].id;
+            let what = crate::announcements::Announce::Media(id);
+            state.announced_last = Some(what);
+            show_media_item(&show, &mut state, at, &mut Vec::new());
+            assert_eq!(state.announcement_click.take(), plays.then_some((what, Some(id))), "{at}");
         }
     }
 

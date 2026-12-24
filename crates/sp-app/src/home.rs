@@ -3032,6 +3032,12 @@ impl HomeState {
         })
     }
 
+    /// The same for playing it on the Announcements layer when someone asks for that: one that only
+    /// failed as it played isn't refused, as asking for it tries it anew (`App::start_announcement`).
+    pub fn announcement_refusal(&self, item: &sp_model::MediaItem) -> Option<String> {
+        self.media_refusal(item).filter(|_| item.ndi.is_some() || self.files.unavailable(&item.path).is_some())
+    }
+
     /// Someone asked for a file that is refused: it is looked at again (`App::look_at_refused_again`).
     pub fn asked_for_refused(&mut self, item: &sp_model::MediaItem) {
         if item.ndi.is_none() && self.files.to_look_at(&item.path) {
