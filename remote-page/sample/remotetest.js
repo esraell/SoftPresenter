@@ -366,6 +366,21 @@
     state.openItem = open; REMOTE.lined = false; remoteOpen('');
     await p.up({ next: null }); ok('and what the app doesn’t know isn’t said', !says());
   }));
+  await run('The phone’s search box finds a reference', () => phoneBible(async p => {
+    click('phTab:remote'); await wait(); const find = q('#find'), i = REMOTE.sent.length;
+    const type = async t => { find.focus(); find.value = t; find.dispatchEvent(new Event('input', { bubbles: true })); await wait(60); }, row = () => q('#found [data-a="phBFind"]');
+    await type('Romans 8:28');      // a book the page's sample doesn't have: the app judges it
+    ok('a reference has a row of its own, first, with the text typed', !!row() && row() === q('#found [data-a]') && /Romans 8:28/.test(row().textContent) && sentSince(i).length === 0);
+    if (row()) click(row()); await wait(80);
+    ok('it opens the Bible page and looks it up, and shows nothing', document.body.dataset.ph === 'bible' && sentSince(i).join('|') === 'bible text Romans 8:28' && find.value === '' && all('#phBible .ph-b-v').length === 2);
+    const enter = async t => { click('phTab:remote'); await wait(); await type(t); const n = REMOTE.sent.length; find.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await wait(80); return sentSince(n).join('|'); };
+    ok('Enter does the same', await enter('John 3:16') === 'bible text John 3:16' && document.body.dataset.ph === 'bible');
+    ok('in the app’s other languages too', await enter('1. Korinther 13,4-7') === 'bible text 1. Korinther 13,4-7' && await enter('От Иоанна 3:16') === 'bible text От Иоанна 3:16');
+    await type('Psalm 23'); ok('a chapter alone has the row as well', !!row());
+    await type('245'); ok('a number is a song’s, not a passage', !row());
+    await type('harbour'); ok('nor are plain words', !row() && !!q('#found [data-a^="findSong:"]'));
+    find.value = ''; renderFind(); find.blur(); await wait();
+  }));
   await run('The app’s values are checked where they come in', async () => {
     const v = REMOTE.version;
     remoteTake({ type: 'change', version: v + 1, parts: { timers: [{ id: 'a,b', name: 'Bad', kind: { type: 'countdown', seconds: 60 }, running: false, counted_ms: 0, started_at: null }, ...REMOTE.parts.timers],
