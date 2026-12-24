@@ -558,10 +558,12 @@ impl PartialEq for Basis {
     }
 }
 
+/// How a file is; reading a picture ends once it is no longer wanted.
+type LookAtFile = Box<dyn Fn(&Path, FileKind, &Wanted) -> FileState + Send>;
+
 /// What the thread asks of the computer: the real thing, or a test's.
 pub struct Tools {
-    /// How a file is; reading a picture ends once it is no longer wanted.
-    pub file: Box<dyn Fn(&Path, FileKind, &Wanted) -> FileState + Send>,
+    pub file: LookAtFile,
     /// Whether a file may still be being copied: it changed a moment ago, or another program has
     /// it to itself. The media bin's own rule (`media_check`).
     pub copying: Box<dyn Fn(&Path) -> bool + Send>,
