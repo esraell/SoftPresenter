@@ -419,8 +419,7 @@ impl Store {
         });
         unsaved.ids.extend(ids);
         match switched {
-            Some(true) => unsaved.on = true,
-            Some(false) => unsaved.off = true,
+            Some(on) => (unsaved.on, unsaved.off) = (on, !on),
             None => {}
         }
         unsaved.problem.clone_from(&problem);
@@ -454,7 +453,9 @@ impl Store {
     /// Notes that Remote Control is switched off, for the next start too. An error when that
     /// couldn't be saved, until it is: asked again, it is saved again.
     pub fn switched_off(&mut self) -> Result<(), String> {
-        if (!self.saved.on && self.unsaved_off().is_none()) || self.switched_back(false) {
+        // Kept though it is off already where nothing is kept yet: a room box switches itself on
+        // until somebody has chosen (`Remote::wanted_on`).
+        if !self.never_kept() && ((!self.saved.on && self.unsaved_off().is_none()) || self.switched_back(false)) {
             return Ok(());
         }
         self.saved.on = false;
@@ -464,7 +465,7 @@ impl Store {
     /// Notes that Remote Control is on, for the next start too. When that can't be saved it is tried
     /// again ([`Store::unsaved_on`]).
     pub fn switched_on(&mut self) {
-        if self.saved.on || self.switched_back(true) {
+        if self.saved.on || (!self.never_kept() && self.switched_back(true)) {
             return;
         }
         self.saved.on = true;
@@ -2337,6 +2338,32 @@ mod tests {
             assert_eq!(again.device_of(&program).is_none(), all);
             let _ = std::fs::remove_dir_all(&folder);
         }
+    }
+
+    /// Switched off where nothing was ever kept, off already or on with that not saved: kept, so
+    /// that a room box doesn't switch itself on at the next start.
+    #[test]
+    fn switched_off_is_kept_where_nothing_was_kept_before() {
+        let folder = folder("off-first");
+        let mut store = Store::open(&folder);
+        assert!(store.never_kept());
+        assert_eq!(store.switched_off(), Ok(()));
+        assert!(!store.never_kept() && !Store::open(&folder).saved.on);
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut store = Store::open(&folder);
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir_all(&in_the_way).expect("made");
+        store.switched_on();
+        assert!(store.unsaved_on().is_some());
+        assert!(store.switched_off().is_err(), "not said");
+        assert!(store.unsaved_off().is_some() && store.unsaved_on().is_none());
+        store.switched_on();
+        assert!(store.unsaved_on().is_some() && store.unsaved_off().is_none(), "the file has neither");
+        assert!(store.switched_off().is_err());
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save_again();
+        assert!(!store.never_kept() && !Store::open(&folder).saved.on);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Switched off while the file can't be written: a start listens again until it can be, so it

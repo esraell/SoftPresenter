@@ -1698,6 +1698,8 @@ fn signing_in_without_a_password_set_returns_conflict() {
     let reply = said(&answer);
     assert_eq!(reply["ok"], false);
     assert_eq!(reply["text"], "No password is set: set one in Settings › Phone remote.");
+    // A room box has no Settings window.
+    assert_eq!(no_password(true), "No password is set: set one at the box with sp remote password.");
 }
 
 #[test]

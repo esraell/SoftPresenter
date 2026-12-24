@@ -83,6 +83,7 @@
   "remote.signin.wrong": "Das Passwort stimmt nicht.",
   "remote.signin.wait": "Zu viele falsche Passwörter. Versuche es in {n} s noch einmal.",
   "remote.signin.no_password": "Es ist kein Passwort festgelegt: Lege eins unter Einstellungen › Fernbedienung fest.",
+  "remote.signin.no_password_room": "Es ist kein Passwort festgelegt: Lege eins am Raumgerät mit sp remote password fest.",
   "remote.pair.wrong": "Der Code stimmt nicht.",
   "remote.pair.closed": "Zu viele falsche Codes: Die Kopplung wurde geschlossen. Öffne sie in SoftPresenter noch einmal.",
   "remote.pair.none": "Es ist keine Kopplung offen: Wähle zuerst „Gerät koppeln“ in SoftPresenter.",

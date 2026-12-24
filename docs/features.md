@@ -3838,7 +3838,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   its own with the same picture (saved with the others). A TV in place of the one a screen was
   set to is filled by that screen, until its own is back. A stage screen keeps the TV it was set
   to, except that an audience screen left to choose for itself never goes without one for it. A
-  screen switched off stays dark, and moves no other. A TV mirroring another is one display. The
+  screen switched off stays dark, and moves no other; only a screen that would have no TV at all
+  takes its TV. A TV that goes or comes moves no other TV's picture. A TV mirroring another, of the
+  same size or not, is one display. The
   computer is kept awake while SoftPresenter runs, its TVs on or off. With displays shown
   straight through the graphics card it is the same.
 - A screen never strays onto the operator's display. When a projector is switched off or its

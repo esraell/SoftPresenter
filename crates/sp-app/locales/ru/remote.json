@@ -83,6 +83,7 @@
   "remote.signin.wrong": "Неверный пароль.",
   "remote.signin.wait": "Слишком много неверных паролей. Попробуйте снова через {n} с.",
   "remote.signin.no_password": "Пароль не задан: задайте его в разделе Настройки › Пульт на телефоне.",
+  "remote.signin.no_password_room": "Пароль не задан: задайте его на устройстве зала командой sp remote password.",
   "remote.pair.wrong": "Неверный код.",
   "remote.pair.closed": "Слишком много неверных кодов: привязка закрыта. Откройте её снова в SoftPresenter.",
   "remote.pair.none": "Привязка не открыта: сначала выберите «Привязать устройство» в SoftPresenter.",

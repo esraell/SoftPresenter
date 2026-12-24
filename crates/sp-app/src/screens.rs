@@ -847,7 +847,7 @@ fn kept_in_words(kept: Kept, display: &str) -> String {
 /// [`place_in_a_room`].)
 pub fn place_all(screens: &[Screen], displays: &[DisplayInfo], operator: &[usize]) -> Vec<Placed> {
     if operator == NO_OPERATOR {
-        return place_in_a_room(screens, displays);
+        return place_in_a_room(screens, displays, &mut RoomHad::default());
     }
     let mut placed: Vec<Placed> = Vec::with_capacity(screens.len());
     for screen in screens {
@@ -913,42 +913,80 @@ fn display_taken(by: &str) -> Placed {
 }
 
 /// Whether two displays show the same part of the desktop: a TV mirroring another (X11 lists
-/// both), which one window fills.
+/// both), which one window fills. Two of different sizes mirror each other from the same corner,
+/// one lying wholly inside the other.
 fn mirrors(one: &DisplayInfo, two: &DisplayInfo) -> bool {
-    (one.x, one.y, one.w, one.h) == (two.x, two.y, two.w, two.h)
+    (one.x, one.y) == (two.x, two.y) && ((one.w <= two.w && one.h <= two.h) || (two.w <= one.w && two.h <= one.h))
 }
 
-/// The first display no screen has, by what each has (`has`, their indexes).
+/// Whether no screen has `display`, nor one mirroring it, by what each has (`has`, their indexes).
+fn is_free(display: &DisplayInfo, has: &[Option<usize>], displays: &[DisplayInfo]) -> bool {
+    !displays
+        .iter()
+        .any(|other| has.contains(&Some(other.index)) && (other.index == display.index || mirrors(other, display)))
+}
+
+/// The first display no screen has, by what each has.
 fn free_display(has: &[Option<usize>], displays: &[DisplayInfo]) -> Option<usize> {
-    let had = |d: &DisplayInfo| {
-        displays.iter().any(|other| has.contains(&Some(other.index)) && (other.index == d.index || mirrors(other, d)))
-    };
-    displays.iter().find(|d| !had(d)).map(|d| d.index)
+    displays.iter().find(|d| is_free(d, has, displays)).map(|d| d.index)
+}
+
+/// The display each screen had when they were last placed in a copy that runs its screens only,
+/// by the screen's id, so that a TV that comes or goes moves no other TV's picture. A display goes
+/// by the window system's own name for it: of two TVs of one make, the second takes the first's
+/// other name ("LG TV (2)", then "LG TV") once the first has gone.
+#[derive(Debug, Default)]
+pub struct RoomHad(Vec<(Uuid, String)>);
+
+impl RoomHad {
+    fn name(display: &DisplayInfo) -> &str {
+        if display.old_name.is_empty() { &display.name } else { &display.old_name }
+    }
+
+    /// The display the screen had, while it is connected.
+    fn display<'a>(&self, screen: &Screen, displays: &'a [DisplayInfo]) -> Option<&'a DisplayInfo> {
+        let (_, name) = self.0.iter().find(|(id, _)| *id == screen.id)?;
+        displays.iter().find(|d| RoomHad::name(d) == name)
+    }
+
+    /// Keeps what each screen has now.
+    fn keep(&mut self, screens: &[Screen], has: &[Option<usize>], displays: &[DisplayInfo]) {
+        let named = |index: usize| displays.iter().find(|d| d.index == index).map(|d| RoomHad::name(d).to_owned());
+        self.0 = screens.iter().zip(has).filter_map(|(s, has)| has.and_then(named).map(|name| (s.id, name))).collect();
+    }
 }
 
 /// Which display each screen has in a copy that runs its screens only (`screens_only`), where
 /// nobody is there to choose again when a TV is swapped, and no display is an operator's:
-/// - a screen set to a display that is connected has that one, the first that asks;
-/// - then, in the list's order, one left to choose for itself (Automatic), or set to a display
-///   that isn't connected, takes the first that is free, an audience screen before a stage screen.
-///   One switched off that chooses for itself keeps its place among them, so switching it off
-///   moves no other screen's picture, but gives it up to a screen that would have none;
+/// - a screen set to a display that is connected has that one, the first that asks. One switched
+///   off keeps it too, dark, unless one that is on is set to it;
+/// - then one left to choose for itself (Automatic), or set to a display that isn't connected,
+///   keeps the one it had (`had`) while that is connected and free, or takes the first that is
+///   free, in the list's order, an audience screen before a stage screen. One switched off that
+///   chooses for itself keeps its place among them, so switching it off moves no other's picture;
+/// - a screen that is on and would have none takes the one kept for a screen switched off;
 /// - an audience screen left to choose for itself never goes without for a stage screen, or the
 ///   box would show no code to join by: with no display free it has the first one.
-fn room_displays(screens: &[Screen], displays: &[DisplayInfo]) -> Vec<Option<usize>> {
+fn room_displays(screens: &[Screen], displays: &[DisplayInfo], had: &RoomHad) -> Vec<Option<usize>> {
     let connected = |screen: &Screen| match &screen.output {
-        Output::Display(name) => displays.iter().find(|d| d.is_named(name)).map(|d| d.index),
+        Output::Display(name) => displays.iter().find(|d| d.is_named(name)),
         _ => None,
     };
     let mut has: Vec<Option<usize>> = vec![None; screens.len()];
     for (at, screen) in screens.iter().enumerate().filter(|(_, screen)| screen.on) {
-        has[at] = connected(screen).filter(|index| !has.contains(&Some(*index)));
+        has[at] = connected(screen).map(|d| d.index).filter(|index| !has.contains(&Some(*index)));
+    }
+    for (at, screen) in screens.iter().enumerate().filter(|(_, screen)| !screen.on) {
+        has[at] = connected(screen).filter(|d| is_free(d, &has, displays)).map(|d| d.index);
     }
     let finds = |screen: &Screen| match &screen.output {
         Output::Automatic => true,
         Output::Display(_) => screen.on && connected(screen).is_none(),
         _ => false,
     };
+    for (at, screen) in screens.iter().enumerate().filter(|(_, screen)| finds(screen)) {
+        has[at] = had.display(screen, displays).filter(|d| is_free(d, &has, displays)).map(|d| d.index);
+    }
     for kind in [Kind::Audience, Kind::Stage] {
         for (at, screen) in screens.iter().enumerate().filter(|(_, screen)| screen.kind == kind && finds(screen)) {
             if has[at].is_some() {
@@ -980,8 +1018,9 @@ fn room_displays(screens: &[Screen], displays: &[DisplayInfo]) -> Vec<Option<usi
 }
 
 /// Where each screen goes in a copy that runs its screens only ([`room_displays`]). One in a
-/// window, on NDI or a DeckLink output, or switched off goes where it would anywhere.
-fn place_in_a_room(screens: &[Screen], displays: &[DisplayInfo]) -> Vec<Placed> {
+/// window, on NDI or a DeckLink output, or switched off goes where it would anywhere. `had` is
+/// what each had the last time, and is brought up to date.
+pub fn place_in_a_room(screens: &[Screen], displays: &[DisplayInfo], had: &mut RoomHad) -> Vec<Placed> {
     let on_a_display = |screen: &Screen| screen.on && matches!(screen.output, Output::Automatic | Output::Display(_));
     // The rest are placed as ever, with those for a display standing aside.
     let aside: Vec<Screen> = screens
@@ -992,7 +1031,8 @@ fn place_in_a_room(screens: &[Screen], displays: &[DisplayInfo]) -> Vec<Placed> 
         })
         .collect();
     let mut placed = place_all(&aside, displays, &[]);
-    let has = room_displays(screens, displays);
+    let has = room_displays(screens, displays, had);
+    had.keep(screens, &has, displays);
     let by = |index: Option<usize>| {
         let at = has.iter().position(|have| have.is_some() && *have == index).or(has.iter().position(Option::is_some));
         display_taken(at.map_or("", |at| &screens[at].name))
@@ -1020,12 +1060,8 @@ fn place_in_a_room(screens: &[Screen], displays: &[DisplayInfo]) -> Vec<Placed> 
 /// set it up. Each chooses for itself (Automatic), and shows what the room's screen does. A
 /// display whose screen is switched off is left dark, and a screen set to a window or to go
 /// nowhere leaves one display alone. Says how many were added (to be saved).
-pub fn fill_a_room(screens: &mut Vec<Screen>, displays: &[DisplayInfo]) -> usize {
-    let mut has = room_displays(screens, displays);
-    has.extend(screens.iter().filter(|screen| !screen.on).filter_map(|screen| match &screen.output {
-        Output::Display(name) => displays.iter().find(|d| d.is_named(name)).map(|d| Some(d.index)),
-        _ => None,
-    }));
+pub fn fill_a_room(screens: &mut Vec<Screen>, displays: &[DisplayInfo], had: &RoomHad) -> usize {
+    let mut has = room_displays(screens, displays, had);
     let mut left_alone = screens.iter().filter(|screen| matches!(screen.output, Output::Window | Output::Off)).count();
     let like = room_screen(screens).cloned();
     let mut added = 0;
@@ -1801,31 +1837,31 @@ mod tests {
     #[test]
     fn a_room_box_shows_its_picture_on_every_tv_plugged_in() {
         let mut screens = starting(None);
-        assert_eq!(fill_a_room(&mut screens, &[]), 0, "no display yet");
-        assert_eq!(fill_a_room(&mut screens, &tvs(&["One"])), 0, "it has its screen");
+        assert_eq!(fill_a_room(&mut screens, &[], &RoomHad::default()), 0, "no display yet");
+        assert_eq!(fill_a_room(&mut screens, &tvs(&["One"]), &RoomHad::default()), 0, "it has its screen");
         screens[0].look = Look { props: false, mask: [10.0; 4], see_through: Some(Alpha::Straight), ..Look::default() };
         let two = tvs(&["One", "Two"]);
-        assert_eq!(fill_a_room(&mut screens, &two), 1);
+        assert_eq!(fill_a_room(&mut screens, &two, &RoomHad::default()), 1);
         assert_eq!(screens[1].look, Look { props: false, ..Look::default() }, "the same layers");
         assert_ne!(screens[0].id, screens[1].id);
         assert_ne!(screens[0].name, screens[1].name);
         assert_eq!(placed_in_a_room(&screens, &two), [Placed::Fullscreen(0), Placed::Fullscreen(1)]);
-        assert_eq!(fill_a_room(&mut screens, &two), 0, "once");
+        assert_eq!(fill_a_room(&mut screens, &two, &RoomHad::default()), 0, "once");
         // One pulled out: the first screen goes on, and no other window opens.
         let place = placed_in_a_room(&screens, &tvs(&["Two"]));
         assert!(matches!(&place[..], [Placed::Fullscreen(0), Placed::Nothing(_)]), "{place:?}");
         // A TV mirroring another is the same picture already.
         let mirrored = displays(&["One", "Two"]);
-        assert_eq!(fill_a_room(&mut starting(None), &mirrored), 0);
+        assert_eq!(fill_a_room(&mut starting(None), &mirrored, &RoomHad::default()), 0);
     }
 
     #[test]
     fn a_screen_switched_off_at_a_room_box_stays_dark_and_moves_no_other() {
         let two = tvs(&["One", "Two"]);
         let mut screens = starting(None);
-        fill_a_room(&mut screens, &two);
+        fill_a_room(&mut screens, &two, &RoomHad::default());
         screens[0].on = false;
-        assert_eq!(fill_a_room(&mut screens, &two), 0, "nothing takes its place");
+        assert_eq!(fill_a_room(&mut screens, &two, &RoomHad::default()), 0, "nothing takes its place");
         let place = placed_in_a_room(&screens, &two);
         assert!(matches!(&place[..], [Placed::Nothing(_), Placed::Fullscreen(1)]), "{place:?}");
         // With one TV left, the screen that is on has it.
@@ -1836,10 +1872,75 @@ mod tests {
             Screen { on: false, ..screen("A", Output::Display("One".to_owned())) },
             screen("B", Output::Automatic),
         ];
-        assert_eq!(fill_a_room(&mut named, &tvs(&["Two", "One"])), 0);
+        assert_eq!(fill_a_room(&mut named, &tvs(&["Two", "One"]), &RoomHad::default()), 0);
         // A screen that only goes out over NDI leaves the TV to a new one.
         let mut stream = vec![screen("A", Output::Ndi("Room".to_owned()))];
-        assert_eq!(fill_a_room(&mut stream, &tvs(&["One"])), 1);
+        assert_eq!(fill_a_room(&mut stream, &tvs(&["One"]), &RoomHad::default()), 1);
+    }
+
+    #[test]
+    fn a_tv_whose_screen_is_switched_off_goes_to_another_only_if_that_one_would_have_none() {
+        for (names, one, two) in [(["One", "Two"], 0, 1), (["Two", "One"], 1, 0)] {
+            let both = tvs(&names);
+            for off in [
+                Screen { on: false, ..screen("Off", Output::Display("One".to_owned())) },
+                Screen { on: false, ..Screen::stage("Stage".to_owned(), Output::Display("One".to_owned())) },
+            ] {
+                for off_first in [true, false] {
+                    let mut screens = vec![off.clone(), screen("A", Output::Automatic)];
+                    if !off_first {
+                        screens.reverse();
+                    }
+                    let on = usize::from(off_first);
+                    assert_eq!(fill_a_room(&mut screens, &both, &RoomHad::default()), 0, "{names:?}");
+                    let has = room_displays(&screens, &both, &RoomHad::default());
+                    assert_eq!((has[on], has[1 - on]), (Some(two), Some(one)), "{names:?}");
+                    let place = placed_in_a_room(&screens, &both);
+                    assert_eq!(place[on], Placed::Fullscreen(two), "{names:?}");
+                    assert!(matches!(&place[1 - on], Placed::Nothing(_)), "{place:?}");
+                    // Its TV is the only one: the screen that is on has it.
+                    let place = placed_in_a_room(&screens, &tvs(&["One"]));
+                    assert_eq!(place[on], Placed::Fullscreen(0));
+                    assert!(matches!(&place[1 - on], Placed::Nothing(_)), "{place:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn at_a_room_box_a_tv_that_goes_or_comes_moves_no_other_picture() {
+        let screens = [screen("A", Output::Automatic), screen("B", Output::Automatic)];
+        let mut had = RoomHad::default();
+        let mut place = |tvs: &[DisplayInfo]| place_in_a_room(&screens, tvs, &mut had);
+        assert_eq!(place(&tvs(&["One", "Two"])), [Placed::Fullscreen(0), Placed::Fullscreen(1)]);
+        let left = place(&tvs(&["Two"]));
+        assert!(matches!(&left[..], [Placed::Nothing(_), Placed::Fullscreen(0)]), "{left:?}");
+        // Back, and listed the other way round: each on its own.
+        assert_eq!(place(&tvs(&["Two", "One"])), [Placed::Fullscreen(1), Placed::Fullscreen(0)]);
+        // Another TV in its place, listed first: B stays.
+        assert_eq!(place(&tvs(&["New", "Two"])), [Placed::Fullscreen(0), Placed::Fullscreen(1)]);
+        // Two of one make: the second is listed under the first's name once the first has gone.
+        let socket = |mut tv: DisplayInfo, name: &str| {
+            tv.old_name = name.to_owned();
+            tv
+        };
+        let twins = tvs(&["LG TV", "LG TV (2)"]);
+        let twins = [socket(twins[0].clone(), "HDMI-1"), socket(twins[1].clone(), "HDMI-2")];
+        assert_eq!(place(&twins), [Placed::Fullscreen(0), Placed::Fullscreen(1)]);
+        let left = place(&[socket(tvs(&["LG TV"])[0].clone(), "HDMI-2")]);
+        assert!(matches!(&left[..], [Placed::Nothing(_), Placed::Fullscreen(0)]), "{left:?}");
+    }
+
+    #[test]
+    fn a_tv_of_another_size_mirroring_one_is_one_display() {
+        let mut mirrored = displays(&["Small", "Large", "Beside"]);
+        (mirrored[0].w, mirrored[0].h) = (1280, 720);
+        mirrored[2].x = 1920;
+        assert_eq!(fill_a_room(&mut starting(None), &mirrored[..2], &RoomHad::default()), 0);
+        assert_eq!(fill_a_room(&mut starting(None), &mirrored, &RoomHad::default()), 1, "the one beside them");
+        // From the same corner, but neither inside the other: two displays.
+        (mirrored[0].w, mirrored[0].h) = (1080, 1920);
+        assert_eq!(fill_a_room(&mut starting(None), &mirrored[..2], &RoomHad::default()), 1);
     }
 
     #[test]

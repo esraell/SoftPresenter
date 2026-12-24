@@ -4450,6 +4450,8 @@ struct Running {
     ndi_unsure: bool,
     /// The displays as last asked of the system (see `sync_screens`).
     displays_seen: Option<DisplaysSeen>,
+    /// The display each screen has in a copy that runs its screens only.
+    room_had: screens::RoomHad,
     /// The times the system said the displays changed, as the log was told of them.
     displays_said: applog::Sparing,
     /// Each display's id, frame and scale when the displays were last read, to tell whether
@@ -5865,6 +5867,7 @@ impl App {
             ndi_checked: None,
             ndi_unsure: false,
             displays_seen: None,
+            room_had: screens::RoomHad::default(),
             displays_said: applog::Sparing::new(displays::CHANGES_SAID_EVERY),
             display_facts: Vec::new(),
             away: std::collections::BTreeMap::new(),
@@ -16242,7 +16245,7 @@ impl App {
         // A box that runs its screens only fills every TV plugged into it: one with no screen gets
         // one. (Never in a quiet run, whose computer's displays are somebody's.)
         if screens_only::on() && !quiet {
-            let added = screens::fill_a_room(&mut running.home_state.screens, &displays);
+            let added = screens::fill_a_room(&mut running.home_state.screens, &displays, &running.room_had);
             if added > 0 {
                 applog::event("screens", &format!("displays no screen filled: {added} more, added for them"));
                 running.home_state.screens_changed = true;
@@ -16270,7 +16273,10 @@ impl App {
             save_setting(&mut self.paced, &self.writer, &mut running.home_state.notices, save);
         }
         let list = running.home_state.screens.clone();
-        let mut placed = screens::place_all(&list, &displays, &operator);
+        let mut placed = match operator == displays::NO_OPERATOR {
+            true => screens::place_in_a_room(&list, &displays, &mut running.room_had),
+            false => screens::place_all(&list, &displays, &operator),
+        };
         // Which screens show or send, as a person's copy places them (worked out before a quiet
         // run moves them into windows), for keeping the display awake while one is on.
         let decklink_ready = matches!(running.home_state.decklink.driver, sp_decklink::Driver::Ready(_));
