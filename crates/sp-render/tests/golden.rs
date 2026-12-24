@@ -2671,13 +2671,22 @@ fn a_picture_the_gpu_is_too_slow_with_is_given_up_and_drawn_when_asked_again() {
     let texture = target_texture(&easel.device, w, h);
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     easel.painter.wait_at_most(Some(Duration::ZERO));
+    // A fast GPU has now and then worked it out by the time it is asked at all: then it is drawn,
+    // and drawn right.
+    let mut in_time = false;
     for attempt in 0..3 {
-        let given_up = easel.painter.paint(&easel.device, &easel.queue, &reading, &view, w, h);
-        let again = given_up.expect_err("no time to wait").worth_trying_again();
-        assert!(again, "attempt {attempt}: too slow is not too heavy");
+        match easel.painter.paint(&easel.device, &easel.queue, &reading, &view, w, h) {
+            Ok(()) => in_time = true,
+            Err(error) => assert!(error.worth_trying_again(), "attempt {attempt}: too slow is not too heavy"),
+        }
     }
-    let untouched = read_pixels(&easel.device, &easel.queue, &texture).expect("read back");
-    assert!(untouched.iter().all(|byte| *byte == 0), "nothing of a picture given up is drawn");
+    let left = read_pixels(&easel.device, &easel.queue, &texture).expect("read back");
+    if in_time {
+        eprintln!("the GPU was in time although nobody waited");
+        assert_same_picture("drawn in no time", &left, &expected);
+    } else {
+        assert!(left.iter().all(|byte| *byte == 0), "nothing of a picture given up is drawn");
+    }
     // With time to wait, the picture is drawn; it was not taken for one that fits, or for one
     // too heavy.
     easel.painter.wait_at_most(Some(Duration::from_secs(5)));

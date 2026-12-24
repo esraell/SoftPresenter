@@ -7515,7 +7515,14 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert!(problem.is_none() && furthest >= 2.5, "it came to {furthest:.2} of 3 s: {problem:?} {said:?}");
         assert!(asked.starts_with("decoding on the processor;"), "{asked}");
-        assert!(said.iter().any(|note| note.contains("it decodes on the processor instead")), "{said:?}");
+        // Where no chip decodes at all (a computer without one), it is the processor's from the start.
+        let opened = said.iter().find(|note| note.starts_with("opened ")).expect("it says how it was opened");
+        let on_a_chip = !opened.contains("(decoding on the processor;");
+        if !on_a_chip {
+            crate::skipped("no chip decodes here: only that the damaged video plays to its end was checked");
+        }
+        let given_up = said.iter().any(|note| note.contains("it decodes on the processor instead"));
+        assert_eq!(given_up, on_a_chip, "{said:?}");
     }
 
     /// [`AV1_444`] with every picture spoilt, and what the file says of itself whole.
