@@ -4144,6 +4144,13 @@ impl Direct {
                         let at_its_end = shown == 0
                             && is_at_its_end(later, near_end, gave_before, &said)
                             && scale_start.as_deref().and_then(scale_failure).is_none();
+                        // Away from a known end, a chip that stopped without a word looks the same: the
+                        // processor is asked once, and its silence is the end. (A looping video goes
+                        // round now, and keeps the chip.)
+                        if at_its_end && on_hardware && !near_end && !looping && !stop_v.load(Ordering::Relaxed) {
+                            hardware_failed.store(true, Ordering::Relaxed);
+                            return;
+                        }
                         if shown == 0 && !at_its_end && !stop_v.load(Ordering::Relaxed) {
                             if let Some(start) = &scale_start {
                                 if !stop_v.load(Ordering::Relaxed) {
@@ -4200,8 +4207,9 @@ impl Direct {
                         }
                         // The clock (and the sound) can still have part of the last frame left. And a
                         // video paused on its last picture, or moved there paused, has not played to
-                        // its end: it has once it plays on.
-                        let limit = if at_its_end { left } else { limit };
+                        // its end: it has once it plays on. (One that went on after the chip and found
+                        // nothing more was cut short: it doesn't stand for what is missing.)
+                        let limit = if at_its_end { left.filter(|_| !went_on) } else { limit };
                         while !stop_v.load(Ordering::Relaxed)
                             && (clock_v.paused()
                                 || limit.is_some_and(|limit| clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)))
@@ -8142,6 +8150,41 @@ mod tests {
             });
             assert_eq!(player.problem(), None, "{test}: moved back");
             assert!(back.is_some_and(|number| (30..89).contains(&number)), "{test}: it plays from there: {back:?}");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// On the graphics chip, a run from a later place that gives nothing and says nothing is made
+    /// once more on the processor, whose silence is the video's end; a looping video goes round at
+    /// once, still on the chip.
+    #[test]
+    fn a_silent_run_on_the_chip_is_tried_on_the_processor_unless_it_loops() {
+        for looping in [false, true] {
+            // (Linux may leave the chip by itself for this file, which FFmpeg says a moment later.)
+            if looping && cfg!(target_os = "linux") {
+                continue;
+            }
+            let test = if looping { "silent-chip-loop" } else { "silent-chip" };
+            let Some((dir, path)) = numbered_video(test, 3, None, true) else { return };
+            let begin = Begin { looping, ..Begin::default() };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("opens");
+            player.play();
+            look_until(&mut player, |player, newest| newest.is_some() && player.position() >= 0.3);
+            let (asked, starts) = (player.asked(), player.told(|told| told.starts));
+            player.seek(10.0);
+            look_until(&mut player, |player, _| {
+                let round = looping && player.told(|told| told.starts) >= starts + 2;
+                round || player.ended() || player.problem().is_some()
+            });
+            assert_eq!(player.problem(), None, "{test}");
+            assert_eq!(player.ended(), !looping, "{test}");
+            if looping {
+                assert_eq!(player.asked(), asked, "it goes round as it was decoded");
+            } else {
+                assert!(player.asked().starts_with("decoding on the processor;"), "{}", player.asked());
+            }
             drop(player);
             let _ = std::fs::remove_dir_all(&dir);
         }

@@ -1533,11 +1533,12 @@ impl Player {
         }
         let position = self.engine.position();
         let to = range.clamp(position, self.duration());
+        let stood = self.ended_at_point || self.engine.ended();
         self.range = range;
-        self.ended_at_point = false;
+        self.ended_at_point = stood;
         self.engine.set_playback_range(range);
         self.set_looping(self.looping);
-        if to != position && !self.engine.ended() {
+        if to != position && !stood {
             self.seek(to);
         }
     }
@@ -2457,9 +2458,9 @@ mod tests {
         assert!(after.len() > 60, "pictures kept coming: {}", after.len());
     }
 
-    /// The end point of a video that has played to its end is moved, both ways, and taken away:
-    /// it stays at its end, which isn't said again. Played, it begins at its start point and ends
-    /// at its new end.
+    /// The end point of a video that has played to its end, or to its end point, is moved, both
+    /// ways, and taken away: it stays at its end, which isn't said again. Played, it begins at its
+    /// start point and ends at its new end.
     #[test]
     fn a_video_at_its_end_stays_there_when_its_end_point_moves() {
         let Some(ffmpeg) = ffmpeg::tool("ffmpeg") else {
@@ -2482,22 +2483,25 @@ mod tests {
         };
         player.play();
         to_its_end(&mut player);
-        for ends_at in [Some(1.0), Some(2.0), None] {
-            player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at });
-            let moved = Instant::now();
-            while moved.elapsed() < Duration::from_secs(1) {
-                assert!(!player.take_ended(), "with its end at {ends_at:?} it ended again");
-                assert!(player.ended() && !player.playing(), "with its end at {ends_at:?} it left its end");
-                let wait = player.tick();
-                std::thread::sleep(wait.min(Duration::from_millis(5)));
+        // First at the file's end, then at an end point, where it is only paused.
+        for _ in 0..2 {
+            for ends_at in [Some(1.0), Some(2.0), None] {
+                player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at });
+                let moved = Instant::now();
+                while moved.elapsed() < Duration::from_secs(1) {
+                    assert!(!player.take_ended(), "with its end at {ends_at:?} it ended again");
+                    assert!(player.ended() && !player.playing(), "with its end at {ends_at:?} it left its end");
+                    let wait = player.tick();
+                    std::thread::sleep(wait.min(Duration::from_millis(5)));
+                }
             }
+            player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at: Some(1.5) });
+            player.play();
+            assert!((0.5..1.0).contains(&player.position()), "it begins at its start point: {}", player.position());
+            assert!(!player.take_ended(), "played again, it isn't at its end");
+            to_its_end(&mut player);
+            assert!((player.position() - 1.5).abs() < 0.1, "it ended at its new end: {}", player.position());
         }
-        player.set_playback_range(PlaybackRange { starts_at: Some(0.5), ends_at: Some(1.5) });
-        player.play();
-        assert!((0.5..1.0).contains(&player.position()), "it begins at its start point: {}", player.position());
-        assert!(!player.take_ended(), "played again, it isn't at its end");
-        to_its_end(&mut player);
-        assert!((player.position() - 1.5).abs() < 0.1, "it ended at its new end: {}", player.position());
         drop(player);
         let _ = std::fs::remove_dir_all(&dir);
     }
