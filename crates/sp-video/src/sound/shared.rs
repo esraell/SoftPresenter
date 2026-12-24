@@ -501,7 +501,7 @@ mod tests {
     use std::sync::mpsc::sync_channel;
 
     use super::super::tests::{Counted, plays_into_the_mix, until};
-    use super::super::{STOPPED, Told, gone_for};
+    use super::super::{BEGINS_WITHIN, STOPPED, Told, gone_for};
     use super::*;
 
     /// The sound thread's endless error on Linux: the card that told of one is closed and
@@ -723,9 +723,18 @@ mod tests {
         mixer.add(track);
         mixer.add(video);
         until("the video begins", || began.lock().unwrap().is_some());
-        std::thread::sleep(Duration::from_secs(1));
-        let behind = Counted::behind(&frame, &began);
-        assert!(behind.abs() < 0.08, "{behind:.3} s behind its clock with no card");
+        // The keeper takes the sound up to now, a step at a time, and a video begins with the first
+        // sample of a step: its sound is ahead of its clock by that step (10 ms, and never more than
+        // BEGINS_WITHIN), from its beginning on. That is seen just after a step; a twentieth of the
+        // looks are left out, as a look held up part way sees too much.
+        let mut looks = [(); 250].map(|()| {
+            std::thread::sleep(Duration::from_millis(4));
+            Counted::behind(&frame, &began) * 1000.0
+        });
+        looks.sort_by(f64::total_cmp);
+        let before = looks[looks.len() / 20];
+        let most = BEGINS_WITHIN.as_secs_f64() * 1000.0 + 5.0;
+        assert!((-most..5.0).contains(&before), "{before:.1} ms after its clock with no card");
         assert_eq!(track_at.load(Ordering::Relaxed), 0, "the track waits");
         there.store(true, Ordering::Relaxed);
         until("the card is taken", || gone_for(&gone).is_none());
@@ -740,7 +749,10 @@ mod tests {
         let began = began.lock().unwrap().unwrap();
         let due = (starts - began).as_secs_f64() * f64::from(RATE) + (first + past) as f64;
         let late = (due - heard) / f64::from(RATE) * 1000.0;
-        assert!(late.abs() < 5.0, "the video is heard {late:.1} ms after its clock, from frame {first} on");
+        assert!(
+            (late - before).abs() < 5.0,
+            "the video is heard {late:.1} ms after its clock, from frame {first} on, and was {before:.1} ms with no card"
+        );
         assert!(track_at.load(Ordering::Relaxed) > 1000, "the track goes on");
         drop(let_go);
         assert_eq!(holder.join().unwrap(), 1, "opened once");
