@@ -2622,7 +2622,8 @@ pub(crate) mod tests {
     /// An output that rests and plays, again and again, longer than the keeper waits before it stands
     /// in: each time it plays it has its turn back at once, and for as long as it plays. A track
     /// misses nothing and has nothing twice; a video's sound is with its clock. A keeper held up as
-    /// a rest ends gives it back that much later, and nothing else is lost.
+    /// a rest ends gives it back that much later, and nothing else is lost. No two rests are as
+    /// long, so that the keeper's looks fall at other places in what plays after each.
     #[test]
     fn an_output_that_rests_and_plays_again_and_again_has_its_turn_back_once_each_time() {
         let _plays = plays_into_the_mix();
@@ -2634,9 +2635,9 @@ pub(crate) mod tests {
             let (frame, began) = (sound.frame.clone(), sound.began.clone());
             time.mixer.add(sound);
             time.pass(Duration::from_millis(400), false);
-            for _ in 0..20 {
+            for at in 0..20 {
                 fake.outputs().stopped = true;
-                time.pass(Duration::from_millis(570), false);
+                time.pass(Duration::from_millis(570 + 16 * at), false);
                 time.pass(Duration::from_millis(30), held > 0);
                 fake.outputs().stopped = false;
                 time.pass(Duration::from_millis(held), true);
@@ -2663,6 +2664,50 @@ pub(crate) mod tests {
                 assert!(rest.iter().all(|(_, frame, _)| frame[1] > 0.0), "play {at} is silent again part way");
             }
         }
+    }
+
+    /// The keeper looks just as an output has gone on after a rest, part way into a chunk: it isn't
+    /// taken for still resting, and plays on with no click.
+    #[test]
+    fn an_output_that_has_just_gone_on_is_not_cut_off_by_the_keepers_look() {
+        let _plays = plays_into_the_mix();
+        let fake = Fake::default();
+        fake.change(Some(1), None);
+        let mut time = InOwnTime::new(&fake);
+        time.mixer.add(Counted::new(false));
+        time.pass(Duration::from_millis(400), false);
+        fake.outputs().stopped = true;
+        time.pass(Duration::from_millis(700), false);
+        let kept = time.keeper.kept.clone();
+        let has_turn = || kept.turn.reader.load(Ordering::Relaxed) != 0;
+        assert!(!has_turn(), "the keeper stands in for it");
+        // The turn is offered for a moment still to come, and the chunk is part way there.
+        let ahead = || {
+            let offered_at = kept.turn.epoch + Duration::from_nanos(kept.turn.offered_at.load(Ordering::Relaxed));
+            offered_at.saturating_duration_since(now())
+        };
+        for _ in 0..40 {
+            if ahead() < Duration::from_millis(10) {
+                time.pass(Duration::from_millis(1), false);
+            }
+        }
+        assert!(ahead() >= Duration::from_millis(10), "it is offered {:?} ahead", ahead());
+        while kept.lock().tap.at != 200 {
+            kept.lock().tap.next();
+        }
+        fake.outputs().stopped = false;
+        for _ in 0..30 {
+            if !has_turn() {
+                pass(Duration::from_millis(1));
+                fake.outputs().play();
+            }
+        }
+        assert!(has_turn(), "it goes on");
+        assert!(kept.lock().tap.at > 200, "in the same chunk");
+        time.keeper.look();
+        assert!(has_turn(), "cut off just as it went on");
+        time.pass(Duration::from_millis(100), false);
+        frames_heard(&fake, 1);
     }
 
     /// A video that starts as an output is opened is heard from its first frame, however soon or
