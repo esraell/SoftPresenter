@@ -123,13 +123,7 @@ pub struct Listeners {
     video: Vec<TcpListener>,
 }
 
-/// The most of a video stream that waits in this computer's network buffer: a few pictures.
-/// Left to itself a Mac lets it grow to several megabytes, seconds of a phone's screen, and
-/// what is in it can't be passed over (each picture is made from the last). Full, the sender
-/// finds out at once, while the picture is still its own to leave out.
-const VIDEO_WAITING: usize = 256 * 1024;
-
-fn listen(address: IpAddr, port: u16, waiting: Option<usize>) -> std::io::Result<TcpListener> {
+fn listen(address: IpAddr, port: u16) -> std::io::Result<TcpListener> {
     let socket = socket2::Socket::new(
         if address.is_ipv4() { socket2::Domain::IPV4 } else { socket2::Domain::IPV6 },
         socket2::Type::STREAM,
@@ -140,10 +134,6 @@ fn listen(address: IpAddr, port: u16, waiting: Option<usize>) -> std::io::Result
     }
     #[cfg(not(windows))]
     socket.set_reuse_address(true)?;
-    // (Before it listens: a connection has its listener's.)
-    if let Some(waiting) = waiting {
-        socket.set_recv_buffer_size(waiting)?;
-    }
     socket.bind(&SocketAddr::new(address, port).into())?;
     socket.listen(16)?;
     Ok(socket.into())
@@ -158,14 +148,14 @@ pub fn bind(open: bool, port: u16) -> std::io::Result<(Listeners, u16, u16)> {
         &[IpAddr::V4(Ipv4Addr::LOCALHOST)]
     };
     let attempt = |control: u16, video: u16| -> std::io::Result<(Listeners, u16, u16)> {
-        let first_control = listen(addresses[0], control, None)?;
+        let first_control = listen(addresses[0], control)?;
         let control = first_control.local_addr()?.port();
-        let first_video = listen(addresses[0], video, Some(VIDEO_WAITING))?;
+        let first_video = listen(addresses[0], video)?;
         let video = first_video.local_addr()?.port();
         let mut listeners = Listeners { control: vec![first_control], video: vec![first_video] };
         for address in &addresses[1..] {
             // IPv6 may be switched off on a computer; the receiver then works over IPv4 alone.
-            match (listen(*address, control, None), listen(*address, video, Some(VIDEO_WAITING))) {
+            match (listen(*address, control), listen(*address, video)) {
                 (Ok(c), Ok(v)) => {
                     listeners.control.push(c);
                     listeners.video.push(v);

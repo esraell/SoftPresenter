@@ -430,8 +430,6 @@ struct VideoOut {
     sent: u64,
     /// The next picture's own time instead, in nanoseconds on the sender's clock.
     time: Option<u64>,
-    /// A write did not get through.
-    full: bool,
 }
 
 /// The time the sender puts on its picture of this number, as it writes it (seconds, then a
@@ -455,13 +453,7 @@ impl VideoOut {
         };
         let (key, iv) = (derive("AirPlayStreamKey"), derive("AirPlayStreamIV"));
         let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        VideoOut {
-            stream,
-            cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()),
-            sent: 0,
-            time: None,
-            full: false,
-        }
+        VideoOut { stream, cipher: ctr::Ctr128BE::<aes::Aes128>::new(&key.into(), &iv.into()), sent: 0, time: None }
     }
 
     fn packet(&mut self, kind: u8, width: u32, height: u32, payload: &[u8]) {
@@ -479,14 +471,8 @@ impl VideoOut {
             header[at..at + 4].copy_from_slice(&(width as f32).to_le_bytes());
             header[at + 4..at + 8].copy_from_slice(&(height as f32).to_le_bytes());
         }
-        self.full |= self.stream.write_all(&header).and_then(|()| self.stream.write_all(payload)).is_err();
-        assert!(!self.full || self.stream.write_timeout().unwrap().is_some(), "the receiver went");
-    }
-
-    /// One picture; false once the connection stayed full for as long as a write may take.
-    fn try_picture(&mut self, units: &[Vec<u8>]) -> bool {
-        self.picture(units);
-        !self.full
+        self.stream.write_all(&header).unwrap();
+        self.stream.write_all(payload).unwrap();
     }
 
     /// The codec's settings, as a sender sends them: `avcC` for H.264, `hvc1` for HEVC.
@@ -706,44 +692,6 @@ fn a_sender_that_goes_silent_is_let_go_within_seconds() {
 
 /// A sender that pairs first (as one does when the receiver says it supports legacy pairing,
 /// and as some do anyway) mixes the shared secret into the key; the pictures still decode.
-/// A decoder that keeps up, then takes nothing: the sender finds its connection full after a
-/// few pictures, instead of seconds of its screen waiting where nothing can be left out of them.
-/// (It keeps up first because a network buffer left to itself grows while it is read quickly.)
-#[test]
-#[cfg(unix)]
-fn seconds_of_a_screen_never_wait_in_the_network_buffer() {
-    use std::os::unix::fs::PermissionsExt;
-    let folder = std::env::temp_dir().join(format!("sp-mirror-stuck-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let stuck = folder.join("stuck");
-    std::fs::write(&stuck, "#!/bin/sh\nhead -c 8000000 > /dev/null\nexec sleep 60\n").unwrap();
-    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let helper = Helper::start(false, Some(stuck));
-    let mut sender = Sender::connect(helper.control);
-    let (ekey, key) = sender.begin(6);
-    sender.setup_session(&ekey, "Faster than the decoder");
-    assert_eq!(sender.answer().unwrap().0, 200);
-    let port = sender.setup_streams(5);
-    let mut video = VideoOut::connect(port, &key, 5);
-    // (What waits on the sender's own side is its own to leave out.)
-    socket2::SockRef::from(&video.stream).set_send_buffer_size(64 * 1024).unwrap();
-    video.settings(&wide());
-    // Longer than a slow machine takes to start the decoder, shorter than a session may stall.
-    video.stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
-    let picture = [vec![0x41; 60_000]];
-    let mut taken = 0;
-    while taken < 20_000_000 && video.try_picture(&picture) {
-        taken += picture[0].len();
-    }
-    std::fs::remove_dir_all(&folder).unwrap();
-    // Linux keeps twice what it is asked for, and the decoder's own pipe holds some more.
-    let waiting = taken.saturating_sub(8_000_000);
-    assert!(taken > 8_000_000, "the decoder kept up at first, and {taken} bytes went in");
-    assert!(waiting < 1_500_000, "{waiting} bytes went in before the sender was told to wait");
-    println!("{waiting} bytes waited");
-    drop((sender, helper));
-}
-
 #[test]
 fn a_sender_that_pairs_first_is_understood() {
     let ffmpeg = need_ffmpeg!();
