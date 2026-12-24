@@ -577,6 +577,15 @@
     await p.live({ ...REMOTE.parts.live.live, song: 'Psalm 23:1-6', words: 'The Lord is my shepherd' }); i = REMOTE.sent.length; await p.verse(15); ok('another passage on screen isn’t this one: one click picks', !shown(i).length); await p.fresh();
     await p.clicks(null); await p.live(null); i = REMOTE.sent.length; await p.verse(18); ok('not told which it is, one click only picks', !shown(i).length);
   }));
+  await run('The wide page’s Bible: the verse that goes up is clear of the fade at the foot', () => deskBible(async p => {
+    await p.look('John 3:16'); const box = q('#slides'), song = REMOTE.parts.live.live, row = v => q(`#brBody [data-a="brVerse:${v - 1}"]`).getBoundingClientRect(), over = v => Math.round(row(v).bottom - (box.getBoundingClientRect().bottom - 44));
+    const place = async (v, by) => { await p.live(song); box.scrollTop += over(v) - by; await wait(700); return Math.abs(over(v) - by) <= 1 ? box.scrollTop : NaN; };      // the verse's foot `by` px below where it is clear, and nothing scrolling any more
+    let at = await place(14, 30); await p.up(14); await wait(80); ok(`it comes clear, and no further (${over(14)}, from ${at} to ${box.scrollTop})`, Math.abs(over(14)) <= 1 && Math.abs(box.scrollTop - at - 30) <= 1);
+    at = await place(13, -40); await p.up(13); await wait(80); ok('one already clear doesn’t move the page', box.scrollTop === at);
+    at = await place(14, 30); box.dispatchEvent(new WheelEvent('wheel', { deltaY: 2, bubbles: true })); box.scrollTop += 2; await wait(50); await p.up(14); await wait(80); ok('nor does one while the operator scrolls', Math.abs(box.scrollTop - at - 2) <= 1);
+    await wait(700); await p.live({ ...REMOTE.parts.live.live, build: 1 }); await wait(80); ok('nor afterwards, when nothing else goes up', Math.abs(box.scrollTop - at - 2) <= 1);
+    await place(14, 30); await p.verse(14, { after: 0 }); await p.up(14, { next: { kind: 'slide', title: 'John 3:1-20', group: 'John 3:15', words: 'For 15 / John 3:15' } }); await wait(80); ok(`one clicked there is whole too, with the line of what is next above it (${over(14)})`, !!q('#brSays .br-next') && over(14) <= 1);
+  }));
   await run('The wide page’s Bible: a finger is given more room than a mouse', () => deskBible(async p => {
     await p.look('John 3:16'); const finger = { pointerType: 'touch' }; let i = REMOTE.sent.length; await p.verse(12, { pointerType: 'mouse', moved: 10 }); ok('a mouse moved 10 px drags', !shown(i).length); await p.fresh();
     for (const pointerType of ['touch', 'pen']) { i = REMOTE.sent.length; await p.verse(18, { pointerType, moved: 10 }); ok(`a tap that wobbles as much shows (${pointerType})`, shown(i).join('|') === putsUp(18)); await p.fresh(); }
