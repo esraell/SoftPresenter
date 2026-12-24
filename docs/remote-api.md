@@ -1245,6 +1245,10 @@ to keep the clock offset fresh, and to notice a dead connection: no beat for 30 
 and reconnect). The server closes a page it has heard nothing from (no message, no pong; a
 browser answers pings by itself) for 45 seconds.
 
+To know at once whether the connection still lives (a phone back from its lock), send
+`{"type": "beat", "id": 7}`. The server answers `{"type": "beat", "now": …, "id": 7}` itself, however
+busy the app is. `id` is a number of your own, or left out.
+
 ### Close codes
 
 | Code | Why | The page should |

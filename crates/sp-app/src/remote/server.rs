@@ -3699,6 +3699,14 @@ async fn take_message(
             state.epoch = hub.epoch().to_owned();
             Some(out)
         }
+        // Whether the connection lives: answered here, however busy the app is.
+        Some("beat") => {
+            let mut beat = serde_json::json!({"type": "beat", "now": now_ms()});
+            if let Some(id) = message.get("id").filter(|id| id.is_number()) {
+                beat["id"] = id.clone();
+            }
+            Some(beat.to_string())
+        }
         Some("preview") => {
             registered.watch(message.get("on").and_then(serde_json::Value::as_bool).unwrap_or(false));
             None

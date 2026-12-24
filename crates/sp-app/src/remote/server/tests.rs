@@ -767,6 +767,28 @@ fn a_page_disconnected_in_a_silence_is_told_when_it_connects_again_by_itself() {
     });
 }
 
+/// A page that asks whether its connection lives is answered with the number it asked with, before
+/// its hello and after, and while a command it sent waits for the app.
+#[test]
+fn a_page_asking_for_a_beat_is_answered_without_the_app() {
+    let test = start_test("beat");
+    let token = test.token();
+    test.runtime.block_on(async {
+        let mut page = test.socket(&token, Some(&test.origin())).await.expect("connected");
+        for (ask, id) in [
+            (r#"{"type":"beat","id":7}"#, serde_json::json!(7)),
+            (r#"{"type":"beat"}"#, serde_json::Value::Null),
+            (r#"{"type":"beat","id":"long"}"#, serde_json::Value::Null),
+        ] {
+            page.send(tungstenite::Message::text(ask)).await.expect("sent");
+            let beat = next_json(&mut page).await;
+            assert_eq!((&beat["type"], &beat["id"]), (&"beat".into(), &id), "{ask}");
+            assert!(beat["now"].as_u64().is_some_and(|now| now > 0));
+        }
+        assert!(test.fake.commands.lock().unwrap().is_empty(), "the app is asked nothing");
+    });
+}
+
 /// A page that connects again by itself takes its old connection's place at once, however often a
 /// phone is locked and unlocked with nothing heard of its old connections. Another tab of the device,
 /// a page that gives no name, and another device giving the same name all stay.

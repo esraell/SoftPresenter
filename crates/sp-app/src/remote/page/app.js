@@ -10156,7 +10156,8 @@ function remoteWatch() {
 }
 // Back in front after a phone's lock or another tab, or the network is there again: the page doesn't wait for its next look or its next
 // try. Not connected, it tries at once, though never twice within a second, however quickly it is shown and hidden. Connected as far
-// as it knows, it asks the app something that changes nothing: no answer within WAKE_ANSWER, and the connection died meanwhile.
+// as it knows, it asks for a beat, which the connection's other end answers itself however busy the app is: neither that nor anything else
+// heard within WAKE_ANSWER, and the connection died meanwhile. (What else is heard may have come before the lock: it only buys as long again.)
 // The first two tries after waking are given up when they don't open within WAKE_OPEN (sent while the Wi-Fi was still coming back, they may
 // never); after those a slow network has its usual time.
 const WAKE_ANSWER = 1500, WAKE_OPEN = 2000;
@@ -10168,9 +10169,9 @@ function remoteWake() {
     if (REMOTE.again) remoteAgainIn(Math.max(0, 1000 - (Date.now() - REMOTE.since))); return; }      // none is waited for while a room phone asks whether it is still known: that goes first
   if (ws.readyState === 0) return remoteHurry(ws, Math.max(0, WAKE_OPEN - (Date.now() - REMOTE.since)));
   if (ws.readyState !== 1 || ws.asked) return;
-  const id = REMOTE.nextId++; ws.asked = true; REMOTE.waiting.set(id, () => { ws.asked = false; });
-  ws.send(JSON.stringify({ type: 'command', id, args: ['status'] }));
-  setTimeout(() => { if (ws.asked && REMOTE.socket === ws) remoteLetGo(ws, 0); }, WAKE_ANSWER);
+  ws.asked = REMOTE.nextId++; ws.heard = false; ws.send(JSON.stringify({ type: 'beat', id: ws.asked }));
+  const look = () => setTimeout(() => { if (!ws.asked || REMOTE.socket !== ws) return; if (!ws.heard) return remoteLetGo(ws, 0); ws.heard = false; look(); }, WAKE_ANSWER);
+  look();
 }
 function remoteLetGo(ws, wait) { ws.letGo = true; if (wait !== undefined) REMOTE.retry = 500; remoteGone(ws, 0); ws.close(); if (wait !== undefined && REMOTE.again) remoteAgainIn(wait); }
 // One of the first tries after waking: opened within `ms`, or given up and tried again
@@ -10198,8 +10199,10 @@ function remoteConnect() {
   });
   ws.addEventListener('message', e => {
     if (REMOTE.socket !== ws) return;      // let go of (remoteWatch)
+    ws.heard = true;
     if (typeof e.data !== 'string') return remotePicture(e.data);
     let m; try { m = JSON.parse(e.data); } catch (_) { return; }
+    if (ws.asked && m.id === ws.asked && m.type !== 'reply') ws.asked = 0;      // remoteWake's beat, or an app from before it saying that it doesn't know it
     remoteTake(m);
   });
   ws.addEventListener('close', e => {
@@ -11086,6 +11089,7 @@ class FixtureSocket extends EventTarget {
     if (m.type === 'hello') { window.fixtureEmit = key => this.emit(JSON.stringify((first && first[key]) || AU[key] || F[key]));
       if (md === 'audio' && AU.snapshotAudio) { this.emit(JSON.stringify(AU.snapshotAudio)); if (m.preview) this.picture(); return; }      // a test sends a change or an error
       this.emit(JSON.stringify(first ? (es ? first.snapshotSpanish : first.snapshot) : es && F.snapshotSpanish ? F.snapshotSpanish : F.snapshot)); if (m.preview) this.picture(); return; }
+    if (m.type === 'beat') return this.emit(JSON.stringify({ type: 'beat', now: Date.now(), id: m.id }));
     if (m.type !== 'command') return;
     const a = m.args, reply = r => this.emit(JSON.stringify({ type: 'reply', id: m.id, reply: r }));
     // The app publishes its state right after a command, so a change often reaches the page before the command's reply

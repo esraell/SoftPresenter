@@ -1732,10 +1732,18 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     try {
       { const ws = REMOTE.socket, sends = []; ws.send = text => { sends.push(JSON.parse(text)); return Real.prototype.send.call(ws, text); };
         for (let n = 0; n < 5; n++) wake(); await wait(1800); wake('online'); await wait(100); delete ws.send;
-        const asked = sends.filter(m => m.type === 'command');
-        ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.args.join(' ') === 'status' && !('sent' in m)) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
+        const asked = sends.filter(m => m.type === 'beat');
+        ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.id > 0) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
       for (const type of ['visibilitychange', 'online', 'pageshow']) { const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
         ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
+      { // the app stands still: the connection answers, a Next sent does not
+        const ws = REMOTE.socket; let said = null; ws.send = text => { if (JSON.parse(text).type === 'beat') Real.prototype.send.call(ws, text); };
+        remoteSend(['next'], true).then(r => { said = r; }); wake(); await wait(3300);
+        ok('an app that stands still keeps its phones, and a Next sent isn’t said to have failed', REMOTE.socket === ws && !made.some(x => x.shutOut) && said === null && REMOTE.status === 'on');
+        delete ws.send; for (const [id, done] of REMOTE.waiting) { done({ ok: true, text: 'Done.' }); REMOTE.waiting.delete(id); } }
+      { // what was on its way before the lock is read on waking, from a connection that has died since
+        const ws = dead(); wake(); await wait(300); ws.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ type: 'beat', now: Date.now() }) }));
+        await wait(1500); const kept = REMOTE.socket === ws; ok('something else heard buys a second and a half more, not a living connection', kept && await until(() => back(ws), 2600)); }
       { const ws = dead(), was = Object.getOwnPropertyDescriptor(document, 'visibilityState'), n = made.length; Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
         try { wake(); await wait(1800); ok('going out of sight asks nothing and drops nothing', REMOTE.socket === ws && made.length === n); } finally { if (was) Object.defineProperty(document, 'visibilityState', was); else delete document.visibilityState; }
         REMOTE.retry = 8000; REMOTE.since = Date.now() - 60000; ws.close(1006); await wait(100); wake();
