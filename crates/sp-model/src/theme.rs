@@ -323,7 +323,10 @@ impl BoxStyle {
             margins,
             line_fill,
             list,
-            scroll
+            scroll,
+            paragraph_spacing,
+            baseline,
+            gradient
         );
         self.min_size = self.min_size.min(self.size);
     }
@@ -2715,6 +2718,25 @@ mod tests {
         let mut other = Theme::builtin().templates[0].boxes[1].clone();
         other.follow_change(&base, &wanted);
         assert_eq!((other.line_height, other.letter_spacing), (1.6, 4.0));
+    }
+
+    /// With several boxes picked, a change to one is carried to the others by `follow_change`:
+    /// every setting a box can have of its own has to be among those it carries.
+    #[test]
+    fn every_setting_of_a_look_is_carried_to_the_other_boxes() {
+        let base = Theme::builtin().templates[0].boxes[0].clone();
+        let kind = GradientKind::Linear;
+        let wanted = BoxStyle {
+            paragraph_spacing: 12.0,
+            baseline: -6.0,
+            gradient: Gradient { kind, ..Gradient::default() },
+            ..base.clone()
+        };
+        let mut other = Theme::builtin().templates[0].boxes[1].clone();
+        let own_colour = other.fill;
+        other.follow_change(&base, &wanted);
+        assert_eq!((other.paragraph_spacing, other.baseline, other.gradient.kind), (12.0, -6.0, kind));
+        assert_eq!(other.fill, own_colour, "what was not changed stays");
     }
 
     #[test]
