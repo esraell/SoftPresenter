@@ -639,13 +639,15 @@ impl Saver {
         slow.then(|| self.to.settings.file_name().unwrap_or_default().to_string_lossy().into_owned())
     }
 
-    /// [`Saver::leave`], and waits until that is done, however long it takes: for a quit a person asked
-    /// for.
-    pub fn wait_until_done(&self) {
-        self.leave();
-        while self.holds_quit() {
-            let pending = self.shared.lock();
-            let done = self.shared.changed.wait_timeout_while(pending, Duration::from_secs(1), |now| now.writing);
+    /// [`Saver::leave`] of each, and waits until all are done, however long it takes: for a quit a person
+    /// asked for.
+    pub fn wait_until_done(savers: &[&Saver]) {
+        savers.iter().for_each(|saver| saver.leave());
+        loop {
+            // Each is asked every time: all that are slow are named, not only the first.
+            let held: Vec<_> = savers.iter().filter(|saver| saver.holds_quit()).collect();
+            let Some(Saver { shared, .. }) = held.first() else { return };
+            let done = shared.changed.wait_timeout_while(shared.lock(), Duration::from_secs(1), |now| now.writing);
             drop(done.unwrap_or_else(PoisonError::into_inner));
         }
     }
@@ -882,7 +884,7 @@ mod tests {
         until("saved after all: named no longer", || named() == 0);
     }
 
-    /// A person's quit waits past that limit, and what it waits for is named meanwhile, should the app be
+    /// A person's quit waits past that limit, and all it waits for is named meanwhile, should the app be
     /// ended; not once it is saved.
     #[test]
     fn a_persons_quit_waits_until_a_save_that_stands_still_is_done() {
@@ -894,26 +896,35 @@ mod tests {
             std::fs::write(path, bytes)
         }
         let dir = whole_file::tests::TestDir::new("saver-person");
-        let path = dir.0.join("person-1.json");
-        let saver = Saver::new(path.clone(), What::StageLayouts, None, still);
-        saver.save(Some(b"ours".to_vec()), &Running::default());
-        let named = || crate::applog::last_run::lost().iter().any(|lost| lost == "person-1");
+        let names = ["person-1", "person-2", "person-3"];
+        let file = |name: &str| format!("{name}.json");
+        let savers = names.map(|name| {
+            let saver = Saver::new(dir.0.join(file(name)), What::StageLayouts, None, still);
+            saver.save(Some(b"ours".to_vec()), &Running::default());
+            saver
+        });
+        let named = || {
+            let lost = crate::applog::last_run::lost();
+            names.map(|name| lost.iter().any(|lost| lost == name))
+        };
         let began = Instant::now();
         let seen = std::thread::scope(|scope| {
             let seen = scope.spawn(|| {
                 std::thread::sleep(LEAVE_WITHIN + Duration::from_secs(2));
-                let seen = (named(), saver.slow());
+                let seen = (named(), savers.each_ref().map(Saver::slow));
                 ANSWERS.store(true, std::sync::atomic::Ordering::Release);
                 seen
             });
-            saver.wait_until_done();
+            Saver::wait_until_done(&savers.each_ref());
             seen.join()
         });
         assert!(began.elapsed() >= LEAVE_WITHIN + Duration::from_secs(2), "it went after {:?}", began.elapsed());
-        assert_eq!(seen.expect("looked at"), (true, Some("person-1.json".to_owned())));
-        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
-        until("named no longer", || !named());
-        assert_eq!(saver.slow(), None);
+        assert_eq!(seen.expect("looked at"), ([true; 3], names.map(|name| Some(file(name)))));
+        for (saver, name) in savers.iter().zip(names) {
+            assert_eq!(std::fs::read(dir.0.join(file(name))).unwrap(), b"ours");
+            assert_eq!(saver.slow(), None);
+        }
+        until("named no longer", || named() == [false; 3]);
     }
 
     /// Windows asks for everything to be saved while the app stays open: waited for until each was tried,

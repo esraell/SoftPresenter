@@ -12034,8 +12034,11 @@ impl App {
     /// done, but where the system gives the app only so long (`hurried`).
     fn wait_for_savers(&self) {
         self.savers().for_each(gear::here::Saver::leave);
-        let wait = if self.hurried { gear::here::Saver::wait } else { gear::here::Saver::wait_until_done };
-        self.savers().for_each(wait);
+        if self.hurried {
+            self.savers().for_each(gear::here::Saver::wait);
+        } else {
+            gear::here::Saver::wait_until_done(&self.savers().collect::<Vec<_>>());
+        }
     }
 
     /// Waits for everything handed to the library's writer and takes in how it went: twice, as the media
