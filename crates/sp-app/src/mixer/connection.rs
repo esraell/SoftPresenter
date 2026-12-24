@@ -339,8 +339,12 @@ impl Connection {
         let mut state = std::borrow::Cow::Borrowed(&self.state);
         for param in &self.before_scene {
             match param {
-                Param::Mute(strip) => drop(state.to_mut().mutes.remove(strip)),
-                Param::Level(fader) => drop(state.to_mut().levels.remove(fader)),
+                Param::Mute(strip) => {
+                    state.to_mut().mutes.remove(strip);
+                }
+                Param::Level(fader) => {
+                    state.to_mut().levels.remove(fader);
+                }
                 Param::Pan(_) => {}
             }
         }
