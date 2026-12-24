@@ -2177,12 +2177,14 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
 /* Bible proposal: one line at the top; the Bibles beside the passage's title */
 .bn-top { padding-bottom: 0; } .bn-head .seg { margin-left: 4px; }
 .bn-moreb.btn { gap: 6px; } .bn-addb { white-space: nowrap; }
-/* The same page with the app behind it (bible-remote.js): Look Up and Show beside the prototype's own keys; on a narrow window they take a second line */
+/* The same page with the app behind it (bible-remote.js): Look Up beside the prototype's own keys; on a narrow window they take a second line */
 .br-head { flex-wrap: wrap; } .br-keys { display: contents; } .br-keys > .btn, .br-keys > .seg { flex: none; white-space: nowrap; }
 .br-head .bi-look { flex-grow: 100; } .br-keys > .bn-addb { margin-left: auto; } .br-head .field::placeholder { font-weight: 400; text-overflow: ellipsis; } .br-head .field:placeholder-shown { text-overflow: ellipsis; }
 .br-keys > .btn[disabled], .bi-title > .btn[disabled] { opacity: .4; cursor: default; pointer-events: none; }
 .bn-top .bi-title { position: static; flex-wrap: wrap; row-gap: 6px; } .bi-title > .btn { letter-spacing: 0; white-space: nowrap; }
-.br-show { max-width: 260px; } .br-show > span { overflow: hidden; text-overflow: ellipsis; }
+/* the verse ringed (what Enter puts up) and the one on the screens: a pale ring and orange, told apart, and both on one verse too */
+#brBody .verse.cued { background: var(--well); box-shadow: inset 0 0 0 2px var(--ink); } #brBody .verse.live.cued { background: color-mix(in srgb, var(--hot) 20%, transparent); }
+#brBody .slide.live.cued .thumb { box-shadow: 0 0 0 3px var(--hot), 0 0 0 5px var(--ink) !important; } #brBody .slide.live.cued .strip .lbl, #brBody .slide.live.cued .strip .n { color: var(--hot); }
 .br-say { margin: 0; padding: 4px 12px 8px; max-width: 780px; color: var(--dim); font-size: 13px; line-height: 1.45; } .br-next { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .br-next b { margin: 0 4px; color: var(--ink); } .br-next em { font-style: normal; color: var(--faint); } #brBody { padding-top: 14px; } #brBody .verse, #brBody .slide { scroll-margin-top: 170px; }
 .bi-title .bn-bibs { vertical-align: middle; margin-left: 12px; font-size: 13px; letter-spacing: 0; font-weight: 400; }

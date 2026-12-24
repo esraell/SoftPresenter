@@ -174,15 +174,15 @@ const remoteSays = r => !r.ok ? (r.text || 'SoftPresenter said no.')
   : (Array.isArray(r.warnings) ? r.warnings.map(w => w && w.text).filter(t => typeof t === 'string' && t).join('\n') : '');
 // A press (anything not `quiet`) says when it was pressed (`at`, else now), on the app's clock: the app refuses one that comes too late.
 // `parts`: the parts of the state the press counts on, as this page shows them (docs/remote-api.md, `expect`): changed since, it is refused.
-// (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too, but remoteChange says what comes of it.
+// (Or what they were at an earlier moment, as remoteSeen gave it.) A change is a press too ('change'), but remoteChange says what comes of it; what it sends of itself after that ('again') is no press.
 // Something is pressed: what was pressed before it and still waits for its turn is dropped (a Next, see step; a verse clicked and
 // still looked up, see brShow in bible-remote.js), so that a Clear, say, is never followed by it.
 const remotePressed = () => { REMOTE.stepAgain = 0; phBDrop(); };
 const remoteSeen = parts => ({ version: REMOTE.version, epoch: REMOTE.epoch, parts });
 function remoteSend(args, how, at = Date.now(), ask, parts) {
-  const quiet = !!how && how !== 'change', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
+  const quiet = !!how && how !== 'change' && how !== 'again', expect = Array.isArray(parts) ? remoteSeen(parts) : parts;
   REMOTE.sent.push(args);
-  if (!quiet) remotePressed();
+  if (!quiet && how !== 'again') remotePressed();
   return new Promise(resolve => {
     const ws = REMOTE.socket;
     if (!ws || ws.readyState !== 1) return resolve({ ok: false, text: 'Not connected to SoftPresenter.' });
@@ -201,13 +201,13 @@ function remoteSend(args, how, at = Date.now(), ask, parts) {
 // a second one pressed before the first is answered would count on what the first is about to change.
 // The answer is the app's reply; a question not answered with yes is { ok: false, no: true }.
 // `many`: one of several sent one after another. The app takes ten such commands a second; one it refused for that wasn't done, and is
-// sent again a second later, with the page still taken up by the change, so nothing pressed meanwhile comes between.
-async function remoteChange(args, seen, many = false) {
+// sent again a second later, with the page still taken up by the change, so nothing pressed meanwhile comes between. Only the first of them is a press (`pressed`): the rest drop no Next that waits.
+async function remoteChange(args, seen, many = false, pressed = true) {
   if (pageRole() === 'buttons') { refuse(AT_THE_COMPUTER); return { ok: false }; }
   if (REMOTE.changing) { refuse(NO_ANSWER_SAID); return { ok: false, busy: true }; }
   const expect = Array.isArray(seen) ? remoteSeen(seen) : seen || null;
-  const send = async token => { REMOTE.changing = true; try { let r = await remoteSend(args, 'change', undefined, token, expect);
-    for (let n = 0; many && n < 5 && !r.ok && r.code === 'rate_limited'; n++) { await new Promise(go => setTimeout(go, 1000)); r = await remoteSend(args, 'change', undefined, token, Array.isArray(seen) ? remoteSeen(seen) : expect); }
+  const send = async token => { REMOTE.changing = true; try { let r = await remoteSend(args, pressed ? 'change' : 'again', undefined, token, expect);
+    for (let n = 0; many && n < 5 && !r.ok && r.code === 'rate_limited'; n++) { await new Promise(go => setTimeout(go, 1000)); r = await remoteSend(args, 'again', undefined, token, Array.isArray(seen) ? remoteSeen(seen) : expect); }
     return r; } finally { REMOTE.changing = false; } };
   let r = await send(); const ask = !r.ok && r.data && r.data.ask;
   if (ask) {
@@ -584,8 +584,12 @@ remoteWrap('go', (orig, key, q, s) => {
   refuse('That can’t be put on screen from here yet.');
 });
 remoteWrap('step', (orig, dir, at = Date.now()) => {
-  if (phBIdle()) return dir > 0 ? refuse(PH_B_HELD) : undefined;      // on the Bible page with nothing on screen: not the Service's open item, which isn't seen there
-  if (cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
+  // On the Bible page a press goes on in what is on screen, or starts nothing: with nothing there it would be the Service's open item,
+  // which isn't seen there. Asked again when a press that waited is let go; and since a clear may not have reached this page yet, the app
+  // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes.
+  const bible = phBOpen();
+  if (bible && !state.on && !REMOTE.stepping) return dir > 0 ? refuse(phBHeld()) : undefined;
+  if (!bible && cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
@@ -593,13 +597,16 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
   if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; return; }
   REMOTE.lastStep = Date.now();
   const aim = REMOTE.away ? null : aimOf(state.openItem), settle = remoteHold();
-  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || [])], false, at).then(r => settle(r));
+  remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || []), ...(bible ? ['--going-on'] : [])], bible ? 'change' : false, at).then(r => {
+    if (bible) { const says = r.code === 'refused_here' ? OLDER_APP : remoteSays(r); if (says) refuse(says); }      // an app that doesn't know the word: never a bare Next in its place
+    settle(r); });
 });
+const OLDER_APP = 'SoftPresenter is older than this page. Load the page again.';
 // What is on its way to the screens holds the Next pressed behind it, until the function given back is called with the app's
-// answer. drop: nothing went up, so the Next that waited isn't sent either. over: called once it holds nothing any more.
+// answer. drop: nothing went up, so the Next that waited isn't sent either. over: called once it holds nothing any more, before that Next is sent.
 function remoteHold(over = () => {}) {
   const up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; if (again && Date.now() - REMOTE.stepAgainAt > LATE) refuse(NO_ANSWER_SAID); else if (again) { REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); } over(); };      // one that waited too long is too late here as well
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; over(); if (again && Date.now() - REMOTE.stepAgainAt > LATE) refuse(NO_ANSWER_SAID); else if (again) { REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); } };      // one that waited too long is too late here as well
   REMOTE.stepping = done; REMOTE.stepped = null;
   return (r, drop) => { if (REMOTE.stepping !== done) return;
     if (drop) REMOTE.stepAgain = 0;
@@ -706,7 +713,7 @@ remoteWrap('playlistRename', (orig, id, name) => { const p = byId(DOC.playlists,
 remoteWrap('playlistDelete', (orig, id) => { const p = byId(DOC.playlists, id), seen = remoteSeen(['playlists']); if (!p) return; if (!remoteMay('password')) return refuse(AT_THE_COMPUTER);
   remoteConfirm(`Delete “${p.name}”?`, html`<span>Its songs stay in the library.</span>${p.front ? html` <span>It is open now, so another playlist opens in its place.</span>` : ''}`, 'Delete', () => { const now = byId(DOC.playlists, id), l = remoteList(id); remoteChange(['playlist', 'delete', l.name, ...l.rev], now && now.rev === p.rev ? ['playlists'] : seen); }); });      // changed while it was asked: refused, and looked at again
 async function remoteSongsInto(name, songs) { const said = []; let r = { ok: true };
-  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists'], true); if (!r.ok) break; if (r.text) said.push(r.text); }
+  for (const song of songs) { const l = name(); r = await remoteChange(['playlist', 'add', song, 'to', l.name, ...l.rev], ['playlists'], true, song === songs[0]); if (!r.ok) break; if (r.text) said.push(r.text); }
   if (said.length) toast(said.join(' ')); return r; }
 remoteWrap('songsInto', (orig, id, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER); remoteSongsInto(() => remoteList(id), ids); });
 remoteWrap('playlistNewWith', (orig, name, songs) => { const ids = remoteSongIds(songs); if (!ids.length) return refuse(AT_THE_COMPUTER);

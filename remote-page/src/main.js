@@ -200,15 +200,20 @@ const phBTyped = () => { const f = phBField(); return (f ? f.value : phBR().type
 // Show is there only for the passage the field names, and never while one is looked up: no answer can change it under a thumb.
 // The Bible page is open, on a phone or wide: the Service behind it isn't seen, so no key may act on its open item or what is picked there.
 const phBOpen = () => phBRemote() && (state.mode === 'bible' || (state.mode === 'show' && phApp() && state.phTab === 'bible'));
-// Nothing is on screen, and no Show is on its way: what Next would start then is the Service's open item (step, in remote.js). As at the
-// computer (HomeState::bible_step, pick_key), Space and what a clicker sends put the passage open here up, by Show with its mark;
-// the arrows, Previous and the Next key on the page put nothing up.
+// What puts a passage up. On a phone, Show does; Space and what a clicker sends do too with nothing on screen (HomeState::bible_step, pick_key).
+// On the wide page a verse has a ring: the first of the passage found, or the one clicked, until it has gone up; and that of the passage
+// open whenever nothing is on screen. Enter, Space and a clicker put up the verse ringed (picked: found, and not up since). With none
+// ringed, Space and a clicker are Next. The arrows, Previous and the Next key on the page never put a passage up.
+// m.sent: a Show is on its way, so a press now is a Next behind it.
 // A key pressed there while nothing is up, or while a Show waits for its answer, acts once: its repeats do nothing until it is let
 // go, or a Space held a moment too long would put the passage up and run on through the chapter.
-const phBRepeats = e => { if (!e) return false; const m = phBR(); if (!e.repeat) m.held = phBOpen() && (!state.on || !!m.sent); return e.repeat && !!m.held; };
-// Next is dim while all it does is say to press Show
+const phBRepeats = (e, does) => { if (!e) return false; const m = phBR(); if (!e.repeat) m.held = phBOpen() && (!state.on || !!m.sent || (does === 'next' && phBPuts(e))); return e.repeat && !!m.held; };
+// Next is dim while all it does is say how to put a passage up
 const phBDim = () => document.body.classList.toggle('next-held', phBOpen() && !state.on);
-const phBIdle = () => phBOpen() && !state.on && !phBR().sent, PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
+const PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
+const phBRing = () => state.mode === 'bible' && phBReady() && (!!phBR().picked || !state.on);
+// The key pressed puts the passage up: Space, or what a clicker sends
+const phBPuts = e => !!e && !/^Arrow/.test(e.key) && phBOpen() && phBReady() && !phBR().sent && (!state.on || phBRing());
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
 const phBNew = (m, why) => { m.why = why; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); };
@@ -220,7 +225,7 @@ const phBLeave = () => { const f = phBField(); if (f) f.blur(); };
 const phBTell = (w, found) => { const show = w && w.show; if (!show) return; w.show = null; show(found); }, phBDrop = () => phBTell(phBR().want, false);
 function phBAsk(ref, again = '', words = false, show = null) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
+  brNow.clicked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }
@@ -233,13 +238,13 @@ function phBSend(m) {
     if (w.words) { if (Array.isArray(d) && d.length) m.hits = { words: w.ref, verses: d }, phBTyped() === w.ref && phBLeave(); else phBSay(m, r.text || 'Nothing found'); return phBRedraw(); }
     if (found) { const passage = d.passage || w.ref;
       if (phBTyped() === w.ref) { phBSet(passage); phBLeave(); } m.hits = null;      // unless something else is being typed
-      m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
+      m.picked = true; m.found = { ref: w.ref, mark: d.mark, passage, bibles: d.bibles || [], slides: d.slides }; m.recent = [{ ref: w.ref, passage }, ...m.recent.filter(x => x.passage !== passage && x.ref !== w.ref)].slice(0, 5);
       if (w.again) phBNew(m, w.again); }
     else phBSay(m, !r.ok && r.text ? r.text : `Nothing was found for “${w.ref}”. Type a book, a chapter and a verse.`);      // the passage open stays open
     phBRedraw(); if (state.mode !== 'bible') $('phBible').scrollTop = 0; phBTell(asked, found); });
 }
 A.phBLook = ([n]) => { const past = n ? phBR().recent[+n] : null, ref = past ? past.ref : phBTyped(); if (!ref) return; if (!past && state.mode === 'bible') brLook(ref); else phBAsk(ref); };
-// What sends --show: the key Show, and a verse clicked on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
+// What sends --show: the key Show on a phone, and a verse clicked or put up by a key on the wide page (brShow). As with a slide tapped (go, in remote.js), a Next
 // pressed before the app answers already means the passage: it waits for the answer and goes on from there, and is dropped if the
 // passage wasn't put up. settle: the wait begun when a verse was clicked, before its look-up; at: when that was.
 function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold(() => { if (m.sent === sent) m.sent = null; });
@@ -247,10 +252,10 @@ function phBHold() { const m = phBR(), sent = m.sent = {}, settle = remoteHold((
 function phBPut(settle, at = Date.now()) { if (!phBReady()) return settle && settle({ ok: false });
   const m = phBR(), f = m.found, behind = settle ? [REMOTE.stepAgain, REMOTE.stepAgainAt] : [0, 0]; settle = settle || phBHold(); m.why = ''; phBRedraw(); state.cue = null; remoteOpen('shown');
   const sent = remoteSend(['bible', f.ref, '--show', '--expect', f.mark], false, at); [REMOTE.stepAgain, REMOTE.stepAgainAt] = behind;      // a Next pressed since the click still waits
-  return sent.then(r => { if (!r.ok) remoteOpen(''); settle(r);
+  return sent.then(r => { if (!r.ok) remoteOpen(''); else if (m.found === f) m.picked = false; settle(r); phBRedraw();      // it has gone up: its ring goes
     if (r.code === 'changed' && m.found === f && phBReady()) phBAsk(f.ref, r.text); }); }      // the words now name something else: it is shown here, never put up
 A.phBShow = () => phBPut();
-A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; phBSet(m.found.passage); phBRedraw(); };
+A.phBAgain = () => { const m = phBR(); m.want = m.hits = null; m.why = ''; m.picked = true; phBSet(m.found.passage); phBRedraw(); };
 // Its key says where it goes, as ‹ Service does: "Back" is Prev's word in German, Russian and Ukrainian, and Prev changes the screens.
 A.phBBack = () => { const m = phBR(); m.found = null; m.why = ''; phBibleDraw(); };
 // What Next does while a passage is on screen, from what the app says of it (`next` in the live part). Shown from here, a
@@ -506,8 +511,8 @@ function runKeyAction(does, e) {
   const took = () => { if (e) e.preventDefault(); return true; }, front = () => state.src.type === 'pl' ? playlist() : DOC.playlists[0];
   if (does === 'nothing') return took();      // set to do nothing: not a letter, not anything else
   if (does === 'find') { took(); $('find').focus(); return true; }
-  if ((does === 'next' || does === 'previous') && phBRepeats(e)) return took();
-  if (does === 'next') { took(); if (phBIdle() && e && !/^Arrow/.test(e.key) && phBReady()) A.phBShow(); else step(1); return true; }
+  if ((does === 'next' || does === 'previous') && phBRepeats(e, does)) return took();
+  if (does === 'next') { took(); if (phBPuts(e)) A.phBShow(); else step(1); return true; }
   if (does === 'previous') { took(); step(-1); return true; }
   if (does === 'clearAll') { took(); state.picked = { deck: null, set: [] }; clear('all'); return true; }
   if (KEY_CLEARS[does]) { took(); clear(KEY_CLEARS[does]); return true; }
@@ -517,6 +522,7 @@ function runKeyAction(does, e) {
   if (does === 'showAgain') { took(); if (state.on && state.on.hidden) { state.on.hidden = false; render(); } else if (!state.on && state.lastOff) { state.on = state.lastOff; state.lastOff = null; render(); } return true; }
   // Show Selected: what Enter puts on screen: the cued slide or verse, else the picked slide, else the open item from its first slide
   if (does === 'showSelected') { took(); const p = state.picked, pd = p.deck && deckByKey(p.deck);
+    if (state.mode === 'bible' && phBRemote()) return brEnter(e), true;
     if (phBOpen()) { if (!(e && e.repeat)) A.phBShow(); return true; }      // the passage named on the page, as its Show key does
     if (cueHere()) return goCue(), true;
     if (pd && pd.slides && p.set.length) return go(p.deck, null, p.set[0]), true;
@@ -665,6 +671,7 @@ document.addEventListener('keydown', e => {
     if (state.on || phBRemote()) return state.on ? step(dir) : undefined;      // something on screen: the arrows stay with it, as Space does
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
+  if (k === 'Enter' && state.mode === 'bible' && phBRemote()) { const at = el.closest && el.closest('button, a, summary, [data-a]'); if (at && !at.matches('#brBody .cued')) return; e.preventDefault(); return brEnter(e); }      // on another key it presses that one, as ever
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
   if (state.mode === 'bible' && k.length === 1 && /[\p{L}\p{N}]/u.test(k)) { e.preventDefault(); const f = $('bRef'); f.focus(); f.value = k; f.setSelectionRange(1, 1); f.dispatchEvent(new Event('input', { bubbles: true })); return; }      // a letter starts a new reference, rather than jumping the song on screen
   if (state.mode !== 'show') return;
@@ -813,6 +820,7 @@ const QH_HINTS = {
   'clickMode:one': 'A click on any slide puts it on screen.', 'clickMode:double': 'A double-click puts a slide on screen. Within the item already on screen, one click does.', 'keyStyle:standard': 'SoftPresenter’s own keys.', 'keyStyle:softprojector': 'Esc and the full stop take the slide off screen.', keyStyle: 'Which set of keys runs the show.',
   keyDoes: 'Choose what this key does in the show.', keyAdd: 'Add another key, or a clicker’s button, and choose what it does.', keysReset: 'Put every key back to what it did at first.',
   cvFilter: 'Show only these rows.',
+  brVerse: 'Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.',
   'step:-1': 'Go back to the slide before.', 'step:1': 'Go on to the next slide.', step: 'Go to the slide before or after.',
   nav: 'Show or hide the playlist.', audioPl: 'Choose which audio playlist plays.', 'i:seek': 'Move to another place in the track.',
   'audio:play': 'Play the track, or pause it.', 'audio:track': 'Play this track.', 'audio:add': 'Add music to this audio playlist.', audio: 'A control of the audio player.',

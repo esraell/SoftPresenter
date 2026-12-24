@@ -664,6 +664,13 @@ const REMOTE_WORDS = {
    "Lists": "Listen",
    "Right-click for another playlist": "Rechtsklick für einen anderen Ablauf",
    "Look up a passage and press Show to put it on screen.": "Schlage eine Bibelstelle nach und drücke „Zeigen“, um sie auf den Bildschirm zu bringen.",
+   "Look up a passage, then click a verse to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann auf einen Vers, um ihn auf den Bildschirm zu bringen.",
+   "Look up a passage, then click a verse twice to put it on screen.": "Schlage eine Bibelstelle nach und klicke dann zweimal auf einen Vers, um ihn auf den Bildschirm zu bringen.",
+   "A click on a verse puts it on the screens.": "Ein Klick auf einen Vers bringt ihn auf die Bildschirme.",
+   "A click on a verse rings it, and another click on it puts it on the screens.": "Ein Klick auf einen Vers umrahmt ihn, ein weiterer Klick darauf bringt ihn auf die Bildschirme.",
+   "Enter or Space puts up the verse with the ring.": "Enter oder die Leertaste zeigt den umrahmten Vers.",
+   "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Bringt diesen Vers auf die Bildschirme. Wo Folien mit einem Doppelklick gezeigt werden, umrahmt ihn der erste Klick und der nächste zeigt ihn.",
+   "SoftPresenter is older than this page. Load the page again.": "SoftPresenter ist älter als diese Seite. Lade die Seite neu.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Diese Bibelstelle lautet jetzt anders und wurde deshalb nicht hinzugefügt. Prüfe sie und füge sie dann noch einmal hinzu.",
    "Verse": {
     "in": [
@@ -1648,6 +1655,13 @@ const REMOTE_WORDS = {
    "Lists": "Listas",
    "Right-click for another playlist": "Clic derecho para otra lista",
    "Look up a passage and press Show to put it on screen.": "Busca un pasaje y pulsa «Mostrar» para ponerlo en pantalla.",
+   "Look up a passage, then click a verse to put it on screen.": "Busca un pasaje y haz clic en un versículo para ponerlo en pantalla.",
+   "Look up a passage, then click a verse twice to put it on screen.": "Busca un pasaje y haz clic dos veces en un versículo para ponerlo en pantalla.",
+   "A click on a verse puts it on the screens.": "Un clic en un versículo lo pone en las pantallas.",
+   "A click on a verse rings it, and another click on it puts it on the screens.": "Un clic en un versículo lo enmarca, y otro clic en él lo pone en las pantallas.",
+   "Enter or Space puts up the verse with the ring.": "Intro o Espacio muestra el versículo enmarcado.",
+   "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Pone este versículo en las pantallas. Si las diapositivas se muestran con doble clic, el primer clic lo enmarca y el siguiente lo muestra.",
+   "SoftPresenter is older than this page. Load the page again.": "SoftPresenter es más antiguo que esta página. Vuelve a cargar la página.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Este pasaje se lee ahora de otra manera, así que no se añadió. Revísalo y vuelve a añadirlo.",
    "Verse": {
     "in": [
@@ -2632,6 +2646,13 @@ const REMOTE_WORDS = {
    "Lists": "Списки",
    "Right-click for another playlist": "Другой список — правой кнопкой мыши",
    "Look up a passage and press Show to put it on screen.": "Найдите отрывок и нажмите «Показать», чтобы вывести его на экран.",
+   "Look up a passage, then click a verse to put it on screen.": "Найдите отрывок и щёлкните стих, чтобы вывести его на экран.",
+   "Look up a passage, then click a verse twice to put it on screen.": "Найдите отрывок и щёлкните стих дважды, чтобы вывести его на экран.",
+   "A click on a verse puts it on the screens.": "Щелчок по стиху выводит его на экраны.",
+   "A click on a verse rings it, and another click on it puts it on the screens.": "Щелчок по стиху обводит его рамкой, ещё один щелчок по нему выводит его на экраны.",
+   "Enter or Space puts up the verse with the ring.": "Enter или пробел выводит стих в рамке.",
+   "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Выводит этот стих на экраны. Если слайды показываются двойным щелчком, первый щелчок обводит стих рамкой, а следующий выводит его.",
+   "SoftPresenter is older than this page. Load the page again.": "SoftPresenter старше этой страницы. Загрузите страницу заново.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Этот отрывок теперь читается иначе, поэтому не добавлен. Проверьте его и добавьте снова.",
    "Verse": {
     "in": [
@@ -3616,6 +3637,13 @@ const REMOTE_WORDS = {
    "Lists": "Списки",
    "Right-click for another playlist": "Інший список — правою кнопкою миші",
    "Look up a passage and press Show to put it on screen.": "Знайдіть уривок і натисніть «Показати», щоб вивести його на екран.",
+   "Look up a passage, then click a verse to put it on screen.": "Знайдіть уривок і клацніть вірш, щоб вивести його на екран.",
+   "Look up a passage, then click a verse twice to put it on screen.": "Знайдіть уривок і клацніть вірш двічі, щоб вивести його на екран.",
+   "A click on a verse puts it on the screens.": "Клацання на вірші виводить його на екрани.",
+   "A click on a verse rings it, and another click on it puts it on the screens.": "Клацання на вірші обводить його рамкою, ще одне клацання на ньому виводить його на екрани.",
+   "Enter or Space puts up the verse with the ring.": "Enter або пробіл виводить вірш у рамці.",
+   "Puts this verse on the screens. Where slides go up with a double-click, the first click rings it and the next puts it up.": "Виводить цей вірш на екрани. Якщо слайди показуються подвійним клацанням, перше клацання обводить вірш рамкою, а наступне виводить його.",
+   "SoftPresenter is older than this page. Load the page again.": "SoftPresenter старіший за цю сторінку. Завантажте сторінку знову.",
    "This passage reads differently now, so it wasn’t added. Check it, then add it again.": "Цей уривок тепер читається інакше, тому його не додано. Перевірте його й додайте знову.",
    "Verse": {
     "in": [

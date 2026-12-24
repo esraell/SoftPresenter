@@ -6,13 +6,15 @@
 // Nothing here is sent to the computer's own Bible page: it asks with bible text, bible search and bible history, which leave
 // that page as it is, and never with bible REFERENCE alone, rows, options, view, books or language, which set it. How this page
 // is laid out (books or history, keys or lists, page or slides) is this page's alone.
-// Show puts the passage open on the screens, and so does a click on a verse, as at the computer: one click, or a double-click where
-// the app's own Show a slide with says so (parts.app). Nothing else here does.
+// A click on a verse puts it on the screens. Where the app's own Show a slide with is A Double-Click (parts.app), the first click only
+// rings it, whatever is on the screens, and the next click on the same verse puts it up, soon or late. Enter, Space and a clicker put up
+// the verse ringed (phBRing). There is no Show key here, and nothing else puts a verse up.
 
 // chapter: what the passage is read in, as bible text gave it. hist: the history as last read, or null; histFor: what was on
 // screen then. drawn: the passage last brought into view.
-// clicked: the verse last clicked, for a double-click.
-const brNow = { clicked: null, chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null, up: null, turned: 0, scrolled: 0 };
+// clicked: the verse the last plain click rang, for the click that puts it up; gone once anything else is looked up or it is up.
+// showed: the last click that put one up, so that the second click of a double-click there does nothing.
+const brNow = { clicked: null, showed: null, was: null, chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null, up: null, turned: 0, scrolled: 0 };
 
 /* ───────── what the app's replies say ───────── */
 // "John 3:16-18", "1. Samuel 3,1-5" → the book, the chapter and its verses; null for a passage over two chapters
@@ -72,22 +74,29 @@ function brDraw() {
   const m = phBR();
   if (!$('brBody')) {
     put('slides', html`<div class="bn-top"><div class="reader-h bi-head bn-head br-head"><div class="bi-look"><input class="field" id="bRef" placeholder="John 3:16 · Пс 22 · or words" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A book, chapter and verse"></div><span id="brKeys" class="br-keys"></span></div><div id="brHead"></div><div id="brSays"></div></div><div id="brBody"></div>`);
-    brNow.drawn = null; brNow.up = phBUp(); $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
-  phBMind(m); brRead();
+    brNow.drawn = null; brNow.up = brNow.was = phBUp(); $('bRef').value = m.typed || (m.found ? m.found.passage : ''); $('bRef').addEventListener('input', () => { phBSet($('bRef').value); brDraw(); }); }
+  phBMind(m); brRead(); brSpent(m);
   const f = m.found, looking = !!m.want, ready = phBReady(), pl = frontPl(), nx = phBNext(), other = !!f && phBTyped() !== f.passage;
   phBPart('brKeys', [looking && phBTyped() === m.want.ref, looking, B().lists, B().view, ready, pl && pl.id], () => html`<button class="btn" data-a="phBLook" ${{ disabled: looking && phBTyped() === m.want.ref }}>${looking ? 'Looking…' : 'Look Up'}</button>
       ${B().lists ? '' : html`<button class="btn" data-a="bibleLists">Books</button>`}${seg([['page', 'Page'], ['slides', 'Slides']], B().view, 'bibleView')}
       <button class="btn bn-addb" data-a="brAdd" data-m="brAdd" title="Right-click for another playlist" ${{ disabled: !ready }}>${I.plus} <span>Add to Playlist</span></button>`);
-  brHead(m, f, other, ready);
+  brHead(m, f, other);
   phBPart('brSays', [m.why, nx], () => [m.why ? html`<p class="br-say" role="status">${m.why}</p>` : '', nx ? html`<p class="br-say br-next">${phBNextSays(nx)}</p>` : '']);
   brBody(m, f); brLeft();
 }
-// What is open, and Show beside it: nothing here changes with what is on screen, so Show stays the same key under a finger
-function brHead(m, f, other, ready) {
+// The words that put a passage up here, by the app's Show a slide with
+const brOneClick = () => (REMOTE.parts.app || {}).slide_click === 'one';
+const phBHeld = () => state.mode !== 'bible' ? PH_B_HELD : brOneClick() ? 'Look up a passage, then click a verse to put it on screen.' : 'Look up a passage, then click a verse twice to put it on screen.';
+const brOn = row => { const up = phBUp(); return !!up && row.slides.some(sl => brSame({ group: '', words: up }, { group: '', words: sl.words })); };
+// The verse ringed has come on screen, from here or anywhere: its ring is spent, so that Space goes on from it
+function brSpent(m) { const up = phBUp(), rose = !!up && up !== brNow.was; brNow.was = up; if (rose && m.picked) { const row = brRows().find(r => r.on); if (row && brOn(row)) m.picked = false; } }
+function brEnter(e) { if (!(e && e.repeat) && phBRing() && !phBR().sent) A.phBShow(); }
+// What is open
+function brHead(m, f, other) {
   const again = f && (other || m.hits) ? html`<button class="btn" data-a="phBAgain">Open Again</button>` : '', n = m.hits ? m.hits.verses.length : 0;
-  phBPart('brHead', m.hits ? ['hits', m.hits.words, n, !!f] : f ? [f.passage, f.bibles, other, ready] : [], () => m.hits
+  phBPart('brHead', m.hits ? ['hits', m.hits.words, n, !!f] : f ? [f.passage, f.bibles, other] : [], () => m.hits
     ? html`<h1 class="bi-title"><span class="rm-content">“${m.hits.words}”</span><span class="pill">${`${n} ${n === 1 ? 'verse' : 'verses'}`}</span><span class="sp"></span>${again}</h1>`
-    : f ? html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span><span class="sp"></span>${again}<button class="btn primary br-show" data-a="phBShow" ${{ disabled: !ready }}><b>Show</b>${ready ? html` <span class="rm-content">${f.passage}</span>` : ''}</button></h1>` : '');
+    : f ? html`<h1 class="bi-title"><span class="rm-content">${f.passage}</span><span class="pill rm-content">${f.bibles.map(b => String(b).toUpperCase()).join(' + ')}</span><span class="sp"></span>${again}</h1>` : '');
 }
 function brBody(m, f) {
   const held = pointerHeld && pointerEl && $('brBody').contains(pointerEl), up = phBUp(), rose = !!up && up !== brNow.up; if (!held || m.hits) brNow.up = up;
@@ -95,11 +104,12 @@ function brBody(m, f) {
     return phBPart('brBody', ['hits', m.hits], () => { brNow.drawn = null; return html`${m.hits.verses.map((v, k) => html`<div class="bi-hit"><button class="verse" data-a="phBHit:${k}"><span class="v">${v.verse}${mixed ? html` ${v.bible}` : ''}</span><span class="t">${v.words}</span></button></div>`)}`; }); }
   // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
   if (held) { renderWaiting = true; return; }
-  if (!f) return phBPart('brBody', ['none'], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>`);
-  const rows = brRows(), live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
-  phBPart('brBody', [f.passage, rows, up, slides], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
+  if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
+    <p class="br-say">${brOneClick() ? 'A click on a verse puts it on the screens.' : 'A click on a verse rings it, and another click on it puts it on the screens.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
+  const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
+  phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
-        return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
+        return html`<button class="verse ${row.slides.some(live) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}" aria-pressed="${row.on}"><span class="v">${row.label}</span><span class="t">${Array.from({ length: many }, (_, n) => { const says = lines.map(l => l[n] || '').filter(Boolean).join(' '); return n ? html`<i>${says}</i>` : says; })}</span></button>`; })}`);
   if (slides) fitAll($('brBody'));
   if (rose) requestAnimationFrame(() => requestAnimationFrame(brClear));      // after the passage below is brought into view
   // The passage is brought into view when it is another, or the chapter has come round it; a verse picked in the chapter on view stays where it was clicked
@@ -158,20 +168,19 @@ document.addEventListener('pointerdown', e => { const now = Date.now(), bare = !
 document.addEventListener('pointermove', e => { if (brPress.on && brFar(e)) brPress.moved = true; }, true);
 const brPlain = (el, ev) => { const p = brPress, on = p.on; p.on = null;      // one press, one click
   return !!ev && !!on && on === el && !p.moved && !brFar(ev) && Date.now() - p.at <= BR_CLICK.held && !(ev.shiftKey || ev.metaKey || ev.ctrlKey || ev.altKey) && (window.getSelection() || { isCollapsed: true }).isCollapsed; };
-// What a click on a verse does, by the app's Show a slide with (slide_click_does, in key_table.rs, which this follows): up, whether
-// this passage is on screen; double, the second click of a double-click; same, its first was on this verse; here, this verse is on
-// screen. Where the app shows the same slide a second time (one click, clicked twice), this sends nothing. Not told, it only picks.
-const brClickDoes = (up, double, same, here) => (REMOTE.parts.app || {}).slide_click === 'one' ? (double ? '' : 'show')
-  : up && double && same && here ? '' : up ? (double && !same ? 'pick' : 'show') : double && same ? 'show' : 'pick';
+// A plain click on a verse. One click: it goes up. A double-click (or not told which): the first click rings it, and the next on the same
+// verse puts it up, for as long as nothing else has been looked up; a verse ringed as it was found hasn't been clicked yet. The second
+// click of a double-click never lands on what the first one did: where that put a verse up, it does nothing.
 A.brVerse = ([n], el, ev) => {
-  const rows = brRows(), row = rows[+n], at = Date.now(), was = brNow.clicked, plain = brPlain(el, ev); brNow.clicked = null; if (!row) return;
+  const rows = brRows(), row = rows[+n], at = Date.now(), m = phBR(), before = brNow.clicked, showed = brNow.showed, plain = brPlain(el, ev); brNow.clicked = brNow.showed = null; if (!row) return;
   if (!plain) return A.brPick([n], el, ev);
-  const ref = brRef(row, row), words = phBUp(), live = r => !!words && r.slides.some(sl => brSame({ group: '', words }, { group: '', words: sl.words })), double = !!was && at - was.at <= BR_CLICK.within && Math.hypot(ev.clientX - was.x, ev.clientY - was.y) <= brPress.still, same = double && was.ref === ref;
-  const does = brClickDoes(rows.some(live), double, same, live(row) || (same && was.does === 'show')); if (!double) brNow.clicked = { ref, at, x: ev.clientX, y: ev.clientY, does };
-  if (does === 'show') brShow(row, ref, at); else if (does) phBAsk(ref);
+  if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
+  const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
+  if (brOneClick() || again) { brNow.showed = { at, x: ev.clientX, y: ev.clientY }; return brShow(row, ref, at); }
+  phBAsk(ref); brNow.clicked = ref;
 };
 // The verse clicked goes up by the mark of its own look-up, and only when that brings the words that were clicked. Read otherwise by
-// now, it is shown here to be read, and Show is there for it a moment later.
+// now, it is shown here to be read, and has its ring a moment later.
 const BR_CHANGED = 'The Bible page at the computer has changed, so nothing was put on screen. Check the passage, then show it again.';
 // The app may have cut a long verse into slides since (it measures a chapter while it is first read): its words are the same when each
 // line, a translation's, reads on from slide to slide as the whole one does, in the same order. Spaces aren't counted: a cut takes one.
