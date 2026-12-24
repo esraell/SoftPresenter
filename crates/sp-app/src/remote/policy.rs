@@ -502,6 +502,53 @@ mod tests {
         }
     }
 
+    /// What the page offers only when the app says it is a Room box (`you.room_box`): the admin may
+    /// send it anywhere, and a room phone at the box. Elsewhere a room phone is refused all but
+    /// what its row gives it at any computer.
+    #[test]
+    fn the_remote_pages_commands_for_a_room_box_are_a_room_phones_there() {
+        use crate::commands::policy::{Why, refused_by_room_box};
+        let at_a_box_alone = [
+            &["video", "level"][..],
+            &["video", "level", "80"],
+            &["song", "new", "Morning Song", "--blank"],
+            &["song", "new", "Morning Song", "--words", "Wake up", "--theme", "theme-uid"],
+            &["song", "new", "Morning Song", "--words", "Wake up", "--playlist", "Sunday", "at", "2"],
+            &["song", "loop", "song-uid", "on"],
+            &["song", "loop", "song-uid", "off"],
+        ];
+        let anywhere = [
+            &["song", "new", "Morning Song", "--words", "Wake up"][..],
+            &["song", "info", "song-uid"],
+            &["song", "info", "song-uid", "author=John Newton", "ccli=22025"],
+            &["song", "theme", "song-uid", "main"],
+            &["song", "theme", "song-uid", "theme-uid"],
+            &["song", "transition", "song-uid", "fade", "0.7"],
+            &["song", "transition", "song-uid", "none"],
+            &["library", "add", "song-uid", "to", "Hymns"],
+            &["audio", "playlists"],
+            &["audio", "playlist", "new", "Walk-in"],
+            &["themes", "--ids"],
+        ];
+        let lines = at_a_box_alone.map(|line| (line, true)).into_iter().chain(anywhere.map(|line| (line, false)));
+        for (line, box_alone) in lines {
+            let sent = line.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+            let at = |role, via, room_box| refused_by_room_box(role, via, room_box, &sent);
+            assert_eq!(refusal(Role::Control, &sent), None, "{line:?}");
+            assert_eq!(refusal(Role::Room, &sent), None, "{line:?} for a room phone");
+            for room_box in [true, false] {
+                assert_eq!(at(Role::Control, Via::Password, room_box), None, "{line:?} with the password");
+            }
+            assert_eq!(at(Role::Room, Via::Paired, true), None, "{line:?} for a phone at a Room box");
+            let elsewhere = at(Role::Room, Via::Paired, false).map(|refused| refused.why);
+            if box_alone {
+                assert!(matches!(elsewhere, Some(Why::RoomAtABox(_))), "{line:?} at another computer: {elsewhere:?}");
+            } else {
+                assert_eq!(elsewhere, None, "{line:?} for a phone at another computer");
+            }
+        }
+    }
+
     /// What the Companion module sends, as a device paired to run the show (its controller.ts
     /// and main.ts): the slides, a layer cleared, the sound desk's readout and its mutes, and the
     /// live values.
