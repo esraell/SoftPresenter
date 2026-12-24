@@ -1073,7 +1073,7 @@ Refused before they reach the app, with words saying so (read as the app would r
 And to keep the app responsive: every message a page sends counts, whatever it is: twenty a
 second (forty in a burst) from one page, past which a command is refused with its id and
 anything else is not answered; at most four commands from a page waiting for the app at once
-(and five more that take something off the screens: `clear`, `message hide`, `prop hide`,
+(and four more that take something off the screens: `clear`, `message hide`, `prop hide`,
 `words hide` and `stage message clear`);
 forty commands a second (eighty in a burst) from every page together. What takes something off
 the screens (the same five) counts against neither, only against a limit of its own for each page,
