@@ -325,7 +325,8 @@ pub enum Reach {
     Everyone,
     /// A page with Control (the password, or paired with editing), not Buttons.
     NotButtons,
-    /// The computer, and agents given Full control (later an Admin role); no page today.
+    /// The computer, and agents given Full control where their own decision lets them
+    /// (`mcp::policy::decide_full`: not one that finishes later, say); no page today.
     Admin,
     /// The computer's own user only: never a page, never an agent.
     Computer,
