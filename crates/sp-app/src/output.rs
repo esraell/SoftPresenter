@@ -2380,6 +2380,11 @@ struct Steady {
     /// What the part below the slide is drawn from: a fade to another slide draws it once for
     /// both only when the other's is the same.
     under: sp_render::UnderOf,
+    /// What the slide's texture was painted from, never drawn again: it holds the slide's
+    /// pictures, so the pictures kept for slides (`sp_render`'s `pictures.rs`) know them to be
+    /// in use for as long as the texture is shown, and don't let them go to make room. It
+    /// shares their pixels, and so takes no memory of its own to speak of.
+    _over: vello::Scene,
 }
 
 /// What a window is shown: a scene painted by the renderer, the plain blend of the two sides of
@@ -6465,7 +6470,7 @@ impl Output {
         let sp_render::Parts { under: below, over, .. } = parts;
         let side =
             self.cache_with(what, |painter, device, queue| painter.cache_split(device, queue, below, &over, w, h))?;
-        Some(Steady { id, size: (w, h), video, side, under })
+        Some(Steady { id, size: (w, h), video, side, under, _over: over })
     }
 
     /// Takes the slide a screen kept over the playing video until the whole drawing under way,

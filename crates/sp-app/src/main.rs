@@ -3410,6 +3410,18 @@ struct DisplaysSeen {
 impl DisplaysSeen {
     /// How long what was seen is used before the system is asked again.
     const KEPT_FOR: Duration = Duration::from_secs(1);
+
+    /// When the loop next looks at the displays by itself, after a pass that used what was seen
+    /// at `seen_at` without asking: no later than `planned`, and no later than the look that
+    /// comes every `every` (`DISPLAYS_LOOK_EVERY`) would be had it been made then. Where the
+    /// system says when the displays change (a Mac, five seconds), a list used again within
+    /// those seconds asks for no look sooner: the operator's window draws its clock once a
+    /// second, and each drawing brought the next look to a second after the last one, so the
+    /// displays were asked about every second though the backstop is five. Elsewhere `every` is
+    /// as long as the list is kept, and nothing changes.
+    fn look_again_at(planned: Instant, seen_at: Instant, every: Duration) -> Instant {
+        planned.min(seen_at + Self::KEPT_FOR.max(every))
+    }
 }
 
 /// The displays the operator works on, by their place in `monitors`: the one the home window is
@@ -15680,8 +15692,9 @@ impl App {
             // another display) is never left until something else happens. That look is the
             // loop's (`look_at_displays`), which draws nothing unless it finds a difference:
             // drawing the window again for it drew a window that shows the clock twice a second.
-            let due = seen.at + DisplaysSeen::KEPT_FOR;
-            running.displays_look_at = running.displays_look_at.min(due);
+            // (No sooner than the loop's own looks come: `DisplaysSeen::look_again_at`.)
+            running.displays_look_at =
+                DisplaysSeen::look_again_at(running.displays_look_at, seen.at, DISPLAYS_LOOK_EVERY);
         }
         // Automatic screens given a display, and old display names made new, saved so. Not in a
         // screens-only copy: a box's screen left to choose for itself keeps filling its first
@@ -20449,6 +20462,12 @@ impl App {
         {
             parts.set_up.stirred();
         }
+        // The window moved, perhaps to another display, which changes where the operator works
+        // and so which displays the screens may fill: looked at within a second, as it always
+        // was, where the loop's own looks are further apart (a Mac).
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            running.displays_look_at = running.displays_look_at.min(Instant::now() + DisplaysSeen::KEPT_FOR);
+        }
         // A key pressed while what the window was given before it may change where it goes, and
         // is still waiting to be drawn: the window draws it first, here, within the event (as a
         // resize does), so the key goes where the keys before it left the keyboard
@@ -21511,6 +21530,8 @@ fn main() -> ExitCode {
     // Picture objects on slides are read from the app's Images folder.
     sp_render::set_picture_loader(images::load);
     sp_render::set_small_picture_loader(images::load_at);
+    // How much is kept of them follows this computer's memory.
+    sp_render::keep_pictures_for(picture_reading::memory_in_all());
     // Large font files are mapped from private copies in the app's caches folder.
     sp_render::copy_large_fonts_into_caches();
     // The operator's window draws a placeholder for a web page box with no picture yet; the
@@ -22120,6 +22141,29 @@ fn kept_ndi_at(media: &[MediaItem], (id, kept): &(Uuid, sp_model::NdiMedia)) -> 
 
 #[cfg(test)]
 mod tests {
+    /// A pass that uses the list of displays it already has (every drawing of the operator's
+    /// window does, and its clock draws it once a second) asks for no look at the displays
+    /// sooner than the loop's own looks come: on a Mac, where the system says when they change
+    /// and the loop looks every five seconds, each such pass brought the next look to a second
+    /// after the last, so the loop woke for the displays every second. Where the loop looks
+    /// every second anyway (Windows, Linux), the look still comes a second after the list was
+    /// seen.
+    #[test]
+    fn a_list_of_displays_used_again_brings_no_look_sooner_than_the_loops_own() {
+        use std::time::{Duration, Instant};
+        let seen_at = Instant::now();
+        let (second, five) = (Duration::from_secs(1), Duration::from_secs(5));
+        let planned = seen_at + five;
+        assert_eq!(super::DisplaysSeen::look_again_at(planned, seen_at, five), planned, "a Mac: not a second on");
+        assert_eq!(super::DisplaysSeen::look_again_at(seen_at + five, seen_at, second), seen_at + second);
+        // A look already due sooner stays where it is (the window was moved: `window_event`).
+        let soon = seen_at + Duration::from_millis(300);
+        assert_eq!(super::DisplaysSeen::look_again_at(soon, seen_at, five), soon);
+        // A list seen a while ago and used again never puts the look off.
+        let later = seen_at + Duration::from_secs(4);
+        assert_eq!(super::DisplaysSeen::look_again_at(later + five, seen_at, five), seen_at + five);
+    }
+
     /// Two kept in "Not saved" under one name in the same second (songs with the same title, or
     /// themes) are both there, each with its own words.
     #[test]

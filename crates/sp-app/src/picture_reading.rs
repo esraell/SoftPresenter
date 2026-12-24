@@ -137,7 +137,7 @@ fn share(memory: u64, makes_room: bool) -> u64 {
 }
 
 /// The memory this computer has, where it says.
-fn memory_in_all() -> Option<u64> {
+pub(crate) fn memory_in_all() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         Some(sp_video::memory_in_all())
