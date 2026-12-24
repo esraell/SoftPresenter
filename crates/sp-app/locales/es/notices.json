@@ -1,5 +1,5 @@
 {
-  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. notices.capture.refused changed on 23 December 2026 and is not yet read by a native speaker.",
+  "_note": "Español de España; see topbar.json. The notices list (its button, Clear All, Reload and Keep mine, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs, bundles, presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. Where lang-tables.js of the design has a row (Notices, Clear All, Reload, Keep mine), its Spanish is used. Changed or new on 23 December 2026 and not yet read by a native speaker: notices.capture.refused, notices.media.picture_not_read, notices.images.not_read_yet.",
   "notices.ask.reload": "Recargar",
   "notices.ask.keep_mine": "Mantener la mía",
   "notices.button.question": "Hay una pregunta esperando: haz clic para responderla",
@@ -61,6 +61,7 @@
   "notices.images.no_folder": "No se pudo crear la carpeta de imágenes: {error}",
   "notices.images.not_picture": "{name}: no es una imagen que SoftPresenter pueda abrir ({error}).",
   "notices.images.not_copied": "No se pudo copiar {name}: {error}",
+  "notices.images.not_read_yet": "{name}: su imagen aún no se ha leído. Vuelve a intentarlo en un momento.",
   "notices.find.bible_tag": "BIBLIA",
   "notices.find.bible_tag.from": "BIBLIA · {bible}",
   "notices.find.nothing_in": "No hay nada con esas palabras en {bible}.",
