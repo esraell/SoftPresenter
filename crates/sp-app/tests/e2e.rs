@@ -8041,9 +8041,19 @@ fn ndi_lines(log: &str, name: &str) -> Vec<(u32, u32, u32, Option<f64>)> {
 /// after, so unless the window is asked again the slide stays on the screen after the Clear.
 #[test]
 fn a_window_whose_late_picture_never_came_is_asked_again() {
-    let name = "a_window_whose_late_picture_never_came_is_asked_again";
+    a_window_given_no_picture_is_asked_again("a_window_whose_late_picture_never_came_is_asked_again", 1000);
+}
+
+/// The same, refused while the screens still wait for the window: it was never late.
+#[test]
+fn a_window_refused_its_picture_at_once_is_asked_again() {
+    a_window_given_no_picture_is_asked_again("a_window_refused_its_picture_at_once_is_asked_again", 0);
+}
+
+/// Clears the words as a window is given no picture, `after_ms` after it asked.
+fn a_window_given_no_picture_is_asked_again(name: &str, after_ms: u32) {
     let Some(run) = Run::new(name) else { return };
-    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", "1000@6:none")]);
+    let copy = run.start(&[("SOFTPRESENTER_HOLD_WINDOW_PICTURE", &format!("{after_ms}@6:none"))]);
     let file = run.file("Hill Road.txt");
     std::fs::write(&file, song_text(&[("Verse 1", "Morning light on the hill")])).expect("the song's file");
     copy.ok(&["song", "import", &file.to_string_lossy()]);
@@ -8056,7 +8066,9 @@ fn a_window_whose_late_picture_never_came_is_asked_again() {
     std::thread::sleep(Duration::from_secs(5));
     let quitted = copy.quit();
     let after = quitted.log.get(from..).unwrap_or_default();
-    assert!(after.contains("was not given its next picture"), "the window was not late{}", run.context());
+    // (The screens' thread waits 50 ms for a window.)
+    let late = after.contains("was not given its next picture");
+    assert_eq!(late, after_ms > 50, "whether the window was late{}", run.context());
     assert!(
         after.contains("a window is asked for a picture after the one that never came"),
         "nobody asked again: the slide stays on the screen{}",

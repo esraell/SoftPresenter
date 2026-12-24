@@ -720,12 +720,63 @@ const GIVEN_UP_AGAIN_AFTER: Duration = Duration::from_secs(5);
 /// one refresh of a 60 Hz screen.
 const UNDRAWN_PAUSE: Duration = Duration::from_millis(16);
 
-/// How long a window's X that couldn't be shown (the window wasn't given its next picture in
-/// time, say), or a picture the window is owed, waits before it is shown again, and how many
-/// times it is tried: an X left behind would stay on the room's screen until the next slide,
-/// and so would a slide that was cleared.
-const CLOSE_AGAIN_AFTER: Duration = Duration::from_millis(100);
-const CLOSE_TRIES: u8 = 5;
+/// How long a window that was refused a picture to draw into waits before it is asked again, and
+/// how many times it is: a slide that was cleared would stay on the room's screen until the
+/// next is shown, and so would the window's X.
+const OWED_AGAIN_AFTER: Duration = Duration::from_millis(100);
+const OWED_TRIES: u8 = 5;
+
+/// What a window is owed of the picture painted for it: nothing, or that picture, because it
+/// never reached the window. Every answer of the window is heard here (`show_in_window`), and
+/// `Output::show_windows_again` pays it, always with the newest picture painted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Owed {
+    /// Since when. `None` when nothing is owed.
+    since: Option<Instant>,
+    /// How many times one after another the window has been refused a picture to draw into.
+    tries: u8,
+    /// When it is shown again. `None` for a window that is late: its thread says when its next
+    /// picture has come.
+    again_at: Option<Instant>,
+}
+
+impl Owed {
+    /// How it went to show the window the picture painted for it.
+    fn hear(&mut self, shown: Result<(), NotShown>, now: Instant) {
+        match shown {
+            // One that is covered is drawn, or owed its picture, once it is uncovered
+            // (`Output::uncovered`): asked before, it would only say the same.
+            Ok(()) | Err(NotShown::Covered) => *self = Owed::default(),
+            // The tries stay counted: what the window answers once its picture comes, or
+            // doesn't, is heard as any other answer.
+            Err(NotShown::Late) => self.owe(now),
+            Err(NotShown::TimedOut | NotShown::SetUp) if self.tries < OWED_TRIES => {
+                self.owe(now);
+                self.tries += 1;
+                self.again_at = Some(now + OWED_AGAIN_AFTER);
+            }
+            // (With its tries used up it is asked again with the next picture.)
+            Err(NotShown::TimedOut | NotShown::SetUp) => (self.since, self.again_at) = (None, None),
+        }
+    }
+
+    /// It is to be shown the picture it has, at the next chance.
+    fn owe(&mut self, now: Instant) {
+        self.since.get_or_insert(now);
+        self.again_at = None;
+    }
+
+    /// Another picture has been painted for it, or its X is another: it gets all its tries.
+    fn anew(&mut self) {
+        self.tries = 0;
+        self.again_at = None;
+    }
+
+    /// Whether it may be shown again now, as far as the time set for that goes.
+    fn may_try(&self, now: Instant) -> bool {
+        self.again_at.is_none_or(|at| at <= now)
+    }
+}
 
 /// Why a screen is not showing what it was last asked to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -2325,7 +2376,7 @@ struct Target {
     state: Shown,
     /// Since when the window has been passed over, its next picture not having come in time
     /// (see `output/next_picture.rs`), and whether the log has been told: it is, once the
-    /// picture is as late as a display keeping up never is.
+    /// picture is as late as a display keeping up never is. (`owed` says what follows from it.)
     passed_over: Option<Instant>,
     passed_over_said: bool,
     /// The X the window is to show over its picture, the X it last showed, and what lays it
@@ -2333,12 +2384,8 @@ struct Target {
     close: Option<crate::close_button::Drawn>,
     close_shown: Option<crate::close_button::Drawn>,
     close_mark: Arc<sp_render::CloseMark>,
-    /// How many times the picture painted last, or the X as it is now, couldn't be shown again
-    /// (see `CLOSE_TRIES`).
-    close_tries: u8,
-    /// The window was uncovered while a fade was under way, or was given no picture when it was
-    /// owed one: it is shown again the picture it has (see `Output::show_windows_again`).
-    uncovered: bool,
+    /// What the window is owed of the picture painted last (see `Output::show_windows_again`).
+    owed: Owed,
     /// Testing aid: SOFTPRESENTER_OUTPUT_PANIC's `present` (see `PretendPanic`): the thread
     /// panics with this window's next picture in hand.
     pretend_panic: bool,
@@ -2985,10 +3032,8 @@ struct Output {
     windows_behind: Option<Behind>,
     /// When the next step of a fade or a build is due, if no window paces it (`pace_steps`).
     step_due: Option<Instant>,
-    /// What draws the windows' X, one for each format of window (see `add_surface`), and when
-    /// an X that couldn't be shown is tried again.
+    /// What draws the windows' X, one for each format of window (see `add_surface`).
     close_marks: Vec<Arc<sp_render::CloseMark>>,
-    close_again_at: Option<Instant>,
     /// What copies a painted picture into a window's, one for each format of window, made with
     /// the first window of that format (see `add_surface`).
     blitters: Vec<(wgpu::TextureFormat, Arc<wgpu::util::TextureBlitter>)>,
@@ -3703,7 +3748,6 @@ impl Output {
             windows_behind: None,
             step_due: None,
             close_marks: Vec::new(),
-            close_again_at: None,
             blitters: Vec::new(),
             device,
             queue,
@@ -3734,8 +3778,8 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
         let polled = Instant::now();
         let _ = output.device.poll(wgpu::PollType::Poll);
         output.held.since(Part::Poll, For::Nothing, polled);
-        // A window's X that couldn't be shown a moment ago is tried again.
-        if output.close_again_at.is_some_and(|at| at <= Instant::now()) {
+        // A window refused a picture to draw into a moment ago is asked again.
+        if output.owed_again_in().is_some_and(|due| due.is_zero()) {
             output.show_windows_again();
         }
         // What the operator has asked for meanwhile comes first: it is drawn below, in place
@@ -3822,11 +3866,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
             };
             // No longer than until a picture the GPU was too slow with is due again.
             let wait = output.draw_again_in().map_or(wait, |due| wait.min(due));
-            match output.idle_for(wait, rx) {
+            // Nor than until a window is due to be asked again: the top of the loop does that.
+            let owed = output.owed_again_in().filter(|due| *due < wait);
+            match output.idle_for(owed.unwrap_or(wait), rx) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => {
                     // Woken for that picture: it redraws every screen, the time included.
-                    if output.draw_again_if_due() {
+                    if output.draw_again_if_due() || owed.is_some() {
                         continue;
                     }
                     // A new picture of the video redraws what shows it, and the time on the
@@ -4171,7 +4217,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 OutputMsg::CloseButton { id, drawn } => {
                     if let Some(target) = output.targets.iter_mut().find(|target| target.id == id) {
                         target.close = drawn;
-                        target.close_tries = 0;
+                        target.owed.anew();
                         close_changed = true;
                     }
                 }
@@ -4703,13 +4749,12 @@ impl Output {
             state: Shown::default(),
             passed_over: None,
             passed_over_said: false,
-            uncovered: false,
+            owed: Owed::default(),
             pretend_panic: false,
             picture_in_hand: false,
             close: None,
             close_shown: None,
             close_mark,
-            close_tries: 0,
         });
     }
 
@@ -4877,13 +4922,12 @@ impl Output {
                 state: Shown::default(),
                 passed_over,
                 passed_over_said,
-                uncovered: false,
+                owed: Owed::default(),
                 pretend_panic: false,
                 picture_in_hand: false,
                 close,
                 close_shown: None,
                 close_mark,
-                close_tries: 0,
             });
         }
         // A video behind the slide lends the picture it shows now once more: its texture was
@@ -7418,16 +7462,18 @@ impl Output {
 
     /// How long the thread may sleep with nothing to draw before it must look again: not at
     /// all (`None`) unless the GPU still holds memory the painter gave back (`rested` is
-    /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window's
-    /// X that couldn't be shown is to be tried again.
+    /// false), a picture the GPU was too slow with is waiting to be drawn again, or a window
+    /// refused a picture to draw into is to be asked again.
     fn look_again_in(&self, rested: bool) -> Option<Duration> {
         let for_memory = (!rested).then_some(GPU_LOOK_AGAIN);
-        [for_memory, self.draw_again_in(), self.close_again_in()].into_iter().flatten().min()
+        [for_memory, self.draw_again_in(), self.owed_again_in()].into_iter().flatten().min()
     }
 
-    /// How long until a window's X that couldn't be shown is tried again, if one is to be.
-    fn close_again_in(&self) -> Option<Duration> {
-        self.close_again_at.map(|at| at.saturating_duration_since(Instant::now()))
+    /// How long until a window refused a picture to draw into is asked again, if one is to be.
+    /// (One that is fading is shown its next step.)
+    fn owed_again_in(&self) -> Option<Duration> {
+        let at = self.targets.iter().filter(|target| target.fade.is_none()).filter_map(|target| target.owed.again_at);
+        Some(at.min()?.saturating_duration_since(Instant::now()))
     }
 
     /// How long until a picture the GPU was too slow with, NDI pictures lost on their way back
@@ -7530,7 +7576,7 @@ impl Output {
         if let Some(more) = target.trouble.over() {
             crate::applog::event("output", &format!("The output draws again, after {more} more frames not drawn"));
         }
-        target.close_tries = 0;
+        target.owed.anew();
         if show_in_window(device, queue, target, &view, see_through.map(solid_fill), held, until) {
             round.presented = true;
         }
@@ -7553,8 +7599,9 @@ impl Output {
             self.draw(false);
             return;
         }
+        let now = Instant::now();
         for target in &mut self.targets {
-            target.uncovered = true;
+            target.owed.owe(now);
         }
         self.show_windows_again();
         self.draw_when_faded = true;
@@ -7612,23 +7659,21 @@ impl Output {
     /// Shows again, in each window that is owed it, the picture it already has: one copy into
     /// the window, nothing painted. A window is owed it when its X is to look different from
     /// the X it shows (see `close_button`), or when it was passed over, its next picture not
-    /// having come in time (see `output/next_picture.rs`): the picture painted for it then, or
-    /// a newer one since, is in its texture and never reached it. Without this a window passed
-    /// over at a fade's last step went on showing a step of the fade, and one passed over at a
+    /// having come in time (see `output/next_picture.rs`), or was refused one (see [`Owed`]):
+    /// the picture painted for it then, or a newer one since, is in its texture and never
+    /// reached it. Without this a window passed over at a fade's last step went on showing a step of the fade, and one passed over at a
     /// cut the slide before, until something else was drawn. Not in a window that is fading,
     /// whose steps show it; nor in one with no picture painted yet, which shows it with its
     /// first. What couldn't be shown is tried again a few times, a moment apart; a window
     /// still waiting for its next picture is shown when that comes (its thread says so). A
     /// window uncovered during a fade is owed it too (see `uncovered`).
     fn show_windows_again(&mut self) {
-        self.close_again_at = None;
         let until = self.windows_until();
         for index in 0..self.targets.len() {
-            let uncovered = std::mem::take(&mut self.targets[index].uncovered);
             let target = &self.targets[index];
-            let close_due = target.close != target.close_shown && target.close_tries < CLOSE_TRIES;
-            let owed = uncovered || target.passed_over.is_some();
-            if !(close_due || owed) || target.fade.is_some() {
+            let close_due = target.close != target.close_shown && target.owed.tries < OWED_TRIES;
+            let owed = target.owed;
+            if !(close_due || owed.since.is_some()) || !owed.may_try(Instant::now()) || target.fade.is_some() {
                 continue;
             }
             // A key shows its fill's picture as a key; any other window its own picture, solid
@@ -7638,24 +7683,27 @@ impl Output {
                 Some(fill) => (fill, Some(Solid::Key)),
                 None => (index, self.see_through(id).map(solid_fill)),
             };
-            let Some(source) = self.targets.get(from) else { continue };
-            if source.shown.is_none() || source.state != Shown::default() {
+            let source = self.targets.get(from);
+            let Some(source) = source.filter(|has| has.shown.is_some() && has.state == Shown::default()) else {
+                // (Nothing to show it yet: it is shown the picture painted next, as any is.)
+                self.targets[index].owed.again_at = None;
                 continue;
-            }
+            };
             let picture = source.texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let Output { device, queue, targets, held, close_again_at, .. } = self;
+            let Output { device, queue, targets, held, .. } = self;
             let target = &mut targets[index];
-            // (One still waiting for its next picture costs no try: it is shown when that comes.)
-            // The window system may have given up on that one instead: the window is still owed.
-            if !show_in_window(device, queue, target, &picture, solid, held, until)
-                && (close_due || owed)
-                && target.passed_over.is_none()
+            if show_in_window(device, queue, target, &picture, solid, held, until)
+                && owed.tries > 0
+                && let Some(since) = owed.since
             {
-                target.close_tries = target.close_tries.saturating_add(1);
-                if target.close_tries < CLOSE_TRIES {
-                    target.uncovered = owed;
-                    *close_again_at = Some(Instant::now() + CLOSE_AGAIN_AFTER);
-                }
+                crate::applog::event(
+                    "output",
+                    &format!(
+                        "The window of \"{}\" was refused a picture to draw into, and shows what it was owed {} ms later.",
+                        target.name,
+                        since.elapsed().as_millis()
+                    ),
+                );
             }
         }
     }
@@ -7676,7 +7724,7 @@ impl Output {
         for key in keys {
             let target = &mut targets[key];
             target.state.painted();
-            target.close_tries = 0;
+            target.owed.anew();
             if show_in_window(device, queue, target, &picture, Some(Solid::Key), held, until) {
                 round.presented = true;
             }
@@ -7803,9 +7851,9 @@ fn see_through_content(content: Content, mut plain: impl FnMut(&Arc<Theme>) -> A
 /// Shows a painted picture in a screen's window: through a solid pass when `solid` asks (a
 /// see-through picture, which a window shows solid, or a key), else as it is. True when it
 /// reached the window; false when the window could not take it this time (its surface is set
-/// up again, it is hidden, or its next picture has not come), and the next picture tries
-/// again. `until` is how long this pass may wait for its windows' next pictures while NDI or
-/// DeckLink are drawn for too (`Output::windows_until`).
+/// up again, it is hidden, or its next picture has not come), and what it is owed then is
+/// noted ([`Owed`]). `until` is how long this pass may wait for its windows' next pictures while
+/// NDI or DeckLink are drawn for too (`Output::windows_until`).
 fn show_in_window(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -7817,6 +7865,7 @@ fn show_in_window(
 ) -> bool {
     let shown = show_in_window_timed(device, queue, target, picture, solid, held, until);
     held.window_shown(shown.is_ok());
+    target.owed.hear(shown, Instant::now());
     if let Err(why) = shown {
         crate::reports::stats::bump(why.count());
     }
@@ -8028,6 +8077,58 @@ fn capture_wanted() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refused at once, with no wait that ran out before it, a window is owed its picture all the
+    /// same: it is asked again a moment later, a few times, and not in a loop after that.
+    #[test]
+    fn a_window_refused_its_picture_is_owed_it_and_asked_again_a_few_times() {
+        for why in [NotShown::TimedOut, NotShown::SetUp] {
+            let now = Instant::now();
+            let mut owed = Owed::default();
+            for _ in 0..OWED_TRIES {
+                owed.hear(Err(why), now);
+                assert_eq!((owed.since, owed.again_at), (Some(now), Some(now + OWED_AGAIN_AFTER)), "{why:?}");
+                assert!(!owed.may_try(now) && owed.may_try(now + OWED_AGAIN_AFTER));
+            }
+            owed.hear(Err(why), now);
+            assert_eq!((owed.since, owed.again_at), (None, None), "{why:?}");
+            // The next picture painted gets its own tries; shown, nothing is owed.
+            owed.anew();
+            owed.hear(Err(why), now);
+            assert_eq!((owed.since, owed.tries), (Some(now), 1));
+            owed.hear(Ok(()), now);
+            assert_eq!(owed, Owed::default());
+        }
+    }
+
+    /// Late alone, a window waits for its thread, with no time set. Late before each time the
+    /// system gives up, it still counts its tries, so it isn't asked for ever.
+    #[test]
+    fn a_late_window_waits_for_its_thread_and_keeps_its_tries() {
+        let now = Instant::now();
+        let mut owed = Owed::default();
+        owed.hear(Err(NotShown::Late), now);
+        assert_eq!(owed, Owed { since: Some(now), tries: 0, again_at: None });
+        for tries in 1..=OWED_TRIES {
+            owed.hear(Err(NotShown::TimedOut), now);
+            assert_eq!((owed.tries, owed.again_at), (tries, Some(now + OWED_AGAIN_AFTER)));
+            owed.hear(Err(NotShown::Late), now);
+            assert_eq!(owed, Owed { since: Some(now), tries, again_at: None });
+        }
+        owed.hear(Err(NotShown::TimedOut), now);
+        assert_eq!((owed.since, owed.again_at), (None, None));
+    }
+
+    /// The system says when a covered window is uncovered, and it is drawn, or owed its picture, then.
+    #[test]
+    fn a_covered_window_owes_nothing_until_it_is_uncovered() {
+        let now = Instant::now();
+        let mut owed = Owed::default();
+        owed.hear(Err(NotShown::Covered), now);
+        assert_eq!(owed, Owed::default());
+        owed.owe(now);
+        assert!(owed.since.is_some() && owed.may_try(now));
+    }
 
     /// The start's hand-off on OpenGL: a wait for the other thread's painters ends when they are
     /// said to be made, when the other end is let go without it (not made), or after `most`, as
