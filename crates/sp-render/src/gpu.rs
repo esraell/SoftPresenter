@@ -2249,6 +2249,38 @@ mod tests {
         assert!(!shows_nothing(&cut, false), "anything but plain fills is the renderer's");
     }
 
+    /// Words with nothing under them, as on a see-through screen, are something to be seen.
+    #[test]
+    fn words_alone_are_never_nothing() {
+        use sp_model::{Object, Rgba, Role, Slide, Theme};
+        let slide = Slide::new(vec![Object::text(Role::primary(), "Grace")]);
+        let mut fonts = crate::Fonts::bundled_only();
+        let white = Rgba { r: 255, g: 255, b: 255, a: 255 };
+        for fill in [white, Rgba { r: 0, g: 0, b: 0, a: 255 }] {
+            let mut theme = Theme::builtin();
+            for look in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+                (look.fill, look.outline_width, look.shadow) = (fill, 0.0, false);
+            }
+            let layers = crate::Layers {
+                media: None,
+                ndi_media: None,
+                media_fit: sp_model::ImageFit::Fill,
+                slide: Some(&slide),
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                announcement: None,
+                waiting: None,
+                placement: crate::Placement::default(),
+            };
+            let words = crate::build_layer_parts(&mut fonts, &layers, &theme, 1920, 1080).over;
+            assert!(!shows_nothing(&words, true), "{fill:?} on clear");
+            assert!(fill != white || !shows_nothing(&words, false), "white on black");
+        }
+    }
+
     #[test]
     fn a_processor_painted_moving_picture_stays_while_a_scene_holds_it() {
         let mut kept = KeptMoving {

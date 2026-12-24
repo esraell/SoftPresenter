@@ -11404,6 +11404,10 @@ impl Output {
 
     /// Paints or blends a picture and shows it on one screen, as `present` says.
     fn present_draw(&mut self, index: usize, draw: Draw<'_>, pace: Pace) -> Result<(), Why> {
+        // (Whether the GPU did a plain clear is asked of nobody: `Why::Cleared`.)
+        let clears = pace == Pace::Whole && self.only_clears(index, &draw);
+        let trouble = self.round.slow || self.round.failed;
+        self.targets[index].debt.drawing(clears, trouble);
         let shown = self.show_draw(index, draw, pace);
         if let Some(target) = self.targets.get_mut(index) {
             target.debt.hear(shown, pace, Instant::now());
@@ -11411,6 +11415,12 @@ impl Output {
         // A window given no picture to draw into, or not yet, owes one but has it painted: what
         // the next fade starts from is in its texture.
         if matches!(shown, Err(Why::NoPicture | Why::Late)) { Ok(()) } else { shown }
+    }
+
+    /// Whether a picture for the screen at `index` is nothing but a clear (`Painter::paint`).
+    fn only_clears(&self, index: usize, draw: &Draw<'_>) -> bool {
+        let on_clear = self.see_through(self.targets[index].id).is_some();
+        matches!(draw, Draw::Scene(scene) if sp_render::shows_nothing(scene, on_clear))
     }
 
     /// `present_draw`'s work: whether the screen shows the picture now, or why it owes it.
@@ -11423,12 +11433,7 @@ impl Output {
         // (Nor does a screen with nothing on it, which is only cleared: `Painter::paint`.)
         // A see-through screen is painted on clear, and shown solid as its alpha says.
         let see_through = self.see_through(id);
-        let asks_nothing = match &draw {
-            Draw::Blend(..) => true,
-            Draw::Scene(scene) => sp_render::shows_nothing(scene, see_through.is_some()),
-            _ => false,
-        };
-        if self.round.slow && !asks_nothing {
+        if self.round.slow && !matches!(draw, Draw::Blend(..)) && !self.only_clears(index, &draw) {
             return Err(Why::Slow);
         }
         // A screen on planes is shown a picture painted on the processor, and a fade between
@@ -14666,6 +14671,29 @@ mod tests {
             assert_eq!(output.present(0, &black(64, 36), Pace::Whole), Ok(()));
             assert!(!lit(&output, 0) && !output.targets[0].debt.owes());
         }
+    }
+
+    /// The graphics drop the clear as they dropped the picture before it, and nobody hears of it:
+    /// the slide stayed on the screen for good. It is cleared again a moment later.
+    #[test]
+    fn a_clear_dropped_with_the_picture_before_it_is_made_again() {
+        let test = "a_clear_dropped_with_the_picture_before_it_is_made_again";
+        let Some(mut output) = failing_after_a_slide(test, 0.0) else { return };
+        output.frame = frame_with(&slide_saying("Mercy"));
+        output.draw(true);
+        assert!(output.targets[0].debt.owes(), "dropped");
+        // The clear goes to a texture that is then taken away: this one still has the slide.
+        let fresh = target_texture(&output.device, 64, 36);
+        let kept = std::mem::replace(&mut output.targets[0].texture, fresh);
+        output.frame.slide = None;
+        output.draw(true);
+        output.targets[0].texture = kept;
+        assert!(lit(&output, 0) && !output.targets[0].debt.owes());
+        let due = output.debt_due_at().expect("it is cleared again");
+        output.pay_debts(due);
+        assert!(!lit(&output, 0));
+        output.pay_debts(Instant::now() + 2 * GIVEN_UP_AGAIN_AFTER);
+        assert_eq!(output.debt_due_at(), None, "then it rests");
     }
 
     /// A slide owed is another thing: the last picture stays, and it is shown when it can be.
