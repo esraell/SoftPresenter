@@ -309,7 +309,6 @@
   "notices.video.checking": "{name} wird noch geprüft und kann deshalb noch nicht gezeigt werden.",
   "notices.video.many_silent": ["{n} Video läuft auf diesem Computer ohne seinen Ton.", "{n} Videos laufen auf diesem Computer ohne ihren Ton."],
   "notices.media.locate_not_media": "Diese Datei ist weder ein Bild noch ein Video.",
-  "notices.media.no_av1": "Dieser Computer kann kein AV1-Video abspielen. Speichere es als H.264 (.mp4) und füge es wieder hinzu.",
   "notices.media.video_behind_large": "{name}: Dieser Computer kommt mit diesem Video nicht mit, deshalb ruckelt es auf den Bildschirmen. Speichere es in 1080p und füge es wieder hinzu.",
   "notices.media.video_behind_format": "{name}: Dieser Computer kommt mit diesem Video nicht mit, deshalb ruckelt es auf den Bildschirmen. Speichere es als H.264 (.mp4) und füge es wieder hinzu.",
   "notices.media.video_behind_smaller": "{name}: Dieser Computer kommt mit diesem Video nicht mit, deshalb ruckelt es auf den Bildschirmen. Schließe andere Programme oder nimm ein kleineres Video.",

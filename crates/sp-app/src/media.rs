@@ -876,16 +876,11 @@ pub fn needs_missing_ffmpeg(path: &Path) -> bool {
     is_video(path) && !system && !sp_video::ffmpeg_found()
 }
 
-/// What a player says is wrong with a video, in the operator's language where the app has the words.
+/// What a player says is wrong with a video, in the operator's language where the app has the words:
+/// the check's own, so that a video told of by both is told of once.
 pub(crate) fn player_problem(problem: String) -> String {
-    match problem.strip_suffix(sp_video::NO_AV1) {
-        Some(name) => format!(
-            "{name}{}",
-            t(
-                "notices.media.no_av1",
-                "this computer can\u{2019}t play AV1 video. Save it as H.264 (.mp4) and add it again.",
-            )
-        ),
+    match problem.strip_suffix(sp_video::NO_AV1).and_then(|start| start.strip_suffix(": ")) {
+        Some(name) => crate::media_check::Cant::NoDecoder("AV1".to_owned()).said(name),
         None => problem,
     }
 }

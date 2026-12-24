@@ -309,7 +309,6 @@
   "notices.video.checking": "{name} todavía se está comprobando, así que aún no se puede mostrar.",
   "notices.video.many_silent": ["{n} vídeo se reproduce sin su sonido en este ordenador.", "{n} vídeos se reproducen sin su sonido en este ordenador."],
   "notices.media.locate_not_media": "Ese archivo no es una imagen ni un vídeo.",
-  "notices.media.no_av1": "este ordenador no puede reproducir vídeo AV1. Guárdalo como H.264 (.mp4) y vuelve a añadirlo.",
   "notices.media.video_behind_large": "{name}: este ordenador no puede con este vídeo, así que va a tirones en las pantallas. Guárdalo a 1080p y vuelve a añadirlo.",
   "notices.media.video_behind_format": "{name}: este ordenador no puede con este vídeo, así que va a tirones en las pantallas. Guárdalo como H.264 (.mp4) y vuelve a añadirlo.",
   "notices.media.video_behind_smaller": "{name}: este ordenador no puede con este vídeo, así que va a tirones en las pantallas. Cierra otros programas o usa un vídeo más pequeño.",

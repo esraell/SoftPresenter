@@ -4270,7 +4270,8 @@ fn a_video_that_plays_on_with_no_picture_goes_to_ffmpeg_and_is_remembered() {
 }
 
 /// An AV1 video where neither the system nor FFmpeg has a decoder for it is refused with that and what
-/// to do about it, not left black.
+/// to do about it, not left black. The check at its adding and the player say it in the same words, so
+/// it is told of once.
 #[test]
 fn an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why() {
     let name = "an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why";
@@ -4285,9 +4286,13 @@ fn an_av1_video_on_a_computer_with_no_decoder_for_it_is_refused_with_why() {
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     let _ = copy.sp(&["media", "show", "downloaded"]);
     wait_until(&run, "the operator told why", Duration::from_secs(10), || {
-        let notices = copy.ok(&["notices"]).data.to_string();
-        notices.contains("Downloaded.mp4: this computer can\u{2019}t play AV1 video. Save it as H.264 (.mp4)")
+        notices_said(&copy).iter().any(|text| text.contains("Downloaded.mp4"))
     });
+    std::thread::sleep(Duration::from_secs(4));
+    let mut said = notices_said(&copy);
+    said.retain(|text| text.contains("Downloaded.mp4"));
+    let why = "Downloaded.mp4: this computer can't play AV1 video. Save it as H.264 (.mp4) and add it again.";
+    assert_eq!(said, [why], "{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
