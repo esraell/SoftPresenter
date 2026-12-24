@@ -37,9 +37,8 @@ pub fn volume(state: Option<&HomeState>, quiet: bool, place: Place) -> f32 {
     if quiet || muted { 0.0 } else { f32::from(level.min(100)) / 100.0 }
 }
 
-/// Opens a video, paused, as loud as `volume` says: the app opens one here,
-/// or in [`open_beside`].
-/// Its pictures are lent as `lend` says.
+/// Opens a video, paused, as loud as `volume` says: the app opens one here, or
+/// in [`open_beside`]. Its pictures are lent as `lend` says.
 pub fn open(
     path: &Path,
     lend: sp_video::Lend,

@@ -462,6 +462,18 @@ pub(crate) fn whole_media(slide: &Slide, file: &str) -> Option<sp_model::ImageFi
     }
 }
 
+/// A [`media_slide`] with its file filling the screen as `fit` says; `None` when it does already.
+fn refitted(slide: &Slide, fit: sp_model::ImageFit) -> Option<Slide> {
+    let mut slide = slide.clone();
+    let mut changed = false;
+    for object in &mut slide.objects {
+        if let sp_model::ObjectKind::Image { fit: was, .. } = &mut object.kind {
+            changed |= std::mem::replace(was, fit) != fit;
+        }
+    }
+    changed.then_some(slide)
+}
+
 /// What is said of a media playlist started with nothing in it that can be shown.
 pub fn nothing_to_play() -> &'static str {
     t("tools.announce.playlist_empty", "That media playlist has nothing in it to play.")
@@ -781,6 +793,22 @@ impl crate::App {
         if let Some(on) = self.announcing.as_mut() {
             on.since = since;
         }
+    }
+
+    /// The scaling of a picture or video the layer may show was chosen, by a new video's shape
+    /// (`App::fit_new_video`) or a person (`App::choose_media_look`), or its video took over there from
+    /// another's (`App::followed_took_over`): the slide there follows. A video plays on, and its time
+    /// there is as it was.
+    pub(crate) fn refit_on_layer(&mut self, id: Uuid) {
+        let Some(fit) = self.show.media().iter().find(|item| item.id == id).map(|item| item.fit) else { return };
+        let Some(on) = self.announcing.as_mut().filter(|on| on.item == Some(id)) else { return };
+        let Some(slide) = refitted(&on.shown.slide, fit) else { return };
+        on.shown.slide = Arc::new(slide);
+        let shown = on.shown.clone();
+        if let Some(output) = self.running.as_ref().and_then(|running| running.output.as_ref()) {
+            output.send(OutputMsg::Announcement(Some(shown)));
+        }
+        self.refresh_preview(false);
     }
 
     /// Whether what goes on round on the layer is still on the screens that show slides: a
@@ -1768,6 +1796,16 @@ mod tests {
         ));
         assert!(object.fill.is_none() && object.stroke.is_none(), "nothing drawn around it");
         assert_eq!(media_theme().background, Some(sp_model::Rgba::BLACK), "black covers what is under the layer");
+    }
+
+    #[test]
+    fn a_video_on_the_layer_whose_scaling_is_chosen_later_keeps_its_slide_but_for_that() {
+        use sp_model::ImageFit::{Fill, Fit};
+        let filling = media_slide("/media/notices.mp4", "notices.mp4", Fill);
+        assert_eq!(refitted(&filling, Fill), None, "nothing to tell the screens");
+        let whole = refitted(&filling, Fit).expect("another scaling");
+        assert!(matches!(&whole.objects[0].kind, sp_model::ObjectKind::Image { fit: Fit, .. }));
+        assert_eq!(refitted(&whole, Fill), Some(filling), "nothing else of it changed");
     }
 
     #[test]

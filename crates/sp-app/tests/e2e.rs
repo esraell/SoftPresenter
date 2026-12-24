@@ -5050,6 +5050,84 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
     copy.quit().assert_clean(&run);
 }
 
+/// An upright video put on the Announcements layer before the bin has read it is shown whole there once
+/// it has, without being started again.
+#[test]
+fn an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has() {
+    let name = "an_upright_video_announced_before_the_bin_has_read_it_is_whole_once_it_has";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_shape(&run, name, "Slow tall.mp4", "scale=180:320", "0") else { return };
+    let on_screen = run.file("on-screen.png");
+    // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 4 s over the video, and
+    // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "4000:Slow"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["announce", "media", "slow tall"]);
+    wait_until(&run, "it to be read", Duration::from_secs(40), || saved_fit(&run, "/Slow tall.mp4") == "fit");
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(&run, "the picture of the screen", Duration::from_secs(40), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+    } else {
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+        assert!(
+            red(picture.width() / 2) > 150 && red(picture.width() / 8) < 40 && red(picture.width() * 7 / 8) < 40,
+            "the middle red, the sides black{}",
+            run.context()
+        );
+    }
+    let started = run.log().matches("playing the video Slow tall.mp4").count();
+    assert_eq!(started, 1, "it plays on{}", run.context());
+    copy.ok(&["clear", "announcements"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// A scaling chosen while a video is on the Announcements layer is seen there at once: an upright one
+/// shown whole fills the screen, without being started again.
+#[test]
+fn a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer() {
+    let name = "a_scaling_chosen_while_a_video_is_announced_is_seen_on_the_layer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = video_of_shape(&run, name, "Tall.mp4", "scale=180:320", "0") else { return };
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 15 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "15"),
+    ]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    wait_until(&run, "it to be read", Duration::from_secs(40), || saved_fit(&run, "/Tall.mp4") == "fit");
+    copy.ok(&["announce", "media", "tall"]);
+    copy.ok(&["media", "set", "tall", "scaling=fill"]);
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(&run, "the picture of the screen", Duration::from_secs(40), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+    } else {
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+        let across = [1, 4, 7].map(|eighth| red(picture.width() * eighth / 8));
+        assert!(across.iter().all(|red| *red > 150), "red from side to side: {across:?}{}", run.context());
+    }
+    assert!(copy.status()["media"].is_null(), "nothing on the Media layer{}", run.context());
+    let started = run.log().matches("playing the video Tall.mp4").count();
+    assert_eq!(started, 1, "it plays on{}", run.context());
+    copy.ok(&["clear", "announcements"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// On a Mac, a video whose sound the system can't play (it would play silently, with nothing said) is
 /// played with FFmpeg, sound and pictures both; one with a sound track it does play, or none, stays with
 /// the system's player.
@@ -5993,6 +6071,58 @@ fn a_video_that_grows_is_said_to_be_copied_and_its_mark_goes_by_itself() {
     let told: Vec<String> = notices_said(&copy).into_iter().filter(|text| text.contains("damaged")).collect();
     assert!(told.is_empty(), "{told:?}");
     copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
+/// An upright video that takes over from a wide one on the Announcements layer, as its followed folder
+/// has it now, is shown whole there: it doesn't keep the wide one's scaling. (Not on Windows, where a file
+/// that is playing isn't deleted.)
+#[cfg(not(windows))]
+#[test]
+fn an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole() {
+    let name = "an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole";
+    let Some(run) = Run::new(name) else { return };
+    let Some(wide) = video_of_shape(&run, name, "A wide.mp4", "null", "0") else { return };
+    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320", "0") else { return };
+    let folder = run.file("Lobby");
+    std::fs::create_dir_all(&folder).expect("the followed folder");
+    let first = folder.join("A wide.mp4");
+    std::fs::copy(&wide, &first).expect("the first video");
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 40 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "40"),
+    ]);
+    copy.ok(&["media-playlist", "new", "Lobby"]);
+    copy.ok(&["media-playlist", "follow", "Lobby", &folder.to_string_lossy()]);
+    wait_until(&run, "the first to play", Duration::from_secs(40), || {
+        copy.sp(&["announce", "media-playlist", "Lobby"]).ok
+    });
+    std::fs::copy(&tall, folder.join("B tall.mp4")).expect("the new video");
+    wait_for_log(&run, 0, "B tall.mp4 takes over at the end of the pass", Duration::from_secs(40));
+    std::fs::remove_file(&first).expect("the first one goes");
+    wait_for_log(&run, 0, "B tall.mp4 took over at the end of the pass", Duration::from_secs(40));
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(&run, "the picture of the screen", Duration::from_secs(60), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+    } else {
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+        assert!(
+            red(picture.width() / 2) > 150 && red(picture.width() / 8) < 40 && red(picture.width() * 7 / 8) < 40,
+            "the middle red, the sides black{}",
+            run.context()
+        );
+    }
+    let started = run.log().matches("playing the video B tall.mp4").count();
+    assert_eq!(started, 0, "it took over, and wasn't started anew{}", run.context());
+    copy.ok(&["clear", "announcements"]);
     copy.quit().assert_clean(&run);
 }
 

@@ -8678,7 +8678,8 @@ impl App {
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
         let goes_on =
             change == video_wait::Change::GaveUp && self.playlist_goes_on_from_video(followed::OnLayer::Media, true);
-        if fitted || kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
+        let settled = kept && (change != video_wait::Change::Nothing || self.video_wait.is_none());
+        if video_wait::tells_screens(fitted, settled, goes_on) {
             self.refresh_output();
         }
         // Looked at again by the end of the wait at the latest; once it is over with no picture
@@ -11355,10 +11356,10 @@ impl App {
     }
 
     /// A new video's size is known, from its still or its player, whichever says it first: its fit is
-    /// chosen (`Show::fit_media_by_shape`). One from before 1.0.2 (`fits_before`) keeps what it has,
-    /// unless it was filmed upright, which 1.0.1 squashed or laid on its side (`media::squashed_upright`).
-    /// Whether that changes what is on the Media layer; `None` when its fit was chosen already, or can't
-    /// be yet. The caller saves the list.
+    /// chosen (`Show::fit_media_by_shape`), also where the Announcements layer shows it. One from
+    /// before 1.0.2 (`fits_before`) keeps what it has, unless it was filmed upright, which 1.0.1
+    /// squashed or laid on its side (`media::squashed_upright`). Whether that changes what is on the
+    /// Media layer; `None` when its fit was chosen already, or can't be yet. The caller saves the list.
     fn fit_new_video(&mut self, id: Uuid, size: (u32, u32), stored: Option<(u32, u32)>) -> Option<bool> {
         let waits = |item: &MediaItem| item.id == id && item.fit_by_shape && media::is_video(&item.path);
         let index = self.show.media().iter().position(waits)?;
@@ -11376,6 +11377,7 @@ impl App {
             applog::event("media", &format!("{} is taller than it is wide: shown whole", file_name(&item.path)));
             self.forget_thumbs_showing(id);
         }
+        self.refit_on_layer(id);
         Some(changes.media)
     }
 
@@ -11392,6 +11394,19 @@ impl App {
         self.save_media_list();
         self.remote_bin_changed();
         changed
+    }
+
+    /// Someone chose how a media item is shown (its scaling stays as it is with no `fit`): it is so at once
+    /// on the layer that shows it, and kept.
+    fn choose_media_look(&mut self, index: usize, fit: Option<sp_model::ImageFit>, looping: bool) {
+        let changes = self.show.set_media_look(index, fit, looping);
+        if changes.media {
+            self.refresh_output();
+        }
+        if let Some(id) = self.show.media().get(index).map(|item| item.id) {
+            self.refit_on_layer(id);
+        }
+        self.save_media_list();
     }
 
     /// Tells the window how long a media bin item is (`None` for a picture, or a video whose
@@ -12229,11 +12244,7 @@ impl App {
                 applog::event("media", &format!("added {} to a song as a slide", item.path.display()));
             }
             MediaRequest::Look(index, fit, looping) => {
-                let changes = self.show.set_media_look(index, Some(fit), looping);
-                if changes.media {
-                    self.refresh_output();
-                }
-                self.save_media_list();
+                self.choose_media_look(index, Some(fit), looping);
                 if let Some(running) = self.running.as_mut() {
                     running.home_window.request_redraw();
                 }

@@ -1650,11 +1650,7 @@ impl crate::App {
                 })
             }
             Change::Look { at, fit, looping } => {
-                let changes = self.show.set_media_look(at, fit, looping);
-                if changes.media {
-                    self.refresh_output();
-                }
-                self.save_media_list();
+                self.choose_media_look(at, fit, looping);
                 let item = &self.show.media()[at];
                 let video = crate::media::is_video(&item.path);
                 let scaling = match item.fit {
