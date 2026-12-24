@@ -338,6 +338,9 @@ impl App {
         if waiting.kept.rounds == 1
             && let Some(running) = self.running.as_mut()
         {
+            if let Some(job) = waiting.job {
+                running.home_state.notices.under_way(job, &said);
+            }
             running.home_state.notices.info(said.clone());
             running.home_window.request_redraw();
         }

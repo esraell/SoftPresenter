@@ -826,7 +826,9 @@ impl From<std::io::Error> for NotRead {
         use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
         // What a zip's reader says of bytes that aren't the ones that were written.
         let said = match error.kind() {
-            InvalidData | InvalidInput | UnexpectedEof => t("notices.pack.not_whole", "wasn't copied whole").to_owned(),
+            InvalidData | InvalidInput | UnexpectedEof => {
+                t("notices.pack.not_whole", "damaged: it wasn't copied whole").to_owned()
+            }
             _ => crate::notices::write_problem(&error),
         };
         NotRead { said, log: error.to_string() }
@@ -879,7 +881,9 @@ impl Refused {
             Some(Entry::Playlist | Entry::Manifest) | None => self.raw.clone(),
         };
         match &self.why {
-            Why::Unknown => name,
+            Why::Unknown => {
+                tf("notices.pack.unknown_kind", "{name} (this kind of file isn't known here)", &[("name", &name)])
+            }
             Why::Twice => tf("notices.pack.twice", "{name} (twice)", &[("name", &name)]),
             Why::SecondCopyOf(title) => {
                 let title = quoted(&shown(title));
@@ -2159,13 +2163,13 @@ mod tests {
         assert_eq!(
             ignored(Language::English),
             [
-                "\u{201c}Sunrise over the hills.png\u{201d} (wasn't copied whole)",
-                "\u{201c}Waves.mp4\u{201d} (wasn't copied whole)"
+                "\u{201c}Sunrise over the hills.png\u{201d} (damaged: it wasn't copied whole)",
+                "\u{201c}Waves.mp4\u{201d} (damaged: it wasn't copied whole)"
             ]
         );
         assert_eq!(
             ignored(Language::German)[0],
-            "\u{201e}Sunrise over the hills.png\u{201c} (nicht vollständig kopiert)"
+            "\u{201e}Sunrise over the hills.png\u{201c} (beschädigt: nicht vollständig kopiert)"
         );
     }
 

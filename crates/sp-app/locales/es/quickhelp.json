@@ -252,7 +252,7 @@
   "quickhelp.pack.next": "La siguiente canción que es distinta aquí.",
   "quickhelp.pack.previous": "La anterior canción que es distinta aquí.",
   "quickhelp.pack.keep_both": "La de casa entra junto a la tuya, y su lista la usa. La tuya se queda.",
-  "quickhelp.pack.use_home": "La de casa ocupa el lugar de la tuya. Antes, la tuya se copia en una carpeta.",
+  "quickhelp.pack.use_home": "La de casa ocupa el lugar de la de la iglesia. Primero se guarda una copia de esta en una carpeta de la biblioteca llamada «Backup before replacing» y la fecha.",
   "quickhelp.pack.use_here": "La tuya se queda y la lista la usa. La de casa no entra.",
   "quickhelp.pack.for_all": "Elegir esto para todas las canciones que son distintas aquí."
 }

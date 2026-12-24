@@ -13629,11 +13629,15 @@ impl App {
                 let _ = waker.send_event(AppEvent::PackDone);
             }
         });
-        Done(Ok(crate::i18n::tf(
+        let said = crate::i18n::tf(
             "notices.pack.opening",
             "Opening {name}; the window says when its songs are in.",
             &[("name", &name)],
-        )))
+        );
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.under_way(job, &said);
+        }
+        Done(Ok(said))
     }
 
     /// Numbers a song pack job started in the background (the last 50 are kept).
@@ -13686,6 +13690,9 @@ impl App {
                 PackJob::Wrote { job, result } => (job, result),
                 PackJob::Opened { job, result, asked, library } => match *result {
                     Ok((opened, look)) => {
+                        if let Some(running) = self.running.as_mut() {
+                            running.home_state.notices.came_that_far(job);
+                        }
                         applog::event("pack", &format!("opened: {}", look.told().join(" ")));
                         let how = match asked {
                             pack_look::Asked::Look => {
@@ -13732,6 +13739,9 @@ impl App {
         applog::event("pack", result.as_ref().unwrap_or_else(|problem| problem));
         self.finish_job(job, result.clone());
         if let Some(running) = self.running.as_mut() {
+            if let Some(job) = job {
+                running.home_state.notices.came_that_far(job);
+            }
             match (result, playlist) {
                 (Ok(said), Some(playlist)) => running.home_state.notices.came_in(said, playlist),
                 (result, _) => running.home_state.notices.outcome(result),

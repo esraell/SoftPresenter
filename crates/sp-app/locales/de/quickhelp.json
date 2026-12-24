@@ -252,7 +252,7 @@
   "quickhelp.pack.next": "Das nächste Lied, das hier anders ist.",
   "quickhelp.pack.previous": "Das Lied davor, das hier anders ist.",
   "quickhelp.pack.keep_both": "Das von zu Hause kommt neben deins, und sein Ablauf verwendet es. Deins bleibt.",
-  "quickhelp.pack.use_home": "Das von zu Hause ersetzt deins. Deins wird vorher in einen Ordner kopiert.",
+  "quickhelp.pack.use_home": "Das von zu Hause ersetzt das der Kirche. Vorher kommt eine Kopie davon in einen Ordner der Bibliothek, der „Backup before replacing“ und das Datum heißt.",
   "quickhelp.pack.use_here": "Deins bleibt, und der Ablauf verwendet es. Das von zu Hause kommt nicht herein.",
   "quickhelp.pack.for_all": "Das für jedes Lied wählen, das hier anders ist."
 }

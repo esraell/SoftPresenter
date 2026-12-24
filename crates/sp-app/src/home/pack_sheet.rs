@@ -241,6 +241,9 @@ impl HomeState {
     /// Opens the window of the pack at this place, and shuts another's.
     pub(crate) fn open_pack_window(&mut self, at: usize) {
         self.pack_offered = false;
+        if let Some(pack) = self.packs_to_bring.get(at) {
+            self.notices.came_that_far(pack.job);
+        }
         for (n, pack) in self.packs_to_bring.iter_mut().enumerate() {
             pack.open = n == at;
             pack.wanted &= n != at;
@@ -358,7 +361,7 @@ fn bring_window(ui: &egui::Ui, bringing: &mut Bringing) {
         ui.add_space(BETWEEN);
         let lead = t(
             "pack.in.lead",
-            "Nothing is in your library yet. The screens and the playlist you have open stay as they are.",
+            "Nothing has changed in your library yet. The screens and the playlist you have open stay as they are.",
         );
         ui.add(egui::Label::new(egui::RichText::new(lead).size(13.0).color(TEXT_DIM)).wrap());
         ui.add_space(BETWEEN);
@@ -479,7 +482,10 @@ fn different(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
             "quickhelp.pack.keep_both",
             "The one from home comes in beside yours, and its playlist uses it. Yours stays.",
         ),
-        t("quickhelp.pack.use_home", "The one from home takes the place of yours. Yours is copied to a folder first."),
+        t(
+            "quickhelp.pack.use_home",
+            "The one from home takes the place of the church's. A copy of the church's is kept first, in a folder of the library named \u{201c}Backup before replacing\u{201d} and the date.",
+        ),
         t("quickhelp.pack.use_here", "Yours stays, and the playlist uses it. The one from home doesn't come in."),
     ];
     let picked = bringing.picked.get(&id).copied().unwrap_or(Same::KeepBoth);
@@ -503,7 +509,9 @@ fn different(ui: &mut egui::Ui, bringing: &mut Bringing, tall: f32) {
     }
     let comes = match picked {
         Same::KeepBoth => tf("pack.in.comes_as", "Comes in as {name}.", &[("name", &bringing.different[at].kept_as)]),
-        Same::Replace => t("pack.in.copied_first", "Yours is copied to a folder of the library first.").to_owned(),
+        Same::Replace => {
+            t("pack.in.copied_first", "A copy of the church's song is kept in the library's folder first.").to_owned()
+        }
         Same::Skip => t("pack.in.stays_out", "The one from home doesn't come in.").to_owned(),
     };
     let line = spaced_within(ui, &comes, FontId::proportional(12.5), TEXT_DIM, 0.0, right - 4.0 - row.min.x);
@@ -681,6 +689,38 @@ mod tests {
                             .unwrap_or_else(|| panic!("{key}"));
                         assert!(screen.contains_rect(*at), "{size:?}, {songs} songs, {key}: {at:?}");
                     }
+                }
+            });
+        }
+    }
+
+    /// What comes of the song shown stands beside Same for All, whole, in every language.
+    #[test]
+    fn what_comes_of_a_song_is_never_cut_short() {
+        fn cut(shape: &egui::Shape) -> Vec<String> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.elided => vec![text.galley.text().to_owned()],
+                egui::Shape::Vec(shapes) => shapes.iter().flat_map(cut).collect(),
+                _ => Vec::new(),
+            }
+        }
+        for language in Language::ALL {
+            with_language(language, || {
+                for choice in [Same::KeepBoth, Same::Replace, Same::Skip] {
+                    let mut state = asking(2);
+                    let pack = &mut state.packs_to_bring[0];
+                    pack.picked = pack.different.iter().map(|song| (song.id, choice)).collect();
+                    let ctx = ctx();
+                    let mut frame = || {
+                        let size = Rect::from_min_size(egui::Pos2::ZERO, SMALLEST);
+                        let raw = egui::RawInput { screen_rect: Some(size), ..Default::default() };
+                        let output = ctx.run_ui(raw, |ui| window(ui, &mut state));
+                        let cut: Vec<String> = output.shapes.iter().flat_map(|clipped| cut(&clipped.shape)).collect();
+                        output.drop_without_applying_deltas();
+                        cut
+                    };
+                    frame();
+                    assert_eq!(frame(), Vec::<String>::new(), "{language:?}, {choice:?}");
                 }
             });
         }

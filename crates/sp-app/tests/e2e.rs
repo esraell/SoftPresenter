@@ -26555,6 +26555,7 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
     assert!(said.contains(named), "as it was opened: {said}");
     copy.ok(&["menu", "Import"]);
     wait_for(&run, "it asks", &|| copy.ok(&["notices"]).text.contains("Lamps.sppack is ready."));
+    assert!(!copy.ok(&["notices"]).text.contains("Opening Lamps.sppack"), "said only while it is so");
     copy.quit().assert_clean(&run);
 
     let copy = run.start(&[]);

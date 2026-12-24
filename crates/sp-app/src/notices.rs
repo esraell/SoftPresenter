@@ -248,6 +248,8 @@ pub struct Notices {
     written_versions: HashMap<u64, Vec<crate::load::WrittenVersion>>,
     /// The playlists song packs brought, by the notice whose Go to It opens each.
     playlists_in: HashMap<u64, String>,
+    /// What was said of song packs still on their way, by their jobs ([`Notices::under_way`]).
+    packs_said: Vec<(u64, String)>,
     next: u64,
     /// The list was open when last drawn: closing it marks everything seen.
     pub was_open: bool,
@@ -399,6 +401,33 @@ impl Notices {
     fn drop_cleared_versions(&mut self) {
         self.written_versions.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
         self.playlists_in.retain(|id, _| self.list.iter().any(|notice| notice.id == *id));
+    }
+
+    /// What is said of a song pack while it is on its way (it is being opened, its songs are being
+    /// copied) is true only so long: these words go from the list when it has come that far
+    /// ([`Notices::came_that_far`]).
+    pub fn under_way(&mut self, job: u64, words: &str) {
+        self.packs_said.push((job, crate::applog::plain_paths(words.trim()).into_owned()));
+    }
+
+    /// A song pack is ready, in, or given up: what was said of it on its way goes, unless another of
+    /// the same name is still there. Said among other words (of songs imported with it), those stay.
+    pub fn came_that_far(&mut self, job: u64) {
+        let (gone, stay): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.packs_said).into_iter().partition(|said| said.0 == job);
+        self.packs_said = stay;
+        for (_, words) in gone {
+            if self.packs_said.iter().any(|(_, others)| *others == words) {
+                continue;
+            }
+            for notice in
+                self.list.iter_mut().filter(|notice| notice.kind == Kind::Info && notice.text.contains(&words))
+            {
+                let around = notice.text.split(words.as_str()).map(str::trim).filter(|part| !part.is_empty());
+                notice.text = around.collect::<Vec<_>>().join(" ");
+            }
+            self.list.retain(|notice| !notice.text.is_empty());
+        }
     }
 
     /// Says that a song pack is in, with a key that opens its playlist.
@@ -1718,6 +1747,29 @@ mod tests {
         assert!(!open_after(pack, 0), "Look Inside");
         assert!(open_after(pack, 2), "Cancel: the next can be answered");
         assert!(open_after(|notices| notices.ask(Waiting::Theme(0), "Changed."), 0), "Reload");
+    }
+
+    /// What is said of a song pack on its way goes once it is there; what else was said stays.
+    #[test]
+    fn a_pack_on_its_way_is_not_said_any_more_once_it_is_there() {
+        let texts = |notices: &Notices| notices.entries().map(|notice| notice.text.clone()).collect::<Vec<_>>();
+        let mut notices = Notices::default();
+        let (sunday, evening) = ("Opening Sunday.sppack.", "Opening Evening.sppack.");
+        for (job, words) in [(1, sunday), (2, sunday), (3, evening)] {
+            notices.under_way(job, words);
+        }
+        notices.info(sunday);
+        notices.info(format!("Imported 2 songs. {evening} Added to the playlist Service."));
+        notices.came_that_far(1);
+        assert_eq!(texts(&notices).len(), 2, "another of that name is still being opened");
+        notices.came_that_far(2);
+        assert_eq!(texts(&notices).len(), 1);
+        notices.came_that_far(3);
+        assert_eq!(texts(&notices), ["Imported 2 songs. Added to the playlist Service."]);
+        // Nothing was said of it: nothing goes.
+        notices.info(sunday);
+        notices.came_that_far(4);
+        assert_eq!(texts(&notices).len(), 2);
     }
 
     /// A list left open grows for a longer notice that comes, as tall as one opened then.

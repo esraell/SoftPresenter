@@ -504,11 +504,7 @@ impl Look {
             ));
         }
         if !self.damaged.is_empty() {
-            said.push(tf(
-                "pack.look.damaged",
-                "Damaged or not known, so left out: {names}.",
-                &[("names", &listed(&self.damaged))],
-            ));
+            said.push(tf("pack.look.damaged", "Left out: {names}.", &[("names", &listed(&self.damaged))]));
         }
         said
     }
@@ -1133,11 +1129,13 @@ impl App {
         let state = &mut running.home_state;
         let Some(name) = state.want_pack(job) else { return };
         if coming {
-            state.notices.info(tf(
+            let said = tf(
                 "pack.in.after",
                 "Songs are coming in. The window of {name} opens once they are in.",
                 &[("name", &name)],
-            ));
+            );
+            state.notices.under_way(job, &said);
+            state.notices.info(said);
         }
         running.home_window.request_redraw();
         self.answer_packs();
@@ -1165,6 +1163,7 @@ impl App {
             // (Answered once, though it may wait.)
             asked.open = false;
             state.notices.settle(Waiting::Pack(asked.job));
+            state.notices.came_that_far(asked.job);
         }
         let mut answered = Vec::new();
         while let Some(at) = state.packs_to_bring.iter().position(|asked| asked.is_settled(stands)) {
