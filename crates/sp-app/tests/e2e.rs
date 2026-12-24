@@ -13647,6 +13647,65 @@ fn the_question_is_in_the_apps_language() {
     copy.quit().assert_clean(&run);
 }
 
+/// Thirty large pictures at once, dropped on the window or added by a command, go in the bin in
+/// one go, in their order, without the window's thread reading any of them; a file among them
+/// that can't be read is said and isn't in the bin.
+#[test]
+fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
+    let Some(run) = Run::new("thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order") else {
+        return;
+    };
+    let large = run.file("Large.png");
+    image::RgbImage::from_pixel(4000, 3000, image::Rgb([30, 90, 200])).save(&large).expect("a large picture");
+    // How long the adding held the window's thread: from the first file's line in the log to the
+    // last one's, as they are all added in one pass.
+    let pass = |log: &str| {
+        let times: Vec<f64> = (log.lines().filter(|line| line.contains("(its picture is read on a reader)")))
+            .map(|line| {
+                let time = line.split(' ').nth(1).expect("the line's time");
+                time.split(':').fold(0.0, |all, part| all * 60.0 + part.parse::<f64>().expect("a time"))
+            })
+            .collect();
+        assert_eq!(times.len(), 31, "all in the bin at once{}", run.context());
+        (times[30] - times[0]).rem_euclid(86_400.0)
+    };
+    for way in ["Dropped", "Added"] {
+        let names: Vec<String> = (1..=30).map(|n| format!("{way} {n:02}.png")).collect();
+        let mut files: Vec<PathBuf> = names.iter().map(|name| run.file(name)).collect();
+        for file in &files {
+            std::fs::copy(&large, file).expect("a copy of it");
+        }
+        let broken = run.file(&format!("{way} Broken.png"));
+        std::fs::write(&broken, "not a picture").expect("the broken one");
+        files.insert(15, broken);
+        let from = if way == "Dropped" { 0 } else { run.log().len() };
+        let copy = if way == "Dropped" {
+            let paths = std::env::join_paths(&files).expect("the paths");
+            run.start(&[("SOFTPRESENTER_DROP", paths.to_str().unwrap()), ("SOFTPRESENTER_DROP_AT", "none")])
+        } else {
+            run.start(&[])
+        };
+        if way == "Added" {
+            let mut words = vec!["media".to_owned(), "add".to_owned()];
+            words.extend(files.iter().map(|file| file.to_string_lossy().into_owned()));
+            let reply = copy.ok(&words.iter().map(String::as_str).collect::<Vec<_>>());
+            assert_eq!(reply.data["problems"].as_array().map(Vec::len), Some(1), "{}", reply.text);
+        }
+        let told = format!("[notice] {way} Broken.png: could not be opened");
+        wait_until(&run, "the broken file is said and gone", Duration::from_secs(30), || {
+            run.log()[from..].contains(&told) && !copy.ok(&["media"]).text.contains("Broken")
+        });
+        let bin: Vec<String> = serde_json::from_value(copy.ok(&["media"]).data).expect("the bin's names");
+        let bin: Vec<String> = bin.into_iter().filter(|name| name.starts_with(way)).collect();
+        assert_eq!(bin, names, "in the order they were given");
+        let quitted = copy.quit();
+        quitted.assert_clean(&run);
+        let took = pass(&run.log()[from..]);
+        assert!(took < 0.1, "{way}: adding them held the window {took:.3} s{}", run.context());
+        println!("{way}: 31 files added in {:.0} ms of the window's thread", took * 1000.0);
+    }
+}
+
 /// A PNG's start and one byte of its pixels, saying it is 40000 by 30000: a tiny file that would
 /// unpack to a gigabyte.
 fn huge_png() -> Vec<u8> {
