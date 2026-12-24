@@ -2658,7 +2658,7 @@ impl Iterator for SoundSource {
         let block_begins = !self.started && self.heard_block.is_some() && self.note_silence();
         if self.sound.paused.load(Ordering::Relaxed)
             || (!self.started
-                && (!self.sound.may_start() || crate::sound::catching_up() || !self.starts_in_step(block_begins)))
+                && (!self.sound.may_start() || crate::sound::waits_to_begin() || !self.starts_in_step(block_begins)))
         {
             self.right = Some(0.0);
             return Some(0.0);
