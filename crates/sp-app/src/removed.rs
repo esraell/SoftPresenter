@@ -1361,6 +1361,7 @@ impl HomeState {
             crate::showstate::overlay("prop", false, prop.id, &prop.name);
         }
         self.props_live.retain(|(live, _)| live.id != prop.id);
+        self.prop_rename.take_if(|(id, _)| *id == prop.id);
         self.props_changed = true;
         if editing_props {
             if self.props.is_empty() {
@@ -1403,6 +1404,21 @@ impl HomeState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A prop's name being typed ends when that prop goes, open in the editor or not: with no field
+    /// left to end it, every key would go on as typing. Another prop going leaves it.
+    #[test]
+    fn a_props_name_being_typed_ends_only_with_its_own_prop() {
+        let props = ["Logo", "Banner", "Clock"].into_iter().map(|name| crate::props::Prop::new(name.to_owned()));
+        let mut state = HomeState { props: props.collect(), ..HomeState::default() };
+        state.editing = crate::studio::prop_draft(&state, 0);
+        let typed = Some((state.props[1].id, "Half a na".to_owned()));
+        state.prop_rename.clone_from(&typed);
+        assert!(state.take_prop(2).is_some());
+        assert_eq!(state.prop_rename, typed, "another one gone");
+        assert!(state.take_prop(1).is_some());
+        assert_eq!(state.prop_rename, None);
+    }
 
     /// Deleting media names every place that still uses it, once each, before it is gone.
     #[test]
