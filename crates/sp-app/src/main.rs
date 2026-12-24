@@ -7435,6 +7435,7 @@ impl App {
         // The player first: one the system's player was opening may have opened just now (see
         // `sp_video::Player::tick`), which the wait below then sees at once.
         let ticked = self.video.as_mut().map(|(_, player)| player.tick());
+        let fitted = self.fit_playing_video();
         // The screens kept what they showed while the video opened: its first picture has
         // come (or it is known that none will), or it has been too long, so they are told of
         // it now, and the video that played on meanwhile is let go.
@@ -7443,7 +7444,7 @@ impl App {
         // A media playlist playing goes on to its next item from one that never started
         // (`tick_media_cycle`, straight after): the screens go there, not to its still first.
         let goes_on = change == video_wait::Change::GaveUp && self.cycle_goes_on_from_video(true);
-        if kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
+        if fitted || kept && !goes_on && (change != video_wait::Change::Nothing || self.video_wait.is_none()) {
             self.refresh_output();
         }
         // Looked at again by the end of the wait at the latest; once it is over with no picture
@@ -8695,6 +8696,7 @@ impl App {
         // that leaves by itself is taken off on a pass nothing else stirred.
         self.remote.stir();
         self.sync_video();
+        self.fit_playing_video();
         // Whether the screens still keep what they showed for the video's first picture.
         self.look_at_first_picture();
         self.sync_slide_video();
@@ -9618,6 +9620,10 @@ impl App {
         // A media playlist whose picture was refused starts again once every item here has been dealt
         // with: it could otherwise come upon another that was refused too, and put it up without a picture.
         let mut start_again = None;
+        let read: Vec<Uuid> = arrived
+            .iter()
+            .filter_map(|arrived| if let Arrived::Small(id) = arrived { Some(*id) } else { None })
+            .collect();
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -9752,6 +9758,12 @@ impl App {
                 }
             }
         }
+        // A video's still has the shape the video is shown in. (One from a followed folder is in the bin now.)
+        for id in read {
+            if let Some(size) = self.bin_pictures.small(id).map(|still| (still.width(), still.height())) {
+                refresh |= self.fit_new_video(id, size);
+            }
+        }
         if let Some(playlist) = start_again {
             // Not over a picture the operator has asked for since, still being read: the playlist stops,
             // as it would once that is up. (It can't be left waiting: its place in the bin may name
@@ -9790,6 +9802,34 @@ impl App {
         } else if preview {
             self.refresh_preview(false);
         }
+    }
+
+    /// A new video's size is known, from its still or its player, whichever says it first: its fit is
+    /// chosen (`Show::fit_media_by_shape`). True when that changes what is on the Media layer.
+    fn fit_new_video(&mut self, id: Uuid, size: (u32, u32)) -> bool {
+        if !self.show.media().iter().any(|item| item.id == id && item.fit_by_shape && media::is_video(&item.path)) {
+            return false;
+        }
+        let Some(changes) = self.show.fit_media_by_shape(id, size) else { return false };
+        if let Some(item) = self.show.media().iter().find(|item| item.id == id && item.fit == sp_model::ImageFit::Fit) {
+            applog::event("media", &format!("{} is taller than it is wide: shown whole", file_name(&item.path)));
+        }
+        self.forget_thumbs_showing(id);
+        self.save_media_list();
+        self.remote_bin_changed();
+        changes.media
+    }
+
+    /// The same for the video playing on the Media layer, which says its size before its first picture is
+    /// on the screens: it doesn't change shape there.
+    fn fit_playing_video(&mut self) -> bool {
+        let Some((id, player)) = self.video.as_ref() else { return false };
+        let live = self.show.live_media().and_then(|at| self.show.media().get(at));
+        if !live.is_some_and(|item| item.id == *id && item.fit_by_shape) {
+            return false;
+        }
+        let (id, size) = (*id, player.shown_size());
+        size.is_some_and(|size| self.fit_new_video(id, size))
     }
 
     /// Tells the window how long a media bin item is (`None` for a picture, or a video whose
@@ -10548,7 +10588,7 @@ impl App {
                 applog::event("media", &format!("added {} to a song as a slide", item.path.display()));
             }
             MediaRequest::Look(index, fit, looping) => {
-                let changes = self.show.set_media_look(index, fit, looping);
+                let changes = self.show.set_media_look(index, Some(fit), looping);
                 if changes.media {
                     self.refresh_output();
                 }
@@ -12056,8 +12096,7 @@ impl App {
             }
             let mut name = entry.name.clone();
             name.retain(|c| !c.is_control());
-            let mut item = MediaItem::new(name, path);
-            item.fit = entry.fit;
+            let mut item = MediaItem::new(name, path).with_fit(entry.fit);
             item.looping = entry.looping;
             let new = item.id;
             if !media::is_video(&item.path) {
@@ -13223,8 +13262,8 @@ impl App {
             let id = match in_bin.get(&path) {
                 Some(id) => *id,
                 None => {
-                    let mut item = MediaItem::new(found.name.clone(), path.clone());
-                    (item.looping, item.fit) = (found.looping, found.fit);
+                    let mut item = MediaItem::new(found.name.clone(), path.clone()).with_fit(found.fit);
+                    item.looping = found.looping;
                     let id = item.id;
                     self.bin_pictures.read(id, &path);
                     self.bin_pictures.read_length(id, &path);
@@ -17333,6 +17372,7 @@ impl App {
                     id: Uuid::new_v4(),
                     path,
                     fit: sp_model::ImageFit::Fill,
+                    fit_by_shape: true,
                     looping: true,
                     video: Default::default(),
                     followed: false,
@@ -17352,6 +17392,7 @@ impl App {
             self.show.add_media(MediaItem {
                 id: entry.id,
                 fit: entry.fit,
+                fit_by_shape: entry.fit_by_shape,
                 looping: entry.looping,
                 video: entry.video,
                 sample: entry.sample.clone(),

@@ -1792,6 +1792,8 @@ pub struct MediaItem {
     pub path: std::path::PathBuf,
     /// How it fills the screen: cropped to fill it (the usual), fitted inside it, or stretched.
     pub fit: ImageFit,
+    /// Nobody has chosen `fit`: a new video's follows its shape once its size is known.
+    pub fit_by_shape: bool,
     /// A video starts again at its end; one that doesn't stays on its last picture.
     pub looping: bool,
     pub video: VideoSettings,
@@ -1804,20 +1806,32 @@ pub struct MediaItem {
 impl MediaItem {
     /// A live source has its own reference even when several items show the same source.
     pub fn ndi(id: Uuid, name: String, settings: NdiMedia) -> MediaItem {
-        MediaItem { id, ndi: Some(settings), ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}"))) }
+        MediaItem {
+            id,
+            ndi: Some(settings),
+            fit_by_shape: false,
+            ..Self::new(name, std::path::PathBuf::from(format!(".ndi/{id}")))
+        }
     }
 
     pub fn ndi_source(&self) -> Option<&str> {
         self.ndi.as_ref()?.source.as_deref().filter(|name| !name.is_empty())
     }
 
-    /// A file in the media bin, filling the screen and, for a video, looping.
+    /// The same item with a fit of its own: one kept with it, or chosen by a person.
+    pub fn with_fit(self, fit: ImageFit) -> MediaItem {
+        MediaItem { fit, fit_by_shape: false, ..self }
+    }
+
+    /// A file new to the media bin: a video loops. It fills the screen, but for a video taller than it
+    /// is wide, which is shown whole (`fit_by_shape`).
     pub fn new(name: String, path: std::path::PathBuf) -> MediaItem {
         MediaItem {
             id: Uuid::new_v4(),
             name,
             path,
             fit: ImageFit::Fill,
+            fit_by_shape: true,
             looping: true,
             video: VideoSettings::default(),
             sample: None,

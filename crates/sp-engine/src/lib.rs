@@ -310,9 +310,21 @@ impl Show {
         self.media.len() - 1
     }
 
-    /// Changes how a media item is shown. If it is on screen, the screens show the change.
-    pub fn set_media_look(&mut self, index: usize, fit: sp_model::ImageFit, looping: bool) -> Changes {
+    /// Has a new video of this size as it is shown (turned as its file says, its pixels square) shown
+    /// whole if it is taller than it is wide: filling the screen would cut off most of its height.
+    /// `None` when its fit was chosen already.
+    pub fn fit_media_by_shape(&mut self, id: Uuid, (width, height): (u32, u32)) -> Option<Changes> {
+        let index = self.media.iter().position(|item| item.id == id && item.fit_by_shape)?;
+        let fit = if height > width { sp_model::ImageFit::Fit } else { self.media[index].fit };
+        Some(self.set_media_look(index, Some(fit), self.media[index].looping))
+    }
+
+    /// Changes how a media item is shown (its fit stays as it is, chosen or not, with `None`). If it is
+    /// on screen, the screens show the change.
+    pub fn set_media_look(&mut self, index: usize, fit: Option<sp_model::ImageFit>, looping: bool) -> Changes {
         let Some(item) = self.media.get_mut(index) else { return Changes::default() };
+        item.fit_by_shape &= fit.is_none();
+        let fit = fit.unwrap_or(item.fit);
         if item.fit == fit && item.looping == looping {
             return Changes::default();
         }

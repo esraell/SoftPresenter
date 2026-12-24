@@ -499,6 +499,33 @@ fn showing_media_reports_a_media_change_and_leaves_the_slide() {
 }
 
 #[test]
+fn a_new_video_taller_than_wide_is_shown_whole_unless_its_fit_was_chosen() {
+    use sp_model::ImageFit;
+    let mut s = show();
+    let mut add = |item: sp_model::MediaItem| (item.id, s.add_media(item));
+    let (tall, tall_at) = add(picture("tall.mp4"));
+    let (wide, wide_at) = add(picture("wide.mp4"));
+    let (square, square_at) = add(picture("square.mp4"));
+    let (filled, filled_at) = add(picture("filled.mp4"));
+    let (looped, looped_at) = add(picture("looped.mp4"));
+    let (kept, kept_at) = add(picture("kept.mp4").with_fit(ImageFit::Fill));
+    s.apply(Command::ShowMedia(tall_at));
+    assert_eq!(s.set_media_look(filled_at, Some(ImageFit::Fill), true), Changes::default(), "as it was, but chosen");
+    s.set_media_look(looped_at, None, false);
+    assert!(s.fit_media_by_shape(tall, (1080, 1920)).is_some_and(|c| c.media), "it is on screen");
+    assert_eq!(s.fit_media_by_shape(wide, (1920, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(square, (1080, 1080)), Some(Changes::default()));
+    assert_eq!(s.fit_media_by_shape(filled, (1080, 1920)), None, "chosen by a person");
+    assert_eq!(s.fit_media_by_shape(kept, (1080, 1920)), None, "kept with it");
+    assert!(s.fit_media_by_shape(looped, (1080, 1920)).is_some(), "looping chooses no fit");
+    assert_eq!(s.fit_media_by_shape(wide, (1080, 1920)), None, "once");
+    let fits = [tall_at, wide_at, square_at, filled_at, looped_at, kept_at].map(|at| s.media()[at].fit);
+    use ImageFit::{Fill, Fit};
+    assert_eq!(fits, [Fit, Fill, Fill, Fill, Fit, Fill]);
+    assert!(!s.media()[looped_at].looping);
+}
+
+#[test]
 fn layers_clear_separately_and_clear_all_clears_both() {
     let mut s = show();
     s.add_media(picture("a.png"));

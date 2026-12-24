@@ -4419,6 +4419,150 @@ fn small_video(run: &Run, what: &str, file: &str) -> Option<PathBuf> {
     made_with_ffmpeg(what, &video, &bars).then_some(video)
 }
 
+/// A video of one colour, `filter` after it (its size, its pixels' shape), turned by `turned` degrees
+/// as a phone's file says it.
+fn video_of_shape(run: &Run, what: &str, file: &str, filter: &str, turned: &str) -> Option<PathBuf> {
+    let video = run.file(file);
+    let flat = run.file(&format!("flat-{file}"));
+    let red = format!("color=red:s=320x180:r=30:d=4,{filter}");
+    let coded = ["-f", "lavfi", "-i", &red, "-pix_fmt", "yuv420p", "-c:v", "libx264"];
+    let made = made_with_ffmpeg(what, &flat, &coded)
+        && made_with_ffmpeg(
+            what,
+            &video,
+            &["-display_rotation:v:0", turned, "-i", &flat.to_string_lossy(), "-c", "copy"],
+        );
+    made.then_some(video)
+}
+
+/// How the media bin's file says that an item is shown, by its file's name; "undecided" for a new video
+/// whose size isn't known yet.
+fn saved_fit(run: &Run, file: &str) -> String {
+    let text = std::fs::read_to_string(run.data.join("media.json")).unwrap_or_default();
+    let list: Value = serde_json::from_str(&text).unwrap_or_default();
+    let entries = list["entries"].as_array().cloned().unwrap_or_default();
+    let named = |entry: &&Value| entry["path"].as_str().is_some_and(|path| path.ends_with(file));
+    let Some(entry) = entries.iter().find(named) else { return String::new() };
+    if entry["fit_by_shape"] == true {
+        return "undecided".to_owned();
+    }
+    entry["fit"].as_str().unwrap_or_default().to_lowercase()
+}
+
+/// A video taller than it is wide as it is shown (turned as its file says, its pixels as wide as they
+/// are) is shown whole when it is new to the bin; any other, and every picture, fills the screen. What a
+/// person set, and what the bin had before, stays.
+#[test]
+fn a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen() {
+    let name = "a_new_upright_video_is_shown_whole_and_the_rest_fills_the_screen";
+    let Some(run) = Run::new(name) else { return };
+    let mut files = Vec::new();
+    for (file, filter, turned) in [
+        ("Tall.mp4", "scale=180:320", "0"),
+        ("Tall.mkv", "scale=180:320", "0"),
+        ("Phone.mp4", "null", "90"),
+        ("Wide.mp4", "null", "0"),
+        ("Square.mp4", "scale=240:240", "0"),
+        ("Lying.mp4", "scale=180:320", "90"),
+        // Stored taller than wide, and shown wide.
+        ("WidePixels.mp4", "scale=180:240,setsar=2", "0"),
+    ] {
+        let Some(video) = video_of_shape(&run, name, file, filter, turned) else { return };
+        files.push(video.to_string_lossy().into_owned());
+    }
+    let picture = run.file("Poster.png");
+    image::RgbImage::from_pixel(180, 320, image::Rgb([30, 90, 200])).save(&picture).expect("an upright picture");
+    files.push(picture.to_string_lossy().into_owned());
+    let copy = run.start(&[]);
+    let add: Vec<&str> = ["media", "add"].into_iter().chain(files.iter().map(String::as_str)).collect();
+    let said = copy.ok(&add).text;
+    wait_until(&run, "the upright ones to be shown whole", Duration::from_secs(30), || {
+        ["/Tall.mp4", "/Tall.mkv", "/Phone.mp4"].iter().all(|file| saved_fit(&run, file) == "fit")
+    });
+    wait_until(&run, "every video's size to be known", Duration::from_secs(30), || {
+        let known = |file: &&str| saved_fit(&run, file) != "undecided";
+        ["/Wide.mp4", "/Square.mp4", "/Lying.mp4", "/WidePixels.mp4"].iter().all(known)
+    });
+    for file in ["/Wide.mp4", "/Square.mp4", "/Lying.mp4", "/WidePixels.mp4", "/Poster.png"] {
+        assert_eq!(saved_fit(&run, file), "fill", "{file}{}", run.context());
+    }
+    assert!(said.contains("taller than it is wide is shown whole"), "{said}");
+    // One that comes from a followed folder, the same.
+    let folder = run.file("Loops");
+    std::fs::create_dir_all(&folder).expect("the folder");
+    std::fs::copy(&files[2], folder.join("Followed.mp4")).expect("a copy");
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "follow", "Loop", &folder.to_string_lossy()]);
+    wait_until(&run, "the followed one to be shown whole", Duration::from_secs(40), || {
+        saved_fit(&run, "/Followed.mp4") == "fit"
+    });
+    let looping = copy.ok(&["media", "set", "phone", "loop=on"]).text;
+    assert!(looping.contains("Phone.mp4: fitted inside the screen"), "{looping}");
+    let filled = copy.ok(&["media", "set", "phone", "scaling=fill"]).text;
+    assert!(filled.contains("Phone.mp4: filling the screen"), "{filled}");
+    copy.quit().assert_clean(&run);
+    // At the next start each is as it was left, and one a list from before has filling the screen fills it.
+    let copy = run.start(&[]);
+    bin_read(&run);
+    std::thread::sleep(Duration::from_secs(1));
+    let looping = |item: &str| copy.ok(&["media", "set", item, "loop=on"]).text;
+    assert!(looping("phone").contains("filling the screen"), "{}", run.context());
+    assert!(looping("tall.mp4").contains("fitted inside the screen"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// An upright video shown at once, before the bin has read it, is on the screens whole from its first
+/// picture: its player says how big it is. A size chosen meanwhile stays; looping alone chooses none.
+#[test]
+fn an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_picture() {
+    let name = "an_upright_video_shown_before_the_bin_has_read_it_is_whole_from_its_first_picture";
+    let Some(run) = Run::new(name) else { return };
+    let Some(shown) = video_of_shape(&run, name, "Slow phone.mp4", "null", "90") else { return };
+    let Some(set) = video_of_shape(&run, name, "Slow set.mp4", "null", "90") else { return };
+    let Some(ffmpegs) = video_of_shape(&run, name, "Slow tall.mkv", "scale=180:320", "0") else { return };
+    let on_screen = run.file("on-screen.png");
+    // Testing aids: SOFTPRESENTER_SLOW_PICTURES has the bin take 12 s over each video, and
+    // SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 7 s after the screens first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "12000:Slow"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "7"),
+    ]);
+    copy.ok(&["media", "add", &shown.to_string_lossy(), &set.to_string_lossy(), &ffmpegs.to_string_lossy()]);
+    let looping = copy.ok(&["media", "set", "slow set", "loop=off"]).text;
+    copy.ok(&["media", "set", "slow set", "scaling=fill"]);
+    copy.ok(&["media", "show", "slow phone"]);
+    wait_until(&run, "it to be shown whole", Duration::from_secs(8), || saved_fit(&run, "/Slow phone.mp4") == "fit");
+    // Decided before the video has opened, so before the screens go to it: the same for one FFmpeg plays.
+    let decided_first = |file: &str| {
+        let opened = wait_for_log(&run, 0, &format!("opened {file} with"), Duration::from_secs(10));
+        let log = run.log();
+        let decided = log.find(&format!("{file} is taller than it is wide"));
+        assert!(decided.is_some_and(|at| at < opened), "{file}: {decided:?}, opened {opened}{}", run.context());
+    };
+    decided_first("Slow phone.mp4");
+    let began = Instant::now();
+    while !on_screen.exists() && began.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+    let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+    assert!(
+        red(picture.width() / 2) > 150 && red(picture.width() / 8) < 40 && red(picture.width() * 7 / 8) < 40,
+        "the middle red, the sides black{}",
+        run.context()
+    );
+    assert!(looping.contains("shown whole if it is taller than it is wide"), "{looping}");
+    copy.ok(&["media", "show", "slow tall"]);
+    decided_first("Slow tall.mkv");
+    // The bin reads them all in the end, and nothing changes.
+    std::thread::sleep(Duration::from_secs(14));
+    assert_eq!((saved_fit(&run, "/Slow phone.mp4"), saved_fit(&run, "/Slow set.mp4")), ("fit".into(), "fill".into()));
+    copy.ok(&["clear", "media"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A video that can't be played on this computer is told of as it is added, by name and with why,
 /// before anyone shows it. It stays in the bin, marked, its file is left alone, and it is never put on
 /// the screens. It isn't told of again at the next start. A good one is never told of.
