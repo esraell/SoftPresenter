@@ -166,8 +166,6 @@ fn listing(card: &find_songs::Card, ended: Ended) -> (String, serde_json::Value)
 }
 
 impl crate::App {
-    /// Marks a job done with what it said.
-
     /// Redraw the song search while Settings or setup can show its progress.
     fn redraw_settings(&self) {
         if let Some(running) = &self.running
@@ -469,6 +467,11 @@ impl crate::App {
         let busy = !importing.queue.is_empty();
         self.finding.importing = Some(importing);
         busy.then(|| Instant::now() + Duration::from_millis(4))
+    }
+
+    /// What an import of found songs that isn't done takes songs from.
+    pub(crate) fn find_import_names(&self) -> Option<String> {
+        self.finding.importing.as_ref().map(|importing| importing.names.join(", "))
     }
 
     /// The app quits: no more songs come in, and an `sp` waiting for them is told. Gives whether a
