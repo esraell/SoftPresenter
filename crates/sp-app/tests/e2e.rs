@@ -12093,22 +12093,41 @@ fn a_slide_changed_over_a_playing_video_is_laid_out_once_for_each_place() {
         std::thread::sleep(Duration::from_millis(1500));
         copy.ok(&["settings", "set", &format!("transition={look}")]);
         std::thread::sleep(Duration::from_millis(500));
-        for _ in 0..2 {
+        // An uncovered window has everything laid out again, rightly, and on a computer running other
+        // tests their windows come and go over this one: what comes after that isn't counted. A slide
+        // whose window was uncovered before every place had it is looked at again with the next one.
+        let mut looked_at = 0;
+        for _ in 0..4 {
             let from = run.log().len();
             copy.ok(&["next"]);
             std::thread::sleep(Duration::from_millis(1500));
             let log = run.log();
             let laid =
                 |line: &str| line.split_once("was laid out (")?.1.split_once(')').map(|(size, _)| size.to_owned());
-            let mut sizes: Vec<String> = log.get(from..).unwrap_or_default().lines().filter_map(laid).collect();
+            let since = log.get(from..).unwrap_or_default();
+            let (counted, uncovered) = match since.split_once("the window is uncovered") {
+                Some((before, _)) => (before, true),
+                None => (since, false),
+            };
+            let mut sizes: Vec<String> = counted.lines().filter_map(laid).collect();
             sizes.sort_unstable();
-            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}"));
+            say(&format!("{look}, on NDI {on_ndi}: laid out for {sizes:?}, a window uncovered: {uncovered}"));
             let mut places = sizes.clone();
             places.dedup();
-            assert!(places.len() >= 2, "the window and the live preview: {sizes:?}{}", run.context());
-            assert!(!on_ndi || places.iter().any(|size| size == "1920 x 1080"), "NDI's: {sizes:?}{}", run.context());
             assert_eq!(sizes, places, "{look}: each once{}", run.context());
+            let on_windows = places.len() >= 2;
+            let sent = !on_ndi || places.iter().any(|size| size == "1920 x 1080");
+            if uncovered && !(on_windows && sent) {
+                continue;
+            }
+            assert!(on_windows, "the window and the live preview: {sizes:?}{}", run.context());
+            assert!(sent, "NDI's: {sizes:?}{}", run.context());
+            looked_at += 1;
+            if looked_at == 2 {
+                break;
+            }
         }
+        assert_eq!(looked_at, 2, "{look}: a window was uncovered too soon, slide after slide{}", run.context());
         copy.quit().assert_clean(&run);
     }
 }
