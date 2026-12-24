@@ -23,6 +23,8 @@ pub mod marked_library;
 #[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
 pub mod marked_song;
 pub mod openlyrics;
+#[cfg_attr(not(test), expect(dead_code, reason = "the import's list of readers takes it up next"))]
+pub mod service_database;
 pub mod song_pair;
 
 /// The song shown when the program is started without any files.

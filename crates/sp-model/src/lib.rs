@@ -19,6 +19,7 @@ mod pro_file;
 mod reading;
 mod reason;
 mod rtf;
+mod service_database;
 mod softprojector;
 mod song_database;
 mod song_text;
@@ -59,6 +60,10 @@ pub use reading::{PartNames, decode_unicode, decode_xml};
 pub use reason::one_of_each as reasons_one_of_each;
 pub use reason::{Damage, Reason};
 pub use rtf::rtf_to_text;
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use service_database::example as service_database_example;
+pub use service_database::read_service_database;
 pub use softprojector::{
     SongbookProblem, SongbookRead, SongbookSong, from_softprojector, read_songbook, read_songbook_whole,
 };

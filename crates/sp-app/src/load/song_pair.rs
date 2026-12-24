@@ -120,9 +120,9 @@ pub fn read_each(path: &Path, until: &dyn Fn() -> bool, each: &mut dyn FnMut(Car
 }
 
 /// What a file looks like from outside, to tell whether it changed.
-type Look = (u64, Option<std::time::SystemTime>);
+pub(super) type Look = (u64, Option<std::time::SystemTime>);
 
-fn look(path: &Path) -> Result<Look, Why> {
+pub(super) fn look(path: &Path) -> Result<Look, Why> {
     let meta = std::fs::metadata(path).map_err(|e| Why::System(e.to_string()))?;
     Ok((meta.len(), meta.modified().ok()))
 }
@@ -167,7 +167,7 @@ fn read_whole(path: &Path, until: &dyn Fn() -> bool) -> Result<Vec<u8>, Why> {
 
 /// Whether a database has changes that aren't in it yet: a write-ahead log with anything in it, or
 /// a journal of a change under way (one kept from a change that ended starts with nothing).
-fn has_changes_waiting(database: &Path) -> bool {
+pub(super) fn has_changes_waiting(database: &Path) -> bool {
     const JOURNAL: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
     let other = |ending: &str| {
         let mut name = database.as_os_str().to_owned();

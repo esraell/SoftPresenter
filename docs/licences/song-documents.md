@@ -103,6 +103,12 @@ anyone else, links no library and runs no other program, and it only reads. The 
 SoftProjector files are the church's to bring across; the songbooks SoftProjector offers for
 download carry their publishers' copyrights, and SoftPresenter does not ship any of them.
 
+SoftProjector's schedules (`.spsc`) are SQLite databases too, read by the same reader
+(`crates/sp-model/src/service_database.rs`), with the songs each one holds. Their layout was learnt
+from the same source at commit 97a88e729: the tables and columns, what each kind of item keeps, and
+that an item whose name has an apostrophe is left out of the list of items while what it holds is
+kept. The tests make their own schedules, with songs written for them.
+
 ## EasyWorship song libraries
 
 SoftPresenter also imports songs from EasyWorship 6 and later, which keeps them in two SQLite
