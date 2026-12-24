@@ -1419,7 +1419,8 @@ impl crate::App {
         let (waited_for, limit) = (wait.waited(now), wait.limit());
         let waited = format!("{:.1} s", waited_for.as_secs_f64());
         if let Some(item) = item.filter(|_| matches!(change, Change::Came | Change::CameLate)) {
-            self.video_starts_after_all("announcements", item, &name);
+            let playlist = if let Announce::MediaPlaylist(playlist) = what { Some(playlist) } else { None };
+            self.video_starts_after_all("announcements", item, playlist, &name);
         }
         let wait = self.announcing.as_mut()?.first_picture.as_mut()?;
         match change {

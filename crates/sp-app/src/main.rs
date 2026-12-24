@@ -4510,8 +4510,9 @@ struct App {
     /// runs.
     videos_behind: std::collections::HashSet<std::path::PathBuf>,
     /// What the operator was told of videos a playing media playlist went on from because no
-    /// picture came in time, by their media bin item: taken back once that item plays.
-    skipped_videos: HashMap<Uuid, String>,
+    /// picture came in time, by their media bin item and that playlist: each layer may play one of its
+    /// own. Taken back once the item plays there, or has left the playlist.
+    skipped_videos: HashMap<(Uuid, Uuid), String>,
     /// The videos in a row the playing media playlist has gone on from as they wouldn't play: a whole
     /// round of them, and it stops going round.
     cycle_failed: media::FailedRound,
@@ -6200,8 +6201,8 @@ impl App {
 
     /// The media playlist `playlist` goes on from a video of it (the item `item`) that gave no picture
     /// in time: said once however many turns it doesn't start (an entry already in the list, seen or
-    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`), as
-    /// it stays true when the playlist goes on.
+    /// not, isn't raised again), and taken back only once the item plays (`video_starts_after_all`) or has
+    /// left the playlist (`forget_skipped_gone`), as it stays true when the playlist goes on.
     fn say_video_skipped(
         &mut self,
         log: &str,
@@ -6210,8 +6211,9 @@ impl App {
         name: &str,
         (waited, limit): (Duration, Duration),
     ) {
-        let Some(running) = self.running.as_mut() else { return };
+        let Some(running) = self.running.as_ref() else { return };
         let playlists = &running.home_state.media_playlists;
+        let skipped = (item, playlist);
         let playlist = playlists.iter().find(|p| p.id == playlist).map(|p| p.name.clone()).unwrap_or_default();
         applog::event(
             log,
@@ -6222,20 +6224,57 @@ impl App {
             ),
         );
         let text = video_wait::skipped(name, &playlist, limit);
-        if let Some(before) = self.skipped_videos.insert(item, text.clone()).filter(|before| *before != text) {
-            running.home_state.notices.withdraw(&before);
+        // (In other words than before: the playlist has another name.)
+        if self.skipped_videos.get(&skipped).is_some_and(|before| *before != text) {
+            self.take_back_skipped(|said| said == skipped);
         }
-        running.home_state.notices.lasting_trouble(text);
+        self.skipped_videos.insert(skipped, text.clone());
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.notices.lasting_trouble(text);
+        }
     }
 
-    /// An item a media playlist went on from before (`say_video_skipped`) plays now: what was said of
-    /// it is over.
-    fn video_starts_after_all(&mut self, log: &str, item: Uuid, name: &str) {
-        let Some(said) = self.skipped_videos.remove(&item) else { return };
-        applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.notices.withdraw(&said);
+    /// An item a media playlist went on from before (`say_video_skipped`) plays now, in `playlist` or by
+    /// itself: what was said of it there, or of it anywhere, is over. (In another playlist it may still
+    /// start too late, on the other layer: what was said of it there stays.)
+    fn video_starts_after_all(&mut self, log: &str, item: Uuid, playlist: Option<Uuid>, name: &str) {
+        let over = |(of, by): (Uuid, Uuid)| of == item && playlist.is_none_or(|playlist| playlist == by);
+        if self.take_back_skipped(over) {
+            applog::event(log, &format!("{name} plays now: the notice that it hadn't started is taken back"));
         }
+    }
+
+    /// What was said of videos that have left the bin, or the playlist it was said of, is over, and
+    /// nothing more is kept of them. At each change of either.
+    fn forget_skipped_gone(&mut self) {
+        let Some(running) = self.running.as_ref().filter(|_| !self.skipped_videos.is_empty()) else { return };
+        let playlists = &running.home_state.media_playlists;
+        let there = |&(item, by): &(Uuid, Uuid)| {
+            let item = self.show.media().iter().find(|have| have.id == item);
+            item.is_some_and(|item| playlists.iter().any(|playlist| playlist.id == by && playlist.has(&item.path)))
+        };
+        let gone: Vec<(Uuid, Uuid)> = self.skipped_videos.keys().copied().filter(|skipped| !there(skipped)).collect();
+        self.take_back_skipped(|skipped| gone.contains(&skipped));
+    }
+
+    /// Lets go of what was said of the skipped videos (a media bin item, and its playlist) that are
+    /// `over`, and takes their notices back. True when there were any.
+    fn take_back_skipped(&mut self, over: impl Fn((Uuid, Uuid)) -> bool) -> bool {
+        let mut said = Vec::new();
+        self.skipped_videos.retain(|skipped, text| {
+            let over = over(*skipped);
+            if over {
+                said.push(std::mem::take(text));
+            }
+            !over
+        });
+        if let Some(running) = self.running.as_mut() {
+            // (Two playlists of one name say the same: one notice, for as long as it holds for either.)
+            for text in said.iter().filter(|text| !self.skipped_videos.values().any(|still| still == *text)) {
+                running.home_state.notices.withdraw(text);
+            }
+        }
+        !said.is_empty()
     }
 
     /// Whether a media playlist playing shows the media on screen (and so comes back to it each
@@ -8063,7 +8102,8 @@ impl App {
         let (item, name, problem) = (*item, file_name(player.path()), player.problem().is_some());
         let (waited_for, limit) = (wait.waited(now), wait.limit());
         if !problem && matches!(change, Change::Came | Change::CameLate) {
-            self.video_starts_after_all("video", item, &name);
+            let playlist = self.media_cycle.as_ref().filter(|cycle| self.show.live_media() == Some(cycle.shown));
+            self.video_starts_after_all("video", item, playlist.map(|cycle| cycle.playlist), &name);
         }
         if change == Change::Came {
             return change;
@@ -10922,6 +10962,7 @@ impl App {
         if let Some(running) = self.running.as_mut() {
             running.home_state.media_playlists_changed = false;
         }
+        self.forget_skipped_gone();
         match self.media_list_save() {
             Ok(save) => {
                 self.writer.write(save);

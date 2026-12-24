@@ -4542,6 +4542,57 @@ fn a_video_too_slow_to_start_is_named_as_a_playlist_goes_on_from_it_on_either_la
     copy.quit().assert_clean(&run);
 }
 
+/// Two media playlists with one video that never starts, one on each layer: what is said of it for the
+/// one stays while the other says its own, round after round, and goes once that playlist is deleted.
+#[test]
+fn a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them() {
+    let name = "a_video_skipped_by_a_playlist_on_each_layer_is_named_once_for_each_of_them";
+    let Some(run) = Run::new(name) else { return };
+    let Some(made) = video_for_ffmpeg(&run, name) else { return };
+    let (stuck, picture) = (run.file("Stuck.mkv"), run.file("Blue.png"));
+    std::fs::copy(&made, &stuck).expect("the video that never starts");
+    write_png(&picture, [30, 90, 200]);
+    // Testing aids: FFmpeg held back ten minutes for a file whose name says Stuck, and the most
+    // a video's first picture is waited for 1 s, not 10.
+    let copy = run.start(&[("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@Stuck"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    copy.ok(&["media", "add", &stuck.to_string_lossy(), &picture.to_string_lossy()]);
+    bin_read(&run);
+    for list in ["Foyer", "Loop"] {
+        copy.ok(&["media-playlist", "new", list]);
+        copy.ok(&["media-playlist", "add", "stuck", "blue", "to", list]);
+    }
+    copy.ok(&["announce", "media-playlist", "Foyer"]);
+    copy.ok(&["media-playlist", "play", "Loop"]);
+    let turns = |list: &str| run.log().matches(&format!("the media playlist {list} goes on to its next item")).count();
+    wait_until(&run, "each playlist going on from it", Duration::from_secs(60), || {
+        ["Foyer", "Loop"].into_iter().all(|list| turns(list) >= 1)
+    });
+    copy.ok(&["notices", "seen"]);
+    let before = ["Foyer", "Loop"].map(turns);
+    wait_until(&run, "each coming to it again", Duration::from_secs(90), || {
+        ["Foyer", "Loop"].map(turns).into_iter().zip(before).all(|(now, before)| now > before)
+    });
+    let listed = copy.ok(&["notices"]).data;
+    let about = |list: &str| -> Vec<Value> {
+        let of_it = |notice: &&Value| {
+            let text = notice["text"].as_str().unwrap_or_default();
+            text.starts_with("Stuck.mkv: ") && text.contains(&format!("\u{201c}{list}\u{201d}"))
+        };
+        listed.as_array().into_iter().flatten().filter(of_it).cloned().collect()
+    };
+    for list in ["Foyer", "Loop"] {
+        let about = about(list);
+        assert_eq!(about.len(), 1, "{list}: said once: {listed}{}", run.context());
+        assert_eq!(about[0]["seen"], true, "{list}: not raised again as new: {listed}{}", run.context());
+    }
+    copy.ok(&["media-playlist", "delete", "Foyer", "--yes"]);
+    wait_until(&run, "what was said of the deleted one gone", Duration::from_secs(15), || {
+        let said = not_started_notices(&copy);
+        said.len() == 1 && said[0].contains("\u{201c}Loop\u{201d}")
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A video that a Mac's own player is given up on for, late, plays with FFmpeg in an announcements
 /// playlist too: its first picture is waited for anew (the wait was over already, and the playlist went
 /// on from it every round).
