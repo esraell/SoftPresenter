@@ -288,6 +288,10 @@ struct Kept {
     /// What was told of it, never told again while the file is the same.
     #[serde(default)]
     told: Vec<What>,
+    /// What was found is dropped, and the video is to be looked at anew: kept, as the app may be
+    /// quit before that.
+    #[serde(default)]
+    anew: bool,
     /// Found in this run, or in one with the same app, FFmpeg and graphics.
     #[serde(skip)]
     holds: bool,
@@ -335,8 +339,11 @@ impl Saved {
             return Vec::new();
         }
         for kept in &mut self.videos {
-            // One that couldn't play is always tried again: the system may have learnt to since.
-            kept.holds = self.with == with && kept.cant.is_none();
+            // One with something wrong is always tried again: the system may have learnt to play it
+            // since, and an earlier version may have blamed it for a bad moment of the computer's.
+            kept.anew |= self.with != with || kept.cant.is_some() || kept.silent;
+            kept.holds = !kept.anew;
+            (kept.cant, kept.silent) = (None, false);
             // And a slow one is measured again.
             kept.measured &= kept.speed.is_none_or(|speed| speed >= SLOW_BELOW);
         }
@@ -431,6 +438,8 @@ enum Ask {
 /// What the worker tells the window.
 #[derive(Debug, PartialEq)]
 enum Found {
+    /// Nothing can be said of a video: it is marked with nothing, and nobody waits for its check.
+    Unknown(PathBuf),
     /// What is so of a video now.
     Video { path: PathBuf, marks: Marks },
     /// What is to be told now, of all that was waiting: several are told together.
@@ -453,6 +462,8 @@ struct Flags {
 struct Job {
     path: PathBuf,
     library: bool,
+    /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
+    unsure: bool,
     tries: u32,
     /// How it was at the last look, when that look couldn't tell.
     was: Option<Stamp>,
@@ -518,7 +529,7 @@ impl Worker {
     }
 
     fn take(&mut self, ask: Ask) {
-        let job = |library| move |path| Job { path, library, tries: 0, was: None };
+        let job = |library| move |path| Job { path, library, unsure: false, tries: 0, was: None };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
@@ -533,8 +544,11 @@ impl Worker {
             Ask::Library(paths) => self.library.extend(paths.into_iter().map(job(true))),
             Ask::Free => {}
             Ask::Played(path, behind) => {
-                let kept = self.kept.get(&path).filter(|kept| kept.behind != Some(behind));
-                if let Some(kept) = kept.filter(|kept| Stamp::of(&path) == Some(kept.stamp)).cloned() {
+                let kept = self.kept.get(&path).filter(|kept| kept.behind != Some(behind) || kept.cant.is_some());
+                if let Some(mut kept) = kept.filter(|kept| Stamp::of(&path) == Some(kept.stamp)).cloned() {
+                    // It played, whatever the check made of it.
+                    kept.cant = None;
+                    kept.told.retain(|what| !matches!(what, What::Cant(_)));
                     self.found_of(&Kept { behind: Some(behind), ..kept }, false);
                 }
             }
@@ -631,16 +645,25 @@ impl Worker {
         let stop = if job.library { &self.flags.stop } else { &self.flags.quit };
         let began = Instant::now();
         let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tools.check)(&job.path, stop)))
-            .unwrap_or(Check { picture: Err(Why::Unreadable), sound: Sound::None });
+            .unwrap_or(Check { picture: Err(Why::Unfinished), sound: Sound::None });
         if self.quitting() {
             return;
         }
         let same = Stamp::of(&job.path) == Some(stamp);
         let cant = match &check.picture {
-            Err(Why::Unfinished) if job.library && self.flags.stop.load(Ordering::SeqCst) => {
-                self.library.push_front(job);
+            Err(Why::Unfinished) if stop.load(Ordering::SeqCst) => {
+                let line = if job.library { &mut self.library } else { &mut self.new };
+                line.push_front(job);
                 return;
             }
+            // Nothing the file is to blame for: it is tried once more later, and then let be until the
+            // next start, with nothing wrong said of it.
+            Err(Why::Unfinished) if job.unsure => {
+                crate::applog::event("video check", &format!("nothing can be said of {}", job.path.display()));
+                self.say(Found::Unknown(job.path));
+                return;
+            }
+            Err(Why::Unfinished) => return self.look_again(Job { unsure: true, ..job }, None),
             // The app is fetching FFmpeg: it may play in a moment.
             Err(Why::NoFfmpeg) if (self.tools.fetching)() => return self.look_again(job, None),
             Err(why) if !why.is_sure() => return self.look_again(job, None),
@@ -668,6 +691,7 @@ impl Worker {
             measured: false,
             behind: before.as_ref().and_then(|kept| kept.behind),
             told: before.map(|kept| kept.told).unwrap_or_default(),
+            anew: false,
             holds: true,
             ffmpeg: (self.tools.ffmpeg)(),
             used: true,
@@ -1088,6 +1112,13 @@ impl crate::App {
                         state.video_checks.insert(path.clone(), marks);
                     }
                 }
+                Found::Unknown(path) => {
+                    if let Some(said) = self.media_check.said.remove(&path) {
+                        state.notices.withdraw(&said);
+                    }
+                    state.video_checks.remove(&path);
+                    state.videos_checked.insert(path);
+                }
                 Found::Tell(told) => self.media_check.tell(&told, &mut state.notices),
             }
         }
@@ -1198,7 +1229,7 @@ mod tests {
     fn last_marks(found: &[Found]) -> Marks {
         let of = |found: &Found| match found {
             Found::Video { marks, .. } => Some(marks.clone()),
-            Found::Tell(_) => None,
+            Found::Tell(_) | Found::Unknown(_) => None,
         };
         found.iter().rev().find_map(of).unwrap_or_default()
     }
@@ -1208,7 +1239,7 @@ mod tests {
             .iter()
             .flat_map(|found| match found {
                 Found::Tell(told) => told.iter().map(|(_, what)| what.clone()).collect(),
-                Found::Video { .. } => Vec::new(),
+                Found::Video { .. } | Found::Unknown(_) => Vec::new(),
             })
             .collect()
     }
@@ -1459,6 +1490,7 @@ mod tests {
             measured: true,
             behind: None,
             told: vec![What::Silent],
+            anew: false,
             holds: false,
             ffmpeg: String::new(),
             used: false,
@@ -1469,7 +1501,58 @@ mod tests {
         let newer = saved(None).for_this("this", "2");
         assert!(!newer[0].holds, "looked at again with another app or FFmpeg");
         assert_eq!(newer[0].told, [What::Silent], "and not told of again");
-        assert!(!saved(Some(Cant::Unreadable)).for_this("this", "1")[0].holds, "one that couldn't play is tried again");
+        let tried_again = saved(Some(Cant::Unreadable)).for_this("this", "1");
+        assert!(!tried_again[0].holds, "one that couldn't play is tried again");
+        assert_eq!(tried_again[0].cant, None, "and isn't said not to play before that");
+        let mut silent = saved(None);
+        silent.videos[0].silent = true;
+        let silent = silent.for_this("this", "1");
+        assert!(!silent[0].holds && !silent[0].silent, "nor is one without its sound");
+        // Quit before it was looked at again.
+        let after = Saved { computer: "this".into(), with: "1".into(), videos: silent }.for_this("this", "1");
+        assert!(!after[0].holds, "it is still to be looked at");
+    }
+
+    /// A look that failed for the computer's sake is tried once more, and nothing is said of the video
+    /// either way; at the next start it is looked at anew.
+    #[test]
+    fn a_look_that_came_to_nothing_marks_nothing_and_is_tried_once_more() {
+        let dir = folder("unsure");
+        let video = old_file(&dir, "video.mp4");
+        for (then, looks) in [(plays(), 2), (cant(Why::Unfinished), 2)] {
+            let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = Arc::clone(&made);
+            let check = move |_: &Path, _: &AtomicBool| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 { cant(Why::Unfinished) } else { then.clone() }
+            };
+            let run = Run::new(tools(check, 9.0), None);
+            run.new_file(&video);
+            let found = run.all(AGAIN + QUIET);
+            assert_eq!(made.load(Ordering::SeqCst), looks, "{found:?}");
+            assert_eq!(last_marks(&found), Marks::default());
+            assert!(!found.is_empty() && told(&found).is_empty(), "answered, with nothing told: {found:?}");
+            run.end();
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video marked as one that can't play, and then played, isn't marked any more, nor is it after
+    /// another look at the same file.
+    #[test]
+    fn playing_a_video_takes_away_that_it_cant_play() {
+        let dir = folder("played");
+        let video = old_file(&dir, "video.mp4");
+        let run = Run::new(tools(|_, _| cant(no_decoder()), 9.0), None);
+        run.new_file(&video);
+        assert!(last_marks(&run.all(QUIET)).cant.is_some());
+        run.asks.send(Ask::Played(video.clone(), false)).expect("asked");
+        let found = run.all(QUIET);
+        assert!(!found.is_empty() && last_marks(&found) == Marks::default(), "{found:?}");
+        run.new_file(&video);
+        let found = run.all(QUIET);
+        assert!(last_marks(&found) == Marks::default() && told(&found).is_empty(), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

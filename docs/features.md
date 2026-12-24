@@ -874,7 +874,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   tile say **May stutter**, and no notice is given. On Windows, which doesn't say how busy it is,
   nothing is said of speed. A video that did fall behind while it was shown is marked **May stutter** too,
   until it is shown again and keeps up. Both can still be shown. A file that is away or still being
-  copied is never told of as one that can't play; it is looked at again. The library's own videos
+  copied is never told of as one that can't play; it is looked at again. Nor is one that FFmpeg says
+  nothing against: a check that failed or took too long is made once more later, and at the next
+  start. A video that plays for a while loses the mark of one that can't. The library's own videos
   are checked a few seconds after the start, one at a time, with rests, and only while nothing is
   on the screens; several bad ones make one notice with how many. What was found is kept on this
   computer only (`video-checks.json`, beside the log on a Mac), never with the library, and is

@@ -33,9 +33,24 @@ struct Came {
     /// From the first piece to the last, or to the end of the time given.
     took: Duration,
     end: End,
+    /// Whether FFmpeg, having stopped by itself, said that all went well.
+    well: bool,
     /// What FFmpeg said, its first lines.
     said: String,
 }
+
+impl Came {
+    /// Whether FFmpeg itself says that there is nothing to be had from the file: it went through it
+    /// and found none, or named a fault of the file's. One that was ended, or that failed for
+    /// another reason (the drive, memory), says nothing of the file.
+    fn blames(&self, path: &Path) -> bool {
+        let said = without_name(&self.said, path);
+        self.pieces == 0 && self.end == End::RanOut && !may_pass(&said) && (self.well || of_the_file(&said))
+    }
+}
+
+/// How long FFmpeg, its output at its end, is given to end by itself.
+const ENDS_WITHIN: Duration = Duration::from_secs(2);
 
 /// The command run at a low priority: a check never competes with a video that plays. Not the
 /// lowest, which on a Mac would keep it to the slow cores and measure those.
@@ -128,13 +143,28 @@ fn take(mut command: Command, piece: usize, want: u64, within: Duration, stop: &
             break End::TooLong;
         }
     };
+    // It is asked how it ended only when it stopped by itself.
+    let mut well = false;
+    if end == End::RanOut && !hopeless.load(Ordering::Relaxed) {
+        let since = Instant::now();
+        while since.elapsed() < ENDS_WITHIN {
+            match child.try_wait() {
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Ok(Some(status)) => {
+                    well = status.success();
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+    }
     let _ = child.kill();
     let _ = child.wait();
     // The reader may be about to say one more has come: nobody listens, and it ends.
     drop(told);
     let _ = reader.join();
     let said = said.join().unwrap_or_default();
-    Some(Came { pieces, took: first.map_or(Duration::ZERO, |first| last.duration_since(first)), end, said })
+    Some(Came { pieces, took: first.map_or(Duration::ZERO, |first| last.duration_since(first)), end, well, said })
 }
 
 /// Decodes `want` pictures from `from` seconds in, as playing the file would: with the decoder
@@ -163,7 +193,7 @@ fn pictures(
         _ => fitted(info, MAX_W, MAX_H),
     };
     let (w, h) = size;
-    let mut said = String::new();
+    let mut last = None;
     for (hardware, on_chip) in ways {
         let planes = planes(hardware);
         let bytes = if planes.is_some() { Planes::bytes(w, h) } else { (w as usize) * (h as usize) * 4 };
@@ -174,14 +204,14 @@ fn pictures(
         match came.end {
             // A measurement that had gone on for a while says enough.
             End::Stopped if came.took < ENOUGH_TO_SAY => return Err(Why::Unfinished),
-            // Nothing in all that time, and no error: the computer or the drive is too busy to say.
-            End::TooLong if came.pieces == 0 && came.said.trim().is_empty() => return Err(Why::Unfinished),
+            // Nothing in all that time: the computer or the drive is too busy to say.
+            End::TooLong if came.pieces == 0 => return Err(Why::Unfinished),
             _ if came.pieces > 0 => return Ok(came),
             // What the last way said is what counts: the ones before may only lack a device.
-            _ => said = came.said,
+            _ => last = Some(came),
         }
     }
-    Err(no_picture(path, &said))
+    Err(no_picture(path, last.as_ref()))
 }
 
 /// Tries for the file's first picture.
@@ -189,7 +219,7 @@ pub(crate) fn first_picture(path: &Path, stop: &AtomicBool) -> Result<(), Why> {
     if tool("ffmpeg").is_none() || tool("ffprobe").is_none() {
         return Err(Why::NoFfmpeg);
     }
-    let Ok((info, _)) = probe_remembered(path) else { return Err(no_picture(path, "")) };
+    let Ok((info, _)) = probe_remembered(path) else { return Err(no_picture(path, None)) };
     pictures(path, &info, (0.0, 1, FIRST_WITHIN), (true, Light::Whole), stop).map(|_| ())
 }
 
@@ -199,8 +229,8 @@ pub(crate) fn sound(path: &Path, stop: &AtomicBool) -> Heard {
     let Some(ffmpeg) = tool("ffmpeg").filter(|_| info.sound) else { return Heard::None };
     let command = at_low_priority(&sound_command(&ffmpeg, path, 0.0, false, 48_000, None));
     match take(command, 2048, 1, FIRST_WITHIN, stop) {
-        // Only a run that ended by itself with nothing says that there is no sound to be had.
-        Some(Came { pieces: 0, end: End::RanOut, .. }) => Heard::CantDecode,
+        // Only FFmpeg's own word says that there is no sound to be had.
+        Some(came) if came.blames(path) => Heard::CantDecode,
         _ => Heard::Plays,
     }
 }
@@ -229,19 +259,30 @@ fn speed_of(came: &Came, fps: f64) -> Option<f64> {
     Some(after / fps / took)
 }
 
-/// Why no picture came, from what FFmpeg's prober says the file is and what FFmpeg `said`.
-fn no_picture(path: &Path, said: &str) -> Why {
+/// Why no picture came, from what FFmpeg's prober says the file is and how FFmpeg's run `came` out
+/// (`None`: there was none, as the prober gave no size to run it for). [`Why::Unfinished`] unless one
+/// of the two says that it is the file.
+fn no_picture(path: &Path, came: Option<&Came>) -> Why {
     let Some(ffprobe) = tool("ffprobe") else { return Why::NoFfmpeg };
     let out = quiet(ffprobe)
-        .args(["-v", "error", "-print_format", "json", "-show_streams"])
+        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format"])
         .arg(path)
         .stdin(Stdio::null())
         .output();
     let Ok(out) = out else { return Why::Unfinished };
-    no_picture_in(&serde_json::from_slice(&out.stdout).unwrap_or_default(), said)
+    let said = without_name(&String::from_utf8_lossy(&out.stderr), path);
+    if may_pass(&said) || !(out.status.success() || of_the_file(&said)) {
+        return Why::Unfinished;
+    }
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    if out.status.success() && json.is_null() {
+        return Why::Unfinished;
+    }
+    no_picture_in(&json, came.map(|came| (came.said.as_str(), came.blames(path))))
 }
 
-fn no_picture_in(json: &serde_json::Value, said: &str) -> Why {
+/// `came`: what FFmpeg said as it gave no picture, and whether that blames the file.
+fn no_picture_in(json: &serde_json::Value, came: Option<(&str, bool)>) -> Why {
     let streams = json["streams"].as_array().map(Vec::as_slice).unwrap_or_default();
     let is = |stream: &serde_json::Value, kind: &str| stream["codec_type"] == kind;
     let Some(video) = streams.iter().find(|stream| is(stream, "video") && stream["disposition"]["attached_pic"] != 1)
@@ -252,18 +293,73 @@ fn no_picture_in(json: &serde_json::Value, said: &str) -> Why {
     if ["drmi", "encv", "enca"].contains(&tag) {
         return Why::Protected;
     }
+    let blamed = match came {
+        Some((_, blamed)) => blamed,
+        // The prober answered now: it has no size, or it is only that it didn't answer before.
+        None => info_from(json).is_none(),
+    };
     match video["codec_name"].as_str().filter(|name| !["", "none", "unknown"].contains(name)) {
         None => Why::NoDecoder(tag.to_owned()),
-        Some(name) if lacks_decoder(said) => Why::NoDecoder(format_name(name)),
-        Some(_) => Why::Unreadable,
+        Some(name) if came.is_some_and(|(said, _)| lacks_decoder(said)) => Why::NoDecoder(format_name(name)),
+        Some(_) if blamed => Why::Unreadable,
+        Some(_) => Why::Unfinished,
     }
 }
 
-/// Whether FFmpeg said that it has no decoder for the pictures: none built in, or (AV1, which it
+/// What FFmpeg said, in small letters, without the file's name, which may hold any words.
+fn without_name(said: &str, path: &Path) -> String {
+    said.replace(&*path.to_string_lossy(), "").to_lowercase()
+}
+
+/// Whether FFmpeg's words name something that can be over in a moment: the drive, the network or the
+/// computer, not the file. (The system's own words for it, which FFmpeg passes on.)
+fn may_pass(said: &str) -> bool {
+    const WORDS: [&str; 19] = [
+        "input/output error",
+        "i/o error",
+        "timed out",
+        "temporarily unavailable",
+        "resource busy",
+        "resource deadlock",
+        "cannot allocate memory",
+        "not enough space",
+        "permission denied",
+        "operation not permitted",
+        "too many open files",
+        "no such file or directory",
+        "no such device",
+        "device not configured",
+        "stale",
+        "host is down",
+        "no route to host",
+        "network is",
+        "interrupted system call",
+    ];
+    WORDS.iter().any(|words| said.contains(words))
+}
+
+/// Whether FFmpeg's words name a fault of the file's own, or a format it has no decoder for.
+fn of_the_file(said: &str) -> bool {
+    const WORDS: [&str; 10] = [
+        "invalid data found",
+        "moov atom not found",
+        "could not find codec parameters",
+        "cannot determine format of input stream",
+        "received no packets",
+        "decode error rate",
+        "error while decoding",
+        "not yet implemented in ffmpeg",
+        "end of file",
+        "no frame!",
+    ];
+    lacks_decoder(said) || WORDS.iter().any(|words| said.contains(words))
+}
+
+/// Whether FFmpeg said that it has no decoder for a stream: none built in, or (AV1, which it
 /// decodes only on the graphics chip) none on this computer.
 fn lacks_decoder(said: &str) -> bool {
     let said = said.to_lowercase();
-    ["no decoder found for", "decoder not found", "but no decoder", "support hardware accelerated"]
+    ["no decoder found for", "decoder not found", "but no decoder", "support hardware accelerated", "decoder (codec"]
         .iter()
         .any(|words| said.contains(words))
 }
@@ -290,7 +386,8 @@ mod tests {
     #[test]
     fn why_no_picture_came_is_read_from_what_the_file_is() {
         let of = |streams: &str, said: &str| {
-            no_picture_in(&serde_json::from_str(&format!(r#"{{"streams":[{streams}]}}"#)).expect("JSON"), said)
+            let json = serde_json::from_str(&format!(r#"{{"streams":[{streams}]}}"#)).expect("JSON");
+            no_picture_in(&json, Some((said, of_the_file(&said.to_lowercase()))))
         };
         let av1 = r#"{"codec_type":"video","codec_name":"av1","codec_tag_string":"av01"}"#;
         // FFmpeg's own words.
@@ -304,12 +401,54 @@ mod tests {
         // A song with a cover picture has sound only.
         let cover = r#"{"codec_type":"audio"},{"codec_type":"video","disposition":{"attached_pic":1}}"#;
         assert_eq!(of(cover, ""), Why::OnlySound);
+        // Nothing said of the file.
+        assert_eq!(of(av1, ""), Why::Unfinished);
+        assert_eq!(of(av1, "Error opening output files: Cannot allocate memory"), Why::Unfinished);
+    }
+
+    /// The file's name is no word of FFmpeg's.
+    #[test]
+    fn what_ffmpeg_says_of_the_drive_is_told_from_what_it_says_of_the_file() {
+        let path = Path::new("/Videos/The network is stale.mp4");
+        let words = |said: &str| {
+            let said = without_name(said, path);
+            (may_pass(&said), of_the_file(&said))
+        };
+        assert_eq!(words("/Videos/The network is stale.mp4: Invalid data found when processing input"), (false, true));
+        assert_eq!(words("/Videos/The network is stale.mp4: Input/output error"), (true, false));
+        assert_eq!(words("/Videos/The network is stale.mp4: Operation timed out"), (true, false));
+        assert_eq!(words(""), (false, false));
+    }
+
+    /// Programs that stand in for FFmpeg's: only what one says of the file blames it.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_fails_or_is_ended_does_not_blame_the_file() {
+        let ran = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script]);
+            take(command, 4, 1, Duration::from_secs(1), &AtomicBool::new(false)).expect("it ran")
+        };
+        let path = Path::new("/Videos/a.mp4");
+        for script in ["exit 1", "kill -9 $$", "echo '/Videos/a.mp4: Input/output error' >&2; exit 1"] {
+            let came = ran(script);
+            assert_eq!((came.pieces, came.end), (0, End::RanOut), "{script}");
+            assert!(!came.blames(path), "{script}");
+        }
+        for script in ["exit 0", "echo '/Videos/a.mp4: Invalid data found when processing input' >&2; exit 1"] {
+            assert!(ran(script).blames(path), "{script}");
+        }
     }
 
     #[test]
     fn a_speed_counts_the_pictures_after_the_first() {
-        let came =
-            |pieces, seconds, end| Came { pieces, took: Duration::from_secs_f64(seconds), end, said: String::new() };
+        let came = |pieces, seconds, end| Came {
+            pieces,
+            took: Duration::from_secs_f64(seconds),
+            end,
+            well: true,
+            said: String::new(),
+        };
         // 180 pictures of 30 a second (six seconds) in two seconds.
         assert_eq!(speed_of(&came(181, 2.0, End::Enough), 30.0), Some(3.0));
         // Cut off at nine seconds with three seconds' worth.
