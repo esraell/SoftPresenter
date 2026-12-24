@@ -141,6 +141,12 @@ the changes add none.
   look at one thread-local value. OpenGL doesn't wait here, but as a picture is shown, and is
   left as it was.
 
+## A testing aid: the device removed (DirectX 12)
+
+- `src/dx12/mod.rs`: `remove_device_at_next_submit` has the next submission ask the system to
+  remove the device (`ID3D12Device5::RemoveDevice`), for the app's `SOFTPRESENTER_LOSE_GPU`.
+  Nothing else calls it.
+
 ## Checked
 
 On the Mac mini of 2014 (Intel Iris 5100, macOS 11.6, build 20G165): the device is made, every compute

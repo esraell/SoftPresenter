@@ -55,6 +55,7 @@ mod followed;
 mod free_songbooks;
 mod free_songbooks_cli;
 mod gear;
+mod graphics_lost;
 mod home;
 mod host;
 mod i18n;
@@ -3784,6 +3785,8 @@ fn paint_ui(
     mut full: egui::FullOutput,
 ) -> (Vec<egui::ClippedPrimitive>, egui_wgpu::ScreenDescriptor, repaints::PaintTimes) {
     let UiTarget { next: pictures, set_up, renderer, ctx, label, offscreen, captured } = target;
+    // Testing aid: SOFTPRESENTER_LOSE_GPU (see `graphics_lost::aid`).
+    graphics_lost::aid(&gpu.device, graphics_lost::Place::Window);
     let mut times = repaints::PaintTimes::default();
     let mut step = Instant::now();
     let mut lap = |into: &mut Duration| {
@@ -5181,21 +5184,7 @@ impl App {
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
         // By default a graphics error ends the program; in a service it is better to say so and carry on.
         gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
-        // A graphics device that is lost (the driver was restarted or stopped answering, the
-        // graphics card was taken away) is not made again: nothing can be drawn with it any
-        // more, in the windows or on the screens, until SoftPresenter is started again. The
-        // graphics library keeps the errors that follow to itself, so it is said here, once.
-        gpu.device.set_device_lost_callback(|reason, message| {
-            if reason != wgpu::DeviceLostReason::Destroyed {
-                applog::problem(
-                    "gpu",
-                    &format!(
-                        "The graphics device was lost ({message}). Nothing can be drawn until SoftPresenter is \
-                         started again."
-                    ),
-                );
-            }
-        });
+        graphics_lost::watch(&gpu.device);
         let home_format = match (&home_surface, &home_window) {
             (Some(home_surface), Some(home_window)) => {
                 let size = home_window.inner_size();

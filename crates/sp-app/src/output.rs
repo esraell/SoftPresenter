@@ -4518,6 +4518,7 @@ impl Output {
             new = true;
             // Testing aid: SOFTPRESENTER_OUTPUT_PANIC (see `PretendPanic`).
             self.pretend_panic.iter_mut().for_each(PretendPanic::new_slide);
+            crate::graphics_lost::new_slide();
         } else if frame.build_step > self.frame.build_step {
             // A click build is drawn moving on the slide already there, not faded to.
             self.step_at = now;
@@ -8067,6 +8068,7 @@ impl Output {
         }
         if which == Which::All {
             self.panic_aid(PanicPlace::Draw);
+            crate::graphics_lost::aid(&self.device, crate::graphics_lost::Place::Screens);
         }
         // The pictures shown until now make room for the new one's in the renderer's texture.
         if new_picture {
