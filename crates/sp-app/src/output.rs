@@ -8691,11 +8691,12 @@ impl Output {
     /// Whether a drawing of the screens starts a fade in a window, from what the window shows
     /// (or, cutting a fade short, from what `fade_start` gives): a new picture does, with a look
     /// that takes time, over a picture shown before. Stage screens change at once: the people
-    /// on stage need the words now. So does a key with no fill to follow, which is black; a key
-    /// in a window is shown with its fill's, and keeps nothing of its own.
+    /// on stage need the words now. So does a key with no fill to follow, which is black, and a
+    /// screen switched off, whatever it showed or was fading to; a key in a window is shown with
+    /// its fill's, and keeps nothing of its own.
     fn window_fades(&self, index: usize, new_picture: bool) -> bool {
         let Some(target) = self.targets.get(index) else { return false };
-        let at_once = self.is_stage(target.id) || self.key_of(target.id).is_some();
+        let at_once = self.dark.contains(&target.id) || self.is_stage(target.id) || self.key_of(target.id).is_some();
         new_picture
             && self.look.duration() > 0.0
             && !at_once
@@ -13122,6 +13123,25 @@ mod tests {
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1);
         assert!(output.targets[0].shown.is_some());
         assert_eq!(refusals_left(&output, 1), 1, "only the screen that owed was drawn");
+    }
+
+    /// Two screens, and one is switched off as the slide changes, in the middle of the fade before:
+    /// it is black at once, while the other goes on with its fade.
+    #[test]
+    fn a_screen_switched_off_as_the_slide_changes_does_not_fade_to_black() {
+        let test = "a_screen_switched_off_as_the_slide_changes_does_not_fade_to_black";
+        let Some((mut output, device)) = with_no_screens(test) else { return };
+        output.targets = vec![screen_that_refuses(&device, "Off", []), screen_that_refuses(&device, "On", [])];
+        for target in &mut output.targets {
+            target.shown = Some(vello::Scene::new());
+        }
+        output.look = sp_model::Transition { seconds: 5.0, ..sp_model::Transition::default() };
+        output.draw(true);
+        assert!(output.targets.iter().all(|target| target.fade.is_some()), "both fade");
+        output.dark = vec![output.targets[0].id];
+        output.draw(true);
+        assert!(output.targets[0].fade.is_none() && output.targets[0].shown.is_some(), "black at once");
+        assert!(output.targets[1].fade.is_some(), "the other fades");
     }
 
     /// Every step of a fade refused, and its last picture: the steps have used up none of that
