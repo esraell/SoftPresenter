@@ -25295,37 +25295,51 @@ fn a_pack_not_begun_as_the_app_quits_is_named_at_the_next_start() {
 }
 
 /// A crash while a pack's songs come in beside those here is told of at the next start; Keep both
-/// again brings only what is missing, and once that is whole, another copy.
+/// again brings only what is missing (a song that came under its own id came too), and once that is
+/// whole, another copy.
 #[test]
 fn a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on() {
     let Some(run) = Run::new("a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on") else { return };
-    let folder = songs_in(&run, "Lamp", 6);
+    let folder = songs_in(&run, "Lamp", 8);
     let copy = run.start(&[]);
     copy.ok(&["song", "import", &folder]);
     let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
-    let lamps: Vec<String> = (0..6).map(|n| format!("Lamp {n:04}")).collect();
+    // Two of its songs aren't here as it comes.
+    let new = ["Lamp 0006", "Lamp 0007"];
+    let lamps: Vec<String> = new.map(str::to_owned).into_iter().chain((0..6).map(|n| format!("Lamp {n:04}"))).collect();
     let mut export = vec!["song", "export"];
     export.extend(lamps.iter().map(String::as_str));
     export.extend(["--to", &pack]);
     copy.ok(&export);
+    for title in new {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
     copy.quit().assert_clean(&run);
 
     let mut copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "1500")]);
     std::thread::scope(|scope| {
         let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--keep-both"]));
-        wait_for(&run, "some songs are in", &|| titles_like(&copy, "Lamp") >= 9);
+        wait_for(&run, "some songs are in", &|| {
+            titles_like(&copy, "Lamp") >= 9 && new.iter().all(|title| titles_like(&copy, title) == 1)
+        });
         copy.kill();
         let _ = import.join();
     });
     let copy = run.start(&[]);
     let came = titles_like(&copy, "Lamp");
-    assert!((7..12).contains(&came), "{came}{}", run.context());
+    assert!((8..14).contains(&came), "{came}{}", run.context());
     let said = copy.ok(&["notices"]).text;
     assert!(said.contains("Lamps.sppack (some of its songs may be in the library)"), "{said}");
     copy.ok(&["song", "import", &pack, "--keep-both"]);
-    assert_eq!(titles_like(&copy, "Lamp"), 12, "the rest{}", run.context());
+    assert_eq!(titles_like(&copy, "Lamp"), 14, "the rest{}", run.context());
+    for title in new {
+        assert_eq!(titles_like(&copy, title), 1, "{title} came before the crash{}", run.context());
+    }
+    // In whole now: the two are here as the others are, so they get their copies too.
     copy.ok(&["song", "import", &pack, "--keep-both"]);
-    assert_eq!(titles_like(&copy, "Lamp"), 18, "and once more{}", run.context());
+    assert_eq!(titles_like(&copy, "Lamp"), 16, "{}", run.context());
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    assert_eq!(titles_like(&copy, "Lamp"), 24, "and once more{}", run.context());
     copy.quit().assert_clean(&run);
 }
 

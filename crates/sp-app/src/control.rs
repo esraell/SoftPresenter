@@ -2243,6 +2243,19 @@ pub(crate) fn redraws_after(args: &[String]) -> bool {
         .is_none_or(|parsed| parsed.spec.touches.contains(&crate::commands::catalog::Part::Redraw))
 }
 
+/// Asks for the window to be drawn after a command that has it drawn ([`redraws_after`]), and after
+/// any other that gave a notice: `said` is the notices' mark as it began.
+fn draw_after(
+    window: &crate::repaints::HomeWindow,
+    args: &[String],
+    said: Option<u64>,
+    notices: &crate::notices::Notices,
+) {
+    if redraws_after(args) || Some(notices.mark()) != said {
+        window.request_redraw();
+    }
+}
+
 /// A command's words as the log shows them. A secret (the key given to `voxlive connect`, the
 /// password given to `remote password`) and every word after it are left out; so is what follows
 /// the words a row keeps (`Spec::logs`: a source's address and headers, an output's address and
@@ -3852,10 +3865,8 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         // A command that changes nothing the window shows doesn't have it drawn again for nothing.
-        if let Some(running) = self.running.as_ref()
-            && (redraws_after(args) || Some(running.home_state.notices.mark()) != said)
-        {
-            running.home_window.request_redraw();
+        if let Some(running) = self.running.as_ref() {
+            draw_after(&running.home_window, args, said, &running.home_state.notices);
         }
         // A change that couldn't be saved, because the song's file changed outside the app, is
         // said.
@@ -7753,6 +7764,26 @@ mod tests {
         ] {
             assert_eq!(super::redraws_after(&words(line)), redraws, "{line:?}");
         }
+    }
+
+    /// A notice given while a command only reads (a song's file found changed) has the window drawn all
+    /// the same; reading alone doesn't.
+    #[test]
+    fn a_notice_given_while_a_command_reads_has_the_window_drawn() {
+        use crate::notices::Notices;
+        let mut notices = Notices::default();
+        notices.trouble("From before.");
+        let drawn = |line: &str, said: Option<u64>, notices: &Notices| {
+            let window = crate::repaints::HomeWindow::none();
+            super::draw_after(&window, &line.split(' ').map(str::to_owned).collect::<Vec<_>>(), said, notices);
+            window.pass_due(std::time::Duration::ZERO).is_some()
+        };
+        let said = Some(notices.mark());
+        assert!(!drawn("slides Harbour", said, &notices));
+        assert!(drawn("notices clear", said, &notices));
+        notices.trouble("Harbour could not be read again.");
+        assert!(drawn("slides Harbour", said, &notices));
+        assert!(!drawn("slides Harbour", Some(notices.mark()), &notices));
     }
 
     /// Every first word the app carries out a command for starts a command when typed after

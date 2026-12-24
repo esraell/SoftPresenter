@@ -27,6 +27,9 @@ struct PackMedia {
     added: usize,
 }
 
+/// How many packs cut short are remembered: those cut short last.
+const PACKS_PART_IN: usize = 8;
+
 /// How far a pack's songs are in.
 #[derive(Default)]
 pub(crate) struct Progress {
@@ -35,8 +38,13 @@ pub(crate) struct Progress {
     /// Those changed here since they were copied: copied again first.
     again: VecDeque<usize>,
     started: bool,
-    /// Of a pack to be kept beside what is here: what the id of each song's copy is made from.
+    /// Of a pack to be kept beside what is here: what it is known again by, and what the id of each
+    /// song's copy is made from.
+    pack: Option<Uuid>,
     copies: HashMap<Uuid, u128>,
+    /// Its songs that weren't in the library when it first came: one that is here as it comes again
+    /// came with it, before it was cut short.
+    first_new: HashSet<Uuid>,
     /// The new ids of copies kept beside songs already here.
     renamed: HashMap<Uuid, Uuid>,
     /// The songs the pack added.
@@ -69,7 +77,8 @@ impl Progress {
     /// songs.
     pub(crate) fn look_for_copies(&mut self, opened: &pack::Opened, same: Option<pack::Same>) {
         if same == Some(pack::Same::KeepBoth) {
-            self.copies = copies_of(&opened.songs);
+            let (pack, copies) = copies_of(&opened.songs);
+            (self.pack, self.copies) = (Some(pack), copies);
         }
     }
 
@@ -111,19 +120,18 @@ impl Progress {
     }
 }
 
-/// What the ids of a pack's songs' copies are made from, by the songs' ids: each song as the pack has
-/// it, and the whole pack, so another pack with the same song never takes this one's copy, which may
-/// have been changed since, for its own.
-fn copies_of(songs: &[sp_model::Presentation]) -> HashMap<Uuid, u128> {
+/// What a pack is known again by, and what the ids of its songs' copies are made from, by the songs'
+/// ids: each song as the pack has it, and the whole pack, so another pack with the same song never
+/// takes this one's copy, which may have been changed since, for its own.
+fn copies_of(songs: &[sp_model::Presentation]) -> (Uuid, HashMap<Uuid, u128>) {
     use sha2::{Digest, Sha256};
     let holds = |song: &sp_model::Presentation| format!("{} {}\n", song.id, crate::catalog::fingerprint(song));
     let each: Vec<String> = songs.iter().map(holds).collect();
     let pack = Sha256::digest(each.concat().as_bytes());
-    let from = |song: &String| {
-        let digest = Sha256::digest([pack.as_slice(), song.as_bytes()].concat());
-        digest.iter().take(16).fold(0u128, |all, byte| (all << 8) | u128::from(*byte))
-    };
-    songs.iter().zip(&each).map(|(song, holds)| (song.id, from(holds))).collect()
+    let number = |digest: &[u8]| digest.iter().take(16).fold(0u128, |all, byte| (all << 8) | u128::from(*byte));
+    let from = |song: &String| number(Sha256::digest([pack.as_slice(), song.as_bytes()].concat()).as_slice());
+    let copies = songs.iter().zip(&each).map(|(song, holds)| (song.id, from(holds))).collect();
+    (Uuid::from_u128(number(pack.as_slice())), copies)
 }
 
 /// What a command is told of a pack a quit cut short.
@@ -137,8 +145,12 @@ impl App {
     pub(crate) fn pack_comes_in(&mut self, mut waiting: Waiting) -> Step {
         if !std::mem::replace(&mut waiting.going.started, true) && waiting.same == Some(pack::Same::KeepBoth) {
             let (places, unreadable) = (self.places_by_id(), self.unreadable_song_ids());
-            let clash = waiting.opened.songs.iter().map(|song| song.id);
-            let clash: Vec<Uuid> = clash.filter(|id| places.contains_key(id) && !unreadable.contains(id)).collect();
+            let ids: Vec<Uuid> = waiting.opened.songs.iter().map(|song| song.id).collect();
+            let new = ids.iter().copied().filter(|id| !places.contains_key(id) && !unreadable.contains(id));
+            let new = self.first_new_of(waiting.going.pack, new.collect());
+            let clash = ids.into_iter().filter(|id| places.contains_key(id) && !unreadable.contains(id));
+            let clash: Vec<Uuid> = clash.filter(|id| !new.contains(id)).collect();
+            waiting.going.first_new = new;
             // A copy whose file can't be read is here too.
             let here: HashSet<Uuid> = places.into_keys().chain(unreadable).collect();
             waiting.going.renamed = waiting.going.copy_ids(&clash, &here);
@@ -153,6 +165,23 @@ impl App {
             Ok(step) => step,
             Err(waiting) => Step::Done(self.pack_is_in(*waiting)),
         }
+    }
+
+    /// The songs of a pack that weren't in the library when it first came. `new` aren't there now:
+    /// they are the ones, unless the pack was cut short before. Kept in the settings until it is in
+    /// whole ([`App::pack_is_in`]), for when the app never gets to quit.
+    fn first_new_of(&mut self, pack: Option<Uuid>, new: Vec<Uuid>) -> HashSet<Uuid> {
+        if let (Some(pack), Some(running)) = (pack, self.running.as_mut()) {
+            let parts = &mut running.home_state.packs_part_in;
+            if let Some(part) = parts.iter().find(|part| part.pack == pack) {
+                return part.new.iter().copied().collect();
+            }
+            if !new.is_empty() {
+                parts.push(service::PackPartIn { pack, new: new.clone() });
+                parts.drain(..parts.len().saturating_sub(PACKS_PART_IN));
+            }
+        }
+        new.into_iter().collect()
     }
 
     /// One pass of a pack coming in, or its end once all its songs are in. Gives it back while it
@@ -247,6 +276,7 @@ impl App {
             left,
             again,
             renamed,
+            first_new,
             mine,
             media,
             themes_in,
@@ -279,7 +309,11 @@ impl App {
                     return more;
                 }
                 pack::Same::KeepBoth => {
-                    let copy = *renamed.entry(song.id).or_insert_with(Uuid::new_v4);
+                    // (One the pack brought itself, before it was cut short, needs no copy.)
+                    let copy = match first_new.contains(&song.id) {
+                        true => song.id,
+                        false => *renamed.entry(song.id).or_insert_with(Uuid::new_v4),
+                    };
                     // Its copy came before a quit cut the pack short, perhaps before the libraries
                     // were saved with it: it goes into the one asked for, as a song here already
                     // does (`take_song`).
@@ -470,6 +504,7 @@ impl App {
         let Waiting { opened, kept, brought, going, .. } = waiting;
         let mut brought = brought.unwrap_or_default();
         let came = going.came();
+        self.with_state(|state| state.packs_part_in.retain(|part| Some(part.pack) != going.pack));
         let Progress {
             renamed,
             mut media,
@@ -801,7 +836,7 @@ mod tests {
     fn a_pack_kept_beside_is_known_again() {
         let songs = ["Dawn", "Noon", "Dusk"].map(|title| sp_model::parse_song_text(title, "Light"));
         let ids = songs.each_ref().map(|song| song.id);
-        let going = Progress { copies: copies_of(&songs), ..Progress::default() };
+        let going = Progress { copies: copies_of(&songs).1, ..Progress::default() };
         let mut here = HashSet::new();
         let first = going.copy_ids(&ids, &here);
         assert_eq!(first.values().collect::<HashSet<_>>().len(), 3);
@@ -813,11 +848,13 @@ mod tests {
         assert!(going.copy_ids(&[], &here).is_empty());
         let mut other = songs.clone();
         other[0].title.push('s');
-        assert_ne!(copies_of(&other)[&ids[0]], going.copies[&ids[0]], "another version of it is another song");
+        let (pack, copies) = copies_of(&other);
+        assert_ne!(copies[&ids[0]], going.copies[&ids[0]], "another version of it is another song");
+        assert_ne!(pack, copies_of(&songs).0, "and another pack");
         // Another pack with one of its songs, and one that has no copy yet: both come in, as the copy
         // here is the first pack's, and may have been changed since.
         let next = [songs[0].clone(), sp_model::parse_song_text("Night", "Light")];
-        let going = Progress { copies: copies_of(&next), ..Progress::default() };
+        let going = Progress { copies: copies_of(&next).1, ..Progress::default() };
         let next = going.copy_ids(&next.each_ref().map(|song| song.id), &here);
         assert!(next.values().all(|id| !here.contains(id)), "{next:?}");
     }
