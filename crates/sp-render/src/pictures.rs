@@ -15,7 +15,8 @@
 //! The thread drawing the screens never reads a file: a picture it doesn't have yet is read by
 //! a loader thread of its own while the screens show its small copy (or nothing), and the
 //! screens are told to draw again once it is there. Reading a big photo, or taking a video's
-//! still, can take a good part of a second, which the audience would see as a freeze.
+//! still, can take a good part of a second, which the audience would see as a freeze. A file that
+//! doesn't answer (its drive has gone) keeps no other from being read: [`crate::readers`].
 //!
 //! Something drawn small (a thumbnail, a preview) gets a small copy of the picture instead.
 //! The renderer keeps every picture it draws in a texture of its own until that fills, and a
@@ -24,14 +25,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Sender, channel};
-use std::sync::{Arc, LockResult, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, LockResult, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use vello::peniko::{Blob, WeakBlob};
 use vello_cpu::Pixmap;
 
 use crate::Picture;
+use crate::readers::{Readers, Reads};
 
 /// Reads the picture a file names, or `None` if it can't.
 pub type Loader = fn(&str) -> Option<Picture>;
@@ -104,10 +105,14 @@ fn window_full_name(file: &str) -> String {
 static LOADER: OnceLock<Loader> = OnceLock::new();
 static SMALL_LOADER: OnceLock<SmallLoader> = OnceLock::new();
 static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
-/// Files for the loader thread to read, and what to do once one is read.
-static SCREEN_QUEUE: PictureQueue = PictureQueue::new("pictures");
+/// Files the screens draw, or are to draw next, to be read by a loader thread.
+static SCREEN_QUEUE: LazyLock<PictureQueue> = LazyLock::new(|| PictureQueue::new("pictures", &SCREEN_QUEUE));
+/// Files the app has read before the screens draw them ([`read_ahead`]): a round of announcements asks for
+/// its next picture at each turn, and a folder of them that has gone would soon have every reader the
+/// slides have waiting at one of its files.
+static AHEAD_QUEUE: LazyLock<PictureQueue> = LazyLock::new(|| PictureQueue::new("pictures read ahead", &AHEAD_QUEUE));
 /// A grid of thumbnails can queue many reads. The screens' reads have their own queue.
-static WINDOW_QUEUE: PictureQueue = PictureQueue::new("window pictures");
+static WINDOW_QUEUE: LazyLock<PictureQueue> = LazyLock::new(|| PictureQueue::new("window pictures", &WINDOW_QUEUE));
 
 enum PictureWork {
     Read { file: String, kind: ReadKind, stamp: u64 },
@@ -116,57 +121,137 @@ enum PictureWork {
 
 #[derive(Clone, Copy)]
 enum ReadKind {
+    /// Drawn by the screens' thread, or asked for by it.
     Screen,
+    /// Read ahead for the screens by another thread. It is noted as the screens' own reading is, so a file
+    /// is read once for both ([`queue_read`]).
+    Ahead,
     WindowFull,
     WindowSmall,
 }
 
 impl ReadKind {
     fn queue(self) -> &'static PictureQueue {
-        if matches!(self, Self::Screen) { &SCREEN_QUEUE } else { &WINDOW_QUEUE }
+        match self {
+            Self::Screen => &SCREEN_QUEUE,
+            Self::Ahead => &AHEAD_QUEUE,
+            Self::WindowFull | Self::WindowSmall => &WINDOW_QUEUE,
+        }
     }
 
     fn pending_key(self, file: &str) -> String {
         match self {
-            Self::Screen => file.to_owned(),
+            Self::Screen | Self::Ahead => file.to_owned(),
             Self::WindowFull => window_full_name(file),
             Self::WindowSmall => small_name(file),
         }
     }
 }
 
+/// How long a file may take to answer, while others wait to be read, before its reader is left behind:
+/// as long as the app waits for a video's first picture.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+type Said = Box<dyn Fn(&str) + Send + Sync>;
+static WATCHED_BY: OnceLock<(Duration, Said)> = OnceLock::new();
+
+/// Says how long a file may take to answer before the pictures after it are read by another reader, and
+/// who is told, on any thread, when one hasn't, or when the others have to wait ([`pictures_stuck`]). Set
+/// once, when the app starts; without it ten seconds, and nobody.
+pub fn watch_picture_readers(answers_within: Duration, said: impl Fn(&str) + Send + Sync + 'static) {
+    let _ = WATCHED_BY.set((answers_within, Box::new(said)));
+}
+
+/// Whether pictures wait to be read until a file answers: as many readers as may be are left behind at
+/// files that don't.
+pub fn pictures_stuck(now: Instant) -> bool {
+    [&SCREEN_QUEUE, &AHEAD_QUEUE, &WINDOW_QUEUE].into_iter().any(|queue| queue.readers.stuck(now))
+}
+
+/// One reader and what waits for it, looked at by time ([`PictureQueue::look`]).
 struct PictureQueue {
-    name: &'static str,
-    sender: OnceLock<Mutex<Sender<PictureWork>>>,
+    readers: Readers<PictureWork, PictureReads>,
+    /// Whether a thread waits to look at it again.
+    looked_at: Mutex<bool>,
+}
+
+struct PictureReads {
+    queue: &'static LazyLock<PictureQueue>,
+}
+
+impl Reads<PictureWork> for PictureReads {
+    fn read(&self, work: PictureWork) {
+        match work {
+            PictureWork::Read { file, kind, stamp } => read_into_kept(&file, kind, stamp),
+            PictureWork::ShrinkNdi(source, revision) => shrink_stopped_ndi(&source, revision),
+        }
+        // (Nobody may be looking any more, if this one's file kept the others waiting until now.)
+        self.queue.look();
+    }
+
+    /// On a thread of its own: whoever puts a file in line, the screens' thread too, holds the pictures kept
+    /// meanwhile, and a log on a disk that has stalled takes its time. (Said a few times at most.)
+    fn say(&self, said: &str) {
+        if let Some((_, say)) = WATCHED_BY.get() {
+            let said = said.to_owned();
+            let _ = std::thread::Builder::new().name("late pictures".to_owned()).spawn(move || say(&said));
+        }
+    }
+
+    fn look_again(&self) {
+        self.queue.look();
+    }
 }
 
 impl PictureQueue {
-    const fn new(name: &'static str) -> Self {
-        Self { name, sender: OnceLock::new() }
+    fn new(name: &'static str, queue: &'static LazyLock<PictureQueue>) -> Self {
+        let within = WATCHED_BY.get().map_or(ANSWERS_WITHIN, |(within, _)| *within);
+        Self { readers: Readers::new(name, 1, within, PictureReads { queue }), looked_at: Mutex::new(false) }
     }
 
-    fn push(&self, work: PictureWork) -> bool {
-        let queue = self.sender.get_or_init(|| {
-            let (tx, rx) = channel();
-            let started = std::thread::Builder::new().name(self.name.to_owned()).spawn(move || {
-                for work in rx {
-                    match work {
-                        PictureWork::Read { file, kind, stamp } => read_into_kept(&file, kind, stamp),
-                        PictureWork::ShrinkNdi(source, revision) => shrink_stopped_ndi(&source, revision),
-                    }
-                }
-            });
-            if let Err(e) = started {
-                eprintln!("could not start the {} loader: {e}", self.name);
+    fn push(&'static self, work: PictureWork) {
+        self.push_at(work, false);
+    }
+
+    /// Puts it in line, at its head when `first`.
+    fn push_at(&'static self, work: PictureWork, first: bool) {
+        if self.readers.push(work, first).is_some() {
+            self.look();
+        }
+    }
+
+    /// Takes the reading with this stamp out of the line. False if it isn't there: a reader is at it.
+    fn take_waiting(&self, stamp: u64) -> bool {
+        let mut line = self.readers.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let ours = |work: &PictureWork| matches!(work, PictureWork::Read { stamp: theirs, .. } if *theirs == stamp);
+        let at = line.jobs.iter().position(ours);
+        at.and_then(|at| line.jobs.remove(at)).is_some()
+    }
+
+    /// Looks whether its reader's file answers, and while others wait has it looked at again when it is
+    /// due: nothing else may happen meanwhile (what waits is asked for once).
+    fn look(&'static self) {
+        let mut looked_at = self.looked_at.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(mut due) = self.readers.look(Instant::now()) else { return };
+        if *looked_at {
+            return;
+        }
+        let looks = std::thread::Builder::new().name("late pictures".to_owned()).spawn(move || {
+            loop {
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let mut looked_at = self.looked_at.lock().unwrap_or_else(PoisonError::into_inner);
+                let Some(next) = self.readers.look(Instant::now()) else {
+                    *looked_at = false;
+                    return;
+                };
+                due = next;
             }
-            Mutex::new(tx)
         });
-        queue.lock().is_ok_and(|tx| tx.send(work).is_ok())
+        *looked_at = looks.is_ok();
     }
 }
 
-type Loaded = Box<dyn Fn() + Send + Sync>;
-static ON_LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+static ON_LOADED: Mutex<Option<crate::fonts::Loaded>> = Mutex::new(None);
 type WindowLoaded = Box<dyn Fn(&str) + Send + Sync>;
 static WINDOW_LOADED: OnceLock<WindowLoaded> = OnceLock::new();
 
@@ -275,12 +360,14 @@ pub fn draw_kept_only(loaded: impl Fn() + Send + Sync + 'static) {
     let loaded: crate::fonts::Loaded = std::sync::Arc::new(loaded);
     crate::fonts::read_fonts_elsewhere(loaded.clone());
     if let Ok(mut on_loaded) = ON_LOADED.lock() {
-        *on_loaded = Some(Box::new(move || loaded()));
+        *on_loaded = Some(loaded);
     }
 }
 
-/// Has the pictures a slide shows read ahead, on the loader thread, so they are kept by the
-/// time it goes on screen: the screens' thread asks for the next slide's.
+/// Has the pictures a slide shows read ahead, on a loader thread, so they are kept by the
+/// time it goes on screen: the screens' thread asks for the next slide's. Those any other thread asks
+/// for (the announcements') have a loader thread of their own, so that files of theirs that don't answer
+/// leave the slides' alone.
 ///
 /// They are lined up from here on: kept, however long the slide before stays on and whatever
 /// else is read meanwhile, until the same thread has asked for two other slides' (the one
@@ -289,6 +376,7 @@ pub fn draw_kept_only(loaded: impl Fn() + Send + Sync + 'static) {
 pub fn read_ahead(slide: &sp_model::Slide) {
     let kept = KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)));
     let Ok(mut kept) = timed_lock(kept) else { return };
+    let kind = if kept_only() { ReadKind::Screen } else { ReadKind::Ahead };
     let mut files = Vec::new();
     for object in &slide.objects {
         // (A value's picture is no file to read, and is handed over again by each drawing.)
@@ -296,7 +384,7 @@ pub fn read_ahead(slide: &sp_model::Slide) {
             && !is_value_key(file)
         {
             if !kept.pictures.contains_key(file.as_str()) && !kept.live.contains(file.as_str()) {
-                queue_read(&mut kept, file, ReadKind::Screen);
+                queue_read(&mut kept, file, kind, false);
             }
             files.push(file.clone());
         }
@@ -311,25 +399,35 @@ pub(crate) fn coming(file: &str) -> bool {
         || KEPT.get().and_then(|kept| timed_lock(kept).ok()).is_some_and(|kept| kept.reading.contains_key(file))
 }
 
-/// Has the loader thread read a file, unless it is reading it already.
-fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind) -> bool {
+/// Has a loader thread read a file, unless one is reading it already: before what waits already when it is
+/// `drawn` by the screens now.
+///
+/// One the screens' thread asks for that still waits to be read ahead is read for the screens instead: it
+/// may wait there behind a file that doesn't answer. One a reader is at stays with that reader, so a file that
+/// hangs doesn't hold up another. And once nothing read ahead goes on, as too many files don't answer, what
+/// waits there stays, for it is likely to hang as well (a round of a folder that has gone): its small copy is
+/// drawn until one answers, and then it is read and the screens are told, or it is taken over when drawn.
+fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind, drawn: bool) {
     // An outstanding full-size read also makes the small copy.
-    if kept.reading.contains_key(file) {
-        return true;
+    if let Some(&stamp) = kept.reading.get(file) {
+        if matches!(kind, ReadKind::Screen)
+            && (!AHEAD_QUEUE.readers.stuck(Instant::now()) && AHEAD_QUEUE.take_waiting(stamp)
+                || drawn && SCREEN_QUEUE.take_waiting(stamp))
+        {
+            SCREEN_QUEUE.push_at(PictureWork::Read { file: file.to_owned(), kind, stamp }, drawn);
+        }
+        return;
     }
     let key = kind.pending_key(file);
     if kept.reading.contains_key(&key)
         || matches!(kind, ReadKind::WindowSmall) && kept.reading.contains_key(&window_full_name(file))
     {
-        return true;
+        return;
     }
     kept.read_stamp += 1;
     let stamp = kept.read_stamp;
-    if !kind.queue().push(PictureWork::Read { file: file.to_owned(), kind, stamp }) {
-        return false;
-    }
     kept.reading.insert(key, stamp);
-    true
+    kind.queue().push_at(PictureWork::Read { file: file.to_owned(), kind, stamp }, drawn);
 }
 
 /// On the loader thread: reads a file, keeps its picture and small copy, and says it is there.
@@ -378,10 +476,12 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
             }
         }
     }
-    if matches!(kind, ReadKind::Screen)
-        && let Some(loaded) = ON_LOADED.lock().ok().as_ref().and_then(|on| on.as_ref())
-    {
-        loaded();
+    if matches!(kind, ReadKind::Screen | ReadKind::Ahead) {
+        // (Called with the lock let go.)
+        let loaded = ON_LOADED.lock().ok().and_then(|on| on.clone());
+        if let Some(loaded) = loaded {
+            loaded();
+        }
     }
     if let Some(wake) = WINDOW_LOADED.get() {
         wake(file);
@@ -390,6 +490,8 @@ fn read_into_kept(file: &str, kind: ReadKind, stamp: u64) {
 
 /// Puts a file in its line again a while later, unless it is no longer wanted then (its stamp).
 fn read_again(file: &str, kind: ReadKind, stamp: u64) {
+    // (Its file has answered, so it needn't wait behind those read ahead: the screens may show it by now.)
+    let kind = if matches!(kind, ReadKind::Ahead) { ReadKind::Screen } else { kind };
     let work = PictureWork::Read { file: file.to_owned(), kind, stamp };
     let waits = std::thread::Builder::new().name("a picture for later".to_owned()).spawn(move || {
         std::thread::sleep(READ_AGAIN);
@@ -412,9 +514,8 @@ fn queue_for_window(kept: &mut Kept, file: &str, small: bool) -> bool {
         let mut pending = pending.borrow_mut();
         let Some(pending) = pending.as_mut() else { return false };
         let kind = if small { ReadKind::WindowSmall } else { ReadKind::WindowFull };
-        if queue_read(kept, file, kind) {
-            pending.insert(file.to_owned());
-        }
+        queue_read(kept, file, kind, false);
+        pending.insert(file.to_owned());
         true
     })
 }
@@ -435,7 +536,7 @@ pub(crate) fn picture(file: &str) -> Option<Picture> {
             return None;
         }
         if kept_only() {
-            queue_read(&mut kept, file, ReadKind::Screen);
+            queue_read(&mut kept, file, ReadKind::Screen, true);
             return kept.get(&small_name(file)).flatten();
         }
         if queue_for_window(&mut kept, file, false) {
@@ -483,7 +584,7 @@ pub(crate) fn picture_at(file: &str, drawn_side: f64) -> Option<Picture> {
             return Some(copy);
         }
         if kept_only() {
-            queue_read(&mut kept, file, ReadKind::Screen);
+            queue_read(&mut kept, file, ReadKind::Screen, true);
             return None;
         }
     }
@@ -623,7 +724,8 @@ pub fn stand_in(file: &str, picture: &Picture) {
 }
 
 /// A file that was read has changed: what is kept of it is let go, and a reading of it under way is not
-/// kept when it comes. `small`, made from the file as it is now, is drawn until it has been read again.
+/// kept when it comes. `small`, made from the file as it is now, is drawn until it has been read again:
+/// at once if it was read whole, or was to be, as a screen may show it (the screens are drawn again then).
 /// Nothing for a file nobody has drawn, or one a video's picture is shown in place of.
 pub fn read_anew(file: &str, small: &Picture) {
     let Some(Ok(mut kept)) = KEPT.get().map(timed_lock) else { return };
@@ -633,11 +735,15 @@ pub fn read_anew(file: &str, small: &Picture) {
     if !known || kept.live.contains(file) {
         return;
     }
+    let whole = kept.pictures.contains_key(file) || kept.reading.contains_key(file);
     kept.remove(file);
     for pending in [file, &copy, &window_full_name(file)] {
         kept.reading.remove(pending);
     }
     kept.insert(&copy, Some(small.clone()));
+    if whole {
+        queue_read(&mut kept, file, ReadKind::Screen, false);
+    }
 }
 
 /// A number for a painting on the processor that draws pictures: the copies made ready for it and for
@@ -949,6 +1055,7 @@ mod tests {
     }
 
     use super::*;
+    use std::sync::mpsc::{Sender, channel};
 
     fn square(side: u32) -> Option<Picture> {
         Picture::from_rgba(side, side, vec![0; (side * side * 4) as usize])
@@ -1059,42 +1166,118 @@ mod tests {
     }
 
     /// A picture whose file has changed since it was read (it was still being copied) is drawn from the
-    /// small copy handed over with that, and read again; what a reading begun before gives isn't kept.
+    /// small copy handed over with that, and read again without anybody drawing it, so that a slide that is
+    /// up is drawn again.
     #[test]
     fn a_file_that_has_changed_is_read_anew() {
         let _screen = SCREEN_TEST.lock().unwrap();
         let within = Duration::from_secs(5);
         const FILE: &str = "wide-half-copied";
         set_picture_loader(wide_picture);
+        let (wake, loaded) = channel();
+        std::thread::spawn(move || {
+            draw_kept_only(move || {
+                let _ = wake.send(());
+            })
+        })
+        .join()
+        .unwrap();
         let new = square(4).unwrap();
         read_anew("wide-never-drawn", &new);
-        assert_eq!(picture_kept("wide-never-drawn"), None);
-        let width = || picture_at(FILE, 1920.0).map(|drawn| drawn.width());
-        assert_eq!(width(), Some(1280));
-        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(SMALL_SIDE));
-        read_anew(FILE, &new);
-        assert_eq!(picture_kept(FILE), None, "to be read again");
-        assert_eq!(picture_at(FILE, 300.0).map(|drawn| drawn.width()), Some(4), "the new copy meanwhile");
-
-        // One being read as it changes: that reading isn't kept, and another is asked for.
-        let slide = sp_model::Slide::new(vec![sp_model::Object::image(FILE.to_owned(), "Half".to_owned(), 16, 9)]);
+        assert!(picture_kept("wide-never-drawn").is_none() && !coming("wide-never-drawn"));
+        let width = |side: f64| picture_at(FILE, side).map(|drawn| drawn.width());
+        assert_eq!((width(1920.0), width(300.0)), (Some(1280), Some(SMALL_SIDE)));
         let (reading, finish) = hold_read(FILE);
-        read_ahead(&slide);
-        reading.recv_timeout(within).expect("it is being read");
         read_anew(FILE, &new);
-        assert!(!coming(FILE), "what is being read isn't waited for");
-        let (again, finish_again) = hold_read(FILE);
-        read_ahead(&slide);
+        reading.recv_timeout(within).expect("it is read again");
+        assert!(coming(FILE) && picture_kept(FILE).is_none());
+        assert_eq!(width(300.0), Some(4), "the new copy meanwhile");
         finish.send(()).unwrap();
-        again.recv_timeout(within).expect("it is read once more");
-        assert_eq!(picture_kept(FILE), None, "the reading begun before isn't kept");
-        finish_again.send(()).unwrap();
-        let began = Instant::now();
-        while picture_kept(FILE).is_none() {
-            assert!(began.elapsed() < within, "never read again");
-            std::thread::sleep(Duration::from_millis(1));
+        loaded.recv_timeout(within).expect("the screens are told");
+        assert_eq!(width(1920.0), Some(1280));
+    }
+
+    /// A reader left behind at a file that answers late: what it read is kept if nothing has been read
+    /// since, and never takes the place of what was.
+    #[test]
+    fn a_picture_that_comes_late_never_replaces_a_newer_one() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        set_picture_loader(wide_picture);
+        let kept = || timed_lock(KEPT.get_or_init(|| Mutex::new(Kept::new(KEEP_BYTES)))).unwrap();
+        // As `queue_read` notes it.
+        let asked = |file: &str| {
+            let mut kept = kept();
+            kept.read_stamp += 1;
+            let stamp = kept.read_stamp;
+            kept.reading.insert(file.to_owned(), stamp);
+            stamp
+        };
+        let late = |file: &'static str| {
+            let (reading, finish) = hold_read(file);
+            let stamp = asked(file);
+            let reader = std::thread::spawn(move || read_into_kept(file, ReadKind::Screen, stamp));
+            reading.recv_timeout(within).expect("it is at its file");
+            (reader, finish)
+        };
+        let (reader, finish) = late("wide-late-and-wanted");
+        finish.send(()).unwrap();
+        reader.join().unwrap();
+        assert_eq!(picture_kept("wide-late-and-wanted"), Some(true));
+
+        const FILE: &str = "wide-late-and-old";
+        let (reader, finish) = late(FILE);
+        // Its file changes, and is read by another reader.
+        kept().reading.remove(FILE);
+        let stamp = asked(FILE);
+        read_into_kept(FILE, ReadKind::Screen, stamp);
+        let newer = kept().get(FILE).flatten().expect("read");
+        finish.send(()).unwrap();
+        reader.join().unwrap();
+        assert!(kept().get(FILE).flatten().is_some_and(|now| now.same_as(&newer)), "the newer one stays");
+    }
+
+    /// A file read ahead that doesn't answer keeps none the screens draw from being read, not one that waits
+    /// behind it to be read ahead either; and the screens' reader doesn't go to it as well.
+    #[test]
+    fn a_file_read_ahead_that_hangs_leaves_what_the_screens_draw_alone() {
+        let _screen = SCREEN_TEST.lock().unwrap();
+        let within = Duration::from_secs(5);
+        const HANGS: &str = "wide-ahead-hangs";
+        const BEHIND: &str = "wide-ahead-behind-it";
+        set_picture_loader(wide_picture);
+        let ahead = |file: &str| {
+            let slide = sp_model::Slide::new(vec![sp_model::Object::image(file.to_owned(), "Ahead".to_owned(), 16, 9)]);
+            read_ahead(&slide);
+        };
+        let (reading, finish) = hold_read(HANGS);
+        ahead(HANGS);
+        reading.recv_timeout(within).expect("a reader is at it");
+        ahead(BEHIND);
+        assert!(coming(BEHIND) && picture_kept(BEHIND).is_none());
+        let (wake, loaded) = channel();
+        std::thread::spawn(move || {
+            draw_kept_only(move || {
+                let _ = wake.send(());
+            });
+            assert!(picture(HANGS).is_none() && picture(BEHIND).is_none());
+        })
+        .join()
+        .unwrap();
+        // (Told of another test's reading, perhaps, before ours.)
+        let told_of = |file: &str| {
+            while picture_kept(file).is_none() {
+                loaded.recv_timeout(within).expect("the screens are told");
+            }
+        };
+        told_of(BEHIND);
+        assert_eq!(picture_kept(HANGS), None);
+        for queue in [&AHEAD_QUEUE, &SCREEN_QUEUE] {
+            assert!(queue.readers.queue.lock().unwrap().jobs.is_empty(), "each is read once");
         }
-        assert_eq!(width(), Some(1280));
+        finish.send(()).unwrap();
+        told_of(HANGS);
+        assert_eq!((picture_kept(BEHIND), picture_kept(HANGS)), (Some(true), Some(true)));
     }
 
     static ASKED: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());

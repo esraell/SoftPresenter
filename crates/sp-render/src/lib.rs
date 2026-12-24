@@ -13,6 +13,7 @@ mod lost;
 mod media_pass;
 mod picture;
 mod pictures;
+mod readers;
 mod scene;
 mod see_through;
 mod waiting;
@@ -44,6 +45,8 @@ pub use pictures::{
     set_window_picture_waker, show_picture, show_picture_if_gone, shown_picture, stand_in, value_key, web_key,
     with_async_pictures,
 };
+pub use pictures::{pictures_stuck, watch_picture_readers};
+pub use readers::{AtFile, AtWork, Line, MOST_LEFT, Readers, Reads, ask};
 pub use scene::{
     Built, EditorBackdrop, Layers, MarkLeftOut, Parts, Placement, ScreenPicture, UnderOf, build_layer_parts,
     build_layers, build_layers_for_editor, build_overlay, build_scene, build_under, cross_fade, draws_nothing,

@@ -1134,18 +1134,22 @@ impl crate::App {
     }
 
     /// An item's file has been read anew: the screens read it again too if they couldn't before, or if it
-    /// has `changed` since (a picture that was still being copied), at once where the layer shows it.
+    /// has `changed` since (a picture that was still being copied), at once where the layer or a slide that
+    /// is up shows it.
     pub(crate) fn read_again_on_layer(&mut self, id: Uuid, path: &Path, changed: bool) {
-        let name = shown_name(path);
         let small = self.bin_pictures.small(id).filter(|_| changed && !crate::media::is_video(path));
-        if let Some(small) = small {
-            sp_render::read_anew(&name, small);
-        } else if sp_render::picture_kept(&name) == Some(false) {
-            sp_render::forget_unread(&name);
-        } else {
-            return;
+        let mut again = false;
+        // (A slide may name it by its place in the library.)
+        for name in [Some(shown_name(path)), crate::images::library_name(path)].into_iter().flatten() {
+            if let Some(small) = small {
+                sp_render::read_anew(&name, small);
+                again = true;
+            } else if sp_render::picture_kept(&name) == Some(false) {
+                sp_render::forget_unread(&name);
+                again = true;
+            }
         }
-        if let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
+        if again && let Some(on) = self.announcing.as_ref().filter(|on| on.item == Some(id)) {
             sp_render::read_ahead(&on.shown.slide);
             self.refresh_preview(false);
         }
