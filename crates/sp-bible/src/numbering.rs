@@ -124,9 +124,12 @@ enum Between {
     Any,
     /// Only where the other Bible is at hand: few have the chapter that long.
     Known,
-    /// Only the Bible with this id on the Synodal's side, as others of its numbering divide the
-    /// chapter as English Bibles do; and none of these on the other, which divide it as it does.
-    Text(&'static str, &'static [&'static str]),
+    /// Only where the Synodal's side has the first of these verses of its chapter longer than the
+    /// second, and the other side hasn't. Chapters as long as each other are divided in two ways,
+    /// which only shows in how long their verses are.
+    Longer(u16, u16),
+    /// Only the Bible with this id on the Synodal's side.
+    Text(&'static str),
 }
 
 /// A run of verses whose words stand beside each other, whatever the tables say.
@@ -169,8 +172,8 @@ const AGAINST_BOTH: &[Pair] = &[
     pair("NUM", ((26, 1), 65), ((26, 1), 65), 1, Way::FromSynodal),
     // The couches end the English 1:6, and the English 1:7, the vessels of gold, begins the
     // Synodal's 1:8.
-    pair("EST", ((1, 6), 22), ((1, 7), 22), 1, Way::FromSynodal).between(NOT_KULISH),
-    pair("EST", ((1, 7), 22), ((1, 8), 22), 1, Way::Both).between(NOT_KULISH),
+    pair("EST", ((1, 6), 22), ((1, 7), 22), 1, Way::FromSynodal).between(ESTHER_1),
+    pair("EST", ((1, 7), 22), ((1, 8), 22), 1, Way::Both).between(ESTHER_1),
     // "His foundation is in the holy mountains" begins the Synodal's 86:2; its 86:1 is the title.
     pair("PSA", ((87, 1), 7), ((86, 2), 7), 1, Way::ToSynodal),
     // "Lord, thou hast been our dwelling place"; the Synodal's 89:1 is the title alone.
@@ -179,19 +182,24 @@ const AGAINST_BOTH: &[Pair] = &[
     pair("PRO", ((13, 14), 25), ((13, 15), 26), 12, Way::Both),
     // "Now to him that is of power to stablish you": after chapter 14 in the Synodal, but at the
     // end of the letter in this Ukrainian Bible numbered as it.
-    pair("ROM", ((16, 25), 27), ((16, 25), 27), 3, Way::Both).between(Between::Text("ukronpu", &[])),
+    pair("ROM", ((16, 25), 27), ((16, 25), 27), 3, Way::Both).between(Between::Text("ukronpu")),
     // The basket let down from the window: one verse with 11:32 in the Synodal, but not in this
     // Ukrainian Bible numbered as it.
-    pair("2CO", ((11, 33), 33), ((11, 33), 33), 1, Way::Both).between(Between::Text("ukronpu", &[])),
+    pair("2CO", ((11, 33), 33), ((11, 33), 33), 1, Way::Both).between(Between::Text("ukronpu")),
     // Both begin with the sand of the sea, a verse of its own in the Greek.
     pair("REV", ((13, 1), 18), ((13, 1), 18), 1, Way::FromSynodal),
-    // Gog and Magog end the Synodal's 20:7; its 20:8 and 9 are the English 20:9.
-    pair("REV", ((20, 8), 15), ((20, 7), 15), 1, Way::ToSynodal).between(Between::Text("syn", &[])),
-    pair("REV", ((20, 9), 15), ((20, 8), 15), 1, Way::Both).between(Between::Text("syn", &[])),
+    // Gog and Magog end the Synodal's 20:7; its 20:8 and 9 are the English 20:9. Others numbered
+    // as it, such as the new Ukrainian translation, divide the chapter as English Bibles do.
+    pair("REV", ((20, 8), 15), ((20, 7), 15), 1, Way::ToSynodal).between(REVELATION_20),
+    pair("REV", ((20, 9), 15), ((20, 8), 15), 1, Way::Both).between(REVELATION_20),
 ];
 
-/// Kulish's Ukrainian Bible of 1905 divides Esther 1 as the Synodal does.
-const NOT_KULISH: Between = Between::Text("syn", &["ukr1905"]);
+/// The Synodal's 1:8 has the vessels of gold too, and its 1:6 not the couches. So it is in Kulish's
+/// Ukrainian Bible of 1905, numbered as English Bibles are.
+const ESTHER_1: Between = Between::Longer(8, 6);
+
+/// The Synodal's 20:7 has Gog and Magog too, and its 20:8 is the camp of the saints alone.
+const REVELATION_20: Between = Between::Longer(7, 8);
 
 /// The same for English numbers alone.
 const AGAINST_ENGLISH: &[Pair] = &[
@@ -244,6 +252,13 @@ impl<'a> Counted<'a> {
     fn may_have(self, book: usize, chapter: u16, verses: u16) -> bool {
         let has = self.bible.map_or(0, |bible| bible.last_verse(book, chapter));
         has == 0 || has == verses
+    }
+
+    /// Whether one verse of a chapter is longer than another: no when that isn't known.
+    fn longer(self, book: usize, chapter: u16, (one, other): (u16, u16)) -> bool {
+        let long =
+            |verse| self.bible.and_then(|bible| bible.verse(VerseRef { book, chapter, verse })).map_or(0, str::len);
+        long(one) > long(other)
     }
 
     fn is(self, id: &str) -> bool {
@@ -311,7 +326,11 @@ fn by_our_pairs(verse: VerseRef, from: Counted, to: Counted) -> Option<VerseRef>
             && match pair.between {
                 Between::Any => true,
                 Between::Known => other_bible.bible.is_some_and(|bible| bible.last_verse(verse.book, pair.other.0) > 0),
-                Between::Text(synodal, but) => synodal_bible.is(synodal) && !but.iter().any(|id| other_bible.is(id)),
+                Between::Longer(one, than) => {
+                    synodal_bible.longer(verse.book, pair.synodal.0, (one, than))
+                        && !other_bible.longer(verse.book, pair.other.0, (one, than))
+                }
+                Between::Text(id) => synodal_bible.is(id),
             };
         ours.then_some(VerseRef { book: verse.book, chapter: there.0, verse: there.1 + step })
     })
@@ -611,8 +630,13 @@ mod tests {
             assert_eq!(convert(at("ROM", 14, verse), &syn, &kjv), at("ROM", 16, verse + 1));
             assert_eq!(convert(at("ROM", 14, verse), &syn, Numbering::English), at("ROM", 16, verse + 1));
         }
-        // Others numbered as the Synodal divide Revelation 20 as English Bibles do, and with no
-        // Bible at hand it isn't known.
+        // Told by the verses' lengths, so by the Synodal text under any other id too. Others
+        // numbered as it divide Revelation 20 as English Bibles do, and with no Bible at hand it
+        // isn't known.
+        let mut imported = shipped("syn");
+        imported.info.id = "synodal-2".to_owned();
+        assert_eq!(convert(at("REV", 20, 8), &kjv, &imported), at("REV", 20, 7));
+        assert_eq!(convert(at("EST", 1, 7), &kjv, &imported), at("EST", 1, 8));
         let another = of_one_chapter(Numbering::Synodal, "REV", 20, 15);
         for verse in 7..=9 {
             assert_eq!(convert(at("REV", 20, verse), &kjv, &another), at("REV", 20, verse));
@@ -621,8 +645,13 @@ mod tests {
         }
         // The Ukrainian Bible of 1905 divides Esther 1 as the Synodal does; the Ukrainian New
         // Testament numbered as the Synodal has a 2 Corinthians 11:33.
-        let mut kulish = of_one_chapter(Numbering::English, "EST", 1, 22);
-        kulish.info.id = "ukr1905".to_owned();
+        let kulish = {
+            let info = crate::Info { id: "ukr1905".to_owned(), numbering: Numbering::English, ..syn.info.clone() };
+            Bible::from_verses(
+                info,
+                syn.all().filter(|(verse, _)| (verse.book, verse.chapter) == (at("EST", 1, 1).book, 1)),
+            )
+        };
         let mut ukrainian = of_one_chapter(Numbering::Synodal, "2CO", 11, 33);
         ukrainian.info.id = "ukronpu".to_owned();
         for verse in 6..=8 {
