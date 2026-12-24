@@ -2031,13 +2031,14 @@ fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
 #[test]
 fn the_docks_quit_waits_until_saves_that_stand_still_are_done() {
     let Some(run) = Run::new("the_docks_quit_waits_until_saves_that_stand_still_are_done") else { return };
-    let began = Instant::now();
     // (Each of the three changes is answered after the 5 seconds a reply waits for its save.)
     let mut copy =
         run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer"), ("SOFTPRESENTER_TERMINATE_AFTER", "30")]);
+    // The app counts its 30 seconds from its own start, a little before it answers.
+    let began = Instant::now();
     change_what_stands_still(&run, &copy);
     // Asked to go while a reply waits for its save, the app sends it before it waits itself.
-    std::thread::sleep(Duration::from_millis(27_500).saturating_sub(began.elapsed()));
+    std::thread::sleep(Duration::from_millis(26_500).saturating_sub(began.elapsed()));
     let asked = Instant::now();
     let late = copy.ok(&["mixer", "name", "2", "Choir"]);
     assert!(asked.elapsed() < Duration::from_secs(5), "at once: after {:?}{}", asked.elapsed(), run.context());
