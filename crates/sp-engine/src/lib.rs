@@ -97,6 +97,10 @@ pub struct Show {
     /// place still holds the slide, so a song or passage put in its place never shows a slide
     /// that was never shown.
     taken_off: Option<sp_model::Uuid>,
+    /// The id of the slide the cursor was put on because the one after it, which it was on, was
+    /// deleted, until a slide goes up: with nothing on screen, Previous puts that slide on, as it
+    /// would have before the other went.
+    before_deleted: Option<sp_model::Uuid>,
     media: Vec<MediaItem>,
     live_media: Option<usize>,
     output_enabled: bool,
@@ -126,6 +130,7 @@ impl Show {
             build_step: 0,
             words_hidden: false,
             taken_off: None,
+            before_deleted: None,
             media: Vec::new(),
             live_media: None,
             output_enabled: true,
@@ -209,6 +214,7 @@ impl Show {
             build_step: self.build_step,
             words_hidden: self.words_hidden,
             taken_off: self.taken_off,
+            before_deleted: self.before_deleted,
             media: Vec::new(),
             live_media: None,
             output_enabled: self.output_enabled,
@@ -259,7 +265,7 @@ impl Show {
     pub fn preceding(&self) -> Option<SlideRef> {
         let cursor = self.cursor?;
         let (at, step) = self.previous_target()?;
-        (at != cursor || step != self.step).then_some(at)
+        (at != cursor || step != self.step || self.after_a_deleted_slide()).then_some(at)
     }
 
     /// The slide `Previous` would put on screen, as `apply` does it, as [`Show::next_on_screen`]
@@ -616,8 +622,10 @@ impl Show {
 
     /// Puts a whole new version of a presentation in place, keeping what is live and the cursor
     /// on the same slides (found by their ids) wherever they now are. A live slide the new
-    /// version doesn't have is taken off the screen. Reports a slide change when the
-    /// presentation was the live one.
+    /// version doesn't have is taken off the screen, and Next then goes on to the slide after it:
+    /// the cursor is on the nearest slide played before it that is still there. (With none there,
+    /// as in a passage made anew, it is let go.) Reports a slide change when the presentation was
+    /// the live one.
     pub fn replace_presentation_following(&mut self, index: usize, presentation: Arc<Presentation>) -> Changes {
         let Some(old) = self.presentations.get(index).cloned() else { return Changes::default() };
         let id_at = |place: Option<SlideRef>| {
@@ -628,7 +636,11 @@ impl Show {
         let (live_id, cursor_id) = (id_at(self.live), id_at(self.cursor));
         let place_of = |(id, was): (sp_model::Uuid, usize)| presentation.place_of_slide(id, was);
         let (live_at, cursor_at) = (live_id.map(place_of), cursor_id.map(place_of));
-        let was = self.cursor_occurrence(index);
+        let deleted = cursor_at == Some(None);
+        let (cursor_at, was) = match (cursor_at, self.cursor) {
+            (Some(None), Some(gone)) => self.kept_before(gone, &old, &presentation).unzip(),
+            (found, _) => (found.flatten(), self.cursor_occurrence(index)),
+        };
         let words_hidden = self.words_hidden;
         let held_live = self.held_live.clone();
         let changes = self.replace_presentation(index, presentation);
@@ -647,10 +659,11 @@ impl Show {
             }
             None => {}
         }
-        match cursor_at {
-            Some(Some(slide)) => self.cursor = Some(SlideRef { presentation: index, slide }),
-            Some(None) => self.cursor = None,
-            None => {}
+        if cursor_id.is_some() {
+            self.cursor = cursor_at.map(|slide| SlideRef { presentation: index, slide });
+            if deleted {
+                self.before_deleted = self.cursor.and_then(|at| self.slide_id(at));
+            }
         }
         // The cursor's place in the play order, worked out again only when the cursor was in
         // this presentation: one in another (a song on its second chorus while a Bible passage is
@@ -660,6 +673,21 @@ impl Show {
             self.step = self.cursor.filter(|c| c.presentation == index).and_then(|cursor| self.nth_place(cursor, was));
         }
         changes
+    }
+
+    /// The nearest slide played before the one at `gone` that `new`, the next version of its
+    /// presentation `old`, still has: its place there, and which time it is played (from 0).
+    fn kept_before(&self, gone: SlideRef, old: &Presentation, new: &Presentation) -> Option<(usize, usize)> {
+        let order = self.order(gone.presentation);
+        // A slide the arrangement leaves out has those written before it.
+        let before = match self.cursor_step(gone, &order) {
+            Some(step) => order[..step].to_vec(),
+            None => (0..gone.slide).collect(),
+        };
+        before.iter().enumerate().rev().find_map(|(step, was)| {
+            let slide = new.place_of_slide(old.slide(*was)?.1.id, *was)?;
+            Some((slide, before[..step].iter().filter(|played| *played == was).count()))
+        })
     }
 
     /// Which time the cursor's slide is played, counting from 0, in a presentation's play
@@ -777,6 +805,7 @@ impl Show {
         self.cursor = Some(target);
         self.build_step = 0;
         self.taken_off = None;
+        self.before_deleted = None;
         Changes { slides: true, ..Changes::default() }
     }
 
@@ -879,10 +908,22 @@ impl Show {
         }
     }
 
+    /// Whether nothing is on screen and the cursor is on the slide before one deleted
+    /// ([`Show::replace_presentation_following`]), one that can be shown.
+    fn after_a_deleted_slide(&self) -> bool {
+        self.live.is_none()
+            && self.before_deleted.is_some()
+            && self.cursor.is_some_and(|at| self.slide_id(at) == self.before_deleted && self.enabled(at))
+    }
+
     /// The slide before the cursor in the play order that is not disabled; at the start of the
-    /// song it stays.
+    /// song it stays. The cursor's own slide when the one after it was deleted while it was on
+    /// screen, or last on it.
     fn previous_target(&self) -> Option<(SlideRef, Option<usize>)> {
         let cursor = self.cursor?;
+        if self.after_a_deleted_slide() {
+            return Some((cursor, self.step));
+        }
         let order = self.order(cursor.presentation);
         let stay = Some((cursor, self.step));
         match self.cursor_step(cursor, &order) {

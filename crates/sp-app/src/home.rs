@@ -3703,8 +3703,8 @@ impl HomeState {
 
     /// The same for a command that replaces the words of the song at `song` as text (`song words`,
     /// `song text`): refused too when the slide open in the editor would hold other words than
-    /// now. Slides keep their places in such a change, so a verse put in at the front moves
-    /// every slide's words on to the next.
+    /// now. (Each slide goes with its words, so a verse put in before it leaves it as it is:
+    /// `Presentation::reflowed`.)
     pub fn keeps_open_words(
         &self,
         song: usize,
@@ -20021,11 +20021,13 @@ mod tests {
         let in_front = song.reflowed("[Intro]\nZero\n\n[Verse 1]\nOne\n\n[Verse 2]\nTwo");
         let between = song.reflowed("[Verse 1]\nOne\n\n[Bridge]\nHalf\n\n[Verse 2]\nTwo");
         let (moved, _) = song.with_slides_moved(&[0], 1, true).expect("moved");
+        let reworded = song.with_slide_text(0, "Other", "").expect("reworded");
         for by_command in [true, false] {
-            assert_eq!(after_step(&in_front, &song, by_command), (vec![], None), "all moved on by one");
             let picked = if by_command { vec![at(0)] } else { vec![] };
+            assert_eq!(after_step(&in_front, &song, by_command), (picked.clone(), Some(at(0))), "each went on by one");
             assert_eq!(after_step(&between, &song, by_command), (picked, None), "the first keeps its words");
             assert_eq!(after_step(&moved, &song, by_command), (vec![at(1), at(0)], Some(at(0))), "a move");
+            assert_eq!(after_step(&reworded, &song, by_command), (vec![at(1)], Some(at(1))), "the first let go");
         }
         let deleted = song.without_slide(0).expect("deleted");
         assert_eq!(after_step(&deleted, &song, true).0, [at(1)], "the one picked, where it is now");
