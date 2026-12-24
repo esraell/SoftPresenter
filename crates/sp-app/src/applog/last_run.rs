@@ -25,7 +25,9 @@
 //!
 //! A run that ended as it should, but with changes it could save nowhere (a full disk, and nobody
 //! to say it to), leaves the file too: `quit`, and a `lost` line for each ([`not_saved`]). The next
-//! start says those were not saved, and that run isn't one that ended without quitting.
+//! start says those were not saved, and that run isn't one that ended without quitting. Each is
+//! written as it is known, so it is told also when the app is ended before it is done; one saved after
+//! all is taken back by a `saved` line ([`saved`]).
 //!
 //! What draws goes by the same file: a start that tries software graphics writes `software` in it,
 //! so the start after one of those that never finished tries the computer's own again, and so on
@@ -56,7 +58,8 @@ static LOOKING: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 /// What this run couldn't save as it ended ([`not_saved`]).
 static LOST: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The most that is read of the file, and the most of it that `lost` lines may take.
-const READ_AT_MOST: usize = 4096;
+/// (Those are there twice after a quit: as they were known, and as it ended.)
+const READ_AT_MOST: usize = 8192;
 const LOST_AT_MOST: usize = 3000;
 
 /// This run's window is up ([`opened`]), for a file not held yet by then.
@@ -185,12 +188,35 @@ pub fn crashed() {
 }
 
 /// A change (to the song, theme or list of this name) that could be saved nowhere as the app ends,
-/// not even in "Not saved": the next start says so.
+/// not even in "Not saved", or that it still waits for: the next start says so.
 pub fn not_saved(name: &str) {
+    let name = in_a_line(name);
     let mut lost = LOST.lock().unwrap_or_else(PoisonError::into_inner);
-    let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
     if !lost.contains(&name) && lost.iter().map(|name| name.len() + 6).sum::<usize>() + name.len() < LOST_AT_MOST {
+        note(&format!("lost {name}"));
         lost.push(name);
+    }
+}
+
+/// What [`not_saved`] was told of is saved after all.
+pub fn saved(name: &str) {
+    let name = in_a_line(name);
+    let mut lost = LOST.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = lost.iter().position(|lost| *lost == name) {
+        lost.remove(at);
+        note(&format!("saved {name}"));
+    }
+}
+
+/// A name as the file has it.
+fn in_a_line(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
+}
+
+/// Adds a line to this run's file, if it is held.
+fn note(line: &str) {
+    if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        add(file, line);
     }
 }
 
@@ -405,8 +431,9 @@ struct Left {
     software: bool,
     /// It couldn't start, and said so in a message.
     message: bool,
-    /// It ended as it should, with these changes saved nowhere.
+    /// It ended as it should, with changes saved nowhere.
     quit: bool,
+    /// Those changes, also of a run ended while it quit.
     lost: Vec<String>,
     sign_in: Option<String>,
     /// How many starts in a row before it didn't finish.
@@ -429,7 +456,11 @@ impl Left {
             } else if let Some(said) = line.strip_prefix("sign-in ") {
                 read.sign_in = Some(said.trim().to_owned());
             } else if let Some(name) = line.strip_prefix("lost ") {
-                read.lost.push(name.to_owned());
+                if !read.lost.iter().any(|lost| lost == name) {
+                    read.lost.push(name.to_owned());
+                }
+            } else if let Some(name) = line.strip_prefix("saved ") {
+                read.lost.retain(|lost| lost != name);
             } else if let Some(said) = line.strip_prefix("unfinished ") {
                 read.unfinished = said.trim().parse().unwrap_or(0);
             } else {
@@ -509,7 +540,11 @@ impl Left {
             };
             format!("it crashed, or was closed from outside ({outside}, a shutdown)")
         };
-        format!("the last run{about} ended without quitting: {how}")
+        let lost = match self.lost.as_slice() {
+            [] => String::new(),
+            lost => format!(", with changes it had not saved yet: {}", lost.join(", ")),
+        };
+        format!("the last run{about} ended without quitting: {how}{lost}")
     }
 }
 
@@ -604,6 +639,27 @@ mod tests {
         end(file, &marker, &[]);
         let (told, _file) = told_all(&folder, &run, None);
         assert!(told.lost.is_empty() && !marker.metadata().unwrap().len().eq(&0), "said once");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A run ended while its quit still waited for changes to be saved: the next start names those not
+    /// saved by then, each once.
+    #[test]
+    fn a_run_ended_while_it_still_saved_names_what_was_not_saved_by_then() {
+        let folder = folder("lost-midway");
+        let marker = folder.join(NAME);
+        let run = this("1.1.0", at("2026-12-23T10:00:00+01:00"));
+        let (_, mut file) = told_all(&folder, &run, None);
+        for line in ["opened", "lost outputs", "lost mixer", "lost sources", "saved mixer", "lost outputs"] {
+            add(&mut file, line);
+        }
+        drop(file);
+        let (told, file) = told_all(&folder, &run, None);
+        assert_eq!((told.unfinished, told.lost), (0, vec!["outputs".to_owned(), "sources".to_owned()]));
+        end(file, &marker, &[]);
+        let left = Left::read("SoftPresenter 1.1.0\nstarting\nopened\nlost outputs\nlost mixer\nsaved mixer\n");
+        let said = left.expect("a run").how_it_ended(&at("2026-12-23T10:00:00+01:00"));
+        assert!(said.contains("ended without quitting") && said.ends_with("not saved yet: outputs"), "{said}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

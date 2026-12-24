@@ -3890,6 +3890,12 @@ impl HomeState {
             || self.words_left.iter().any(|left| left.song == song)
     }
 
+    /// Whether something is typed and not yet finished that a quit keeps (`words_to_keep`,
+    /// `finish_renames`).
+    pub fn has_typed_to_keep(&self) -> bool {
+        self.has_words_typed() || self.renaming_service.is_some() || self.renaming_library.is_some()
+    }
+
     /// For a quit: the words typed in Edit Words, open (`close_words`) or left there for other
     /// songs (`leave_words`), all taken.
     pub fn words_to_keep(&mut self) -> Vec<WordsLeft> {

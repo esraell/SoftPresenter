@@ -35,8 +35,13 @@ use crate::host::LoopWaker;
 
 /// How long stopping may take with nothing left to write. A service's own limit can be as short
 /// as 20 seconds, after which systemd kills it; and the settings files saved apart from the writer may
-/// take ten of them (`gear::here::Saver::wait`).
+/// take ten of them (`gear::here::LEAVE_WITHIN`, from the first moment, so while the screens stop), and
+/// what follows up to [`REST`].
 const AT_MOST: Duration = Duration::from_secs(15);
+/// What an end does once those are saved or given up: the video players' programs are waited for (a
+/// second), and the helpers and the control socket go.
+#[cfg(test)]
+const REST: Duration = Duration::from_secs(4);
 /// How often it is looked whether files are still being written.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// A start told to stop after this long, its window still not up, hangs.
@@ -109,6 +114,13 @@ fn wait_while_writing(files_left: impl Fn() -> usize, at_most: Duration, look_ev
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An app that waits for the settings files as long as it may still ends by itself, and before
+    /// systemd's shortest limit.
+    #[test]
+    fn the_time_to_stop_has_room_for_the_settings_files_and_the_rest() {
+        assert!(AT_MOST >= crate::gear::here::LEAVE_WITHIN + REST && AT_MOST < Duration::from_secs(20));
+    }
 
     #[test]
     fn the_time_to_stop_counts_anew_from_the_last_file_written() {

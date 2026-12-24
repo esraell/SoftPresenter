@@ -231,12 +231,13 @@ pub fn wake_with(wake: impl Fn() + Send + Sync + 'static) {
 /// How long an end the system makes waits for the [`Saver`]s, all of them together, and after how long
 /// the app's own Quit, which waits until they are done, says in the log that it still does. A save takes
 /// milliseconds, one that fails says so: only a disk or a network folder that doesn't answer takes longer.
-const LEAVE_WITHIN: Duration = Duration::from_secs(10);
+pub(crate) const LEAVE_WITHIN: Duration = Duration::from_secs(10);
 
 /// Testing aid: SOFTPRESENTER_STANDS_STILL=<name>,<name>… has the saves of the settings files of those
-/// names (`outputs`, `mixer`…) stand still, the library's writer at a song (`songs`), and the try of a
-/// quit to write in the library (`room`), as in a network folder that doesn't answer, until there is a
-/// file named `answers` in the data folder. Only for a copy with its own data folder.
+/// names (`outputs`, `mixer`…) stand still, the library's writer at a song (`songs`), the try of a quit
+/// to write in the library (`room`), and the clearing away of old backdrops (`backdrops`), as in a network
+/// folder that doesn't answer, until there is a file named `answers` in the data folder. Only for a copy
+/// with its own data folder.
 pub(crate) fn stand_still(name: &str) {
     let names = crate::testing_aids::var("SOFTPRESENTER_STANDS_STILL").unwrap_or_default();
     if !names.split(',').any(|still| still.trim() == name) {
@@ -253,9 +254,9 @@ pub(crate) fn stand_still(name: &str) {
 /// tried again as the library's writer's is (`writer::retry_after`), until it is or the app quits.
 /// The operator is told once that it can't, and once that it is saved (`whole_file::say`), and the
 /// command that asked is told how the first try went ([`Saver::saving`]). What still can't be as the
-/// app quits is kept in the library's "Not saved" folder. The app's own Quit waits for as long as that
-/// takes, also where the folder doesn't answer: the change would be lost. An end the system makes can't
-/// ([`Saver::wait`]).
+/// app quits is kept in the library's "Not saved" folder. A person's quit waits for as long as that
+/// takes, also where the folder doesn't answer: the change would be lost. An end for which the system
+/// gives only so long can't ([`Saver::wait`]).
 pub struct Saver {
     to: To,
     shared: Arc<Shared>,
@@ -301,7 +302,7 @@ struct Pending {
     leaving: Option<Instant>,
     /// The log said that the quit still waits for it.
     said_slow: bool,
-    /// An end the system made went without it.
+    /// An end the system made goes without it.
     given_up: bool,
     /// How many saves were asked for, how many of those the thread has taken up, and how many it
     /// has tried once, written or not. One that failed is tried again without counting.
@@ -422,10 +423,18 @@ impl To {
 
     /// The thread: writes what is asked for until there is nothing left.
     fn work(&self, shared: &Shared) {
-        while let Some((files, leaving)) = next(shared) {
+        let mut lost = false;
+        // Named as not saved while a quit waited for it: it is by the end.
+        let done = |lost: bool| {
+            if !lost {
+                crate::applog::last_run::saved(&self.name());
+            }
+        };
+        while let Some((files, leaving)) = next(shared, || done(lost)) {
             let mut tried = self.save(files);
             // (Not under the lock, which the window's thread takes: the disk may not answer.)
             let aside = (leaving && tried.error.is_some()).then(|| self.keep_aside(std::mem::take(&mut tried.left)));
+            lost |= aside == Some(false);
             self.take_in(&mut shared.lock(), tried, aside);
             shared.changed.notify_all();
             wake();
@@ -480,8 +489,9 @@ impl To {
 }
 
 /// What to write next, and whether the app quits, once a failed save's wait is over; `None`, and the
-/// thread is over, when there is nothing. A change asked for meanwhile doesn't wait, nor a quit.
-fn next(shared: &Shared) -> Option<(Files, bool)> {
+/// thread is over, when there is nothing (`done`, before anyone hears of it). A change asked for
+/// meanwhile doesn't wait, nor a quit.
+fn next(shared: &Shared, done: impl FnOnce()) -> Option<(Files, bool)> {
     let mut pending = shared.lock();
     if pending.tries > 0 {
         let wait = crate::writer::retry_after(pending.tries);
@@ -493,6 +503,7 @@ fn next(shared: &Shared) -> Option<(Files, bool)> {
     if matches!(files, Files { settings: None, here: None }) {
         // (Asked for only what is refused, it is done.)
         pending.done = pending.taken;
+        done();
         (pending.writing, pending.leaving) = (false, None);
         (pending.said_slow, pending.given_up) = (false, false);
         shared.changed.notify_all();
@@ -568,9 +579,21 @@ impl Saver {
         Saving { number: self.shared.lock().asked, shared: self.shared.clone() }
     }
 
-    /// Whether something asked for isn't on the disk yet.
+    /// Whether something asked for isn't on the disk yet, and an end the system makes hasn't given it up.
     pub fn unsaved(&self) -> bool {
-        self.shared.lock().writing
+        let pending = self.shared.lock();
+        pending.writing && !pending.given_up
+    }
+
+    /// Waits until the last save asked for was tried once, `until` then at most. Whether everything asked
+    /// for is on the disk.
+    pub fn saved_by(&self, until: Instant) -> bool {
+        let pending = self.shared.lock();
+        let number = pending.asked;
+        let left = until.saturating_duration_since(Instant::now());
+        let waited = self.shared.changed.wait_timeout_while(pending, left, |pending| pending.done < number);
+        let pending = waited.unwrap_or_else(PoisonError::into_inner).0;
+        pending.done >= number && pending.went().is_ok()
     }
 
     /// Waits until the last save asked for was tried once. The error is a sentence.
@@ -594,20 +617,41 @@ impl Saver {
         }
     }
 
-    /// Whether a quit still waits for it ([`Saver::unsaved`]). After [`LEAVE_WITHIN`] the log says so,
-    /// once.
+    /// Whether a quit still waits for it: something asked for is still being written. After
+    /// [`LEAVE_WITHIN`] the log says so, once, and the next start names it, should the app be ended
+    /// before it is saved (`last_run::not_saved`).
     pub fn holds_quit(&self) -> bool {
         let mut pending = self.shared.lock();
         let slow = pending.leaving.is_some_and(|since| since.elapsed() >= LEAVE_WITHIN);
         if pending.writing && slow && !std::mem::replace(&mut pending.said_slow, true) {
-            let said = format!("quitting still waits for {}: the disk doesn't answer", self.to.name());
-            crate::applog::problem("saving", &said);
+            let name = self.to.name();
+            // (Under the lock: the thread takes the name back as it is done.)
+            crate::applog::last_run::not_saved(&name);
+            crate::applog::problem("saving", &format!("quitting still waits for {name}: the disk doesn't answer"));
         }
         pending.writing
     }
 
+    /// The file a quit has waited for longer than [`LEAVE_WITHIN`], for the notices.
+    pub fn slow(&self) -> Option<String> {
+        let pending = self.shared.lock();
+        let slow = pending.writing && pending.said_slow;
+        slow.then(|| self.to.settings.file_name().unwrap_or_default().to_string_lossy().into_owned())
+    }
+
+    /// [`Saver::leave`], and waits until that is done, however long it takes: for a quit a person asked
+    /// for.
+    pub fn wait_until_done(&self) {
+        self.leave();
+        while self.holds_quit() {
+            let pending = self.shared.lock();
+            let done = self.shared.changed.wait_timeout_while(pending, Duration::from_secs(1), |now| now.writing);
+            drop(done.unwrap_or_else(PoisonError::into_inner));
+        }
+    }
+
     /// [`Saver::leave`], and waits until that is done, [`LEAVE_WITHIN`] at most from when it was first
-    /// asked: for an end the system makes, which gives the app no longer. What isn't saved by then is
+    /// asked: for an end for which the system gives the app no longer. What isn't saved by then is
     /// said at the next start: it can't be kept in "Not saved", in the same folder.
     pub fn wait(&self) {
         self.leave();
@@ -618,9 +662,10 @@ impl Saver {
         if pending.writing && !std::mem::replace(&mut pending.given_up, true) {
             // The next start says it: not in other words too.
             _ = pending.said.as_deref().is_some_and(whole_file::unsay);
-            drop(pending);
             let name = self.to.name();
+            // (Under the lock, as in `holds_quit`.)
             crate::applog::last_run::not_saved(&name);
+            drop(pending);
             crate::applog::problem("saving", &format!("{name}: changes not saved (the disk doesn't answer)"));
         }
     }
@@ -824,11 +869,70 @@ mod tests {
         savers.iter().for_each(Saver::leave);
         savers.iter().for_each(Saver::wait);
         let took = began.elapsed();
+        let named = || {
+            let lost = crate::applog::last_run::lost();
+            names.iter().filter(|name| lost.iter().any(|lost| lost == *name)).count()
+        };
+        let lost = named();
+        let told_unsaved = savers.iter().filter(|saver| saver.unsaved()).count();
         ANSWERS.store(true, std::sync::atomic::Ordering::Release);
         assert!(took >= LEAVE_WITHIN && took < LEAVE_WITHIN + Duration::from_secs(5), "{took:?}");
-        let lost = crate::applog::last_run::lost();
-        assert!(names.iter().all(|name| lost.iter().any(|lost| lost == name)), "{lost:?}");
-        until("the disk answers again", || savers.iter().all(|saver| !saver.unsaved()));
+        assert_eq!((lost, told_unsaved), (4, 0));
+        until("the disk answers again", || !savers.iter().any(Saver::holds_quit));
+        until("saved after all: named no longer", || named() == 0);
+    }
+
+    /// A person's quit waits past that limit, and what it waits for is named meanwhile, should the app be
+    /// ended; not once it is saved.
+    #[test]
+    fn a_persons_quit_waits_until_a_save_that_stands_still_is_done() {
+        static ANSWERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        fn still(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+            while !ANSWERS.load(std::sync::atomic::Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            std::fs::write(path, bytes)
+        }
+        let dir = whole_file::tests::TestDir::new("saver-person");
+        let path = dir.0.join("person-1.json");
+        let saver = Saver::new(path.clone(), What::StageLayouts, None, still);
+        saver.save(Some(b"ours".to_vec()), &Running::default());
+        let named = || crate::applog::last_run::lost().iter().any(|lost| lost == "person-1");
+        let began = Instant::now();
+        let seen = std::thread::scope(|scope| {
+            let seen = scope.spawn(|| {
+                std::thread::sleep(LEAVE_WITHIN + Duration::from_secs(2));
+                let seen = (named(), saver.slow());
+                ANSWERS.store(true, std::sync::atomic::Ordering::Release);
+                seen
+            });
+            saver.wait_until_done();
+            seen.join()
+        });
+        assert!(began.elapsed() >= LEAVE_WITHIN + Duration::from_secs(2), "it went after {:?}", began.elapsed());
+        assert_eq!(seen.expect("looked at"), (true, Some("person-1.json".to_owned())));
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        until("named no longer", || !named());
+        assert_eq!(saver.slow(), None);
+    }
+
+    /// Windows asks for everything to be saved while the app stays open: waited for until each was tried,
+    /// for so long at most, and only what is on the disk counts as saved. Nothing is given up.
+    #[test]
+    fn a_save_waited_for_while_the_app_stays_open_says_whether_it_is_saved() {
+        let dir = whole_file::tests::TestDir::new("saver-by");
+        let saver = Saver::new(dir.0.join("by-1.json"), What::BiblePage, None, write);
+        let soon = || Instant::now() + Duration::from_secs(20);
+        assert!(saver.saved_by(soon()), "nothing to save");
+        saver.save(Some(b"one".to_vec()), &Running::default());
+        assert!(saver.saved_by(soon()));
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        saver.save(Some(b"two".to_vec()), &Running::default());
+        assert!(!saver.saved_by(soon()));
+        assert!(saver.unsaved() && aside(&dir.0).is_empty(), "tried again, not kept aside");
+        std::fs::remove_file(dir.0.join("full")).unwrap();
+        until("written at a later try", || !saver.unsaved());
+        assert_eq!(std::fs::read(dir.0.join("by-1.json")).unwrap(), b"two");
     }
 
     /// What belongs to a room's desk is its computer's: taken from the library once, as something is
