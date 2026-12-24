@@ -480,7 +480,11 @@ The log is `~/Library/Logs/SoftPresenter/SoftPresenter.log`: what went on screen
 change something (not those that only read, such as `sp status`), problems, and once a minute
 how long drawing took. Beside it, `running` says which version started when, for as long as the
 app runs (`applog/last_run.rs`); quitting removes it, and a start that finds one left behind logs
-once that the last run ended without quitting (it crashed, or was closed from outside). When it
+once that the last run ended without quitting (it crashed, or was closed from outside). Told to stop
+by the system (SIGTERM on a Mac and Linux: `systemctl stop`, a shut-down), the app saves and stops
+first, asking nobody anything (`stop_signal.rs`, `App::leave_as_told`); a second signal ends it at
+once. Changes a run could save nowhere as it ended stay in `running`, and the next start says which
+in its notices. When a run
 ended before its window was up, the start says so in a message window too, with Continue and Open
 Folder (the log's), and goes on; after two in a row it tries software graphics (Windows and Linux),
 and the start after that the computer's own again. Once software graphics got a start through

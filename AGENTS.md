@@ -327,7 +327,9 @@ process, and nextest gives each test a process of its own). One test alone:
   `WTHelperGetProvCertFromChain`, `CertGetNameStringW` and `CertGetEnhancedKeyUsage`) and a
   program's version resource (`GetFileVersionInfoSizeW`, `GetFileVersionInfoW` and
   `VerQueryValueW`), and making the updater load libraries from System32 only
-  (`SetDefaultDllDirectories`)) and
+  (`SetDefaultDllDirectories`)),
+  its `stop_signal` module (the handler that hears the system tell the app to stop on a Mac and
+  Linux, SIGTERM: it writes one byte to a pipe, and nothing else is done inside the signal) and
   `sp-decklink`'s `ffi`
   module, and every block says why it is sound. `web_mac` also calls two web view settings outside Apple's published interface
   (window occlusion detection and the page background), only when the web view answers to them;
