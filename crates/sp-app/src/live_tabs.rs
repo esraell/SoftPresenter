@@ -56,15 +56,45 @@ fn tab_name(ui: &egui::Ui, name: &str, ink: Color32) -> Arc<egui::Galley> {
     spaced(ui, &name.to_uppercase(), fixed_semibold(size), ink, 0.3)
 }
 
+/// How many tab keys stand in each row while every name fits its key.
+const TAB_ROWS: [usize; 2] = [4, 3];
+
+/// How wide each tab key's name makes it: a name keeps clear of the key's rim at its left and
+/// of the lamp in its corner.
+fn tab_key_needs(ui: &egui::Ui, names: &[&str]) -> Vec<f32> {
+    names.iter().map(|name| tab_name(ui, name, TEXT).size().x + 6.0 + 14.0).collect()
+}
+
+/// How many tab keys there are: Translation's too, once VoxLive is connected and has screens.
+pub(crate) fn tab_count(show: &sp_engine::Show, state: &HomeState) -> usize {
+    let voxlive =
+        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
+    if voxlive { 7 } else { 6 }
+}
+
+/// The least width at which the first `count` tab keys stand in no more rows than they do in
+/// a block `full` wide, every name whole ([`tab_key_places`]): what the right column's width
+/// may come down to without the keys taking height from the page under them.
+pub(crate) fn tab_keys_least(ui: &egui::Ui, count: usize, full: f32) -> f32 {
+    let names = tab_names();
+    let needs = tab_key_needs(ui, &names[..count.min(names.len())]);
+    let rows = |width: f32| kit::wrap_keys(&needs, &TAB_ROWS, width, TAB_KEYS_APART).len();
+    let usual = rows(full);
+    let mut least = full;
+    while least > 1.0 && rows(least - 1.0) <= usual {
+        least -= 1.0;
+    }
+    least
+}
+
 /// Where each tab key stands in a block `width` wide whose top left corner is `min`: four in
 /// the first row and three in the second, each row filling the width, while every name fits
 /// its key; when one doesn't, each key as wide as its name needs, wrapping as they fall
 /// (`kit::wrap_keys`). The lower edge of the last row's keys is the block's foot.
 fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) -> Vec<Rect> {
-    // A name keeps clear of the key's rim at its left and of the lamp in its corner.
-    let needs: Vec<f32> = names.iter().map(|name| tab_name(ui, name, TEXT).size().x + 6.0 + 14.0).collect();
+    let needs = tab_key_needs(ui, names);
     let mut places = Vec::with_capacity(names.len());
-    for (row, widths) in kit::wrap_keys(&needs, &[4, 3], width, TAB_KEYS_APART).into_iter().enumerate() {
+    for (row, widths) in kit::wrap_keys(&needs, &TAB_ROWS, width, TAB_KEYS_APART).into_iter().enumerate() {
         let mut x = min.x;
         for wide in widths {
             let top = min.y + (TAB_KEY + TAB_ROWS_APART) * row as f32;
@@ -84,11 +114,8 @@ fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) ->
 /// playing, captions on screen. What a key chooses changes with a cut.
 pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
     let width = ui.available_width();
-    // Translation's tab, once VoxLive is connected and has screens.
-    let voxlive =
-        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
     let names = tab_names();
-    let count = if voxlive { 7 } else { 6 };
+    let count = tab_count(show, state);
     let names = &names[..count];
     if state.live_tab >= count {
         state.live_tab = 0;

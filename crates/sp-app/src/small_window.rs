@@ -1,9 +1,10 @@
 //! What gives way as the operator's window gets small, in one place.
 //!
 //! The layout is made for a window of at least 1100 × 700 points
-//! ([`crate::interface_size::HOME_LEAST`]). Everything here depends on the window's size alone,
-//! never on what is in it or on screen, so nothing moves under the pointer but when the window
-//! itself is resized, and then by degrees. In this order:
+//! ([`crate::interface_size::HOME_LEAST`]). Everything here depends on the window's size (and
+//! the right column's least width on the language in use), never on what is in it or on
+//! screen, so nothing moves under the pointer but when the window itself is resized, and then
+//! by degrees. In this order:
 //!
 //! 1. **A window under the least layout is drawn smaller**, in steps of 5%, down to 90%
 //!    (`interface_size::automatic`): the whole layout, as at any other size, a little smaller.
@@ -29,6 +30,21 @@
 //! In a middle column of any height the media section shows as many rows as leave the slides
 //! their room (`studio::media_rows_that_fit`), and the top bar's name, then its search, give
 //! way to its keys (`studio::toolbar`).
+//!
+//! **The right column is only as wide as what stands in it needs** ([`right_width`]): the
+//! smallest of its full width, a quarter of the layout's width, and the width its preview's
+//! picture fills at the height the column has for it; and never under the least width its
+//! words need whole (`studio::right_least`: three layer keys in a row with their names at 10
+//! points or more, and the preview's head line, measured in the language in use). The middle
+//! column has all the rest. In a column narrower than the usual one the picture fills its
+//! width, and the block is as much lower ([`preview`]); where the picture is too low to fill
+//! even the least width, it stands in the middle of it. The readout stays under the picture:
+//! the room there is the one a video's two rows take in a low window, so beside the picture it
+//! would leave that room empty. The Edit view's right column keeps its full width: its fields
+//! are made for it.
+//!
+//! The widths and heights here follow the window's size, and the least width the language;
+//! never what is on screen.
 
 use crate::studio::{VIDEO_ROOM, VIDEO_ROOM_ADDED};
 
@@ -122,6 +138,45 @@ pub fn right_column(window_tall: f32, column_tall: f32, block: f32) -> RightColu
     }
 }
 
+/// How much of the layout's width the right column takes at most.
+pub const RIGHT_SHARE: f32 = 0.25;
+/// What stands left and right of the preview's picture together where it fills its column: the
+/// column's own inset and the preview block's, 10 points each, on both sides.
+pub const ROUND_PICTURE: f32 = 2.0 * RIGHT_INSET + 20.0;
+/// How wide the right column is in a layout `layout_wide` points wide whose preview's picture
+/// has `picture_tall` points of height ([`PICTURE`] less what [`right_column`] takes): the
+/// width the picture fills at that height, at most a quarter of the layout and at most `full`
+/// (the usual width), and never under `least`, what the words in the column need. Each part
+/// follows the window's size by degrees, so the width does too.
+pub fn right_width(layout_wide: f32, picture_tall: f32, least: f32, full: f32) -> f32 {
+    let filled = picture_tall * 16.0 / 9.0 + ROUND_PICTURE;
+    filled.min(layout_wide * RIGHT_SHARE).min(full).max(least.min(full))
+}
+
+/// How the preview block stands in a right column `width` points wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewForm {
+    /// How tall the picture is.
+    pub picture: f32,
+    /// How much lower the block is than [`right_column`] left it (`block` less `picture_less`
+    /// and `rows_less`); the tools under the keys have that much more room.
+    pub less: f32,
+}
+
+/// The preview block of a right column `width` wide laid out as `form` says. Where the picture
+/// fills the column's width within the height it has, it does, and the block is as much lower
+/// as the picture needs less height. Where the column is held wider than that by its least
+/// width, the picture keeps the height it has.
+pub fn preview(width: f32, form: &RightColumn) -> PreviewForm {
+    let has = PICTURE - form.picture_less;
+    let fills = (width - ROUND_PICTURE) * 9.0 / 16.0;
+    if fills <= has {
+        PreviewForm { picture: fills, less: has - fills }
+    } else {
+        PreviewForm { picture: has, less: 0.0 }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +252,79 @@ mod tests {
         // whole down to a layout 395 high.
         assert!(at(476.0).body >= 77.0, "{:?}", at(476.0));
         assert!(at(395.0).body >= 0.0, "{:?}", at(395.0));
+    }
+
+    /// The usual width of the right column, and a least width as the names may make it.
+    const FULL: f32 = 360.0;
+    const LEAST: f32 = 300.0;
+
+    /// The right column's width and its preview in a layout of `wide` by `tall`.
+    fn right(wide: f32, tall: f32) -> (f32, PreviewForm, RightColumn) {
+        let form = at(tall);
+        let width = right_width(wide, PICTURE - form.picture_less, LEAST, FULL);
+        (width, preview(width, &form), form)
+    }
+
+    #[test]
+    fn the_right_column_is_as_wide_as_what_is_in_it_needs() {
+        // A large window: the usual width, the picture whole, the readout under it.
+        let (width, shown, _) = right(1600.0, 1000.0);
+        assert_eq!((width, shown), (FULL, PreviewForm { picture: PICTURE, less: 0.0 }));
+        // Never over a quarter of the layout, never over the usual width, never under the least.
+        for wide in (800..=2000).step_by(7) {
+            for tall in (420..=1100).step_by(9) {
+                let (width, shown, form) = right(wide as f32, tall as f32);
+                let what = format!("{wide} x {tall}: {width} {shown:?}");
+                assert!(width >= LEAST - 0.01 && width <= FULL + 0.01, "{what}");
+                assert!(width <= (wide as f32 * RIGHT_SHARE).max(LEAST) + 0.01, "{what}");
+                // The picture is never taller than the column has height for it, nor wider than
+                // the column; where it does not fill the column's width the column is at its
+                // least.
+                let has = PICTURE - form.picture_less;
+                let inner = width - ROUND_PICTURE;
+                assert!(shown.picture <= has + 0.01 && shown.picture * 16.0 / 9.0 <= inner + 0.01, "{what}");
+                assert!(shown.picture >= LEAST_PICTURE.min(inner * 9.0 / 16.0) - 0.01, "{what}");
+                if shown.picture * 16.0 / 9.0 < inner - 0.5 {
+                    assert!((width - LEAST).abs() < 0.01, "{what}");
+                }
+                // The block is never taller for any of it, and the picture with what the block
+                // is lower by is the height the column had for the picture.
+                assert!(shown.less >= 0.0 && (shown.picture + shown.less - has).abs() < 0.01, "{what}");
+                // The middle column is wider than the right one in every layout a window has
+                // (the left column is 244 wide, and four gaps of 10 stand between and round).
+                if wide as f32 >= 889.0 {
+                    assert!(wide as f32 - 244.0 - 40.0 - width > width, "{what}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_right_columns_width_follows_the_window_by_degrees() {
+        // A point of the window's width or height never moves the column's edge by more than
+        // two points (16/9 of what the picture gives up).
+        for tall in [476.0, 558.0, 600.0, 667.0, 700.0, 768.0, 900.0] {
+            let mut last = right(800.0, tall).0;
+            for wide in 801..=1700 {
+                let width = right(wide as f32, tall).0;
+                assert!((width - last).abs() <= 0.26, "{wide} x {tall}: {last} to {width}");
+                last = width;
+            }
+        }
+        for wide in [889.0, 1022.0, 1171.0, 1369.0, 1600.0] {
+            // (Up to where the keys are at their full height, [`SHORT_WINDOW`]: there the keys
+            // grow by a step, and the picture gives up a few points for them.)
+            let mut last = right(wide, 420.0).0;
+            for tall in 421..SHORT_WINDOW as usize {
+                let width = right(wide, tall as f32).0;
+                assert!((width - last).abs() <= 1.01 * 16.0 / 9.0, "{wide} x {tall}: {last} to {width}");
+                last = width;
+            }
+        }
+        // The windows the owner looked at (as they are laid out at 90%): narrower than it was.
+        for (wide, tall) in [(889.0, 533.0), (1022.0, 476.0), (1057.0, 600.0), (1171.0, 558.0), (1369.0, 667.0)] {
+            assert!(right(wide, tall).0 < FULL - 15.0, "{wide} x {tall}: {}", right(wide, tall).0);
+        }
     }
 
     #[test]
