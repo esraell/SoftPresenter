@@ -41,6 +41,18 @@ pub struct WindowsOn {
     pub window: u32,
 }
 
+impl WindowsOn {
+    /// Counts a screen that is on, by where its window is; one with no window (hidden, NDI, a
+    /// DeckLink card) is in neither.
+    pub fn count(&mut self, window: Option<&crate::screens::Placed>) {
+        match window {
+            Some(crate::screens::Placed::Fullscreen(_)) => self.full += 1,
+            Some(crate::screens::Placed::Window) => self.window += 1,
+            _ => {}
+        }
+    }
+}
+
 /// Everything the window knows that a report says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {

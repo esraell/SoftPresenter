@@ -1993,3 +1993,21 @@ fn nothing_is_begun_of_a_run_that_has_quit() {
     assert!(queued(&root).is_empty(), "no end is said");
     done(&root);
 }
+
+/// Screens on are counted by where their windows are; those without one are in neither count.
+#[test]
+fn screens_on_are_counted_by_where_their_windows_are() {
+    use crate::screens::Placed;
+    let mut on = facts::WindowsOn::default();
+    for window in [
+        Some(Placed::Fullscreen(1)),
+        Some(Placed::Window),
+        Some(Placed::Fullscreen(0)),
+        Some(Placed::Ndi("Stage".into())),
+        Some(Placed::Nothing(String::new())),
+        None,
+    ] {
+        on.count(window.as_ref());
+    }
+    assert_eq!(on, facts::WindowsOn { full: 2, window: 1 });
+}

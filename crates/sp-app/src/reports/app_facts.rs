@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use super::facts::{DisplayFact, Facts, OutputCounts, WindowsOn};
 use super::stats;
 use crate::App;
-use crate::screens::{Output, Placed};
+use crate::screens::Output;
 
 /// How often the window hands over its facts, in milliseconds.
 const EVERY_MS: u64 = 2000;
@@ -119,11 +119,7 @@ impl App {
             if shown && if stage { state.stage_on } else { audience_on } {
                 outputs.on += 1;
                 let window = running.screen_windows.iter().find(|have| have.screen == screen.id && !have.hidden);
-                match window.map(|have| &have.placed) {
-                    Some(Placed::Fullscreen(_)) => windows_on.full += 1,
-                    Some(Placed::Window) => windows_on.window += 1,
-                    _ => {}
-                }
+                windows_on.count(window.map(|have| &have.placed));
             }
             match &screen.output {
                 Output::Automatic | Output::Display(_) => outputs.display += 1,

@@ -2764,27 +2764,51 @@ fn where_reports_start_off_a_killed_run_leaves_nothing_and_sends_nothing() {
 #[test]
 fn a_slow_drawing_is_in_the_report_at_quit_with_its_slowest_step() {
     let Some(run) = Run::new("a_slow_drawing_is_in_the_report_at_quit_with_its_slowest_step") else { return };
+    a_slow_drawing_is_reported(&run, "400", "other");
+}
+
+/// The same where the time goes in waiting for the window's next picture: a step of the painting.
+#[cfg(not(windows))]
+#[test]
+fn a_slow_wait_for_the_windows_picture_is_in_the_report_as_that_step() {
+    let Some(run) = Run::new("a_slow_wait_for_the_windows_picture_is_in_the_report_as_that_step") else { return };
+    a_slow_drawing_is_reported(&run, "acquire:400", "acquire");
+}
+
+#[cfg(not(windows))]
+fn a_slow_drawing_is_reported(run: &Run, slow_drawing: &str, step: &str) {
     let kept = run.data.join("anonymous-reports");
     std::fs::create_dir_all(&kept).expect("the reports' folder");
     let settings = r#"{"enabled": true, "seen": true, "install_id": "0123456789abcdef0123456789abcdef"}"#;
     std::fs::write(kept.join("settings.json"), settings).expect("the reports' settings");
     let server = ReportsStandIn::serve();
     let address = format!("http://127.0.0.1:{}", server.port);
-    let copy =
-        run.start(&[("SOFTPRESENTER_SLOW_DRAWING", "400"), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
+    let copy = run
+        .start(&[("SOFTPRESENTER_SLOW_DRAWING", slow_drawing), ("SOFTPRESENTER_REPORTS_TEST_URL", address.as_str())]);
     // Drawn a few times once the reporter counts.
     std::thread::sleep(Duration::from_secs(6));
-    copy.quit().assert_clean(&run);
+    copy.quit().assert_clean(run);
     let reports: Vec<Value> = server.reports().iter().filter_map(|text| serde_json::from_str(text).ok()).collect();
     let events: Vec<&Value> =
         reports.iter().filter_map(|report| report["events"].as_array()).flatten().collect::<Vec<_>>();
     let slow = events
         .iter()
-        .find(|event| event["kind"] == "slow_frame" && event["step"] == "other")
+        .find(|event| event["kind"] == "slow_frame" && event["step"] == step)
         .unwrap_or_else(|| panic!("no slow drawing with its step: {events:?}{}", run.context()));
     assert!(slow["step_ms"].as_f64().is_some_and(|ms| ms >= 400.0), "{slow}");
     let drawing = &reports.iter().find(|report| report["kind"] == "report").expect("a report")["drawing"];
-    assert!(drawing["window_present"].is_string(), "{drawing}");
+    // The mode the window was given, as the log says it.
+    let log = run.log();
+    let line = log.lines().find(|line| line.contains("the operator's window: the surface offers")).expect("the mode");
+    let given = ["Mailbox", "Immediate"].into_iter().find(|mode| line.contains(&format!("{mode} is asked for")));
+    let code = match given.or_else(|| line.split_once("works out to ")?.1.split([':', ';']).next()) {
+        Some("Fifo") => "fifo",
+        Some("FifoRelaxed") => "fifo_relaxed",
+        Some("Mailbox") => "mailbox",
+        Some("Immediate") => "immediate",
+        _ => "other",
+    };
+    assert_eq!(drawing["window_present"], code, "{line}");
     let adapters: u64 =
         drawing["adapters"].as_object().into_iter().flatten().filter_map(|(_, count)| count.as_u64()).sum();
     assert!(adapters >= 1, "{drawing}");

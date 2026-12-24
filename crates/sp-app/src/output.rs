@@ -4569,12 +4569,16 @@ impl Output {
             format,
             width: w.max(1),
             height: h.max(1),
-            present_mode: crate::surface_setup::present_mode(&offered.unwrap_or_default()),
+            present_mode: crate::surface_setup::present_mode(offered.as_deref().unwrap_or_default()),
             color_space: wgpu::SurfaceColorSpace::Auto,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
+        if let Some(offered) = &offered {
+            use crate::reports::drawing;
+            drawing::present_mode(drawing::Whose::Screen, config.present_mode, offered);
+        }
         let configured = configure(&self.device, &surface, &config);
         // Testing aid: SOFTPRESENTER_SLOW_PRESENT (see `slow_present`).
         let slow = crate::testing_aids::var("SOFTPRESENTER_SLOW_PRESENT").and_then(|asked| slow_present(&asked, &name));
@@ -4850,8 +4854,8 @@ impl Output {
             };
             if self.present_modes_said[at].1.told(Instant::now()).is_some() {
                 let offered = target.next.surface().get_capabilities(adapter).present_modes;
-                let mode = crate::surface_setup::auto_vsync_becomes(&offered);
-                crate::reports::drawing::present_mode(crate::reports::drawing::Whose::Screen, mode);
+                let given = target.config.present_mode;
+                crate::reports::drawing::present_mode(crate::reports::drawing::Whose::Screen, given, &offered);
                 let whose = format!("the window of \"{}\"", target.name);
                 crate::applog::event("output", &crate::surface_setup::present_modes_words(&whose, &offered, (w, h)));
             }

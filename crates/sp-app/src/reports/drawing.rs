@@ -114,8 +114,20 @@ fn mode_place(mode: Option<wgpu::PresentMode>) -> u8 {
     }
 }
 
-/// A window's surface was set up with this present mode (`None` when it offers none we know).
-pub fn present_mode(whose: Whose, mode: Option<wgpu::PresentMode>) {
+/// The present mode a window's pictures wait by, of a surface that offers these and is set up with
+/// `given`. The graphics library works out `AutoVsync` by itself (`None` when it finds none it
+/// knows); any other mode is taken as it is.
+fn works_out_to(given: wgpu::PresentMode, offered: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
+    match given {
+        wgpu::PresentMode::AutoVsync => crate::surface_setup::auto_vsync_becomes(offered),
+        given => Some(given),
+    }
+}
+
+/// A window's surface, which offers these present modes, is set up with `given`: the mode in its
+/// configuration, whoever chose it.
+pub fn present_mode(whose: Whose, given: wgpu::PresentMode, offered: &[wgpu::PresentMode]) {
+    let mode = works_out_to(given, offered);
     let kept = match whose {
         Whose::Operator => &OPERATOR_MODE,
         Whose::Screen => &SCREEN_MODE,
@@ -226,6 +238,18 @@ mod tests {
         ] {
             assert_eq!(PRESENT_MODES[usize::from(mode_place(mode))], code);
         }
+    }
+
+    /// A Wayland desktop's windows are given Mailbox, not what `AutoVsync` would have become.
+    #[test]
+    fn the_present_mode_said_is_the_one_the_window_was_given() {
+        use wgpu::PresentMode::{AutoVsync, Fifo, FifoRelaxed, Immediate, Mailbox};
+        let offered = [Fifo, FifoRelaxed, Mailbox, Immediate];
+        assert_eq!(works_out_to(Mailbox, &offered), Some(Mailbox));
+        assert_eq!(works_out_to(Immediate, &offered), Some(Immediate));
+        assert_eq!(works_out_to(AutoVsync, &offered), Some(FifoRelaxed));
+        assert_eq!(works_out_to(AutoVsync, &[Mailbox, Fifo]), Some(Fifo));
+        assert_eq!(works_out_to(AutoVsync, &[]), None);
     }
 
     #[test]

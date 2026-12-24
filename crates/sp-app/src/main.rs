@@ -2777,17 +2777,18 @@ fn log_keys() -> bool {
 /// that many milliseconds longer, as on a computer whose graphics are worked out by the processor
 /// (GitHub's Windows runners take half a second to a second and a half for one), so that what must
 /// not wait for the window's drawing (a change sent to the phone pages) can be tried on any
-/// computer. Each drawing held back says so in the log. Only for a copy with its own data folder;
-/// read once.
-fn slow_drawing_testing_aid() {
-    static SLOW: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+/// computer. SOFTPRESENTER_SLOW_DRAWING=acquire:<ms> spends them where the drawing waits for the
+/// window's next picture (`acquiring`), as a slow graphics card does. Each drawing held back says
+/// so in the log. Only for a copy with its own data folder; read once.
+fn slow_drawing_testing_aid(acquiring: bool) {
+    static SLOW: std::sync::OnceLock<Option<(bool, Duration)>> = std::sync::OnceLock::new();
     let slow = SLOW.get_or_init(|| {
-        testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")
-            .and_then(|ms| ms.trim().parse::<u64>().ok())
-            .filter(|ms| *ms > 0)
-            .map(|ms| Duration::from_millis(ms.min(10_000)))
+        let asked = testing_aids::var("SOFTPRESENTER_SLOW_DRAWING")?;
+        let (acquiring, ms) = asked.trim().strip_prefix("acquire:").map_or((false, asked.trim()), |ms| (true, ms));
+        let ms = ms.parse::<u64>().ok().filter(|ms| *ms > 0)?;
+        Some((acquiring, Duration::from_millis(ms.min(10_000))))
     });
-    if let Some(slow) = *slow {
+    if let Some((_, slow)) = slow.filter(|(there, _)| *there == acquiring) {
         std::thread::sleep(slow);
         applog::event("window", &format!("Testing aid: a drawing of the window held back {} ms", slow.as_millis()));
     }
@@ -2822,20 +2823,10 @@ fn surface_format(
     size: (u32, u32),
 ) -> Result<wgpu::TextureFormat, String> {
     let offered = surface.get_capabilities(adapter);
-    let operators = area == "gpu";
-    let modes = &offered.present_modes;
-    let (words, given) = if operators {
-        (surface_setup::operator_modes_words(modes, size), surface_setup::operator_present_mode(modes))
-    } else {
-        (surface_setup::present_modes_words(whose, modes, size), surface_setup::present_mode(modes))
+    let words = match area {
+        "gpu" => surface_setup::operator_modes_words(&offered.present_modes, size),
+        _ => surface_setup::present_modes_words(whose, &offered.present_modes, size),
     };
-    // The anonymous reports say the mode the window is really given, as a code.
-    let window = if operators { reports::drawing::Whose::Operator } else { reports::drawing::Whose::Screen };
-    let given = match given {
-        wgpu::PresentMode::AutoVsync => surface_setup::auto_vsync_becomes(modes),
-        given => Some(given),
-    };
-    reports::drawing::present_mode(window, given);
     applog::event(area, &words);
     offered
         .formats
@@ -3405,6 +3396,7 @@ fn paint_ui(
     };
     lap(&mut times.upload);
     let next = ask.then(|| {
+        slow_drawing_testing_aid(true);
         // Testing aid: SOFTPRESENTER_WINDOW_NOT_SHOWN (see `surface_setup::not_shown_aid`).
         if surface_setup::not_shown_aid() {
             Some(wgpu::CurrentSurfaceTexture::Timeout)
@@ -4628,6 +4620,12 @@ impl App {
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![],
         };
+        // The anonymous reports say the mode the window is really given.
+        reports::drawing::present_mode(
+            reports::drawing::Whose::Operator,
+            home_config.present_mode,
+            &home_surface.get_capabilities(handle.adapter()).present_modes,
+        );
         let longest_side = gpu.device.limits().max_texture_dimension_2d;
         let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
             surface_setup::set_up(&gpu.device, &home_surface, config)
@@ -18414,7 +18412,7 @@ impl ApplicationHandler<AppEvent> for App {
                 self.notices_testing_aid();
                 let drawing = Instant::now();
                 // Testing aid: SOFTPRESENTER_SLOW_DRAWING (see `slow_drawing_testing_aid`).
-                slow_drawing_testing_aid();
+                slow_drawing_testing_aid(false);
                 let mut steps = reports::drawing::Steps::default();
                 let commands = self.draw_home(&mut steps);
                 self.home_timing.add(drawing.elapsed());
