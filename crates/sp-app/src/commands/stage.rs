@@ -504,7 +504,10 @@ fn list_change(state: Option<&HomeState>, verb: &str, words: &[String]) -> Resul
         _ if layouts.len() <= 1 => {
             Err(format!("{} is the only stage layout, which stays: the stage screens need one.", layouts[at].name))
         }
-        _ => Ok(Change::Delete { at }),
+        _ => {
+            state.leaves_open_item(layouts[at].id, &layouts[at].name)?;
+            Ok(Change::Delete { at })
+        }
     }
 }
 
@@ -531,6 +534,7 @@ fn picture(state: Option<&HomeState>, words: &[String]) -> Result<Change, String
             1 => format!("Took the screen picture off {name}."),
             n => format!("Took {n} screen pictures off {name}."),
         };
+        state.keeps_box_of_item(after.id, &name, &crate::stage::as_slide(&after))?;
         return Ok(Change::Put { at, after, makes: false, what: Put::PicturesOff(gone), said });
     }
     let audience: Vec<&Screen> = state.screens.iter().filter(|screen| screen.kind == Kind::Audience).collect();
@@ -688,6 +692,9 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
         }
         // At once, as the editor's, one step for undo.
         Change::Delete { at } => {
+            if let Some(layout) = state.stage_layouts.get(*at) {
+                state.leaves_open_item(layout.id, &layout.name).map_err(|text| Refusal::of(text, "stage"))?;
+            }
             let layout = stage_editor::take_out(state, *at).ok_or_else(gone)?;
             state.removed.push(crate::removed::Removed::StageLayout { at: *at, layout });
             let first = planned.first_after(*at);
@@ -704,7 +711,8 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
         Change::Rename { at, name } => {
             state.stage_layouts[*at].name.clone_from(name);
             state.stage_layouts_changed = true;
-            state.stage_rename = None;
+            let id = state.stage_layouts[*at].id;
+            state.stage_rename.take_if(|(of, _)| *of == id);
             (format!("Renamed the stage layout {was} to {name}."), Some(*at))
         }
         Change::Move { at, to } if at == to => {
@@ -715,6 +723,8 @@ fn carry_out(state: &mut HomeState, planned: &Planned) -> Outcome {
             (format!("{was} is number {} of {count} now.", to + 1), Some(*to))
         }
         Change::Put { at, after, said, .. } => {
+            let as_slide = crate::stage::as_slide(after);
+            state.keeps_box_of_item(after.id, &after.name, &as_slide).map_err(|text| Refusal::of(text, "stage"))?;
             stage_editor::put(state, *at, (**after).clone());
             return Ok(Reply::done(said.clone()));
         }
@@ -1039,5 +1049,45 @@ mod tests {
             plan_on(Some(&state), &words("stage layout delete Lyrics")).expect_err("the only one"),
             "Lyrics is the only stage layout, which stays: the stage screens need one."
         );
+    }
+
+    /// Layouts beside the one open in the editor are deleted, and the operator types on in his.
+    #[test]
+    fn a_stage_layout_goes_on_being_typed_in_while_others_are_deleted() {
+        let mut state = a_bench();
+        let typed = sp_model::Object::text(sp_model::Role::primary(), "Words being typed");
+        state.stage_layouts[1].objects.push(typed.clone());
+        let mut draft = stage_editor::draft(&state, 1).expect("open");
+        assert!(draft.slide.objects.iter().any(|object| object.id == typed.id));
+        (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
+        (state.editing, state.stage_edit) = (Some(draft), (1, None));
+        for (line, now) in [("stage layout delete Clock", 1), ("stage layout delete Lyrics", 0)] {
+            let plan = planned(&state, line);
+            assert!(carry_out(&mut state, &plan).is_ok(), "{line}");
+            let draft = state.editing.as_ref().expect("open");
+            assert_eq!((draft.typing, draft.at.slide), (Some(typed.id), now), "{line}: still typing");
+            assert_eq!(state.stage_edit.0, now, "{line}");
+        }
+    }
+
+    /// The layout open in the editor isn't deleted by a command, nor by a redo of its deletion.
+    #[test]
+    fn the_stage_layout_open_in_the_editor_is_not_deleted_by_a_command() {
+        let mut state = a_bench();
+        let typed = sp_model::Object::text(sp_model::Role::primary(), "Words being typed");
+        state.stage_layouts[1].objects.push(typed.clone());
+        let early = planned(&state, "stage layout delete Band");
+        let mut draft = stage_editor::draft(&state, 1).expect("open");
+        assert!(draft.slide.objects.iter().any(|object| object.id == typed.id));
+        (draft.selected, draft.typing) = (Some(typed.id), Some(typed.id));
+        (state.editing, state.stage_edit) = (Some(draft), (1, None));
+        let why = "Band is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
+        assert_eq!(plan_on(Some(&state), &words("stage layout delete Band")).expect_err("open"), why);
+        let Refusal(refused) = carry_out(&mut state, &early).expect_err("open");
+        assert_eq!((refused.text.as_str(), refused.code.as_deref()), (why, Some("editing_at_computer")));
+        let again = crate::removed::Removed::StageLayout { at: 1, layout: state.stage_layouts[1].clone() };
+        assert_eq!(again.leaves_open(&state, &[], false).expect_err("a redo of its deletion"), why);
+        assert_eq!(names(&state), ["Lyrics", "Band", "Clock"]);
+        assert_eq!(state.editing.as_ref().and_then(|draft| draft.typing), Some(typed.id), "still typing");
     }
 }

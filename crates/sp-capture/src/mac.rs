@@ -3,7 +3,8 @@
 //!
 //! macOS asks the person once whether SoftPresenter may use the camera (the app's Info.plist
 //! says why, `NSCameraUsageDescription`). Until they answer, and if they refuse, a device says
-//! it isn't allowed, and is tried again by itself.
+//! so, and is tried again by itself. Refused once, the question never comes again: only System
+//! Settings changes the answer.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,7 +35,7 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSBundle, NSDictionary, NSNumber, NSString};
 
-use crate::{Device, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
+use crate::{Access, Device, How, Matrix, Picture, Pixels, Problem, Read, Source, Stopper, System};
 
 unsafe extern "C-unwind" {
     // The result is borrowed from the pixel buffer. Only its presence matters here, so
@@ -66,6 +67,14 @@ fn video() -> Option<&'static NSString> {
 }
 
 impl System for Mac {
+    fn access(&self, _: bool) -> Access {
+        access()
+    }
+
+    fn ask(&self) {
+        ask();
+    }
+
     fn devices(&self) -> Vec<Device> {
         let Some(video) = video() else { return Vec::new() };
         // SAFETY: lists the devices that give pictures; it opens none and asks the person
@@ -85,28 +94,42 @@ impl System for Mac {
     }
 
     fn open(&self, device: &Device) -> Result<Box<dyn Source>, Problem> {
-        allowed()?;
+        // Not asked yet, the person is asked now; the answer is found at a later try.
+        ask();
+        access().problem().map_or(Ok(()), Err)?;
         open(&device.id).map(|open| Box::new(open) as Box<dyn Source>)
     }
 }
 
-/// Whether the person lets this app use cameras. Not asked yet, they are asked now (once: the
-/// system's own window), and the answer is found at a later try.
-fn allowed() -> Result<(), Problem> {
-    static ASKED: AtomicBool = AtomicBool::new(false);
-    let video = video().ok_or(Problem::Refused)?;
+/// The system's question was brought up in this run.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// What the person has answered, asking nothing.
+fn access() -> Access {
+    let Some(video) = video() else { return Access::Refused };
     // SAFETY: reads what the person has answered, asking nothing.
     let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(video) };
-    if status == AVAuthorizationStatus::Authorized {
-        return Ok(());
+    match status {
+        AVAuthorizationStatus::Authorized => Access::Allowed,
+        AVAuthorizationStatus::Restricted => Access::Restricted,
+        // A bare program can't ask, so it is let in only if what started it is.
+        AVAuthorizationStatus::NotDetermined if !says_why() => Access::Refused,
+        AVAuthorizationStatus::NotDetermined if ASKED.load(Ordering::Relaxed) => Access::Asking,
+        AVAuthorizationStatus::NotDetermined => Access::NotAsked,
+        _ => Access::Refused,
     }
-    if status == AVAuthorizationStatus::NotDetermined && says_why() && !ASKED.swap(true, Ordering::Relaxed) {
-        let answered = RcBlock::new(|_granted: Bool| {});
-        // SAFETY: asks the person, with a block that needs nothing kept alive; the app's
-        // Info.plist says why (`says_why`), without which the system would end the app.
-        unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &answered) };
+}
+
+/// Has the system ask the person, if they have never been asked: its own window, once.
+fn ask() {
+    if access() != Access::NotAsked || ASKED.swap(true, Ordering::Relaxed) {
+        return;
     }
-    Err(Problem::Refused)
+    let Some(video) = video() else { return };
+    let answered = RcBlock::new(|_granted: Bool| crate::answered());
+    // SAFETY: asks the person, with a block that needs nothing kept alive; the app's Info.plist
+    // says why (`says_why`, looked at by `access`), without which the system would end the app.
+    unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &answered) };
 }
 
 /// Whether the app may ask at all: a program must say in its Info.plist why it wants the camera
@@ -262,7 +285,12 @@ struct Open {
     copy_needed: Arc<AtomicBool>,
     fallback: Option<&'static str>,
     stop: Arc<AtomicBool>,
+    /// When it was last looked at whether the app may still use it.
+    allowed_at: Instant,
 }
+
+/// How often an open device looks at whether the app may still use it.
+const ALLOWED_EVERY: Duration = Duration::from_secs(1);
 
 fn open(id: &str) -> Result<Open, Problem> {
     // SAFETY: the calls below are AVFoundation's own way to read one device: each takes live
@@ -313,6 +341,7 @@ fn open(id: &str) -> Result<Open, Problem> {
             copy_needed: Arc::new(AtomicBool::new(false)),
             fallback,
             stop: Arc::new(AtomicBool::new(false)),
+            allowed_at: Instant::now(),
         })
     }
 }
@@ -405,6 +434,14 @@ impl Source for Open {
     fn read(&mut self, on: &mut dyn FnMut(&Picture<'_>)) -> Read {
         if self.stop.load(Ordering::Relaxed) {
             return Read::Gone;
+        }
+        // The permission can be taken back while it is open, which AVFoundation doesn't tell: the
+        // pictures stop, or go on black.
+        if self.allowed_at.elapsed() >= ALLOWED_EVERY {
+            self.allowed_at = Instant::now();
+            if let Some(problem) = access().problem() {
+                return Read::Failed(problem);
+            }
         }
         let taken = match self.pictures.recv_timeout(WAIT) {
             Ok(taken) => taken,

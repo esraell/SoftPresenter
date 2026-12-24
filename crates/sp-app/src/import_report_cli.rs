@@ -19,6 +19,7 @@ use sp_model::{Presentation, Uuid};
 use crate::find_songs::{Brought, Source};
 use crate::i18n::{Language, t, tf, with_language};
 use crate::import_report::{self, Came, Report, Stayed, Whole, WholeSong};
+use crate::removed::Gone;
 
 /// What was read of the reports kept, for the app to go on with.
 pub(crate) enum Answer {
@@ -388,7 +389,7 @@ impl crate::App {
                 // No playlist has them, so no item's place changes.
                 let mut places = gone.places_in(&running.home_state.services);
                 places.iter_mut().for_each(|list| list.at.clear());
-                self.history.forget_songs(&gone, &places);
+                self.history.forget_gone(&gone, &places);
             }
             self.history.took_back(went.clone());
         }

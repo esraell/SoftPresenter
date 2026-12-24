@@ -7,11 +7,14 @@
 //! - **One link a box,** on a thread of its own with a current-thread tokio runtime, as the
 //!   Remote Control server runs. It connects, checks the box's key before writing a byte
 //!   ([`Pinned`]), opens `/api/room` with the token kept at attach, says hello, and sends the
-//!   theme documents this connection hasn't sent, then the newest state, at most 25 a second.
+//!   theme documents the box may not hold ([`SentDocs`]), then the newest state, at most 25 a
+//!   second; a document the box says it lacks goes again, and the state after it.
 //!   Dropped, it tries again after 0.5 s, doubling to 8 s; told the main is forgotten (4401, 4403),
-//!   the protocol differs (4426) or a message was refused (4413), it stops and says why. Told the
-//!   room's admin disconnected it (4423, or 423 before the link opens), it says so and tries
-//!   again every 15 s, so it follows once the admin turns that back on.
+//!   or the protocol differs (4426), it stops and says why. Told the room's admin disconnected it
+//!   (4423, or 423 before the link opens), it says so and tries again every 15 s, so it follows
+//!   once the admin turns that back on; so it does when a message was refused (4413), as what is
+//!   on screen by then may be taken. A state the box doesn't answer in about 3 s
+//!   ([`answer_within`]) means it hears nothing any more: the link is dropped and made again.
 //! - **Let go** (`sp room release`): the link closes with 4411, so the box knows the main let go
 //!   and a room phone may take over, and isn't made again, even when this computer starts again,
 //!   until "Take control" (`sp room take`).
@@ -27,7 +30,7 @@
 //!   itself.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -66,14 +69,19 @@ const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 /// How long a write to the box may take before the link is given up and made again.
 const WRITE_WITHIN: Duration = Duration::from_secs(10);
-/// How often a main the room's admin disconnected tries again (half a second in the unit tests,
-/// so they don't wait).
+/// How often a main the room's admin disconnected, or whose message a box refused, tries again
+/// (half a second in the unit tests, so they don't wait).
 const HELD_WAIT: Duration = if cfg!(test) { Duration::from_millis(500) } else { Duration::from_secs(15) };
 /// Heartbeats, as the box's own (`remote::server`): a ping every 15 s, given up after 45 s silent.
 const BEAT_EVERY: Duration = Duration::from_secs(15);
 const SILENT_FOR: Duration = Duration::from_secs(45);
 /// The least time between two states sent: 25 a second, half the box's limit of 50.
 const STATE_EVERY: Duration = Duration::from_millis(40);
+/// How long the box may take to answer a state: 3 s, and longer after a large message, as a slow
+/// network needs (100 KB a second).
+fn answer_within(bytes: usize) -> Duration {
+    Duration::from_secs(3) + Duration::from_millis(bytes as u64 / 100)
+}
 /// The secure store's name for the tokens of the boxes attached.
 const SERVICE: &str = "SoftPresenter room link";
 /// The port of a SoftPresenter Room box when an address has none (`remote::ROOM_PORT`).
@@ -243,6 +251,29 @@ pub struct LinkStatus {
     pub admin_off: bool,
     /// This computer let go of the room: no link until it takes control again.
     pub let_go: bool,
+}
+
+/// What taking control of a box finds ([`Rooms::take`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taking {
+    /// Its link is made again: this computer had let go of it, or the link had stopped.
+    Again,
+    /// It is connected.
+    Connected,
+    /// Its link is being tried, and why it isn't there yet, if that is known.
+    Trying(Option<String>),
+}
+
+impl LinkStatus {
+    fn taking(&self) -> Taking {
+        if self.let_go || self.stopped {
+            Taking::Again
+        } else if self.connected {
+            Taking::Connected
+        } else {
+            Taking::Trying(self.problem.clone())
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -623,6 +654,51 @@ impl Pipe {
     }
 }
 
+/// The theme documents one connection has sent its box. The box holds only the newest
+/// ([`wire::MOST_DOCS`]), so a link doesn't count on it for longer than that.
+#[derive(Default)]
+struct SentDocs {
+    /// The newest sent, newest last: half as many as the box holds, so each is still there
+    /// whatever else it kept.
+    sent: VecDeque<String>,
+    /// The last one over [`MOST_TEXT_BYTES`]: never sent, so never asked for again either.
+    too_large: Option<String>,
+    /// The document and the state's number last sent again because the box lacked it: once each,
+    /// so that a box that can't keep a document isn't sent it for ever.
+    again: Option<(String, u64)>,
+}
+
+impl SentDocs {
+    /// Whether a document is to be sent before the state that names it.
+    fn needs(&self, hash: &str) -> bool {
+        self.too_large.as_deref() != Some(hash) && !self.sent.iter().any(|sent| sent == hash)
+    }
+
+    fn went(&mut self, hash: &str) {
+        self.sent.push_back(hash.to_owned());
+        if self.sent.len() > wire::MOST_DOCS / 2 {
+            self.sent.pop_front();
+        }
+    }
+
+    /// The box's status said which documents it lacks: those are to be sent again before they are
+    /// next needed. Whether the newest state (the document it names, and its number) is to go
+    /// again now, after its document.
+    fn lacks(&mut self, missing: &[String], newest: Option<(&str, u64)>) -> bool {
+        self.sent.retain(|sent| !missing.contains(sent));
+        let Some((hash, seq)) = newest else { return false };
+        if !missing.iter().any(|lacked| lacked == hash) || self.too_large.as_deref() == Some(hash) {
+            return false;
+        }
+        let this = Some((hash.to_owned(), seq));
+        if self.again == this {
+            return false;
+        }
+        self.again = this;
+        true
+    }
+}
+
 /// How a connection ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Ended {
@@ -633,6 +709,8 @@ enum Ended {
     Again { problem: String, welcomed: bool },
     /// Don't try again, and say why.
     GiveUp(String),
+    /// The box refused a message: say so, and try again after [`HELD_WAIT`].
+    Refused(String),
     /// The room's admin disconnected this main: say so, and try again after [`HELD_WAIT`].
     AdminOff,
 }
@@ -651,7 +729,7 @@ fn ended_by(code: u16, reason: &str, welcomed: bool) -> Ended {
             &[("reason", reason)],
         )),
         close::MAIN_OFF => Ended::AdminOff,
-        close::TOO_MUCH => Ended::GiveUp(crate::i18n::tf(
+        close::TOO_MUCH => Ended::Refused(crate::i18n::tf(
             "room.link.refused_sent",
             "The box refused what was sent (a fault in SoftPresenter): {reason}",
             &[("reason", reason)],
@@ -867,7 +945,7 @@ async fn connect_once(
     }
     crate::applog::event("room", &format!("Linked to the room at {address}."));
     let welcomed = |problem: String| Ended::Again { problem, welcomed: true };
-    let mut sent_docs: HashSet<String> = HashSet::new();
+    let mut sent_docs = SentDocs::default();
     let mut sent_seq: Option<u64> = None;
     let mut sent_at: Option<Instant> = None;
     let mut current = tee.subscribe();
@@ -876,13 +954,24 @@ async fn connect_once(
     let mut beat = tokio::time::interval(BEAT_EVERY);
     beat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     beat.tick().await;
+    // The answer to a state sent is due by now, and whether the box has answered one on this
+    // link: one that never does is tried again after a growing wait.
+    let mut answer_due: Option<tokio::time::Instant> = None;
+    let mut answered = false;
+    // How much went with the last state.
+    let mut sent_bytes = 0;
+    // The number of the state the box says it has applied, and the documents it said it lacks, if
+    // a status came.
     let take_status = |messages: &[Message]| {
+        let mut said: Option<(Option<u64>, Vec<String>)> = None;
         for message in messages {
             let Message::Text(text) = message else { continue };
             if let Ok((RoomMsg::Status { applied, state_hash, missing, left_out, unknown_objects, .. }, _)) =
                 RoomMsg::parse(text.as_str())
                 && let Ok(mut status) = status.lock()
             {
+                let ours = applied.as_ref().filter(|applied| applied.epoch == tee.epoch());
+                said = Some((ours.map(|applied| applied.seq), missing.clone()));
                 status.applied = applied;
                 status.box_hash = state_hash;
                 status.missing = missing;
@@ -890,10 +979,14 @@ async fn connect_once(
                 status.unknown_objects = unknown_objects;
             }
         }
+        said
     };
     take_status(&pending);
     loop {
+        // In this order: what has come is read before the box is taken for silent, and that is
+        // looked at before the next state goes, however many there are.
         tokio::select! {
+            biased;
             changed = stop.changed() => {
                 // Detach is read even once the desk let the link go.
                 let asked = match *stop.borrow() {
@@ -940,13 +1033,28 @@ async fn connect_once(
                     Ok(taken) => taken,
                     Err(problem) => return welcomed(problem),
                 };
-                take_status(&messages);
+                if let Some((applied, lacked)) = take_status(&messages) {
+                    // An answer to a state before the last: the last one's is still to come.
+                    answered = true;
+                    answer_due = (applied < sent_seq).then(|| tokio::time::Instant::now() + answer_within(sent_bytes));
+                    let newest = current.borrow().clone();
+                    if sent_docs.lacks(&lacked, newest.as_deref().map(|newest| (newest.doc.hash.as_str(), newest.seq))) {
+                        sent_seq = None;
+                        current.mark_changed();
+                    }
+                }
                 if let Err(problem) = pipe.send(&mut tls).await {
                     return welcomed(problem);
                 }
                 if let Some((code, reason)) = closed {
                     return ended_by(code, &reason, true);
                 }
+            }
+            _ = tokio::time::sleep_until(answer_due.unwrap_or_else(tokio::time::Instant::now)), if answer_due.is_some() => {
+                return Ended::Again {
+                    problem: crate::i18n::t("room.link.unanswered", "The box stopped answering.").to_owned(),
+                    welcomed: answered,
+                };
             }
             changed = current.changed() => {
                 if changed.is_err() {
@@ -960,16 +1068,21 @@ async fn connect_once(
                 if sent_seq == Some(newest.seq) {
                     continue;
                 }
-                if !sent_docs.contains(&newest.doc.hash) {
+                sent_bytes = newest.text.len();
+                if sent_docs.needs(&newest.doc.hash) {
                     let doc = serde_json::to_string(&newest.doc.message()).unwrap_or_default();
                     if doc.len() > MOST_TEXT_BYTES {
                         if let Ok(mut status) = status.lock() {
                             status.problem = Some(crate::i18n::t("room.link.theme_big", "The theme is over 1 MiB; the room draws the built-in theme.").to_owned());
                         }
-                    } else if let Err(problem) = put(&mut ws, Message::text(doc)) {
-                        return welcomed(problem);
+                        sent_docs.too_large = Some(newest.doc.hash.clone());
+                    } else {
+                        sent_bytes += doc.len();
+                        if let Err(problem) = put(&mut ws, Message::text(doc)) {
+                            return welcomed(problem);
+                        }
+                        sent_docs.went(&newest.doc.hash);
                     }
-                    sent_docs.insert(newest.doc.hash.clone());
                 }
                 if newest.text.len() > MOST_TEXT_BYTES {
                     if let Ok(mut status) = status.lock() {
@@ -985,6 +1098,8 @@ async fn connect_once(
                 }
                 sent_seq = Some(newest.seq);
                 sent_at = Some(Instant::now());
+                // From the first state not answered, however many follow it.
+                answer_due = answer_due.or(Some(tokio::time::Instant::now() + answer_within(sent_bytes)));
                 if let Ok(mut status) = status.lock() {
                     status.sent_seq = Some(newest.seq);
                     status.sent_hash = Some(newest.hash.clone());
@@ -1012,6 +1127,8 @@ async fn run(
     status: Arc<Mutex<LinkStatus>>,
 ) {
     let mut wait = FIRST_WAIT;
+    // The refusal logged last: one that comes again each time is logged once.
+    let mut refused = String::new();
     loop {
         if *stop.borrow() != Stop::Run {
             return;
@@ -1036,6 +1153,20 @@ async fn run(
                 let said = status.lock().ok().and_then(|status| status.problem.clone());
                 if said.as_deref() != Some(problem.as_str()) {
                     crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
+                }
+                if let Ok(mut status) = status.lock() {
+                    status.problem = Some(problem);
+                }
+                tokio::select! {
+                    _ = tokio::time::sleep(HELD_WAIT) => {}
+                    _ = stop.changed() => {}
+                }
+                wait = FIRST_WAIT;
+            }
+            Ended::Refused(problem) => {
+                if refused != problem {
+                    crate::applog::event("room", &format!("The link to {}: {problem}", room.address));
+                    refused.clone_from(&problem);
                 }
                 if let Ok(mut status) = status.lock() {
                     status.problem = Some(problem);
@@ -1359,22 +1490,29 @@ impl Rooms {
     }
 
     /// Takes control of a box again (`sp room take`), by its name, address or id: its link is made
-    /// again, and the box follows this computer's screens as soon as it connects. `Ok(None)` when
-    /// this computer hadn't let go of it.
-    pub fn take(&mut self, which: &str) -> Result<Option<Room>, String> {
+    /// again, and the box follows this computer's screens as soon as it connects. So is a link
+    /// that had stopped trying (the box had forgotten this computer, or was of another version);
+    /// one that is there, or is being tried, is left as it is.
+    pub fn take(&mut self, which: &str) -> Result<(Room, Taking), String> {
         let at = self.find(which)?;
-        if !self.links[at].status().let_go {
-            return Ok(None);
-        }
         let mut room = self.links[at].room.clone();
-        self.keep_let_go(room.box_id, false)?;
+        let status = self.links[at].status();
+        let taking = status.taking();
+        if taking != Taking::Again {
+            return Ok((room, taking));
+        }
+        if status.let_go {
+            self.keep_let_go(room.box_id, false)?;
+        }
         room.let_go = false;
         if let Err(problem) = self.link(room.clone()) {
             // Still let go, as before: kept so, for the next start too.
-            let _ = self.keep_let_go(room.box_id, true);
+            if status.let_go {
+                let _ = self.keep_let_go(room.box_id, true);
+            }
             return Err(problem);
         }
-        Ok(Some(room))
+        Ok((room, taking))
     }
 
     /// Detaches a box, by its name, address or id: the box is told to forget this main if it is
@@ -1432,6 +1570,49 @@ mod tests {
     use super::*;
     use tokio_rustls::rustls::server::{ClientHello, ResolvesServerCert};
     use tokio_rustls::rustls::sign::CertifiedKey;
+
+    /// A document is counted on at the box for as long as it surely holds it, sent again once the
+    /// box says it lacks it, once for each state, and never when it is too large to be sent.
+    #[test]
+    fn a_theme_the_box_lacks_is_sent_again_once_and_one_too_large_never() {
+        let mut docs = SentDocs::default();
+        for n in 0..=wire::MOST_DOCS / 2 {
+            let hash = format!("theme {n}");
+            assert!(docs.needs(&hash));
+            docs.went(&hash);
+            assert!(!docs.needs(&hash));
+        }
+        assert!(docs.needs("theme 0") && !docs.needs("theme 1"), "the oldest may have been let go at the box");
+        // Lacked, and named by the newest state: both go again, once.
+        let lacked = ["theme 1".to_owned()];
+        assert!(docs.lacks(&lacked, Some(("theme 1", 9))));
+        assert!(docs.needs("theme 1"));
+        docs.went("theme 1");
+        assert!(!docs.lacks(&lacked, Some(("theme 1", 9))), "no loop with a box that can't keep it");
+        assert!(docs.lacks(&lacked, Some(("theme 1", 10))), "tried again with the next state");
+        // Lacked by a state before the newest: the newest names another, and stays.
+        assert!(!docs.lacks(&lacked, Some(("theme 2", 11))));
+        assert!(docs.needs("theme 1"), "sent again when it is next needed");
+        assert!(!docs.lacks(&[], Some(("theme 2", 11))));
+        // Over 1 MiB: never sent, whatever the box says.
+        docs.too_large = Some("huge".to_owned());
+        assert!(!docs.needs("huge"));
+        assert!(!docs.lacks(&["huge".to_owned()], Some(("huge", 12))));
+        assert!(!docs.needs("huge"));
+    }
+
+    /// Taking control makes a link again that was let go or has stopped, and tells one that is
+    /// there from one still being tried.
+    #[test]
+    fn taking_control_starts_a_stopped_link_and_knows_one_that_is_not_there() {
+        let status = LinkStatus::default;
+        let away = Some("No answer.".to_owned());
+        assert_eq!(LinkStatus { let_go: true, ..status() }.taking(), Taking::Again);
+        assert_eq!(LinkStatus { stopped: true, problem: away.clone(), ..status() }.taking(), Taking::Again);
+        assert_eq!(LinkStatus { connected: true, ..status() }.taking(), Taking::Connected);
+        assert_eq!(LinkStatus { problem: away.clone(), ..status() }.taking(), Taking::Trying(away));
+        assert_eq!(status().taking(), Taking::Trying(None), "just started");
+    }
 
     #[test]
     fn addresses_and_key_checks_are_read_as_typed() {

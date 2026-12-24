@@ -31,6 +31,7 @@ use crate::commands::perform::{Outcome, Plan, Refusal, Run, Step};
 use crate::commands::resolve::Parsed;
 use crate::control::Reply;
 use crate::i18n::{t, tf, tn};
+use crate::put_song::{Change, Kind, Who};
 
 /// The start of the name of the folder the files are kept in before a tidy, in the data folder.
 pub const BACKUP_FOLDER: &str = "Backup before tidying";
@@ -422,9 +423,8 @@ impl crate::App {
     /// folder the copies go in, if any are made.
     fn apply_tidy(&mut self, looked: &mut [Looked]) -> Result<Option<PathBuf>, String> {
         let folder = crate::bible_store::data_dir().ok_or("Could not find the library folder.")?;
-        let backup = backup_folder(&folder, &crate::when::now().strftime("%Y-%m-%d").to_string());
+        let backup = backup_folder(&folder, BACKUP_FOLDER, &crate::when::now().strftime("%Y-%m-%d").to_string());
         let mut made_backup = false;
-        let mut changed = Vec::new();
         for one in looked.iter_mut().filter(|one| one.changes()) {
             let at = one.at;
             // Looked at again as it is put: a file can change at any time.
@@ -432,31 +432,23 @@ impl crate::App {
             if one.not_done.is_some() {
                 continue;
             }
-            made_backup |= self.file_there(at).is_some();
-            let old_ids: Vec<sp_model::Uuid> = one.before.slides().map(|(_, slide)| slide.id).collect();
-            self.history.forget(at);
-            self.show.replace_presentation_following(at, Arc::new(one.tidied.song.clone()));
+            let had_a_file = self.file_there(at).is_some();
+            // Changed at the computer since it was looked at, or being edited there.
+            let as_looked = self.show.presentations().get(at).is_some_and(|now| **now == *one.before);
+            let put = if as_looked {
+                self.put_song(&Change::new(at, one.tidied.song.clone(), Kind::Tidied), Who::Command)
+            } else {
+                Err("it was changed meanwhile".to_owned())
+            };
+            if let Err(why) = put {
+                one.not_done = Some(why);
+                continue;
+            }
+            made_backup |= had_a_file;
             self.unsaved.retain(|have| *have != at);
             self.save_song_file(at, Some(backup.clone()));
-            if let Some(running) = self.running.as_mut() {
-                for id in old_ids {
-                    running.thumbs.forget(id);
-                }
-            }
-            changed.push(at);
         }
-        if let Some(running) = self.running.as_mut() {
-            // An editor open on a song tidied shows the slide it had, wherever it now is.
-            let open = running.home_state.editing.as_ref().map(|draft| (draft.at, draft.slide.id));
-            if let Some((at, id)) = open.filter(|(at, _)| changed.contains(&at.presentation)) {
-                let place = self.show.presentations().get(at.presentation).and_then(|song| {
-                    song.groups.iter().flat_map(|group| &group.slides).position(|slide| slide.id == id)
-                });
-                running.home_state.editing = place
-                    .and_then(|slide| crate::editor::EditDraft::of(&self.show, sp_engine::SlideRef { slide, ..at }));
-            }
-            running.home_window.request_redraw();
-        }
+        // Once for all: one of them may be on the screens, or come next on the stage's.
         self.refresh_output();
         let saved = put_right(looked).count();
         crate::applog::event(
@@ -474,10 +466,11 @@ impl crate::App {
     }
 }
 
-/// The folder a tidy keeps copies in: "Backup before tidying 2026-11-25" in the data folder, or
-/// the same with a number when that is there already.
-fn backup_folder(data: &Path, date: &str) -> PathBuf {
-    let name = format!("{BACKUP_FOLDER} {date}");
+/// The folder songs' files are copied into before they are written over: "Backup before tidying
+/// 2026-11-25" (`what` and the date) in the data folder, or the same with a number when that is
+/// there already.
+pub(crate) fn backup_folder(data: &Path, what: &str, date: &str) -> PathBuf {
+    let name = format!("{what} {date}");
     std::iter::once(data.join(&name))
         .chain((2..).map(|n| data.join(format!("{name} {n}"))))
         .find(|path| std::fs::symlink_metadata(path).is_err())
@@ -887,10 +880,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sp-tidy-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let first = backup_folder(&dir, "2026-11-25");
+        let first = backup_folder(&dir, BACKUP_FOLDER, "2026-11-25");
         assert_eq!(first, dir.join("Backup before tidying 2026-11-25"));
         std::fs::create_dir_all(&first).unwrap();
-        assert_eq!(backup_folder(&dir, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
+        assert_eq!(backup_folder(&dir, BACKUP_FOLDER, "2026-11-25"), dir.join("Backup before tidying 2026-11-25 2"));
         // Each song's file is copied in by the library's writer before the tidied song is written
         // over it, never over a copy there.
         let song = dir.join("song.sppres");

@@ -139,19 +139,6 @@ pub fn admin_refusal(via: Via, args: &[String]) -> Option<String> {
         .then(|| crate::commands::policy::admins_alone(parsed.spec, &parsed.words).words())
 }
 
-/// Why a program paired with a Room box, or a key of a Stream Deck plugged into it, may not send
-/// this command there, with its reply's code (`commands::policy::admins_at_a_room_box`): it is
-/// the admin's, as it is for a room phone. `None` when it may.
-pub fn refusal_at_a_room_box(args: &[String]) -> Option<(crate::commands::codes::Code, String)> {
-    let parsed = crate::commands::resolve::resolve(args)?;
-    crate::commands::policy::admins_at_a_room_box(parsed.spec).then(|| {
-        let name = parsed.words[..2.min(parsed.words.len())].join(" ");
-        let why = crate::commands::policy::Why::RoomAdmin(name);
-        let refused = crate::commands::policy::Refusal { code: crate::commands::codes::Code::RefusedRole, why };
-        (refused.code, refused.words())
-    })
-}
-
 /// A change to a theme that an audience screen draws with as its own, refused as that screen's
 /// setup, with its reply's code (`App::refused_at_a_room_box`).
 pub fn refused_as_a_screens_setup(role: Role, args: &[String]) -> (crate::commands::codes::Code, String) {
@@ -657,6 +644,8 @@ mod tests {
         "canva disconnect --yes",
         "canva retry",
         "notices answer 3 keychain:try-again",
+        "notices answer 3 camera:settings",
+        "notices answer 3 camera:restart",
         "NOTICES ANSWER 3 Keychain:Try-Again",
         "remote certificate new",
         "update install",
@@ -2158,7 +2147,6 @@ mod tests {
         "prop.link",
         "macro.delete",
         "macro.startup",
-        "audio.pause-set",
         "audio.playlist.delete",
         "audio.playlist.use",
         "audio.playlist.rename",
@@ -2307,8 +2295,8 @@ mod tests {
 
     /// The rows open to a device paired to run the show that a room phone lost when room phones
     /// were kept narrow: how each screen goes out (the screens, the displays, the DeckLink
-    /// outputs), and `audio pause on|off`.
-    const BUTTONS_NOT_ROOM: &[&str] = &["screens", "audio.pause-set", "displays", "decklink"];
+    /// outputs).
+    const BUTTONS_NOT_ROOM: &[&str] = &["screens", "displays", "decklink"];
 
     /// Room is never let do more than Control (what Control refuses, Room refuses in Control's
     /// own words), and of every line here, it is wider than Buttons: what a device paired to run
@@ -2335,8 +2323,8 @@ mod tests {
                 assert_eq!(room(line), Some(control), "{line} is refused to Control, so to Room in its words");
                 by_control += 1;
             }
-            // How each screen goes out, and `audio pause on|off`, are a device paired to run the
-            // show's and not a room phone's ([`BUTTONS_NOT_ROOM`]).
+            // How each screen goes out is a device paired to run the show's and not a room
+            // phone's ([`BUTTONS_NOT_ROOM`]).
             let row = crate::commands::resolve::resolve(&words(line)).map(|parsed| parsed.spec.id);
             if buttons(line).is_none() && !row.is_some_and(|id| BUTTONS_NOT_ROOM.contains(&id)) {
                 assert_eq!(room(line), None, "{line} is open to Buttons, so to Room");
@@ -2557,7 +2545,8 @@ mod tests {
     /// to it there, as the room's admin's. What runs the show and prepares it stays theirs.
     #[test]
     fn at_a_room_box_setting_up_and_deleting_is_the_admins_alone() {
-        use crate::commands::policy::{admins_at_a_room_box, row_open};
+        use crate::commands::policy::{admins_at_a_room_box, refused_by_room_box, row_open};
+        let refusal_at_a_room_box = |args: &[String]| refused_by_room_box(Role::Control, Via::Paired, true, args);
         use crate::i18n::{Language, with_language};
         for line in [
             "screen set Front name=Hall",
@@ -2570,9 +2559,9 @@ mod tests {
             "room main disconnect",
             "room main connect",
         ] {
-            let (code, said) = with_language(Language::English, || refusal_at_a_room_box(&words(line)))
-                .unwrap_or_else(|| panic!("{line} is the admin's"));
-            assert_eq!(code, Code::RefusedRole, "{line}");
+            let refused = refusal_at_a_room_box(&words(line)).unwrap_or_else(|| panic!("{line} is the admin's"));
+            let said = with_language(Language::English, || refused.words());
+            assert_eq!(refused.code, Code::RefusedRole, "{line}");
             assert!(said.starts_with("Only the room's admin can use \u{201c}"), "{line}: {said}");
         }
         for line in [
@@ -2694,7 +2683,6 @@ mod tests {
             "video play --layer announcements",
             "song transition Hymn push from-left 0.6",
             "slide transition Hymn 2 push left 1",
-            "audio pause on",
             "song new Hymn --theme Classic",
             "slide add Amazing Grace --blank",
         ] {
@@ -2702,7 +2690,13 @@ mod tests {
             assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
         }
         // What a room phone had stays: a transition with no direction, a song with its words.
-        for line in ["song transition Hymn fade 1", "slide transition Hymn 2 none", "audio pause", "song new Hymn"] {
+        for line in [
+            "song transition Hymn fade 1",
+            "slide transition Hymn 2 none",
+            "audio pause",
+            "audio pause on",
+            "song new Hymn",
+        ] {
             assert_eq!(room(line), None, "{line}");
         }
     }

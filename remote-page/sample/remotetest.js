@@ -56,7 +56,12 @@
       const n0 = m0.num, n1 = m1.num; m0.num = n1; m1.num = n0;      // the page's numbers are now a moment stale
       REMOTE.mediaById = true; i = REMOTE.sent.length; showMedia(m1.id);
       ok('after the bin is reordered behind the page, a tap still sends the tapped item’s id, whatever its number now is', sentSince(i).includes(`media show ${m1.id}`) && !sentSince(i).some(s => s === `media show ${m0.id}` || /^media show \d+$/.test(s)));
-      m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy; }
+      m0.num = n0; DOC.media = were; REMOTE.mediaById = wasBy;
+      // a file that can't be shown: its tile says why, in the app's own words
+      const bin = REMOTE.parts.bin, why = 'Clip.mp4: The video could not be played.', tip = () => q(`.bin .clip[data-a="media:${m0.id}"]`).title;
+      const told = refused => { REMOTE.parts.bin = { ...bin, items: bin.items.map(b => b.id === m0.id ? { ...b, refused } : b) }; remoteApply(false, ['bin']); render(); };
+      told(why); const said = tip(); told(null); const after = tip(); REMOTE.parts.bin = bin; remoteApply(false, ['bin']); render();
+      ok('a picture or video the app can’t show says why on its tile, and no longer once it can', said === why && after === ''); }
     i = REMOTE.sent.length; click('clear:all');
     ok('Clear All', sentSince(i).includes('clear all'));
     i = REMOTE.sent.length; click('out:audience'); if (!q('#sheet').hidden) click([...q('#sheet').querySelectorAll('[data-a^="sheetBtn:"]')].find(b => /Switch Off/.test(b.textContent)));      // on a phone it asks first

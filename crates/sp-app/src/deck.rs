@@ -591,19 +591,25 @@ fn keep_picture(
         "png" | "jpg" | "gif" | "bmp" | "webp" => ending,
         _ => return Err("not a picture format the app reads".to_owned()),
     };
-    let reader =
-        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-    let (width, height) = reader.into_dimensions().map_err(|e| e.to_string())?;
-    if u64::from(width) * u64::from(height) > MOST_PIXELS {
-        return Err("too many pixels".to_owned());
-    }
+    use crate::picture_reading::{Bounds, Refused, Way, pixels, stored_size};
+    let bounds = Bounds { pixels: MOST_PIXELS, ..Bounds::default() };
+    let why = |refused| {
+        match refused {
+            Refused::TooLarge { .. } => "too many pixels",
+            Refused::NoMemory { .. } => "too little memory free on this computer",
+            _ => "it can't be read",
+        }
+        .to_owned()
+    };
+    let (width, height) = stored_size(std::io::Cursor::new(bytes), &bounds).map_err(why)?;
     let id = Uuid::new_v4();
     let Some([left, top, right, bottom]) = crop else {
         let file = format!("{id}.{ending}");
         std::fs::write(folder.join(&file), bytes).map_err(|e| e.to_string())?;
         return Ok((file, width, height));
     };
-    let picture = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    // (The part is given in the picture's own measures, as it lies in its file.)
+    let picture = pixels(std::io::Cursor::new(bytes), 0, Way::Stored, &bounds).map_err(why)?;
     let (x, y) = ((left * width as f32) as u32, (top * height as f32) as u32);
     let (w, h) = (
         (((1.0 - left - right) * width as f32) as u32).max(1).min(width - x.min(width - 1)),

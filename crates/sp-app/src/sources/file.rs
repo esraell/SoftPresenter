@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::Read;
 use std::time::SystemTime;
 
-use super::mapping;
+use super::mapping::{self, Picked};
 use super::run::{Ctx, Limits, Tried};
 use super::{SourceConfig, Trouble};
 
@@ -30,16 +30,15 @@ pub fn run(mut ctx: Ctx) {
                 ctx.trouble(trouble, ctx.limits.poll);
             }
             Ok((file, stamp)) if seen != Some(stamp) => {
-                match read(file, ctx.limits.document).and_then(|bytes| mapped(&ctx.config, &bytes)) {
-                    Ok(tried) => {
+                match read(file, ctx.limits.document).and_then(|bytes| picked(&ctx.config, &bytes)) {
+                    Ok(picked) => {
                         seen = Some(stamp);
-                        ctx.values(tried.batch);
-                        ctx.live(None);
+                        ctx.document(picked);
                     }
                     Err(trouble) => ctx.trouble(trouble, ctx.limits.poll),
                 }
             }
-            Ok(_) => {}
+            Ok(_) => ctx.same_document(),
         }
         if !ctx.wait(ctx.limits.poll) {
             break;
@@ -50,13 +49,13 @@ pub fn run(mut ctx: Ctx) {
 /// The file read and mapped once.
 pub fn once(config: &SourceConfig, limits: Limits) -> Result<Tried, Trouble> {
     let (file, _) = open(config, limits.document)?;
-    mapped(config, &read(file, limits.document)?)
+    let picked = picked(config, &read(file, limits.document)?)?;
+    Ok(Tried { batch: picked.batch, missing: picked.missing, event: None })
 }
 
-fn mapped(config: &SourceConfig, bytes: &[u8]) -> Result<Tried, Trouble> {
+fn picked(config: &SourceConfig, bytes: &[u8]) -> Result<Picked, Trouble> {
     let document = mapping::read(config.format, bytes)?;
-    let picked = mapping::apply(config.target(), &config.map, &document, None);
-    Ok(Tried { batch: picked.batch, missing: picked.missing, event: None })
+    Ok(mapping::apply(config.target(), &config.map, &document, None))
 }
 
 /// The file opened, and what its handle says of it: a plain file no bigger than `most`, or

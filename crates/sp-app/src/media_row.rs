@@ -728,7 +728,7 @@ pub(crate) fn item_menu(
     let video = crate::media::is_video(&item.path);
     let input = item.ndi.as_ref();
     // One missing, or that can't be read: Locate… first.
-    if state.media_unavailable.contains_key(&item.id) {
+    if state.files.unavailable(&item.path).is_some() {
         if kit::menu_row(ui, Some(false), None, t("media.locate", "Locate\u{2026}"))
             .hint(t(
                 "quickhelp.media.locate",

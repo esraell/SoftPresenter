@@ -3,10 +3,9 @@
 //! Songbooks window's and the setup's asks, and bringing a songbook's songs into the library.
 //!
 //! A download, its check and reading the file run on a thread of their own; the songs then come
-//! into the library on the main thread through `App::take_songs`, as File › Import brings
-//! a songbook's, and only while nothing is on screen (the songs wait until then, and the window
-//! says so). Nothing about the window changes when they come: no song is chosen, nothing open is
-//! closed.
+//! into the library as every import's do (`coming_in`), and begin to only while nothing is on
+//! screen (the songs wait until then, and the window says so). Nothing about the window changes
+//! when they come: no song is chosen, nothing open is closed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,11 +16,14 @@ use std::time::{Duration, Instant};
 use sp_model::Presentation;
 
 use crate::catalog::Progress;
+use crate::coming_in::ComingIn;
 use crate::control::Reply;
 use crate::free_songbooks::{self, Ask, Offered};
 use crate::home::HomeState;
 use crate::i18n::{t, tf, tn};
 use crate::outside::{self, Stamp};
+use crate::put_song::{Change, Kind};
+use crate::removed::Gone;
 use crate::writer::Guard;
 
 /// How often songs waiting for the screens to clear are looked at again.
@@ -66,7 +68,7 @@ impl LookedSong {
         self.untouched = free_songbooks::untouched(&self.was);
         let then = self.file.as_ref().and_then(|(_, then)| *then);
         self.found = self.file.as_ref().and_then(|(file, _)| outside::stamp(file));
-        if self.used || !self.untouched || self.found != then {
+        if self.used || !self.untouched || !outside::same(self.found, then) {
             self.own = Some(own_song(&self.was));
         }
     }
@@ -87,6 +89,8 @@ pub struct Installs {
     busy: Vec<(&'static str, Arc<Progress>)>,
     /// Songbooks downloaded and read, whose songs wait for nothing to be on screen.
     held: Vec<Done>,
+    /// Those whose songs are coming in now.
+    coming: Vec<&'static str>,
     looked_tx: Sender<Looked>,
     looked_rx: Receiver<Looked>,
     /// Songbooks being removed, their songs still being looked through.
@@ -106,6 +110,7 @@ impl Default for Installs {
             rx,
             busy: Vec::new(),
             held: Vec::new(),
+            coming: Vec::new(),
             looked_tx,
             looked_rx,
             removing: Vec::new(),
@@ -128,9 +133,11 @@ impl Installs {
         self.stayed_tx.clone()
     }
 
-    /// Downloading, or downloaded and waiting for the screens.
+    /// Downloading, downloaded and waiting for the screens, or coming in.
     fn under_way(&self, id: &str) -> bool {
-        self.busy.iter().any(|(busy, _)| *busy == id) || self.held.iter().any(|done| done.book.id == id)
+        self.busy.iter().any(|(busy, _)| *busy == id)
+            || self.held.iter().any(|done| done.book.id == id)
+            || self.coming.contains(&id)
     }
 }
 
@@ -287,7 +294,7 @@ impl crate::App {
     }
 
     /// Brings a songbook's songs into the library as File › Import brings a songbook's
-    /// (`take_songs`): each into the Songs folder and into a library named after the songbook
+    /// (`coming_in`): each into the Songs folder and into a library named after the songbook
     /// (made if there isn't one); one the library has already, word for word under the same
     /// title, isn't added again, and goes into that library too. The window is left as it is.
     fn take_in_songbook(&mut self, done: Done) {
@@ -304,8 +311,17 @@ impl crate::App {
             })
             .collect();
         let to = crate::SongsTo { quiet: true, ..crate::SongsTo::default() };
-        let mut imported = crate::Imported::default();
-        self.take_songs(read, &to, &mut imported);
+        self.free_songbooks.coming.push(book.id);
+        let mut coming = ComingIn::new(self, Vec::new(), to, move |app, _, imported| {
+            app.free_songbooks.coming.retain(|id| *id != book.id);
+            app.songbook_is_in(book, job, started, &imported);
+        });
+        coming.songs(read);
+        self.come_in(coming);
+    }
+
+    /// Says that a songbook's songs are in the library.
+    fn songbook_is_in(&mut self, book: &Offered, job: Option<u64>, started: Instant, imported: &crate::Imported) {
         let new = imported.titles.len();
         let landed = imported.landed.len();
         crate::applog::event(
@@ -478,12 +494,12 @@ impl crate::App {
             // Their items stay in the playlists.
             let mut places = songs.places_in(&running.home_state.services);
             places.iter_mut().for_each(|list| list.at.clear());
-            self.history.forget_songs(&songs, &places);
+            self.history.forget_gone(&songs, &places);
         }
         self.keep_as_own(&kept, looked, &outside);
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        let opens = state.take_songs_away(&mut self.show, &taken, |_, state| {
+        let taking = |_: &sp_engine::Show, state: &mut HomeState| {
             let keys: HashSet<String> = taken.iter().filter_map(|at| state.song_keys.get(*at).cloned()).collect();
             state.removed_songs.extend(taken.iter().copied());
             for library in &mut state.libraries {
@@ -501,7 +517,8 @@ impl crate::App {
                 }
                 state.libraries_changed = true;
             }
-        });
+        };
+        let opens = self.show.beside_songs(|show| state.take_songs_away(show, &taken, taking));
         running.home_window.request_redraw();
         if let Some(opens) = opens {
             self.apply(vec![opens]);
@@ -637,9 +654,8 @@ impl crate::App {
                 .filter(|looked| Arc::ptr_eq(&looked.was, song))
                 .and_then(|looked| looked.own)
                 .unwrap_or_else(|| own_song(song));
-            self.history.forget(at);
             // Only its mark changes, so nothing on the screens or in the pictures of its slides does.
-            self.show.replace_presentation(at, own);
+            self.put_own_song(&Change::new(at, own, Kind::Unseen));
             if outside.contains(&at) {
                 self.note_own_song(at);
                 continue;
@@ -684,7 +700,7 @@ impl crate::App {
             let Some(place) = noted.iter().position(|id| *id == song.id) else { continue };
             if free_songbooks::songbook_of(song).is_some() {
                 let own = own_song(song);
-                self.show.replace_presentation(at, own);
+                self.put_own_song(&Change::new(at, own, Kind::Unseen));
                 self.unsaved.push(at);
                 self.unsaved_since.get_or_insert_with(Instant::now);
             } else {
@@ -705,13 +721,13 @@ impl crate::App {
         let Some(song) = self.show.presentations().get(at) else { return };
         if song.catalog.is_some() {
             let own = own_song(song);
-            self.show.replace_presentation(at, own);
+            self.put_own_song(&Change::new(at, own, Kind::Unseen));
             self.note_own_song(at);
         }
-        match self.reload_song(at) {
-            Ok((title, _)) => crate::applog::event(
+        match self.reload_song(at, false) {
+            Ok(_) => crate::applog::event(
                 "songbooks",
-                &format!("{title} stays: its file changed outside SoftPresenter while it was being taken out"),
+                "a song stays: its file changed outside SoftPresenter while it was being taken out",
             ),
             Err(problem) => {
                 self.wait_on(outside::Waiting::Song(at));
@@ -811,7 +827,8 @@ impl crate::App {
         let removing = self.running.as_ref().and_then(|running| running.home_state.free_songbooks.removing);
         let comes_off = removing.and_then(free_songbooks::by_id).and_then(|book| self.songbook_off_the_screens(book));
         let busy = self.free_songbooks.busy.iter().map(|(id, progress)| (*id, progress.per_cent())).collect();
-        let held = self.free_songbooks.held.iter().map(|done| done.book.id).collect();
+        let installs = &self.free_songbooks;
+        let held = installs.held.iter().map(|done| done.book.id).chain(installs.coming.iter().copied()).collect();
         let Some(running) = self.running.as_mut() else { return };
         let view = &mut running.home_state.free_songbooks;
         if view.comes_off != comes_off {
@@ -834,10 +851,13 @@ impl crate::App {
         for book in free_songbooks::OFFERED {
             let busy = self.free_songbooks.busy.iter().find(|(id, _)| *id == book.id);
             let held = self.free_songbooks.held.iter().any(|done| done.book.id == book.id);
+            let coming = self.free_songbooks.coming.contains(&book.id);
             let state = if let Some((_, progress)) = busy {
                 progress.per_cent().map_or_else(|| "downloading".to_owned(), |per| format!("downloading {per}%"))
             } else if held {
                 "downloaded; its songs come in once nothing is on screen".to_owned()
+            } else if coming {
+                "downloaded; its songs are coming in".to_owned()
             } else if let Some(songs) = installed.get(book.id) {
                 format!("installed ({songs} songs in its library)")
             } else {
@@ -853,8 +873,8 @@ impl crate::App {
             ));
             rows.push(serde_json::json!({
                 "id": book.id, "name": book.name, "language": book.language, "songs": book.songs,
-                "bytes": book.bytes, "sha256": book.sha256, "installed": installed.contains_key(book.id),
-                "library_songs": installed.get(book.id), "downloading": busy.is_some(), "waiting": held,
+                "bytes": book.bytes, "sha256": book.sha256, "installed": !coming && installed.contains_key(book.id),
+                "library_songs": installed.get(book.id), "downloading": busy.is_some(), "waiting": held || coming,
                 "per_cent": busy.and_then(|(_, progress)| progress.per_cent()),
             }));
         }
@@ -982,5 +1002,38 @@ mod tests {
         for language in Language::ALL {
             assert_eq!(english_of(&with_language(language, said)), english, "{language:?}");
         }
+    }
+
+    /// A song as it came, whose file is as the app left it, is made ready to stay for nothing: a
+    /// songbook just installed has the sum of what the app wrote in each file's stamp, and the
+    /// disk's own stamp never has one. One whose file was changed is made ready.
+    #[test]
+    fn only_a_songbooks_song_that_may_stay_is_copied() {
+        let dir = std::env::temp_dir().join(format!("sp-songbook-looked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("one.sppres");
+        std::fs::write(&path, "as written").unwrap();
+        let written = outside::stamp(&path).map(|stamp| stamp.holding(b"as written"));
+        let book = free_songbooks::by_id("laudate").expect("the songbook");
+        let song = sp_model::import_song_text("One", "Shore", sp_model::SongTextMode::AsWritten).0;
+        let song = Arc::new(free_songbooks::mark(book, vec![(song, None)], 0).remove(0));
+        let look = |then| {
+            let mut looked = LookedSong {
+                at: 0,
+                was: song.clone(),
+                file: Some((path.clone(), then)),
+                used: false,
+                untouched: false,
+                found: None,
+                own: None,
+            };
+            looked.look();
+            assert!(looked.untouched && looked.found.is_some());
+            looked.own.is_some()
+        };
+        assert!(!look(written), "its file is as the app wrote it");
+        std::fs::write(&path, "changed by another program").unwrap();
+        assert!(look(written), "its file was changed");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -26,6 +26,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use sp_model::carried::Carried;
 use sp_model::{NoWords, Presentation, Uuid};
 
 use crate::i18n::{count, t, tf, tn};
@@ -1274,13 +1275,18 @@ fn songbook_sources(path: &Path, place: &Where, known: &Known, until: &dyn Fn() 
 /// a songbook, with the songs that can't come and why.
 fn database_source(path: &Path, place: &Where, known: &Known, until: &dyn Fn() -> bool) -> Result<Source, Cut> {
     let mut counted = Counted::default();
-    let mut out = 0;
-    let read = load::song_pair::read_each(path, until, &mut |stored| match stored.song {
-        Ok(song) => counted.count(song, path, &[], known),
-        Err(why) => {
-            out += 1;
-            counted.listed.push(Listed { title: load::song_pair::title_words(&stored.title), is: Is::Out(why) });
-        }
+    let (mut out, mut said) = (0, Vec::new());
+    let read = load::song_pair::read_each(path, until, &mut |carried| match carried {
+        Carried::Song(stored) => match stored.song {
+            Ok(song) => counted.count(song, path, &[], known),
+            Err(why) => {
+                out += 1;
+                counted.listed.push(Listed { title: load::song_pair::title_words(&stored.title), is: Is::Out(why) });
+            }
+        },
+        Carried::Said(what) => said.push(what),
+        // This reader hands over nothing else.
+        Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
     });
     if until() {
         return Err(Cut);
@@ -1313,7 +1319,7 @@ fn database_source(path: &Path, place: &Where, known: &Known, until: &dyn Fn() -
         twice: counted.twice,
         why,
         caution,
-        said: Vec::new(),
+        said,
         cloud: false,
         listed: counted.by_title(),
         new: counted.new,
@@ -1516,12 +1522,19 @@ pub fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftO
     match &source.read {
         Read::Database { file } => {
             let mut songs = Vec::new();
-            let read = load::song_pair::read_each(file, until, &mut |stored| match stored.song {
-                Ok(song) => {
-                    let read = load::ImportedFile { wordless: stored.wordless, ..load::ImportedFile::words(song) };
-                    songs.push((read, file.clone()));
-                }
-                Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
+            let read = load::song_pair::read_each(file, until, &mut |carried| match carried {
+                Carried::Song(stored) => match stored.song {
+                    Ok(song) => {
+                        let read = load::ImportedFile { wordless: stored.wordless, ..load::ImportedFile::words(song) };
+                        songs.push((read, file.clone()));
+                    }
+                    Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
+                },
+                // On its row already (`Source::said`), and never here: what is told here goes into
+                // the log, and it names a song.
+                Carried::Said(_) => {}
+                // This reader hands over nothing else.
+                Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
             });
             match read {
                 Ok(()) => (songs, Vec::new()),
@@ -1698,8 +1711,8 @@ pub fn import_failed_words() -> &'static str {
 }
 
 /// What the notice says of the songs and files an import couldn't read (or read with a caution):
-/// the first three, as they were said, and how many more the log names. `None` when there were
-/// none.
+/// the first three, as they were said, and how many more; the import's report names them all.
+/// `None` when there were none.
 pub fn problems_words(problems: &[String]) -> Option<String> {
     const NAMED: usize = 3;
     if problems.is_empty() {
@@ -1708,7 +1721,7 @@ pub fn problems_words(problems: &[String]) -> Option<String> {
     let more = problems.len().saturating_sub(NAMED);
     let mut named: Vec<String> = problems.iter().take(NAMED).cloned().collect();
     if more > 0 {
-        named.push(tf("notices.bundle.more_in_log", " and {n} more (see the log)", &[("n", &count(more as u64))]));
+        named.push(tf("notices.import.and_more", "and {n} more", &[("n", &count(more as u64))]));
     }
     Some(named.join(" "))
 }
@@ -2243,6 +2256,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_library_whose_titles_may_be_wrong_shows_one_on_its_row_and_never_in_the_log() {
+        use sp_model::older_song_database_example::{Song, files};
+        let tree = Tree::new("database-letters");
+        let title = b"\xd2\xe8\xf5\xe0\xff \xed\xee\xf7\xfc".to_vec();
+        let (songs, words) = files(&[Song { title, words: b"Morning light".to_vec(), ..Song::default() }]);
+        tree.write("Data/Songs.MB", &words);
+        tree.write("Data/Songs.DB", &songs);
+        let found = search(at(&tree, &["Data"]), Library::default(), Vec::new());
+        let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+        assert_eq!((source.songs, &source.caution, source.said.len()), (1, &None, 1));
+        assert!(source.notes().unwrap().contains("Тихая ночь"), "{:?}", source.notes());
+        // What the import is told of it goes into the log.
+        let (songs, problems) = read_again(source, &|| false, &mut Vec::new());
+        assert_eq!((songs.len(), problems), (1, Vec::new()));
+    }
+
+    #[test]
     fn a_library_with_no_song_that_can_come_says_why_and_brings_nothing() {
         use sp_model::song_database_example::{Song, files};
         let tree = Tree::new("database-empty");
@@ -2480,12 +2510,12 @@ pub(crate) mod tests {
             card.import_refused("Songs are being brought in already.");
             assert_eq!(card.problem.as_deref(), Some("Songs are being brought in already."));
             // It ended: stopped part way, then what it couldn't read, the first three named and
-            // how many more the log names, as the notice names them.
+            // how many more, as the notice names them.
             assert_eq!(problems_words(&[]), None);
             let problems: Vec<String> = (1..=5).map(|n| format!("Song {n}.txt: not a song")).collect();
             let trouble = problems_words(&problems).expect("five couldn't be read");
             assert!(trouble.starts_with("Song 1.txt: not a song Song 2.txt: not a song Song 3.txt"), "{trouble}");
-            assert!(!trouble.contains("Song 4") && trouble.ends_with("2 more (see the log)"), "{trouble}");
+            assert!(!trouble.contains("Song 4") && trouble.ends_with(" and 2 more"), "{trouble}");
             card.import_ended(true, Some(&trouble));
             assert_eq!(card.problem, Some(format!("{} {trouble}", import_failed_words())));
             card.import_ended(false, Some("Hymns.sps: not a songbook"));

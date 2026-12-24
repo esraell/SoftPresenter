@@ -403,6 +403,20 @@ impl RowHeights {
     }
 }
 
+/// Tells a song's tiles apart by their slides: each is its slide's id, and how many tiles of that
+/// slide stand before it (a slide sung again).
+#[derive(Default)]
+pub(super) struct Earlier(HashMap<Uuid, usize>);
+
+impl Earlier {
+    /// The next tile, of the slide `id`.
+    pub(super) fn next(&mut self, id: Uuid) -> (Uuid, usize) {
+        let count = self.0.entry(id).or_default();
+        *count += 1;
+        (id, *count - 1)
+    }
+}
+
 /// One tile (or row) of a song in the scroll: which slide; with an arrangement, its place in
 /// the order sung and whether it is sung again there, or that the arrangement leaves it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1539,12 +1553,14 @@ fn draw_slides(
     let landed = landed_now(ui, state);
     let mut last_group = None;
     let mut was_out = false;
+    let mut earlier = Earlier::default();
     // A Bible passage's slides are named as its first Bible names verses; the bar under each
     // reads in the language the operator reads in (the Аа button), as the keypad and lists do.
     let bible_names = deck.bible.then(|| (state.bible.bibles_in_use(), state.bible.names_language()));
     for (at, entry) in order.iter().enumerate() {
         let index = entry.slide;
         let Some((group, slide)) = song.slide(index) else { continue };
+        let which = earlier.next(slide.id);
         // A group's name is heavier on its first slide (the first left out starts afresh).
         if entry.out && !was_out {
             last_group = None;
@@ -1557,7 +1573,10 @@ fn draw_slides(
             continue;
         }
         let here = deck.slide_ref(index);
-        let id = ui.scope_id().with(("slide", deck.item, deck.at, at));
+        // By its slide, so a menu open on it, or a drag, stays on it when a command moves it. (By
+        // its place where the app makes the slides, which get new ids each time they are made.)
+        let tile = ui.scope_id().with(("slide", deck.item, deck.at));
+        let id = if here.is_some() && !deck.made { tile.with(which) } else { tile.with(at) };
         let response = ui.interact(rect, id, Sense::click_and_drag());
         if moving.as_ref().is_some_and(|drag| drag.slides.contains(&index)) {
             moving_rects.push(rect);
@@ -4689,6 +4708,7 @@ mod tests {
 
     /// Songs deleted as the app deletes them (`delete_songs` in `main.rs`).
     fn delete(show: &mut Show, state: &mut HomeState, gone: &[usize]) {
+        use crate::removed::Gone;
         let opens = state.take_songs_away(show, gone, |show, state| {
             let places = crate::removed::GoneSongs::new(show, state, gone).places_in(&state.services);
             state.delete_songs(gone, &places);
