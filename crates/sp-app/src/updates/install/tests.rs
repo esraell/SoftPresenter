@@ -892,8 +892,23 @@ fn run_helper_to(root: &Path, zip: &Path, app: &Path, result: &Path, sha: &str, 
         .args(["0.9.0", to, "direct", sha, requirement])
         .status()
         .unwrap();
-    // The started program writes its marker a moment later.
+    // Time for a program that must not have been started to show itself.
     std::thread::sleep(std::time::Duration::from_millis(600));
+}
+
+/// What the program the helper started wrote: it runs by itself, on a busy computer seconds later.
+#[cfg(target_os = "macos")]
+fn written(file: &Path) -> String {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match std::fs::read_to_string(file) {
+            Ok(words) if words.ends_with('\n') => return words,
+            _ if std::time::Instant::now() > until => {
+                panic!("the started program wrote nothing whole to {}", file.display())
+            }
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -917,7 +932,7 @@ fn the_mac_helper_swaps_the_build_in_starts_it_and_keeps_the_old_one_aside() {
     let said = said(&result);
     assert_eq!(said["ok"], true, "{said}");
     assert_eq!((said["from"].as_str(), said["to"].as_str()), (Some("0.9.0"), Some("0.9.1")));
-    assert_eq!(read(new_marker).trim(), "new", "the new build was started");
+    assert_eq!(written(&new_marker).trim(), "new", "the new build was started");
     assert!(!old_marker.exists());
     assert!(apps.join("SoftPresenter.app.old").exists(), "the old build waits aside until the new has started");
     assert!(!apps.join("SoftPresenter.app.new").exists());
@@ -944,7 +959,7 @@ fn the_mac_helper_and_the_copy_it_starts_again_have_none_of_the_apps_environment
     let (app, result) = (apps.join("SoftPresenter.app"), root.join("result.json"));
     run_helper(&root, &zip, &app, &result, &sha(&std::fs::read(&zip).unwrap()), "");
     assert_eq!(said(&result)["ok"], true);
-    let env = read(env_file);
+    let env = written(&env_file);
     let names: Vec<&str> = env.lines().filter_map(|line| line.split_once('=').map(|(name, _)| name)).collect();
     let kept = ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "PWD", "OLDPWD", "SHLVL", "_"];
     assert!(names.iter().all(|name| kept.contains(name) || name.starts_with("SOFTPRESENTER_")), "{names:?}");
@@ -970,7 +985,7 @@ fn the_mac_helper_refuses_a_build_not_signed_as_the_requirement_says() {
     let said = said(&result);
     assert_eq!(said["ok"], false, "{said}");
     assert!(said["why"].as_str().unwrap().contains("not signed"), "{said}");
-    assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
+    assert_eq!(written(&old_marker).trim(), "old", "the old build runs again");
     assert!(!new_marker.exists(), "nothing of the new build was started");
     assert!(app.join("Contents/MacOS/softpresenter").exists());
     assert!(!apps.join("SoftPresenter.app.new").exists() && !apps.join("SoftPresenter.app.old").exists());
@@ -990,7 +1005,7 @@ fn the_mac_helper_puts_the_old_build_back_when_the_download_is_no_good() {
     std::fs::write(&zip, b"this is not a zip").unwrap();
     run_helper(&root, &zip, &app, &result, &sha(b"this is not a zip"), "");
     assert_eq!(said(&result)["ok"], false);
-    assert_eq!(read(old_marker.clone()).trim(), "old", "the old build was started again");
+    assert_eq!(written(&old_marker).trim(), "old", "the old build was started again");
     assert!(app.join("Contents/MacOS/softpresenter").exists());
     // A zip with no app in it.
     std::fs::remove_file(&old_marker).unwrap();
@@ -1003,7 +1018,7 @@ fn the_mac_helper_puts_the_old_build_back_when_the_download_is_no_good() {
     let said = said(&result);
     assert_eq!(said["ok"], false);
     assert!(said["why"].as_str().unwrap().contains("no SoftPresenter app"));
-    assert_eq!(read(old_marker).trim(), "old");
+    assert_eq!(written(&old_marker).trim(), "old");
     assert!(!new_marker.exists());
     assert!(!apps.join("SoftPresenter.app.old").exists() && !apps.join("SoftPresenter.app.new").exists());
     std::fs::remove_dir_all(root).unwrap();
@@ -1025,7 +1040,7 @@ fn the_mac_helper_refuses_a_zip_that_is_not_the_one_that_was_checked() {
     let said = said(&result);
     assert_eq!(said["ok"], false);
     assert!(said["why"].as_str().unwrap().contains("changed before"));
-    assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
+    assert_eq!(written(&old_marker).trim(), "old", "the old build runs again");
     assert!(!root.join("new.txt").exists(), "nothing of the new build was used");
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1050,10 +1065,10 @@ fn the_mac_helper_refuses_a_build_that_isnt_the_version_it_was_told() {
         let said = said(&result);
         assert_eq!(said["ok"], goes_in, "{version}: {said}");
         if goes_in {
-            assert_eq!(read(new_marker).trim(), "new");
+            assert_eq!(written(&new_marker).trim(), "new");
         } else {
             assert!(said["why"].as_str().unwrap().contains(&format!("version {version}, not 0.9.1")), "{said}");
-            assert_eq!(read(old_marker).trim(), "old", "the old build runs again");
+            assert_eq!(written(&old_marker).trim(), "old", "the old build runs again");
             assert!(!new_marker.exists());
             assert!(!apps.join("SoftPresenter.app.new").exists() && !apps.join("SoftPresenter.app.old").exists());
         }
