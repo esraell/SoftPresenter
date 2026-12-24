@@ -3171,6 +3171,41 @@ impl HomeState {
         };
     }
 
+    /// After the song at `song`, which was `was`, was read again from its file and its undo
+    /// history forgotten: the slides picked out stay the same slides with the same words, and the
+    /// editor open on one of them stays on it, wherever it now is, with the typing and what is
+    /// picked on it. Its own undo stays only while its slide is just as it was. Gone from the file,
+    /// the slide now at its place (or the last) opens.
+    pub fn song_read_again(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        let Some(now) = show.presentations().get(song) else { return };
+        self.picks_keep_words(song, was, now);
+        self.picks_follow_song(was, show, song);
+        let Some(open) = self.editing.take_if(|open| open.at.presentation == song) else { return };
+        for steps in [&mut self.edit_steps, &mut self.edit_redo] {
+            steps.retain(|step| *step != EditStep::Song);
+        }
+        let slide_of = |song: &sp_model::Presentation| {
+            song.slides().find(|(_, slide)| slide.id == open.slide.id).map(|(_, slide)| slide.clone())
+        };
+        let draft = open.as_in_song(show);
+        if draft.is_some() && slide_of(was) == slide_of(now) {
+            self.editing = draft;
+            return;
+        }
+        self.edit_steps.clear();
+        self.edit_redo.clear();
+        self.editing = match draft {
+            Some(mut draft) => {
+                draft.forget_steps();
+                Some(draft)
+            }
+            None => {
+                let slide = open.at.slide.min(now.slide_count().saturating_sub(1));
+                EditDraft::of(show, SlideRef { slide, ..open.at })
+            }
+        };
+    }
+
     /// The slides picked out of the song at `song`, and the one a menu or Enter acts on, kept by
     /// place, found again by their ids in the song as it is now (`was`: as it was). One that is
     /// gone isn't picked any more, so Delete never takes another slide in its place.
@@ -18410,6 +18445,51 @@ mod tests {
         assert!(state.editing.as_mut().expect("open").redo());
         put(&mut show, &state);
         assert_eq!(in_song(&show), typed);
+    }
+
+    /// A song read again from its file while its slide is open: the editor stays on that slide,
+    /// found by its id, typing on, and the slides picked stay the same ones. Its undo stays only
+    /// while the slide is as it was; a slide gone from the file gives its place to the next.
+    #[test]
+    fn a_song_read_again_leaves_the_editor_typing_on_its_slide() {
+        for (slide_changed, slide_gone) in [(false, false), (true, false), (false, true)] {
+            let (mut show, mut state) = song_open(&[("Verse 1", 3)], 2);
+            let was = show.presentations()[0].clone();
+            let id = was.slide(2).map(|(_, slide)| slide.id).expect("slide 3");
+            let draft = state.editing.as_mut().expect("open");
+            let typed_in = draft.slide.objects[0].id;
+            // A step to undo, its change taken back by hand: the slide is as the song has it.
+            draft.record();
+            draft.select_only(Some(typed_in));
+            draft.typing = Some(typed_in);
+            state.edit_steps = vec![EditStep::Song, EditStep::Slide];
+            state.picked_slides = [1, 2].map(|slide| SlideRef { presentation: 0, slide }).to_vec();
+            // The file has no first slide.
+            let mut song = (*was).clone();
+            if slide_changed {
+                song.groups[0].slides[2].label = Some("End".to_owned());
+            }
+            if slide_gone {
+                song.groups[0].slides.remove(2);
+            }
+            song.groups[0].slides.remove(0);
+            show.replace_presentation_following(0, Arc::new(song));
+            state.song_read_again(&was, &show, 0);
+            let picked: Vec<usize> = state.picked_slides.iter().map(|at| at.slide).collect();
+            let open = state.editing.as_ref().expect("still open");
+            if slide_gone {
+                assert_eq!((open.at.slide, open.typing), (0, None));
+                assert_eq!(picked, [0]);
+                assert!(state.edit_steps.is_empty());
+                continue;
+            }
+            assert_eq!((open.at.slide, open.slide.id, open.typing), (1, id, Some(typed_in)));
+            assert_eq!(open.selected, Some(typed_in));
+            assert_eq!(picked, [0, 1]);
+            assert_eq!(open.can_undo(), !slide_changed);
+            let steps: &[EditStep] = if slide_changed { &[] } else { &[EditStep::Slide] };
+            assert_eq!(state.edit_steps, steps, "the song's own steps went with its history");
+        }
     }
 
     /// Slides picked out in the list, and the one a menu or Enter acts on, are the same slides

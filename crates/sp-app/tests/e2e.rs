@@ -21341,6 +21341,10 @@ fn a_song_read_again_keeps_a_change_not_saved_yet() {
     copy.ok(&["menu", "SelectAll"]);
     copy.ok(&["menu", "Duplicate"]);
     wait_for(&run, "no second change", &|| objects() > changed);
+    // Not while the slide whose words it changes is open in the editor.
+    copy.refused(&["song", "reload", "Own Song", "--now"], "Slide 1 of Own Song is open in the editor");
+    assert!(objects() > changed && !song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
+    copy.ok(&["view", "service"]);
     let said = copy.ok(&["song", "reload", "Own Song", "--now"]).text;
     assert!(song_says(&copy, "Own Song", "Written outside"), "{}", run.context());
     // The app's version is kept, and the reply says where.

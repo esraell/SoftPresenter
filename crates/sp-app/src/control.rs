@@ -3818,7 +3818,7 @@ impl crate::App {
         let at = self.find_song_as_is(&typed)?;
         let title = self.show.presentations().get(at).map(|s| s.title.clone()).unwrap_or_default();
         if now {
-            let (title, kept) = self.reload_song(at)?;
+            let (title, kept) = self.reload_song(at, true)?;
             crate::applog::event("outside", &format!("read {title} again (sp song reload --now)"));
             let kept = kept.map_or_else(String::new, |file| {
                 format!(" SoftPresenter's version, with a change that wasn't in the file, is in Not saved/{file}.")
@@ -4902,7 +4902,14 @@ impl crate::App {
                     );
                 }
                 let mark = state.notices.mark();
-                self.choose_outside(what, reload);
+                match what {
+                    // Refused when it would take away what is being edited at the computer.
+                    crate::outside::Waiting::Song(song) if reload && self.open_in_editor(song) => {
+                        let (title, _) = self.reload_song(song, true)?;
+                        self.outside_answered(Ok(title), true);
+                    }
+                    _ => self.choose_outside(what, reload),
+                }
                 let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
                 let said = state.notices.said_since(mark).unwrap_or("Answered.").to_owned();
                 Ok(Reply::done(said))
