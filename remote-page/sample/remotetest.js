@@ -882,6 +882,18 @@
     else ok('the sample has something on screen', false);
     click('phTab:remote'); await wait(30);
   });
+  await run('Hide the Words and Show Again', async () => {
+    // Whatever key they are on: the app is asked, and the page's own picture waits for it
+    const sock = REMOTE.socket, was = state.on, last = state.lastOff, shows = JSON.stringify(state.on || null); let i = REMOTE.sent.length, stopped = 0;
+    const press = { preventDefault: () => { stopped++; } };
+    ok('the app is asked, once each, and the key does nothing else', runKeyAction('hideWords', press) === true && runKeyAction('showAgain', press) === true && sentSince(i).join() === 'words hide,words show' && stopped === 2);
+    ok('the page’s picture is not changed by the press', state.on === was && JSON.stringify(state.on || null) === shows && state.lastOff === last);
+    const no = 'Nothing is on screen.'; sock.send = text => { const m = JSON.parse(text); sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: false, text: no } })); };
+    try { const r0 = refusals; runKeyAction('hideWords'); await until(() => refusals > r0);
+      ok('a refusal is said in the app’s own words, and the picture stays', refusals === r0 + 1 && q('#hint').textContent.includes(no) && state.on === was && JSON.stringify(state.on || null) === shows); }
+    finally { delete sock.send; }
+    i = REMOTE.sent.length; runKeyAction('clearAll'); ok('the other keys go on as before', sentSince(i).join() === 'clear all');
+  });
   await run('The slide face', async () => {
     const FACES = ['400 normal', '700 normal', '400 italic', '700 italic'];      // the slide face's four files, each fetched (a refusal by the page's policy rejects)
   const facesLoaded = () => Promise.all(FACES.map(f => { const [w, st] = f.split(' '); return document.fonts.load(`${st === 'italic' ? 'italic ' : ''}${w} 40px "SoftPresenter Sans"`).then(r => r.length === 1, () => false); }));

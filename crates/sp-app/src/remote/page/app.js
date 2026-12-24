@@ -9790,6 +9790,10 @@ remoteWrap('step', (orig, dir, at = Date.now()) => {
 // What the audience sees of the slides and pictures, as far as a step can change it
 const remoteUp = () => { const P = REMOTE.parts, L = P.live || {}, on = L.live || {}, M = P.media || {}; return JSON.stringify([L.live_item, on.id, on.song, on.slide, L.build, (M.showing || {}).id, (M.media_playlist || {}).id, (M.announcements || {}).item]); };
 remoteWrap('clear', (orig, layer) => { remoteSend(['clear', layer || 'all']); if (layer === 'messages' && state.stageMsg) remoteSend(['stage', 'message', 'clear']); });      // the stage's message has its own command (the app session, 15 December)
+// Hide the Words and Show Again are the app's to carry out: what is hidden, and what a clear took off, only it knows. The page's
+// picture is the app's, so it changes when the app has, and stays as it is when the app says no (its why is shown, as for any press).
+const WORDS_KEYS = { hideWords: 'hide', showAgain: 'show' };
+remoteWrap('runKeyAction', (orig, does, e) => { const word = WORDS_KEYS[does]; if (!word) return orig(does, e); if (e) e.preventDefault(); remoteSend(['words', word]); return true; });
 // A media item is named to the app by its own id where the app takes one (its bin part says by_id), never by its place in the
 // bin: with tiles dragged to new places a number can be a second stale, and a tap would show a different picture (the app's
 // media-updates review, 28 November). An older app, which knows only numbers and names, gets those.
