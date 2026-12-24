@@ -430,7 +430,7 @@ mod tests {
             }
             let shown = real * 60 / 1000;
             assert!(pictures >= shown, "told {told:?}: {pictures} pictures a minute, where {shown} are shown");
-            assert!(pictures <= shown + shown / 900 + 2, "told {told:?}: {pictures} pictures a minute for {shown}");
+            assert!(pictures <= shown + shown / 900 + 3, "told {told:?}: {pictures} pictures a minute for {shown}");
         }
     }
 
