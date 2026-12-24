@@ -545,8 +545,12 @@ impl crate::App {
     fn asked_without_a_plan(&self, parsed: &Parsed, quoted: impl Fn(&str) -> String) -> Option<String> {
         match parsed.spec.id {
             "bible" if parsed.words.iter().any(|word| word == "--show") => {
-                let typed: Vec<&str> =
+                let mut typed: Vec<&str> =
                     parsed.rest().iter().map(String::as_str).filter(|word| *word != "--show").collect();
+                // The mark is for the app to compare, not part of what the person is asked.
+                if let Some(at) = typed.iter().position(|word| *word == "--expect") {
+                    typed.drain(at..(at + 2).min(typed.len()));
+                }
                 Some(tf(
                     "mcp.confirm.passage",
                     "Show the first verse of {passage} on the audience screens.",

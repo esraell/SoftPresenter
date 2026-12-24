@@ -42,12 +42,37 @@ def read(path):
     return path.read_bytes().decode('utf-8').replace('\r\n', '\n')
 
 
+def custom_media():
+    """The names styles.css gives its media queries (@custom-media, at its top), each with the queries it stands for."""
+    names = {}
+    for name, said in re.findall(r'^@custom-media (--[\w-]+) ([^;]+);$', read(SRC / 'styles.css'), re.M):
+        names[name] = queries(said, names)
+    return names
+
+
+def queries(said, names):
+    """The queries a list of them comes to, with every name in it replaced by what it stands for."""
+    out = []
+    for query in said.split(','):
+        name = re.search(r'\((--[\w-]+)\)', query)
+        out += [query.replace(name[0], one).strip() for one in names[name[1]]] if name else [query.strip()]
+    return out
+
+
+def style_css():
+    names = custom_media()
+    text = re.sub(r'^@custom-media [^;]+;\n', '', read(SRC / 'styles.css'), flags=re.M)
+    return re.sub(r'(?<=@media )[^{]*\(--[^{]*(?= \{)', lambda m: ', '.join(queries(m[0], names)), text)
+
+
 def app_js(sample):
+    names = custom_media()
     text = HEAD + ("window.SP_REMOTE = 'fixture';\n" if sample else 'window.SP_REMOTE = true;\n')
     for name in SCRIPTS:
         text += f'\n/* ═════════ {name} ═════════ */\n' + read(SRC / name)
         if name == 'data.js':
             text += BIBLE + CATALOG
+    text = re.sub(r"'@media \((--[\w-]+)\)'", lambda m: "'" + ', '.join(names[m[1]]) + "'", text)
     if sample:
         text += '\n' + read(SAMPLE / 'remote-fixture.js') + '\n' + read(SAMPLE / 'answers.js')
     return text
@@ -62,7 +87,7 @@ def login_js():
 
 def pack(sample=False):
     """The page's files, by name. `sample` is the copy that plays sample data in place of the app."""
-    files = {'index.html': read(SRC / 'index.html'), 'app.js': app_js(sample), 'style.css': read(SRC / 'styles.css'),
+    files = {'index.html': read(SRC / 'index.html'), 'app.js': app_js(sample), 'style.css': style_css(),
              'login.html': read(SRC / 'login.html'), 'login.js': login_js()}
     if sample:      # errors.js first, so an error while app.js starts is counted too; and the page once more, with its checks
         files['index.html'] = files['index.html'].replace('<script src="app.js">', '<script src="errors.js"></script>\n<script src="app.js">')

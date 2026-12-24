@@ -1,4 +1,6 @@
 'use strict';
+// The phone view: a narrow window, or a touch phone held sideways. It is said once, at the top of styles.css; bundle.py puts it here.
+const PH_QUERY = '@media (--phone)';
 // The page's one way to draw.
 //
 // html`…` keeps the page's own markup (the fixed text of the template, written here) apart from every value put

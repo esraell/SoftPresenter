@@ -16,7 +16,7 @@
   // A slide a verse. Its words: every translation's, then every translation's reference, parted by " / ". Its group is named as
   // the first translation names the verse, whatever language was typed.
   const verses = last => JOHN.filter(v => v[0] <= last).map(([v, ru, en], n) => ({ slide: n + 1, group: `От Иоанна 3:${v}`, words: `${ru} / ${en} / От Иоанна 3:${v} / John 3:${v}` }));
-  const passage = (name, last) => reply(name, verses(last), { passage: name, bibles: ['syn', 'kjv'], slides: verses(last) });
+  const passage = (name, last) => reply(name, verses(last), { passage: name, bibles: ['syn', 'kjv'], slides: verses(last), mark: `JOH.3.16-3.${last}/syn:synodal,kjv:english/breaks,verse` });
 
   // Morning Hills: Psalm 121 of the Scottish Psalter (1650)
   const HILLS = [

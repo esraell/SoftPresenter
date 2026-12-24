@@ -850,6 +850,11 @@ pub const SECTIONS: &[Section] = &[
             .at(42),
             line("bible REFERENCE [--show]", &["bible"], &["look a passage up (and put its first verse on screen)"]),
             line(
+                "bible REFERENCE --show --expect MARK",
+                &["bible"],
+                &["the same, only while it is read as bible text --json read it"],
+            ),
+            line(
                 "bible REFERENCE --add [to PLAYLIST]",
                 &["bible.add"],
                 &["look it up and put it in a playlist, with the page's rows", "and options, as Add to does"],
@@ -2271,9 +2276,10 @@ mod tests {
         // prop's or a template's objects and the switcher's sound (`prop link`, `theme link`,
         // `atem audio`), and 5 for the assistants' own controls (`agents`, `agents
         // hold|live-lock|stop|undo`), and 3 for a room let go, taken again and its box's main
-        // computer (`room release|take|main`), less the one that gives the general names (`presentation
-        // …`), which names words, not a shape of its own.
-        assert_eq!(commands, 353, "the help's command lines");
+        // computer (`room release|take|main`), and 1 for a passage shown only as it was looked up
+        // (`bible … --expect`), less the one that gives the general names (`presentation …`),
+        // which names words, not a shape of its own.
+        assert_eq!(commands, 354, "the help's command lines");
         let rows: Vec<_> = CATALOG.iter().map(|spec| spec.id).collect();
         assert_eq!(order, rows, "the rows, in the order the help first names them");
     }

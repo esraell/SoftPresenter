@@ -1495,6 +1495,7 @@ mod tests {
             "backdrop clear",
             "audience off",
             "bible John 3:16 --show",
+            "bible John 3:16 --show --expect JOH.3.16-3.16/kjv:english/verse",
             "timer start Sermon",
             "timer stop Sermon",
             "timer reset Sermon",

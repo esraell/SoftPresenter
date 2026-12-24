@@ -396,7 +396,7 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   are `crates/sp-app/locales/<language>/<area>.json` (listed by `build.rs`). The Language card is
   `home.rs` (`language_card`, `language_menu`), also used by the setup's first step.
   `SOFTPRESENTER_LANGUAGE=es` stands in for the computer's language in a test copy.
-- Command line: `bible REFERENCE [--show]`, `bible view page|slides`, `bible books keypad|lists`,
+- Command line: `bible REFERENCE [--show [--expect MARK]]`, `bible view page|slides`, `bible books keypad|lists`,
   `bible language auto|en|ru|uk|de|es`.
 
 ## Settings and dialogs

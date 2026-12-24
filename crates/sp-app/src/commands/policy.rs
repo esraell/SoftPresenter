@@ -400,7 +400,12 @@ fn name_for(role: Role, spec: &Spec, words: &[String]) -> String {
         spec.params.iter().any(|param| matches!(param, Param::Flag { word } if w.eq_ignore_ascii_case(word)))
     };
     let telling = |w: &String| (w.starts_with("--") && w != "--show") || w.contains('=') || flag(w);
-    match words.iter().skip(spec.words.len()).position(telling) {
+    let rest = &words[spec.words.len().min(words.len())..];
+    let at = match spec.id {
+        "bible.add" => super::resolve::bible_keeps(&rest.iter().map(|w| w.to_lowercase()).collect::<Vec<_>>()),
+        _ => rest.iter().position(telling),
+    };
+    match at {
         Some(at) if sibling => words[..spec.words.len() + at + 1].join(" "),
         _ => words[..spec.words.len().min(words.len())].join(" "),
     }

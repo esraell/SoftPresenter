@@ -23486,6 +23486,120 @@ fn a_phone_showing_a_passage_and_stepping_through_it_changes_nothing_in_the_wind
     copy.wait_for_quit(QUIT_WITHIN);
 }
 
+/// A passage looked up on a phone, and another reference then typed at the computer in the other
+/// language its words can be: `--show` with the mark the phone was given puts nothing up, though
+/// the same words alone would show another psalm. So it is with the translations changed, and with
+/// words that no longer name anything. Looked up again, it is shown, and Next goes on in it.
+#[test]
+fn a_phone_never_shows_another_psalm_than_the_one_it_looked_up() {
+    let Some(run) = Run::new("a_phone_never_shows_another_psalm_than_the_one_it_looked_up") else { return };
+    // A Ukrainian Bible numbered as English ones are (the words are made up).
+    let info = sp_bible::Info {
+        id: "testuk".to_owned(),
+        name: "Test Bible uk".to_owned(),
+        short: "TUK".to_owned(),
+        language: "uk".to_owned(),
+        terms: "Public domain".to_owned(),
+        credit: String::new(),
+        source: "made for a test".to_owned(),
+        numbering: sp_bible::Numbering::English,
+        loose: false,
+    };
+    let words = "PSA 22:1 Words for a test.\nPSA 23:1 More words.\nJOH 3:16 Words for a test.";
+    let file = run.file("testuk.spbible");
+    std::fs::write(&file, sp_bible::Bible::from_verse_lines(info, words, str::to_owned).to_bytes()).expect("the Bible");
+    let copy = run.start(&[("SOFTPRESENTER_LANGUAGE", "de")]);
+    copy.ok(&["bible", "install", &file.to_string_lossy()]);
+    copy.ok(&["bible", "rows", "SYN", "TUK"]);
+    let (page, mut socket, _, _) = page_for_confirmation_test(&copy);
+    let mut id = 100;
+    let mut phone = |args: &[&str]| {
+        id += 1;
+        page.command(&mut socket, id, args)
+    };
+    let look_up = |phone: &mut dyn FnMut(&[&str]) -> Value, words: &str| {
+        let found = phone(&["bible", "text", words]);
+        assert_eq!(found["ok"], true, "{found}");
+        found["data"]["mark"].as_str().unwrap_or_else(|| panic!("no mark: {found}")).to_owned()
+    };
+    let changed = |reply: Value| {
+        assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("changed")), "{reply}");
+        assert!(reply["text"].as_str().is_some_and(|said| said.starts_with("Die Bibelseite")), "{reply}");
+        assert!(copy.live().is_none(), "nothing goes on screen{}", run.context());
+    };
+    const PSALM: &str = "Псалом 22";
+
+    copy.ok(&["bible", "Быт 1:1"]);
+    let mark = look_up(&mut phone, PSALM);
+    assert!(mark.starts_with("PSA.22.1-22.6/"), "the Synodal's 22nd: {mark}");
+    copy.ok(&["bible", "Івана 3:16"]);
+    changed(phone(&["bible", PSALM, "--show", "--expect", &mark]));
+    let mark = look_up(&mut phone, PSALM);
+    assert!(mark.starts_with("PSA.21.1-"), "what the words alone would now show: {mark}");
+    // The translations changed, and words that name nothing.
+    copy.ok(&["bible", "rows", "SYN"]);
+    changed(phone(&["bible", PSALM, "--show", "--expect", &mark]));
+    changed(phone(&["bible", "Псалом 999", "--show", "--expect", &mark]));
+    // What can't be, said in the page's language, and in English to `sp`.
+    let said = phone(&["bible", "text", "John 99:1"])["text"].as_str().unwrap_or_default().to_owned();
+    assert!(said.contains("21") && !said.contains("chapters"), "in German: {said}");
+    copy.refused(&["bible", "text", "John 99:1"], "John has 21 chapters");
+    // Without its mark, or without --show, it is no command.
+    copy.refused(&["bible", "John 3:16", "--show", "--expect"], "--expect MARK");
+    copy.refused(&["bible", "John 3:16", "--expect", &mark], "--expect MARK");
+    assert!(copy.live().is_none());
+
+    copy.ok(&["bible", "Быт 1:1"]);
+    let mark = look_up(&mut phone, "Псалом 22:2");
+    let shown = phone(&["bible", "Псалом 22:2", "--show", "--expect", &mark]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let (title, slide) = copy.live().expect("the psalm on screen");
+    assert!(title.ends_with(" 22:1-6") && slide == 2, "{title}, {slide}");
+    assert_eq!(phone(&["next"])["ok"], true);
+    copy.assert_live(&title, 3);
+    copy.quit().assert_clean(&run);
+}
+
+/// A device paired to run the show looks a passage up and shows it with the mark it was given: the
+/// app lets it, and refuses it once the words are read otherwise. The mark without `--show`, or with
+/// the passage kept in a playlist, isn't this device's to send, and changes nothing.
+#[test]
+fn a_device_that_runs_the_show_shows_the_passage_it_looked_up() {
+    let Some(run) = Run::new("a_device_that_runs_the_show_shows_the_passage_it_looked_up") else { return };
+    let copy = run.start(&[]);
+    copy.ok(&["bible", "rows", "KJV"]);
+    let (page, mut buttons, _editing) = two_programs_paired(&run, &copy);
+    let mut id = 100;
+    let mut send = |args: &[&str]| {
+        id += 1;
+        page.command(&mut buttons, id, args)
+    };
+    let found = send(&["bible", "text", "John 3:16"]);
+    assert_eq!(found["ok"], true, "{found}");
+    let mark = found["data"]["mark"].as_str().unwrap_or_else(|| panic!("no mark: {found}")).to_owned();
+    let playlists = copy.ok(&["playlists"]).data;
+    for refused in [
+        &["bible", "John 3:16", "--expect", &mark][..],
+        &["bible", "John 3:16", "--show", "--expect", &mark, "--add"],
+        &["bible", "John 3:16", "--show", "--expect", "--add"],
+    ] {
+        let reply = send(refused);
+        assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("refused_role")), "{reply}");
+    }
+    assert!(copy.live().is_none(), "nothing goes on screen{}", run.context());
+    assert_eq!(copy.ok(&["playlists"]).data, playlists, "nothing is kept");
+    copy.ok(&["bible", "rows", "KJV", "SYN"]);
+    let reply = send(&["bible", "John 3:16", "--show", "--expect", &mark]);
+    assert_eq!((reply["ok"].as_bool(), reply["code"].as_str()), (Some(false), Some("changed")), "{reply}");
+    assert!(copy.live().is_none(), "nothing goes on screen{}", run.context());
+    copy.ok(&["bible", "rows", "KJV"]);
+    let shown = send(&["bible", "John 3:16", "--show", "--expect", &mark]);
+    assert_eq!(shown["ok"], true, "{shown}");
+    let (title, _) = copy.live().expect("the passage on screen");
+    assert!(title.starts_with("John 3:"), "{title}");
+    copy.quit().assert_clean(&run);
+}
+
 /// The commands that put a song on screen leave the window exactly as it was, from a phone and from
 /// `sp`, in each view: its playlist and open item, the song chosen, the Bible page and the reference
 /// begun there, the slide open in the editor with its change, and the words typed in Edit Words.

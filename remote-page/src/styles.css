@@ -7,6 +7,14 @@
 @font-face { font-family: 'SoftPresenter Sans'; src: url('fonts/SoftPresenterSans-Italic.woff2') format('woff2'); font-weight: 400; font-style: italic; font-display: swap; }
 @font-face { font-family: 'SoftPresenter Sans'; src: url('fonts/SoftPresenterSans-BoldItalic.woff2') format('woff2'); font-weight: 700; font-style: italic; font-display: swap; }
 
+/* The phone view, said once. bundle.py puts these in place of the names, here and in dom.js (PH_QUERY): browsers don't read them yet.
+   A phone held sideways is a touch screen lying down, at most 500 px high, whose short side is at most 500 px: an iPhone always
+   calls that side its width, Android calls it its height once turned, and a tablet's is far longer, also while a keyboard makes the
+   page shorter. It asks for a finger (pointer), not for "no hover": some Android phones say they can hover. The least width on the
+   iPhone's line keeps out a phone held upright whose browser shrinks the page for the keyboard, which then looks wider than high. */
+@custom-media --phone-side (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (min-width: 501px) and (max-device-width: 500px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) and (max-device-height: 500px);
+@custom-media --phone (max-width: 720px), (--phone-side);
+
 /* One look: dark. (The design began light; the light colours and the switch between them are gone.) */
 :root, [data-look="dark"] {
   --chassis: #0c0c0c;      /* behind the panels */
@@ -482,7 +490,7 @@ input.num { width: 62px; height: 30px; background: var(--well); border: 0; borde
 @media (max-width: 860px) { .views { display: none; } }
 
 /* ───────── phone: a remote ───────── */
-@media (max-width: 720px) {
+@media (--phone) {
   body { grid-template-rows: 52px minmax(0, 1fr) 0; }
   .status, .top-mid, .brandname, .modes, .media, .toolbar, .layers, .tabs, .tabbody, .transport, .songbar .sub { display: none; }
   .brand { flex: 1; }
@@ -736,7 +744,7 @@ button.pill:hover { color: var(--ink); }
 .cv-st.partly { background: color-mix(in srgb, var(--next) 22%, transparent); color: var(--next); }
 .cv-st.app { background: var(--well); color: var(--dim); }
 
-@media (max-width: 720px) { .foot, .notice { display: none !important; } }
+@media (--phone) { .foot, .notice { display: none !important; } }
 
 .card .time { font-size: 17px; }
 .canvas { border-radius: 10px; }
@@ -1566,7 +1574,7 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
   .clock { display: none; }
   .main { grid-template-columns: minmax(0, 1fr) 300px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   .top { gap: 8px; }
   .modes, .top-mid .findwrap, #gear, .note { display: none !important; }
   .top-mid { flex: 1; justify-content: flex-end; }
@@ -1590,11 +1598,11 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
   .slides .grid { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)) !important; }
   .layer { padding-left: 8px; padding-right: 6px; letter-spacing: .02em; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   .tabs, .tabbody, .layers { display: none !important; }      /* the phone is a remote: what is on screen, the slides, Prev, Clear All and Next */
   .strip .edit[data-a^="editSlide"] { display: none !important; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   .top .top-mid { display: flex !important; flex: 1; justify-content: flex-end; }
   .slides .grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
 }
@@ -1868,7 +1876,7 @@ body.login { display: grid; grid-template: 1fr / 1fr; place-items: center; heigh
 .st-isaid { margin: 10px 0 4px; font-size: 13px; color: var(--ink); }      /* said calmly: nothing to take care of, only to know */
 .st-rmacts { align-items: center; } .st-rmacts .btn[disabled] { opacity: .4; pointer-events: none; } .st-rmlead { font-size: 12.5px; color: var(--faint); }
 /* TimelyChurch's cards at a phone's width: a row's words take the card's width, and its field or keys go under them at the right, so neither is squeezed */
-@media (max-width: 720px) { .st-card:has([data-a^="timely"]) .sline, .st-card:has(.st-trow) .sline { flex-wrap: wrap; gap: 10px; } .st-card:has([data-a^="timely"]) .sline > div:first-child, .st-card:has(.st-trow) .sline > div:first-child { flex-basis: 100%; }
+@media (--phone) { .st-card:has([data-a^="timely"]) .sline, .st-card:has(.st-trow) .sline { flex-wrap: wrap; gap: 10px; } .st-card:has([data-a^="timely"]) .sline > div:first-child, .st-card:has(.st-trow) .sline > div:first-child { flex-basis: 100%; }
   .st-card:has([data-a^="timely"]) .sline .ctl, .st-card:has(.st-trow) .sline .ctl { margin-left: auto; } .st-card:has(#timelyCode) .sline .ctl, .st-card:has(#timelyCode) .sline .field { width: 100%; } .st-card:has(.st-trow) .sline .ctl { margin-left: 0; } }
 .st-clink { width: 300px; }
 .st-pages { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0 2px; }
@@ -3284,7 +3292,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* The open video handle on a phone (PROPOSED 14 December, from the app's test of the page): with all its rows it left the
    slides about one row tall. On a phone it leaves out Gone and Length (the line above the handle already shows where the
    video is) and, on the remote page, Volume (set at the computer). ?phonevid=full shows every row, as before. */
-@media (max-width: 720px) {
+@media (--phone) {
   body:not(.phonevid-full) .program .vd-pre .vd-line { display: none; }
   body.rm-page:not(.phonevid-full) .program .vd-pre .vd-row:has(> input[data-i="soundLevel"]) { display: none; }
 }
@@ -3292,13 +3300,15 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* ═════════ PROPOSED, 15 December: the phone has four places (Slides, Playlist, Media, Live) and keys a finger can hit ═════════
    body.ph2 is on unless ?phone=old. Prev and Next keep their place in every one of the four; Clear All is first on the Screen tab. */
 .ph-nav { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .mobilebar { grid-template-rows: 50px 58px; row-gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
   body.ph2 .ph-nav { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 3px; border-radius: 12px; background: var(--well, rgba(0,0,0,.28)); box-shadow: inset 0 0 0 1px var(--line); }
   body.ph2 .ph-nav button { border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); letter-spacing: .01em; }
   body.ph2 .ph-nav button.on { background: var(--key); color: var(--ink); box-shadow: 0 1px 0 var(--key-edge), 0 0 0 1px var(--line); }
-  body.ph2 .main { padding-bottom: calc(144px + env(safe-area-inset-bottom)); }
-  body.ph2 .toast { bottom: 150px; }
+  /* how high the bar at the foot is; everything that keeps clear of it or sits on it counts from this. And the room a menu leaves over it */
+  body.ph2 { --ph-bar: calc(144px + env(safe-area-inset-bottom)); --ph-menu-top: 84px; }
+  body.ph2 .main { padding-bottom: var(--ph-bar); }
+  body.ph2 .toast { bottom: calc(var(--ph-bar) + 6px); }
   body.ph2 .navtoggle { display: none; }
 
   /* which of the four shows */
@@ -3328,7 +3338,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-wide:not(.ph-big) .program { grid-template-columns: minmax(0, 1fr); }
   body.ph2.ph-wide:not(.ph-big) #pgFoot > .readout { grid-column: 1; }
   /* an open video handle never takes the whole phone: what is on screen scrolls inside its own share */
-  body.ph2[data-ph="slides"] .right, body.ph2[data-ph="media"] .right { max-height: calc((100dvh - 214px) * .62); overflow-y: auto; border-radius: 13px; }
+  body.ph2[data-ph="slides"] .right, body.ph2[data-ph="media"] .right { max-height: calc((100dvh - var(--ph-bar) - 70px) * .62); overflow-y: auto; border-radius: 13px; }
   /* the top, one row: Audience and Stage on or off (the lamp and the green say which), then Find, which opens across the row when tapped.
      The Audience / Stage switch over the picture is left out, so the two words stand on the phone once. */
   body.ph2 { grid-template-rows: 60px minmax(0, 1fr) 0; }
@@ -3350,7 +3360,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .find { -webkit-appearance: none; appearance: none; min-width: 0; width: 100%; height: 44px; margin: 0; padding: 0 14px; border-radius: 12px; font-size: 16px; box-shadow: inset 0 0 0 1px var(--line); }      /* 16 px: a phone does not zoom the page when the box is tapped */
   body.ph2 .find-k, body.ph2 .fd-foot { display: none; }      /* the keys named there are a keyboard's */
   body.ph2 .found { overflow-y: auto; }
-  body.ph2 .found { position: fixed; left: 10px; right: 10px; top: 62px; width: auto; max-height: calc(100dvh - 230px); }
+  body.ph2 .found { position: fixed; left: 10px; right: 10px; top: 62px; width: auto; max-height: calc(100dvh - var(--ph-bar) - 86px); }
   body.ph2:not(.ph-big) #pgHead { display: none; }
   html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 
@@ -3380,7 +3390,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* PROPOSED, 15 December: on the phone the slides are a list. One slide is one row across: a small picture, its group, and its words
    large enough to read. The row is what is tapped. (?phoneslides=grid is the pictures two across, as it was.) */
 .ph-words { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2:not(.ph-grid) .slides .grid { grid-template-columns: minmax(0, 1fr) !important; gap: 8px; }
   body.ph2:not(.ph-grid) .slides .slide { display: grid; grid-template-columns: 84px minmax(0, 1fr); grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; align-items: center; width: 100%; min-height: 64px; padding: 8px; border-radius: 12px; background: var(--key); text-align: left; box-shadow: inset 0 0 0 1px var(--line); }
   body.ph2:not(.ph-grid) .slides .slide > .thumb { grid-column: 1; grid-row: 1 / 3; width: 84px; border-radius: 6px; box-shadow: none !important; outline: 0 !important; }
@@ -3393,7 +3403,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* the phone's choice between the list and the pictures, over the slides */
 .ph-view { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="slides"] .ph-view { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 10px 14px 0; padding: 3px; border-radius: 12px; background: rgba(0,0,0,.28); box-shadow: inset 0 0 0 1px var(--line); }
   body.ph2 .ph-view button { height: 44px; border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); }
   body.ph2 .ph-view button.on { background: var(--key); color: var(--ink); box-shadow: 0 1px 0 var(--key-edge), 0 0 0 1px var(--line); }
@@ -3402,7 +3412,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December: on the phone an open video handle has the page. The slides (or the media) step aside until Hide,
    so no row of its keys is cut or squeezed; each row's name stands over its keys. Prev, Clear All and Next stay. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .center { display: none !important; }
   body.ph2:not(.ph-big):has(#pgFoot > .vd-handle.open) .main { grid-template-rows: minmax(0, 1fr); }
   body.ph2[data-ph="slides"]:has(#pgFoot > .vd-handle.open) .right, body.ph2[data-ph="media"]:has(#pgFoot > .vd-handle.open) .right { max-height: none; }
@@ -3416,7 +3426,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* The owner, 15 December: no grey panel behind the phone's slides, so the slides have the width. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="slides"] .center { background: none; box-shadow: none; border: 0; border-radius: 0; }
   body.ph2[data-ph="slides"] .slides, body.ph2[data-ph="slides"] .rundown { padding-left: 0; padding-right: 0; }
   body.ph2[data-ph="slides"] .ph-view { margin: 0 0 4px; }
@@ -3428,7 +3438,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
    - What is on screen is not repeated over the list (the slide on screen is outlined in it); a video on screen keeps its play line
      and its handle there. ?phonestrip=on brings the line back. Media and Live keep it.
    - The slide Next goes to says so. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="slides"] .center { position: relative; grid-template-rows: minmax(0, 1fr); }
   body.ph2[data-ph="slides"] .ph-view { position: absolute; top: 4px; right: 0; z-index: 5; margin: 0; width: 132px; padding: 2px; border-radius: 10px; background: var(--chassis); }
   body.ph2[data-ph="slides"] .ph-view button { height: 40px; font-size: 12px; border-radius: 8px; position: relative; }
@@ -3447,7 +3457,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* The owner, 15 December: the top keys sit on the right, where the thumb of the hand holding the phone is.
    The light is alone on the left; then Find, Audience and Stage against the right edge. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .top .top-mid { order: 1; }
   body.ph2 .top .top-right { order: 2; }
   body.ph2 .top-mid > :not(.findwrap) { order: -1; }
@@ -3455,12 +3465,12 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* The owner, 15 December: no light in the phone's top row. A lost connection is said in words by the band under the row. */
-@media (max-width: 720px) { body.ph2 .top-mid .conn { display: none !important; } }
+@media (--phone) { body.ph2 .top-mid .conn { display: none !important; } }
 
 /* The owner, 15 December: the marks around the phone's slides ("Placeholder", "Next" and so on) crowd it more than they help.
    A slide row is its number, its group and its words; an item's line is its name. The kind pills, the Bible version key,
    the "…" menus and the Next mark are not on the phone. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="slides"] .slides .grp-h > .pill, body.ph2[data-ph="slides"] .slides .grp-h > .iconbtn,
   body.ph2[data-ph="slides"] .slides .strip > .edit, body.ph2[data-ph="slides"] .slides .strip > .sh-b { display: none !important; }
   body.ph2 .slides .slide.ph-next:not(.live) { box-shadow: none; }
@@ -3470,7 +3480,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December (the owner: "now fix all other tabs for mobile"): Playlist, Media and Live by the Slides page's rules:
    no grey panel, nothing repeated, and only what is used to run a service from a phone. */
-@media (max-width: 720px) {
+@media (--phone) {
   /* Playlist: the service's name, then its items as plain rows. Importing, adding, the row menus and the kind marks are not on the phone. */
   body.ph2[data-ph="playlist"] .left { background: none; box-shadow: none; border: 0; border-radius: 0; padding: 0; }
   body.ph2[data-ph="playlist"] .left .sect { padding-left: 0; padding-right: 0; }
@@ -3503,7 +3513,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* The owner, 15 December: "some slides are being cut ... the buttons and whatnot should look good". */
-@media (max-width: 720px) {
+@media (--phone) {
   /* a slide row shows all of the slide's words, not two lines of them */
   body.ph2:not(.ph-grid) .slides .slide > .ph-words { display: block; -webkit-line-clamp: none; overflow: visible; }
   body.ph2:not(.ph-grid) .slides .slide { align-items: start; }
@@ -3534,11 +3544,11 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* PROPOSED, 15 December (the owner: "dont like how the video controls showup when i play video"): on the phone a playing video
    is one row docked over the bar, the same on every page, under the thumb: play, the line, the time left, Sound, and a key that
    opens the rest. Nothing above it moves when a video starts. Opened, the controls have the page as before, until Hide. */
-@media (max-width: 720px) {
-  body.ph2:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .main { padding-bottom: calc(144px + 64px + env(safe-area-inset-bottom)); }
-  body.ph2:not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .pg-ctx:has(.lv-vid) { position: fixed; z-index: 30; left: 10px; right: 10px; bottom: calc(148px + env(safe-area-inset-bottom)); height: 56px; margin: 0; padding: 0 58px 0 6px; display: flex; align-items: center; border-radius: 14px; background: #000; box-shadow: 0 0 0 1px var(--line), 0 -6px 18px rgba(0,0,0,.5); }
+@media (--phone) {
+  body.ph2:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .main { padding-bottom: calc(var(--ph-bar) + var(--ph-vid-room, 64px)); }
+  body.ph2:not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .pg-ctx:has(.lv-vid) { position: fixed; z-index: 30; left: calc(10px + env(safe-area-inset-left)); right: var(--ph-vid-right, calc(10px + env(safe-area-inset-right))); bottom: calc(var(--ph-bar) + 4px); height: 56px; margin: 0; padding: 0 58px 0 6px; display: flex; align-items: center; border-radius: 14px; background: #000; box-shadow: 0 0 0 1px var(--line), 0 -6px 18px rgba(0,0,0,.5); }
   body.ph2:not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .pg-ctx .lv-vid { flex: 1 1 auto; min-width: 0; height: 44px; margin: 0; padding: 0; background: none; box-shadow: none; }
-  body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) { position: fixed; z-index: 31; right: 16px; bottom: calc(154px + env(safe-area-inset-bottom)); width: 44px; min-width: 0; height: 44px; margin: 0; padding: 0; display: grid; place-items: center; border-radius: 10px; }
+  body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) { position: fixed; z-index: 31; right: calc(6px + var(--ph-vid-right, calc(10px + env(safe-area-inset-right)))); bottom: calc(var(--ph-bar) + 10px); width: 44px; min-width: 0; height: 44px; margin: 0; padding: 0; display: grid; place-items: center; border-radius: 10px; }
   body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) > :not(.sc-chev) { display: none; }
   body.ph2:not(.ph-big):has(.lv-vid) #pgFoot > .vd-handle:not(.open) > .sc-chev { transform: rotate(180deg); }
   /* with the row docked, Slides and Media have nothing over them, as when no video plays */
@@ -3551,23 +3561,23 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 
 /* The docked video row is on the Playlist page too. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .right,
   body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .program { display: block !important; position: static; width: auto; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
   body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) .program > :not(#pgFoot), body.ph2[data-ph="playlist"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none; }
 }
 /* The owner, 15 December: the Live tabs not in one sliding row; as in the desktop app, four and three. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .tabs { flex-wrap: wrap !important; overflow: visible; gap: 8px; }
   body.ph2[data-ph="live"] .tabs > button { flex: 1 0 22% !important; min-width: 0; padding: 0 6px; min-height: 48px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   /* opened from the Playlist page, the video's controls have the page there too */
   body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .left { display: none !important; }
   body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .right { display: block !important; position: static; width: auto; max-height: none; }
   body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .program > .monitor, body.ph2[data-ph="playlist"]:not(.ph-big):has(#pgFoot > .vd-handle.open) #pgFoot > .readout { display: none; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   /* opened on the Live page, the video's controls have the page: the layer keys and tabs step aside until Hide */
   body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .layers, body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabs,
   body.ph2[data-ph="live"]:not(.ph-big):has(#pgFoot > .vd-handle.open) .tabbody { display: none !important; }
@@ -3575,7 +3585,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December: the phone's Live page as one list (see main.js, phLiveDraw). */
 .ph-live { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-list[data-ph="live"] .layers, body.ph2.ph-list[data-ph="live"] .tabs { display: none !important; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec) .tabbody { display: none !important; }
   body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .ph-live { display: grid; gap: 6px; padding-top: 12px; }
@@ -3597,7 +3607,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* The owner, 15 December: "the messages and slide buttons are kinda the same, even though they have different functions".
    What only clears is a row of three keys, as the layer keys are; what opens is the list under it. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-live .ph-cap { margin: 6px 4px 0; }
   body.ph2 .ph-live .ph-layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
   body.ph2 .ph-live .ph-layers .layer { min-height: 52px; width: auto; }
@@ -3635,7 +3645,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December (the owner: "now lets work on the tab views of the macros and other buttons"): on the phone an opened part of
    Live is rows a thumb can hit: the row as wide as the page, its name at 16 px, and its key (Show, Run, play) at 48 px on the right. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .tabbody { padding-left: 0; padding-right: 0; display: grid; gap: 8px; align-content: start; }
   body.ph2 .ph-back { margin-bottom: 2px; } body.ph2 .ph-back b { font-size: 20px; }
   /* one look for every row: timers, saved messages, props, macros, translations */
@@ -3672,7 +3682,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="live"] .tabbody .lv-lay .nm, body.ph2[data-ph="live"] .tabbody .lv-lay > span { font-size: 15px; }
   body.ph2[data-ph="live"] .tabbody .sub, body.ph2[data-ph="live"] .tabbody > p { font-size: 14px; padding: 0 4px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .tabbody { margin-left: 0; margin-right: 0; min-width: 0; }
   body.ph2[data-ph="live"] .tabbody > * { min-width: 0; }
   body.ph2[data-ph="live"] .tabbody > .card { min-height: 64px; padding: 8px 8px 8px 14px; gap: 12px; border-radius: 14px; margin: 0; }
@@ -3691,7 +3701,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="live"] .tabbody .lv-keys .vk, body.ph2[data-ph="live"] .tabbody .lv-keys .vk.wide { width: auto; flex: 1 1 0; min-width: 0; }
   body.ph2[data-ph="live"] .tabbody .lv-keys .vk.big { flex: 1.4 1 0; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .tabbody { margin-left: 0 !important; margin-right: 0 !important; }
   body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time) { grid-template-columns: 6px minmax(0, 1fr) 48px 48px; column-gap: 10px; }
   body.ph2[data-ph="live"] .tabbody .tm-card:has(> .time)::before { grid-column: 1; grid-row: 1 / 3; }
@@ -3700,7 +3710,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* The owner, 15 December: the way back out of an opened part of Live is in the top row's free left end, level with Find, Audience
    and Stage: one key, an arrow and the part's name. Nothing of it sits over the part's own rows. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-back { position: fixed; z-index: 40; top: calc(8px + env(safe-area-inset-top)); left: 10px; margin: 0; max-width: var(--ph-free, calc(100vw - 280px)); }
   body.ph2 .ph-back button { height: 44px; max-width: 100%; padding: 0 12px 0 8px; gap: 4px; }
   body.ph2 .ph-back button b { font: 700 15px/1 var(--font); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -3713,7 +3723,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
    need search in that view?"): on the phone's Live page the preview is in the top row's left end, with what is on screen beside it,
    and Find is not in that row (it finds songs and verses; it stays on Slides, Playlist and Media). The strip's own row is gone.
    A tap on the preview still makes it wide, in its own row, until it is tapped again. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .top-mid .findwrap { display: none !important; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program { display: block; height: 0; min-height: 0; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .program > .monitor { position: fixed; z-index: 40; left: 10px; top: calc(8px + env(safe-area-inset-top)); width: 78px; height: 44px; margin: 0; border-radius: 8px; overflow: hidden; }
@@ -3724,7 +3734,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big):not(:has(#pgFoot > .vd-handle.open)) .ph-live { padding-top: 4px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-list.ph-sec[data-ph="live"]:not(.ph-big) .program > .monitor, body.ph2.ph-list.ph-sec[data-ph="live"]:not(.ph-big) #pgFoot > .readout { display: none !important; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .big { height: auto; min-height: 0; margin: 0; padding: 0; line-height: 1.15; display: block; }
   body.ph2.ph-list[data-ph="live"]:not(.ph-wide):not(.ph-big) #pgFoot > .readout .txtline { display: block; margin: 0; padding: 0; height: auto; }
@@ -3732,7 +3742,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 
 /* PROPOSED, 15 December: the phone as three places, Remote first (see main.js, PH3 and phRemoteDraw). */
 .ph-remote, .ph-svc, .ph-back-svc { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-three[data-ph="remote"] .left, body.ph2.ph-three[data-ph="remote"] .center { display: none !important; }
   body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .right { display: block !important; height: 0; min-height: 0; max-height: none; padding: 0; margin: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
   body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .right > :not(.program), body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
@@ -3757,14 +3767,14 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-row-key { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 14px; border: 0; border-radius: 12px; background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--ink); font: 600 16px/1 var(--font); text-align: left; }
   body.ph2.ph-three:is([data-ph="slides"], [data-ph="media"]):not(:has(.findwrap:focus-within)):not(:has(#pgFoot > .vd-handle.open)) .ph-back.ph-back-svc { display: block; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-three .ph-nav { grid-template-columns: repeat(3, minmax(max-content, 1fr)); }
 }
-@media (max-width: 720px) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
+@media (--phone) { body.ph2:not(:is([data-ph="slides"], [data-ph="media"])) .ph-back.ph-back-svc, body.ph2:not(.ph-three) .ph-back.ph-back-svc { display: none !important; } }
 
 /* PROPOSED, 15 December: importing songs on the phone (see main.js, phImportDraw). */
 .ph-import { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="import"] .left, body.ph2[data-ph="import"] .center, body.ph2[data-ph="import"] .right { display: none !important; }
   body.ph2[data-ph="import"] .main { display: flex; flex-direction: column; }
   body.ph2[data-ph="import"] .ph-import { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
@@ -3788,9 +3798,9 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-three[data-ph="import"]:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
   /* importing is not running the service: the bar keeps its places, and Prev, Clear All and Next stay */
 }
-@media (max-width: 720px) { body.ph2 .ph-imp-src span span { display: inline; } }
+@media (--phone) { body.ph2 .ph-imp-src span span { display: inline; } }
 
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-imp-item { display: grid; gap: 4px; }
   body.ph2 .ph-imp-as { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; margin-left: 40px; border-radius: 12px; background: rgba(0,0,0,.35); box-shadow: inset 0 0 0 1px var(--line); }
   body.ph2 .ph-imp-as button { height: 44px; border: 0; border-radius: 9px; background: none; color: var(--dim); font: 600 14px/1 var(--font); }
@@ -3798,22 +3808,22 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-imp-as button:disabled { opacity: .4; }
 }
 
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-device { margin-top: 12px; }
   /* words that tell a mouse what to do are not on the phone */
   body.ph2[data-ph="live"] .tabbody > .ui-p.sub { display: none; }
 }
 
-@media (max-width: 720px) { body.ph2 .phr-also { display: block; margin-top: 8px; font: 500 13px/1.3 var(--font); color: var(--dim); } }
+@media (--phone) { body.ph2 .phr-also { display: block; margin-top: 8px; font: 500 13px/1.3 var(--font); color: var(--dim); } }
 
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-view button { min-height: 44px; }
   body.ph2.ph-list[data-ph="live"] #pgFoot > .readout { min-width: 44px; }
   /* long words (other languages): the audio keys wrap inside the screen, never past its edge */
   body.ph2[data-ph="live"] .tabbody .au-keys, body.ph2[data-ph="live"] .tabbody .audio-keys { flex-wrap: wrap; }
   body.ph2[data-ph="live"] .tabbody [data-a^="audio:"] { min-width: 0; flex: 1 1 44px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .tabbody .lv-opts { flex-wrap: wrap; }
   body.ph2[data-ph="live"] .tabbody .lv-opts .btn { flex: 1 1 auto; min-width: 44px; justify-content: center; }
   body.ph2[data-ph="live"] .tabbody :has(> [data-a="audio:next"]) { flex-wrap: wrap; max-width: 100%; }
@@ -3824,7 +3834,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
    rows (so the rows had different widths), and two keys that only work at the computer. Now it is a page of its own under the
    name key: "Playlists" and "Song libraries" as headed groups, every row a full-width key with its count, the open one
    outlined with a tick, and a worded "New" key in each heading. The row menus and the computer-only keys are not on the phone. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 #left .sh-panel { gap: 6px; padding: 4px 0 16px; }
   body.ph2 #left .sh-panel .sect-h { display: flex !important; align-items: center; min-height: 44px; padding: 10px 4px 2px; margin: 0; border: 0; }
   body.ph2 #left .sh-panel .sect-h.sh-second { margin-top: 12px; padding-top: 10px; border-top: 0; }
@@ -3847,8 +3857,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* PROPOSED, 15 December (the owner: "when clicking add to servic, theres a dropdown, thatas a dropdown for desktop not mobile").
    On the phone every menu is a sheet that comes up from the bottom, over the page and above the bar: full width, rows a
    thumb can hit, its own Back row for a menu inside a menu. Prev, Clear All and Next stay where they are, in reach. */
-@media (max-width: 720px) {
-  body.ph2 #menu { position: fixed; left: 8px !important; right: 8px; top: auto !important; bottom: calc(156px + env(safe-area-inset-bottom)); width: auto; max-width: none; max-height: calc(100dvh - 240px - env(safe-area-inset-bottom) - env(safe-area-inset-top)); overflow-y: auto; -webkit-overflow-scrolling: touch;
+@media (--phone) {
+  body.ph2 #menu { position: fixed; left: 8px !important; right: 8px; top: auto !important; bottom: calc(var(--ph-bar) + 12px); width: auto; max-width: none; max-height: calc(100dvh - var(--ph-bar) - 12px - var(--ph-menu-top) - env(safe-area-inset-top)); overflow-y: auto; -webkit-overflow-scrolling: touch;
     padding: 8px; border-radius: 18px; background: #26262a; box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 -12px 40px rgba(0,0,0,.6), 0 0 0 100vmax rgba(0,0,0,.5); z-index: 80; }
   body.ph2 #menu .ui-mi { width: 100%; min-height: 52px; height: auto; padding: 8px 14px; gap: 10px; border-radius: 12px; font: 500 17px/1.25 var(--font); white-space: normal; text-align: left; }
   body.ph2 #menu .ui-mi .t { flex: 1; min-width: 0; }
@@ -3863,7 +3873,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 /* The windows a menu row opens (choose a song, name a header) are phone-sized too: a sheet from the bottom, rows and keys a
    thumb can hit, fields in 16 px so the phone does not zoom. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 #left .sh-panel .sect-h .iconbtn { display: grid !important; grid-auto-flow: column; align-items: center; gap: 6px; direction: rtl; }
   body.ph2 #left .sh-panel .sect-h .iconbtn::after { direction: ltr; }
   body.ph2 #sheet { align-items: flex-end; place-items: end stretch; padding: 0; }
@@ -3880,17 +3890,17 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #sheet .ph-ask-off .ui-sf .btn.primary { flex: 0 1 40%; min-width: 0; padding: 0 12px; } body.ph2 #sheet .ph-ask-off .ui-sf .btn:not(.primary) { flex: 1 1 0; }
   body.ph2 #sheet .ui-sf > span:empty { display: none; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 #left .sh-panel .sect-h .iconbtn { display: flex !important; flex-direction: row !important; flex-wrap: nowrap !important; direction: ltr; white-space: nowrap; width: auto !important; min-width: 88px; }
   body.ph2 #left .sh-panel .sect-h .iconbtn > svg { flex: none; order: 0; }
   body.ph2 #left .sh-panel .sect-h .iconbtn::after { order: 1; display: inline-block; }
 }
-@media (max-width: 720px) { body.ph2 #left .sh-panel .sect-h .iconbtn::after { position: static !important; inset: auto !important; width: auto; height: auto; transform: none; } body.ph2 #left .sh-panel .sect-h .iconbtn { position: relative; justify-content: center; gap: 7px; } }
+@media (--phone) { body.ph2 #left .sh-panel .sect-h .iconbtn::after { position: static !important; inset: auto !important; width: auto; height: auto; transform: none; } body.ph2 #left .sh-panel .sect-h .iconbtn { position: relative; justify-content: center; gap: 7px; } }
 
 /* PROPOSED, 15 December: the phone's own pages for what it lacked (the owner: "ok add those fix them"): Reorder or Remove on
    Service, Edit on the slides page, and the Bible. See main.js (phEditDraw, phSlideEdit, phBibleDraw). */
 .ph-bible, .ph-edit { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   /* Reorder or Remove */
   body.ph2.ph-editing #left > .sect.items, body.ph2.ph-editing #left .ph-svc { display: none !important; }
   body.ph2.ph-editing .ph-edit { display: grid; gap: 6px; padding-bottom: 20px; }
@@ -3912,6 +3922,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   /* the Bible */
   body.ph2[data-ph="bible"] .left, body.ph2[data-ph="bible"] .center, body.ph2[data-ph="bible"] .right { display: none !important; }
   body.ph2[data-ph="bible"] .main { display: flex; flex-direction: column; }
+  body.ph2[data-ph="bible"] { --ph-vid-room: 0px; }      /* a playing video's row isn't drawn here, so no room is kept for it */
   body.ph2[data-ph="bible"] .ph-bible { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 20px; }
   body.ph2.ph-three[data-ph="bible"]:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
   body.ph2[data-ph="bible"] .top-mid .findwrap { display: none; }
@@ -3935,8 +3946,30 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 .ph-b-v span { font: 500 16px/1.4 var(--font); }
   body.ph2 .ph-b-v.live { background: rgba(255, 75, 20, .22); box-shadow: inset 0 0 0 2px var(--hot); } body.ph2 .ph-b-v.live i { color: var(--hot); }
   body.ph2 .ph-b-range { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  /* PROPOSED, 21 December: the Bible on the remote page (main.js, phBibleRemoteDraw). The verses are read, not keys: Show is. */
+  body.ph2 .ph-b-v-read span.rm-content { display: grid; gap: 6px; }
+  body.ph2 .ph-b-v-read .ph-b-line { font: 500 16px/1.4 var(--font); overflow-wrap: anywhere; }
+  body.ph2 .ph-b-v-read .ph-b-line + .ph-b-line { color: var(--dim); }
+  body.ph2 .ph-b-note, body.ph2 .ph-b-why { margin: 4px 2px; font: 500 15px/1.4 var(--font); color: var(--dim); }
+  body.ph2 .ph-b-why { color: var(--ink); }
+  body.ph2 .ph-b-recent { display: grid; gap: 6px; } body.ph2 .ph-b-recent .cap { margin: 6px 2px 0; }
+  body.ph2 .ph-b-up span { overflow-wrap: anywhere; text-align: right; }
+  body.ph2 .ph-b-up .ph-b-back { flex: none; font-size: 16px; font-weight: 600; color: var(--ink); }
+  body.ph2 .ph-b-up .ph-b-name { flex: 1; min-width: 0; display: grid; gap: 4px; padding: 6px 0; } body.ph2 .ph-b-up .ph-b-name > * { overflow-wrap: anywhere; text-align: right; }
+  /* the remote page's Bible: a verse's number, or a whole range on one slide; a slide's own references smaller, under its words */
+  body.ph2 .ph-bible.ph-b-rm { padding-bottom: 0; } body.ph2 .ph-b-rm > :empty { display: none; }
+  body.ph2 .ph-b-rm > div:not(.ph-b-find) { display: grid; gap: 8px; }
+  body.ph2 .ph-b-v-read { grid-template-columns: minmax(30px, max-content) minmax(0, 1fr); } body.ph2 .ph-b-v-read i { max-width: 32vw; overflow-wrap: anywhere; }
+  body.ph2 .ph-b-v-read .ph-b-line.ref { font-size: 13px; color: var(--faint); }
+  /* what Next brings, and Show under it: always in reach at the foot, with nothing read through them */
+  body.ph2 .ph-b-rm > #phBFoot { position: sticky; bottom: 0; padding: 8px 0 4px; background: var(--chassis); box-shadow: 0 -10px 16px var(--chassis); }
+  body.ph2 #phBFoot > div { display: grid; } body.ph2 #phBFoot > :empty, body.ph2 .ph-b-rm > #phBFoot:not(:has(> :not(:empty))) { display: none; }
+  body.ph2 .ph-b-next { margin: 0; padding: 0 2px; min-width: 0; font: 500 14px/1.35 var(--font); color: var(--dim); }
+  body.ph2 .ph-b-next b { color: var(--ink); font-weight: 700; } body.ph2 .ph-b-next em { display: block; font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  body.ph2 .ph-b-show { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 60px; padding: 8px 16px; border: 0; border-radius: 16px; background: var(--ink); color: var(--bg, #000); }
+  body.ph2 .ph-b-show b { font: 800 20px/1 var(--font); } body.ph2 .ph-b-show span { min-width: 0; font: 600 15px/1.2 var(--font); overflow-wrap: anywhere; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-ed-row button span { font: 700 20px/1 var(--font); }
   body.ph2 .ph-view { display: flex !important; flex-wrap: nowrap; width: auto; }
   body.ph2 .ph-view button { flex: 0 0 auto; padding: 0 12px; }
@@ -3944,7 +3977,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2 #sheet .ui-sf { flex-wrap: wrap; } body.ph2 #sheet .ui-sf .sub { flex: 1 1 100%; font: 400 14px/1.35 var(--font); letter-spacing: 0; text-transform: none; color: var(--dim); }
   body.ph2 #sheet select.field { height: 48px; padding: 0 12px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2:not([data-ph="slides"]) .ph-view { display: none !important; }
   body.ph2[data-ph="slides"] .ph-view { width: auto; }
   body.ph2[data-ph="slides"] .ph-view button { padding: 0 11px; }
@@ -3952,7 +3985,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2[data-ph="live"] .tabbody .tm-row:has(> [data-a^="propEdit"]) { display: none; }
 }
 /* Settings on the phone (PROPOSED, 15 December). */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-set .ph-svc, body.ph2.ph-set .ph-view, body.ph2.ph-set .ph-edit, body.ph2.ph-set .top-mid .findwrap { display: none !important; }
   body.ph2.ph-set.ph-three:not(:has(.findwrap:focus-within)) .ph-back.ph-back-svc { display: block !important; }
   body.ph2.ph-set[data-ph="playlist"] .left .st-navg { display: grid; gap: 6px; margin-bottom: 14px; }
@@ -3963,7 +3996,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 /* Settings pages on the phone: one column the width of the screen; a line's name over its control; every key, field and
    switch a thumb can hit; rows of choices wrap. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-set .left .ph-not { display: none !important; }
   body.ph2.ph-set[data-ph="slides"] #slides.settings { padding: 0 2px 28px; }
   body.ph2.ph-set #slides.settings .reader-h { padding: 4px 2px 10px; position: static; }
@@ -3985,7 +4018,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-set #slides.settings .sc1-allsw { flex-wrap: wrap; gap: 10px; }
   body.ph2.ph-set #slides.settings * { overflow-wrap: anywhere; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   /* All audience / All stage / Details: each a line of its own, the name on the left and its switch on the right */
   body.ph2.ph-set #slides.settings .sc1-allsw { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; }
   body.ph2.ph-set #slides.settings .sc1-allsw .sp { display: none; } body.ph2.ph-set #slides.settings .sc1-allsw .sub { font: 600 15px/1.3 var(--font); letter-spacing: 0; text-transform: none; color: var(--ink); white-space: normal; }
@@ -3993,7 +4026,7 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-set #slides.settings :has(> .st-range) > .sel, body.ph2.ph-set #slides.settings :has(> .st-range) > .st-range { grid-column: 1 / -1; width: 100%; min-width: 0; }
   body.ph2.ph-set #slides.settings [data-a="bdChoose"] { min-height: 44px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   /* a sound strip: its name, then where it goes, then its level with Mute and Test, each on a line */
   body.ph2.ph-set #slides.settings .st-strip { display: grid !important; grid-template-columns: minmax(0, 1fr) 44px auto; gap: 8px; align-items: center; width: 100%; min-width: 0; padding: 12px 0; }
   body.ph2.ph-set #slides.settings .st-strip > * { min-width: 0; max-width: 100%; }
@@ -4004,26 +4037,26 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
   body.ph2.ph-set #slides.settings .st-strip > .iconbtn { grid-column: 2; width: 44px; height: 44px; justify-self: end; }
   body.ph2.ph-set #slides.settings .st-strip > .btn { grid-column: 3; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-set #slides.settings .st-strip.head { display: none !important; }
   body.ph2.ph-set #slides.settings .st-strip .sel { min-height: 44px; }
   body.ph2.ph-set #slides.settings .st-strip > .btn, body.ph2.ph-set #slides.settings .st-out .btn { white-space: nowrap; min-width: 64px; }
   body.ph2.ph-set #slides.settings .st-outs { display: grid; gap: 6px; grid-auto-rows: auto; align-content: start; }
   body.ph2.ph-set #slides.settings .st-out { height: auto; min-height: 60px; align-items: center; flex-wrap: wrap; row-gap: 6px; }
 }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-set #slides.settings .st-out.main { min-height: 60px !important; height: auto !important; grid-row: auto !important; grid-column: auto !important; align-content: center; }
   body.ph2.ph-set #slides.settings select.sel, body.ph2 #sheet select { -webkit-appearance: none; appearance: none; height: 44px; min-height: 44px; padding: 0 34px 0 14px; border-radius: 12px; background: var(--key) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23aaa' stroke-width='2'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center; color: var(--ink); font-size: 16px; border: 0; }
 }
-@media (max-width: 720px) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
+@media (--phone) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
 
 .ph-word { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 #left .sh-panel .sect-h .iconbtn::after { content: none !important; }
   body.ph2 #left .sh-panel .sect-h .iconbtn .ph-word { display: inline; font: 600 14px/1 var(--font); }
   /* The remote page (15 December): what the app cannot yet take from a page is not shown, so nothing there ends in
      "done at the computer". Each comes back when the app has its command. */
-  body.ph2.ph-app .ph-svc [data-a="phBible"], body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
+  body.ph2.ph-app .ph-svc [data-a="phImport"], body.ph2.ph-app .ph-svc [data-a="phEdit"], body.ph2.ph-app .ph-svc [data-a="menu:addItem"],
   body.ph2.ph-app [data-a="phSettings"], body.ph2.ph-app .ph-view .ph-edkey, body.ph2.ph-app #left .sh-panel .sect-h .iconbtn { display: none !important; }
 }
 
@@ -4032,47 +4065,47 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 /* Buttons: runs the show and keeps nothing, so nothing that makes, edits, removes or sets is on its page */
 body.role-buttons .ph-svc [data-a="phImport"], body.role-buttons .ph-svc [data-a="phEdit"], body.role-buttons .ph-svc [data-a="menu:addItem"], body.role-buttons [data-a="phSettings"],
 body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h .iconbtn, body.role-buttons [data-a="phBAdd"] { display: none !important; }
-@media (max-width: 720px) {
+@media (--phone) {
   /* Room: Control's page, less Settings */
-  body.ph2.role-room[data-room="desk"] .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(156px + env(safe-area-inset-bottom)); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
+  body.ph2.role-room[data-room="desk"] .ph-roomband { display: grid; gap: 4px; position: fixed; z-index: 45; left: 10px; right: 10px; bottom: calc(var(--ph-bar) + 12px); margin: 0; padding: 14px 16px; border-radius: 14px; background: #3a2a12; box-shadow: inset 0 0 0 1px #8a6a2a; color: #ffe2a8; }
   body.ph2.role-room .ph-roomband b { font: 700 16px/1.25 var(--font); } body.ph2.role-room .ph-roomband span { font: 400 14px/1.4 var(--font); color: #e8cf9c; }
   /* without the room the keys do nothing, and look it; the page can still be read */
   body.ph2 #sheet .ph-hand { display: grid; justify-items: center; gap: 14px; padding: 6px 0; } body.ph2 #sheet .ph-qr { width: min(240px, 64vw); height: auto; border-radius: 12px; padding: 12px; background: #fff; box-sizing: content-box; }
   body.ph2 #sheet .ph-room-cards { display: grid; grid-template-columns: 1fr; gap: 8px; } body.ph2 #sheet .ph-room-cards .ui-card { min-height: 72px; text-align: left; padding: 14px 16px; }
   body.ph2 #sheet .ph-room-cards .ui-card b { font-size: 17px; } body.ph2 #sheet .ph-room-cards .ui-card span { font-size: 14px; text-align: left; }
 }
-@media (max-width: 720px) { body.ph2[data-ph="slides"] #slides .sh-arr { display: none !important; } }      /* a library's song too: the arrangement strip is not on the phone */
+@media (--phone) { body.ph2[data-ph="slides"] #slides .sh-arr { display: none !important; } }      /* a library's song too: the arrangement strip is not on the phone */
 
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.role-room[data-room="desk"] .ph-roomband { box-shadow: inset 0 0 0 1px #8a6a2a, 0 -10px 30px rgba(0,0,0,.6); }
-  body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .phr-next, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="desk"] .ph-b-v { pointer-events: none; opacity: .4; }
+  body.ph2.role-room[data-room="desk"] .mobilebar .tbtn, body.ph2.role-room[data-room="desk"] .phr-next, body.ph2.role-room[data-room="desk"] #slides .slide, body.ph2.role-room[data-room="desk"] .ph-b-v, body.ph2.role-room[data-room="desk"] .ph-b-show { pointer-events: none; opacity: .4; }
   body.ph2.role-room[data-room="desk"] .ph-remote, body.ph2.role-room[data-room="desk"] .left, body.ph2.role-room[data-room="desk"] .center, body.ph2.role-room[data-room="desk"] .ph-bible { padding-bottom: 110px; }
 }
 
 /* The phone without the app (15 December): the notice sits above the bar where it covers nothing that is read first, its words wrap, and the
    phone's own places go grey as the computer's do. The check "without the app the page says so" failed at 390 px before this. */
-@media (max-width: 720px) {
-  body.ph2 #rmAway { top: auto; bottom: calc(156px + env(safe-area-inset-bottom)); left: 10px; right: 10px; width: auto; flex-wrap: nowrap; align-items: flex-start; padding: 12px 14px; font-size: 15px; line-height: 1.3; box-shadow: 0 -10px 30px rgba(0,0,0,.6); }
+@media (--phone) {
+  body.ph2 #rmAway { top: auto; bottom: calc(var(--ph-bar) + 12px); left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); width: auto; flex-wrap: nowrap; align-items: flex-start; padding: 12px 14px; font-size: 15px; line-height: 1.3; box-shadow: 0 -10px 30px rgba(0,0,0,.6); }
   body.ph2 #rmAway button { min-height: 44px; margin-left: auto; }
-  body.ph2.rm-away .top .out, body.ph2.rm-away #phRemote, body.ph2.rm-away #phLive, body.ph2.rm-away #phSvc, body.ph2.rm-away .ph-view, body.ph2.rm-away .top .findwrap, body.ph2.rm-away .top .pv-mini { filter: grayscale(1) !important; opacity: .45 !important; }
+  body.ph2.rm-away .top .out, body.ph2.rm-away #phRemote, body.ph2.rm-away #phBible, body.ph2.rm-away #phLive, body.ph2.rm-away #phSvc, body.ph2.rm-away .ph-view, body.ph2.rm-away .top .findwrap, body.ph2.rm-away .top .pv-mini { filter: grayscale(1) !important; opacity: .45 !important; }
 }
-@media (max-width: 720px) { body.ph2 #rmAway > * { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; } body.ph2 #rmAway i { margin-top: 6px; } body.ph2 #rmAway span { flex: 1; } }
-@media (max-width: 720px) { /* a filter on a parent would take the Screen page's small preview out of the top row (it is fixed there), so on the phone the preview's own parts go grey */
+@media (--phone) { body.ph2 #rmAway > * { white-space: normal; overflow: visible; text-overflow: clip; min-width: 0; } body.ph2 #rmAway i { margin-top: 6px; } body.ph2 #rmAway span { flex: 1; } }
+@media (--phone) { /* a filter on a parent would take the Screen page's small preview out of the top row (it is fixed there), so on the phone the preview's own parts go grey */
   body.ph2.rm-away .program, body.ph2.rm-away .layers, body.ph2.rm-away .transport, body.ph2.rm-away .tabbody, body.ph2.rm-away .tabs { filter: none; opacity: 1; }
   body.ph2.rm-away .program > *, body.ph2.rm-away #pgFoot > *, body.ph2.rm-away .layers > *, body.ph2.rm-away .tabbody > * { filter: grayscale(1); opacity: .45; } }
-@media (max-width: 720px) { body.ph2 .mobilebar .tbtn.clr { white-space: normal; line-height: 1.1; text-wrap: balance; padding-left: 6px; padding-right: 6px; } }      /* German's "Alles ausblenden" takes two lines and keeps its size */
+@media (--phone) { body.ph2 .mobilebar .tbtn.clr { white-space: normal; line-height: 1.1; text-wrap: balance; padding-left: 6px; padding-right: 6px; } }      /* German's "Alles ausblenden" takes two lines and keeps its size */
 
 .ph-empty { display: none; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="live"] .ph-empty, body.ph2[data-ph="media"] .ph-empty { display: block; margin: 28px 8px; text-align: center; font: 500 16px/1.4 var(--font); color: var(--dim); }
   /* the real page's Next pad has no words of the next slide (the app does not say them yet): its word sits in the middle, large, and the small label goes */
   body.ph2 .phr-next:has(.phr-words:empty) { display: grid; place-items: center; } body.ph2 .phr-next:has(.phr-words:empty) > .cap, body.ph2 .phr-next:has(.phr-words:empty) > .phr-words { display: none; }
   body.ph2 .phr-next:has(.phr-words:empty) { grid-template-rows: 1fr; } body.ph2 .phr-next:has(.phr-words:empty) > .phr-go { justify-self: center; align-self: center; font-size: 34px; }
 }
-@media (max-width: 720px) { body.ph2.ph-app[data-ph="slides"] #slides .sh-slottile { display: none !important; } }      /* a placeholder is filled at the computer for now */
+@media (--phone) { body.ph2.ph-app[data-ph="slides"] #slides .sh-slottile { display: none !important; } }      /* a placeholder is filled at the computer for now */
 
 /* From the app session's test on a real app (15 December), the phone */
-@media (max-width: 720px) {
+@media (--phone) {
   /* a long name shortens with "…" and never widens the page */
   html:has(body.ph2), body.ph2 { overflow-x: hidden; max-width: 100vw; }
   body.ph2 .ph-remote, body.ph2 #phRemote > * { min-width: 0; max-width: 100%; box-sizing: border-box; } body.ph2 .ph-remote { grid-template-columns: minmax(0, 1fr); }
@@ -4091,7 +4124,7 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
   body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 b { font-size: 10px; }
   body.ph2[data-ph="slides"] #slides .sh-head { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: calc(100vw - 190px); }
 }
-@media (max-width: 720px) { body.login .lg-form .field, body.login .lg-go { height: 48px; font-size: 16px; } }
+@media (--phone) { body.login .lg-form .field, body.login .lg-go { height: 48px; font-size: 16px; } }
 /* The top bar on a tablet in a language with long words (the app session's test, 15 December: in Russian at 744 and 760 the
    connection's light was under УВЕДОМЛЕНИЯ, and at 768 and 820 the two touched). The find box and the light keep their room,
    and the Notices key's word is what shortens ("УВЕДОМЛ…"); its lamp and its number stay whole. */
@@ -4114,23 +4147,23 @@ body.role-buttons .ph-view .ph-edkey, body.role-buttons #left .sh-panel .sect-h 
 }
 
 .card .t span i.say, .lv-macro .t span i.say { font-style: normal; }      /* the page's own word inside a line of content (remote-lang.js: data-say) */
-@media (max-width: 720px) { body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 .say { display: none; } }
+@media (--phone) { body.ph2.ph-list[data-ph="live"]:not(.ph-sec):not(.ph-wide):not(.ph-big) #pgFoot > .readout .l1 .say { display: none; } }
 /* The phone's Screen tab shows no preview of the screen (the owner, 15 December: "remove the preview screen and its contents,
    since the person will be looking at the screen to see whats on the screen", and then: "on the remote tab keep the current on
    scren view that you had, i was talking about to remove it from the screen tab"). The small picture beside the top keys and
    its line are gone there; the lit rows say what is on. Remote keeps its "On screen" box. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) .program > .monitor, body.ph2.ph-list[data-ph="live"]:not(:has(#pgFoot > .vd-handle.open)) #pgFoot > .readout { display: none !important; }
 }
 /* Two quick taps on a key (Next, Next) must not zoom an iPhone in: Safari takes them as double-tap-to-zoom (the app session,
    15 December, from the owner's iPhone). Pinching still zooms. Every field a phone can focus stays at 16 px or more, for the
    same reason: Safari zooms into a smaller one and stays zoomed. */
 html { touch-action: manipulation; }
-@media (max-width: 720px) { input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select { font-size: max(16px, 1em); } }
+@media (--phone) { input:not([type=range]):not([type=checkbox]):not([type=radio]), textarea, select { font-size: max(16px, 1em); } }
 
 /* The app session's fourth pass on a real app (15 December): the empty line runs across the page, not one tile wide; and Media's
    chooser key reads like Service's. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="media"] .bin.rows > .ph-empty { grid-column: 1 / -1; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { font: 650 19px/1.2 var(--font); letter-spacing: -.02em; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -4149,7 +4182,7 @@ a.lg-go { display: flex; align-items: center; text-decoration: none; }
 .lg-said.bad { color: var(--n-err, #ff6b5e); } .lg-said { font-size: 14px; line-height: 1.4; }
 .lg-note a { color: var(--dim); text-underline-offset: 3px; display: inline-flex; align-items: center; min-height: 44px; }      /* a 44 px tall touch area */
 .lg-go[disabled] { opacity: .45; }
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2 .ph-roomrow { gap: 10px; } body.ph2 .ph-roomrow .rm-content { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
   body.ph2 .ph-roomrow i { font: 700 10px/1 var(--mono, monospace); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); font-style: normal; }
   body.ph2 #sheet .ph-room-cards a.ui-card { text-decoration: none; color: inherit; display: grid; align-content: center; gap: 4px; }
@@ -4162,8 +4195,54 @@ body.role-room [data-a="mode:settings"] { display: none !important; }
 
 /* The app session's fourth pass on a real app (15 December): the empty line runs across the page, not one tile wide; and Media's
    chooser key reads like Service's. */
-@media (max-width: 720px) {
+@media (--phone) {
   body.ph2[data-ph="media"] .bin.rows > .ph-empty { grid-column: 1 / -1; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] { font: 650 19px/1.2 var(--font); letter-spacing: -.02em; }
   body.ph2[data-ph="media"] .media-h > [data-a="menu:mediaSrc"] > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+/* A phone held sideways (22 December): a touch phone that is at most 500 px high in landscape keeps the phone view whatever its
+   width (the phone rules above hold for it too), laid out for the width: one row along the bottom with the tabs, Prev and Next, so
+   they are always on the screen without scrolling, and on Remote what is on screen beside the big Next pad. When it holds is said at --phone-side, at the top. */
+@media (--phone-side) {
+  body.ph2 { --ph-bar: calc(72px + env(safe-area-inset-bottom)); --ph-menu-top: 12px; }
+  /* a video on screen: on Remote its row sits under what is on screen, in the left half, and the Next pad keeps its height */
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) { --ph-vid-room: 0px; --ph-vid-right: calc(50% + 4px + (env(safe-area-inset-right) - env(safe-area-inset-left)) / 2); }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now { margin-bottom: 64px; padding: 10px 12px; gap: 4px; }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) > .phr-also { display: none; }      /* the words come first in the room left; what else is on is on the Screen tab */
+  /* clear of an iPhone's notch and rounded corners, whichever way it is turned */
+  body.ph2 .top, body.ph2 .main { padding-left: calc(10px + env(safe-area-inset-left)); padding-right: calc(10px + env(safe-area-inset-right)); }
+  body.ph2 .ph-back { left: calc(10px + env(safe-area-inset-left)); }
+  body.ph2 .found { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
+  body.ph2 #sheet { left: env(safe-area-inset-left); right: env(safe-area-inset-right); }
+  body.ph2 #menu { left: calc(8px + env(safe-area-inset-left)) !important; right: calc(8px + env(safe-area-inset-right)); }
+  body.ph2.role-room[data-room="desk"] .ph-roomband { left: calc(10px + env(safe-area-inset-left)); right: calc(10px + env(safe-area-inset-right)); }
+  body.role-room .room-key { display: none; }      /* the wide page's way into the room: the phone has the room row on Screen, sideways too */
+  body.ph2 .mobilebar { grid-template-columns: minmax(280px, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; gap: 8px; align-items: stretch;
+    padding: 6px calc(10px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left)); }
+  body.ph2 .mobilebar > .ph-nav { grid-column: 1; grid-row: 1; margin: 0; height: 52px; align-self: center; }
+  body.ph2 .mobilebar > .ph-nav button { font-size: 14px; padding: 0 6px; }
+  body.ph2 .mobilebar > .tbtn { grid-row: 1; height: 52px; min-height: 52px; }
+  body.ph2 .mobilebar > .tbtn:not(.nextbtn) { grid-column: 2; } body.ph2 .mobilebar > .tbtn.nextbtn { grid-column: 3; }
+  body.ph2.ph-three[data-ph="remote"]:not(:has(#pgFoot > .vd-handle.open)) #phRemote { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); gap: 8px; }
+  body.ph2 #phRemote > .phr-item { grid-column: 1 / -1; height: 44px; min-height: 44px; }
+  body.ph2 #phRemote > .phr-now, body.ph2 #phRemote > .phr-next { grid-row: 2; height: auto; min-height: 0; overflow: hidden; }
+  body.ph2 #phRemote > .phr-now .phr-words { font-size: clamp(15px, 4.2vh, 20px); overflow: hidden; }
+  body.ph2 #phRemote > .phr-next .phr-go { font-size: clamp(22px, 8vh, 34px); }
+  /* the Bible: the field beside the passage's name, and what Next brings beside Show, so the verses keep the height */
+  body.ph2[data-ph="bible"] .ph-bible.ph-b-rm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; align-items: start; }
+  body.ph2 .ph-b-rm > #phBMid, body.ph2 .ph-b-rm > #phBFoot, body.ph2 .ph-b-rm:has(> #phBHead:empty) > .ph-b-find { grid-column: 1 / -1; }
+  body.ph2 .ph-b-rm > #phBFoot { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: center; padding: 6px 0 2px; }
+  body.ph2 .ph-b-show { min-height: 48px; }
+}
+/* Very little height sideways (the browser's own bar takes some): everything a little closer, so the words on screen show two lines
+   and more; the keys stay at least 44 px. */
+@media (--phone-side) and (max-height: 340px) {
+  body.ph2 .top { height: 52px; min-height: 52px; }
+  body.ph2 #phRemote > .phr-now, body.ph2 #phRemote > .phr-next { padding: 10px 12px; gap: 4px; }
+  body.ph2 .mobilebar { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+  body.ph2 .mobilebar > .tbtn { height: 52px; min-height: 52px; }
+  body.ph2 { --ph-bar: calc(64px + env(safe-area-inset-bottom)); }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) { padding-block: 8px; grid-template-rows: minmax(0, 1fr); }
+  body.ph2.ph-three[data-ph="remote"]:not(.ph-big):has(.lv-vid):not(:has(#pgFoot > .vd-handle.open)) #phRemote > .phr-now:has(> .phr-words:not(:empty)) > .cap { display: none; }      /* room for one line: the words, in the frame that says they are on */
+}
+@media (--phone-side) and (max-width: 640px) { body.ph2 .mobilebar > .ph-nav button { font-size: 13px; padding: 0 4px; } }

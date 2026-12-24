@@ -2639,9 +2639,17 @@ pub const CATALOG: &[Spec] = &[
     // The Bible.
     row("bible", Bible, &["bible"], Live, Everyone).shows()
         .room()
-        .params(&[REFERENCE, Param::Optional(&Param::Flag { word: "--show" })])
+        .params(&[
+            REFERENCE,
+            Param::Optional(&Param::Flag { word: "--show" }),
+            Param::Optional(&Param::Words { key: "--expect", most: 1 }),
+        ])
         .says("Look a passage up on the Bible page, and put its first verse on screen with --show.")
-        .ex(&["bible \"John 3:16\"", "bible \"John 3:16\" --show"]),
+        .ex(&[
+            "bible \"John 3:16\"",
+            "bible \"John 3:16\" --show",
+            "bible \"John 3:16\" --show --expect JOH.3.16-3.16/kjv:english/breaks,verse",
+        ]),
     row("bible.add", Bible, &["bible"], Prepare, NotButtons)
         .room()
         .params(&[REFERENCE, Param::Flag { word: "--add" }, TO_PLAYLIST])

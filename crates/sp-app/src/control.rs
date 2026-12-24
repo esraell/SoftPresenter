@@ -116,6 +116,9 @@ const NO_ANSWER: &str = "SoftPresenter did not answer in time.";
 /// What the command line says when nothing listens at the socket.
 const NOT_LISTENING: &str = "SoftPresenter isn't running (or isn't listening for commands). Open it, then try again.";
 
+/// How `bible`'s `--expect` is used, for one without its mark or without `--show`.
+const EXPECT_USAGE: &str = "bible REFERENCE --show --expect MARK   (the mark bible text --json gives)";
+
 /// How long a program is asked to wait before it asks again, when too much is waiting already.
 const BUSY_WAIT: Duration = Duration::from_secs(1);
 
@@ -2880,6 +2883,8 @@ Layers and controls
   deck on [SERIAL] | deck off [SERIAL]    use a deck | leave it alone, for another program such
                                as Companion (kept; the serial may be left out with one deck)
   bible REFERENCE [--show]     look a passage up (and put its first verse on screen)
+  bible REFERENCE --show --expect MARK
+                               the same, only while it is read as bible text --json read it
   bible REFERENCE --add [to PLAYLIST]
                                look it up and put it in a playlist, with the page's rows
                                and options, as Add to does
@@ -6336,11 +6341,11 @@ impl crate::App {
             let book = sp_bible::book_name(range.start.book, &language);
             let chapters = bible.chapter_count(range.start.book);
             if chapters > 0 && (range.start.chapter > chapters || range.end.chapter > chapters) {
-                return Some(format!("{book} has {chapters} chapters."));
+                return Some(crate::bible::chapter_limit(book, chapters));
             }
             let verses = bible.last_verse(range.start.book, range.start.chapter);
             if verses > 0 && range.start.verse != sp_bible::LAST && range.start.verse > verses {
-                return Some(format!("{book} {} has {verses} verses.", range.start.chapter));
+                return Some(crate::bible::verse_limit(book, range.start.chapter, verses));
             }
         }
         None
@@ -6350,7 +6355,18 @@ impl crate::App {
         if let Some(result) = self.ctl_bible_more(args) {
             return result;
         }
+        // `--expect MARK` (with `--show`): the mark `bible text` gave when the passage was looked up.
+        let mut args = args.to_vec();
+        let expected = match args.iter().position(|w| w == "--expect") {
+            Some(at) if at + 1 < args.len() => args.drain(at..=at + 1).next_back(),
+            Some(_) => return Err(EXPECT_USAGE.to_owned()),
+            None => None,
+        };
+        let args = args.as_slice();
         let show_it = args.iter().any(|w| w == "--show");
+        if expected.is_some() && !show_it {
+            return Err(EXPECT_USAGE.to_owned());
+        }
         // `--add [to PLAYLIST]`: the passage goes into a playlist, as Add to puts it there.
         let (args, add_to) = match args.iter().position(|w| w == "--add") {
             Some(at) => {
@@ -6372,6 +6388,15 @@ impl crate::App {
             args.get(1..).unwrap_or_default().iter().filter(|w| *w != "--show").cloned().collect::<Vec<_>>().join(" ");
         if reference.trim().is_empty() {
             return Err("Which passage? For example: bible John 3:16-18".to_owned());
+        }
+        // Asked before anything else, a verse that isn't there included: whatever has come of the
+        // words since they were looked up, what was found then is not what they say now.
+        if let Some(expected) = expected {
+            let remote = self.remote_call;
+            let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+            if state.bible.mark(&reference).as_ref() != Ok(&expected) {
+                return Ok(Reply::refused(Code::Changed, crate::home::the_passage_reads_otherwise(remote)));
+            }
         }
         if let Some(problem) = self.bible_reference_problem(&reference) {
             return Err(problem);
@@ -7648,6 +7673,21 @@ mod tests {
         assert_eq!(spanish, "River Song tiene 6 diapositivas; no hay diapositiva 9.");
         // What `sp` writes (write_reply) is in English again.
         assert_eq!(english_of(&spanish), english);
+    }
+
+    #[test]
+    fn a_chapter_or_verse_that_isnt_there_is_said_in_the_windows_language_and_in_english_to_sp() {
+        use crate::bible::{chapter_limit, verse_limit};
+        use crate::i18n::{Language, english_of, with_language};
+        let said = |language, book| with_language(language, || (chapter_limit(book, 21), verse_limit(book, 3, 36)));
+        let english = said(Language::English, "John");
+        assert_eq!(english, ("John has 21 chapters.".to_owned(), "John 3 has 36 verses.".to_owned()));
+        for language in [Language::German, Language::Spanish, Language::Russian, Language::Ukrainian] {
+            let (chapters, verses) = said(language, "John");
+            assert!(chapters != english.0 && chapters.contains("21"), "{language:?}: {chapters}");
+            assert!(verses != english.1 && verses.contains("36"), "{language:?}: {verses}");
+            assert_eq!((english_of(&chapters), english_of(&verses)), english, "{language:?}");
+        }
     }
 
     #[test]
