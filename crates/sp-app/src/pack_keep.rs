@@ -165,13 +165,19 @@ fn copy_one(folder: &Path, wanted: Wanted) -> std::io::Result<Copied> {
     if let (Some(file), Some(bytes)) = (&file, &bytes) {
         let base = file.file_stem().unwrap_or_default().to_string_lossy();
         let ending = file.extension().unwrap_or_default().to_string_lossy();
-        crate::write_beside(folder, &base, &ending, bytes)?;
+        crate::write_beside(folder, &base, &ending, bytes, crate::whole_file::write_new)?;
     }
     let own = bytes.is_none() || changed || stamp != seen;
     if own {
         let json = sp_model::to_library_json(&song).into_bytes();
         if bytes.is_none_or(|bytes| bytes != json) {
-            crate::write_beside(folder, &song.id.to_string(), load::SONG_EXTENSION, &json)?;
+            crate::write_beside(
+                folder,
+                &song.id.to_string(),
+                load::SONG_EXTENSION,
+                &json,
+                crate::whole_file::write_new,
+            )?;
         }
     }
     Ok(Copied { song, file, seen, stamp, own })

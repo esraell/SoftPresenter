@@ -158,10 +158,6 @@ impl ValueSink for Sink {
         self.wake.nudge();
     }
 
-    fn saved(&self) {
-        self.wake.nudge();
-    }
-
     fn still_good(&self, source: &str, paths: &Paths, at: std::time::SystemTime) {
         let at = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
         let mut holding = self.holding.lock().unwrap_or_else(PoisonError::into_inner);
@@ -231,6 +227,11 @@ impl LiveFeed {
     /// The sources' settings file, if it was there and couldn't be read: for the notices, once.
     pub fn take_unread(&self) -> Option<crate::whole_file::Unread> {
         self.sources.take_unread()
+    }
+
+    /// What saves the sources.
+    pub fn saver(&self) -> &crate::gear::here::Saver {
+        self.sources.saver()
     }
 
     /// Whether the library has sources that nobody switched on or off at this computer
@@ -304,7 +305,6 @@ impl LiveFeed {
     /// Stops the sources (at quit) and answers every test still running: nothing more comes.
     pub fn stop(&mut self) {
         self.sources.stop();
-        self.sources.wait_saved();
         for held in std::mem::take(&mut self.held) {
             (held.send)(Reply::failed(crate::i18n::t(
                 "sources.test_quit",

@@ -1486,10 +1486,10 @@ fn a_channel_that_never_answers_is_left_out_and_holds_nothing_up() {
     assert!(soon(|| fake.changes().len() == 2));
 }
 
-/// Settings that couldn't be saved hold until the app quits: the reply says so (`not_saved`), and
-/// doesn't say they stay, until a change is saved.
+/// Settings that couldn't be saved hold until the app quits: the save says so, for the reply
+/// (`not_saved`), which doesn't say they stay, until they are saved.
 #[test]
-fn a_change_that_couldnt_be_saved_says_so_in_its_reply() {
+fn a_change_that_couldnt_be_saved_says_so_for_its_reply() {
     let dir = std::env::temp_dir().join(format!("sp-mixer-not-saved-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_file(&dir);
@@ -1498,13 +1498,13 @@ fn a_change_that_couldnt_be_saved_says_so_in_its_reply() {
     std::fs::write(&dir, "in the way").unwrap();
     let on = command(&mut mixer, &words("mixer automation on")).expect("made");
     assert!(on.ok && mixer.armed);
-    let warned = |reply: &crate::control::Reply| reply.warnings.iter().any(|warning| warning.code == "not_saved");
-    assert!(warned(&on), "{on:?}");
-    assert_eq!(on.data["applied"], true, "not to be sent again");
-    assert!(!on.text.contains("stay on"), "{}", on.text);
+    let saved = |mixer: &Connection| mixer.saver().expect("a file").wait_tried();
+    let problem = saved(&mixer).expect_err("nothing can be written there");
+    assert!(problem.starts_with("Could not save the mixer's settings"), "{problem}");
+    assert!(on.text.ends_with("Once this is saved, they are on again when SoftPresenter starts."), "{}", on.text);
     std::fs::remove_file(&dir).unwrap();
-    let named = command(&mut mixer, &words("mixer name 1 Pulpit")).expect("made");
-    assert!(!warned(&named), "saved now, with what wasn't: {named:?}");
+    command(&mut mixer, &words("mixer name 1 Pulpit")).expect("made");
+    assert_eq!(saved(&mixer), Ok(()), "saved now, with what wasn't");
     let again = Connection::at(Some(dir.join(super::store::FILE)), quick(), Some("here".to_owned()));
     assert!(again.armed);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1550,12 +1550,14 @@ fn the_follow_rule_is_set_by_commands_and_kept() {
     assert!(shown.text.contains("Input 1 on program unmutes ch1 and mutes ch2, ch3."), "{}", shown.text);
     assert!(shown.text.contains("mutes aren't allowed"), "{}", shown.text);
     // Kept: the rows and the switch come back with the app; nothing else was turned on.
+    mixer.saver().expect("a file").wait();
     let again = Connection::at(Some(file.clone()), quick(), Some("here".to_owned()));
     assert_eq!(again.settings.follow.len(), 2);
     assert!(again.armed, "automations come back as they were left");
     assert!(!again.settings.allow.mutes && !again.settings.connect);
     command(&mut mixer, &words("mixer automation off")).expect("off");
     command(&mut mixer, &words("mixer follow clear")).expect("clear");
+    mixer.saver().expect("a file").wait();
     let again = Connection::at(Some(file), quick(), Some("here".to_owned()));
     assert!(!again.armed && again.settings.follow.is_empty());
     let _ = std::fs::remove_dir_all(&dir);

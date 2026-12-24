@@ -263,14 +263,16 @@ pub struct Store {
     unsaved: Option<Unsaved>,
 }
 
-/// Devices forgotten, or Remote Control switched off, here but not in the file, which couldn't be
-/// written: it holds now, but a start that read that file would let them in, or listen, again. So
-/// it is tried again, and the operator is told.
+/// Devices forgotten, or Remote Control switched off or on, here but not in the file, which couldn't
+/// be written: it holds now, but a start that read that file would let them in, or listen, again, or
+/// not listen. So it is tried again, and the operator is told.
 struct Unsaved {
     /// The devices forgotten.
     ids: Vec<String>,
-    /// Remote Control was switched off.
+    /// Remote Control was switched off, and is on in the file.
     off: bool,
+    /// Remote Control was switched on, and is off in the file.
+    on: bool,
     /// Why the last try failed.
     problem: String,
     tries: u32,
@@ -388,37 +390,42 @@ impl Store {
         self.seen_unsaved = false;
         self.last_written = Instant::now();
         if let Some(unsaved) = self.unsaved.take() {
-            let said = format!("Saved what was forgotten or switched off, after {} failed saves.", unsaved.tries);
+            let said = format!("Saved what was forgotten or switched, after {} failed saves.", unsaved.tries);
             crate::applog::event("remote", &said);
         }
         Ok(())
     }
 
-    /// Writes the store once these devices are forgotten, or Remote Control is switched `off`.
+    /// Writes the store once these devices are forgotten, or Remote Control is switched off or on.
     /// When it can't be written that stays so here, and it is tried again ([`Store::save_again`]).
-    fn save_narrowed(&mut self, ids: Vec<String>, off: bool) -> Result<(), String> {
+    fn save_or_again(&mut self, ids: Vec<String>, switched: Option<bool>) -> Result<(), String> {
         let Err(problem) = self.save() else { return Ok(()) };
-        crate::applog::problem("remote", &format!("Could not save what was forgotten or switched off: {problem}"));
+        crate::applog::problem("remote", &format!("Could not save what was forgotten or switched: {problem}"));
         let now = Instant::now();
         let unsaved = self.unsaved.get_or_insert_with(|| Unsaved {
             ids: Vec::new(),
             off: false,
+            on: false,
             problem: String::new(),
             tries: 0,
             again: now,
         });
         unsaved.ids.extend(ids);
-        unsaved.off |= off;
+        match switched {
+            Some(true) => unsaved.on = true,
+            Some(false) => unsaved.off = true,
+            None => {}
+        }
         unsaved.problem.clone_from(&problem);
         unsaved.tries += 1;
         unsaved.again = now + crate::writer::retry_after(unsaved.tries);
         Err(problem)
     }
 
-    /// Tries again to save what was forgotten or switched off, if that couldn't be saved.
+    /// Tries again to save what was forgotten or switched, if that couldn't be saved.
     pub fn save_again(&mut self) {
         if self.unsaved.is_some() {
-            let _ = self.save_narrowed(Vec::new(), false);
+            let _ = self.save_or_again(Vec::new(), None);
         }
     }
 
@@ -432,31 +439,43 @@ impl Store {
         self.unsaved.as_ref().filter(|unsaved| unsaved.off).map(|unsaved| unsaved.problem.as_str())
     }
 
+    /// Why Remote Control, switched on here, is still off in the file, if it is.
+    pub fn unsaved_on(&self) -> Option<&str> {
+        self.unsaved.as_ref().filter(|unsaved| unsaved.on).map(|unsaved| unsaved.problem.as_str())
+    }
+
     /// Notes that Remote Control is switched off, for the next start too. An error when that
     /// couldn't be saved, until it is: asked again, it is saved again.
     pub fn switched_off(&mut self) -> Result<(), String> {
-        if !self.saved.on && self.unsaved_off().is_none() {
+        if (!self.saved.on && self.unsaved_off().is_none()) || self.switched_back(false) {
             return Ok(());
         }
         self.saved.on = false;
-        self.save_narrowed(Vec::new(), true)
+        self.save_or_again(Vec::new(), Some(false))
     }
 
-    /// Notes that Remote Control is on, for the next start too.
+    /// Notes that Remote Control is on, for the next start too. When that can't be saved it is tried
+    /// again ([`Store::unsaved_on`]).
     pub fn switched_on(&mut self) {
-        if self.saved.on {
+        if self.saved.on || self.switched_back(true) {
             return;
         }
         self.saved.on = true;
-        if self.save().is_err()
-            && let Some(unsaved) = self.unsaved.as_mut()
-        {
-            // Off no longer: only what was forgotten is still to be saved.
-            unsaved.off = false;
-            if unsaved.ids.is_empty() {
-                self.unsaved = None;
-            }
+        let _ = self.save_or_again(Vec::new(), Some(true));
+    }
+
+    /// Switched back to what the file still has, as the switch before couldn't be saved: only what
+    /// was forgotten is still to be saved. False, with nothing done, when it isn't so.
+    fn switched_back(&mut self, on: bool) -> bool {
+        let Some(unsaved) = self.unsaved.as_mut().filter(|unsaved| if on { unsaved.off } else { unsaved.on }) else {
+            return false;
+        };
+        (unsaved.off, unsaved.on) = (false, false);
+        if unsaved.ids.is_empty() {
+            self.unsaved = None;
         }
+        self.saved.on = on;
+        true
     }
 
     /// Whether what couldn't be saved is to be saved again now: true once for each wait, as the try
@@ -669,9 +688,9 @@ impl Store {
             self.saved.main_off = false;
         }
         if gone {
-            self.save_narrowed(vec![id.to_owned()], false)?;
+            self.save_or_again(vec![id.to_owned()], None)?;
         } else if self.unsaved.as_ref().is_some_and(|unsaved| unsaved.ids.iter().any(|unsaved| unsaved == id)) {
-            self.save_narrowed(Vec::new(), false)?;
+            self.save_or_again(Vec::new(), None)?;
             return Ok(true);
         }
         Ok(gone)
@@ -689,7 +708,7 @@ impl Store {
         self.saved.main.clear();
         self.saved.main_off = false;
         self.saved.read.clear();
-        self.save_narrowed(ids, false)
+        self.save_or_again(ids, None)
     }
 
     /// Notes, when someone has just signed in with the password kept as `verified`, whether it
@@ -2340,6 +2359,31 @@ mod tests {
         store.save_again();
         assert!(store.unsaved_off().is_none());
         assert!(!Store::open(&folder).saved.on, "on again after a start");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// Switched on while the file can't be written: kept to be saved again until it is, so a start has
+    /// it on too; switched off again meanwhile, nothing is left to save, as the file has it off.
+    #[test]
+    fn switched_on_while_the_file_cant_be_written_is_saved_later() {
+        let folder = folder("unsaved-on");
+        let mut store = Store::open(&folder);
+        store.set_password(hash_password("a long password").expect("hashed")).expect("set");
+        let in_the_way = folder.join(".settings.json.partial");
+        std::fs::create_dir(&in_the_way).expect("made");
+        store.switched_on();
+        assert!(store.saved.on && store.unsaved_on().is_some() && store.unsaved_off().is_none());
+        let later = Instant::now() + 2 * crate::writer::RETRY_MOST;
+        assert!(store.save_again_due(later), "tried again");
+        assert!(!Store::open(&folder).saved.on, "the file still has it off");
+        assert_eq!(store.switched_off(), Ok(()), "as the file has it");
+        assert!(!store.saved.on && store.unsaved_on().is_none());
+        assert!(!store.save_again_due(later), "nothing left to save");
+        store.switched_on();
+        std::fs::remove_dir(&in_the_way).expect("removed");
+        store.save_again();
+        assert!(store.unsaved_on().is_none());
+        assert!(Store::open(&folder).saved.on, "off after a start");
         let _ = std::fs::remove_dir_all(&folder);
     }
 

@@ -4939,8 +4939,8 @@ struct App {
     /// `keep_held_aside`), so a later look writes only those held since.
     kept_aside: (Vec<usize>, Vec<usize>),
     /// The files whose failed save was written to "Not saved" while quitting (see
-    /// `keep_failed_aside`), each once.
-    kept_failed: Vec<PathBuf>,
+    /// `keep_failed_aside`), once for each change.
+    kept_failed: writer::KeptFailed,
     /// When a quit was last stopped because changes could be saved nowhere (`quit_asked`).
     quit_stopped: Option<Instant>,
     /// Songs and themes whose save failed, tried again after a wait (`writer::Retries`).
@@ -5189,6 +5189,8 @@ struct App {
     moved_to: Option<move_app::Moved>,
     /// How often and how long the operator window is drawn, for the log.
     home_timing: applog::Timing,
+    /// What a quit has waited long for.
+    slow_saves: writer::Slow,
     /// When quitting began. Reset after the screens stop, when the wait for Canva Sync starts.
     quitting: Option<Instant>,
     /// The screens are closing. Keep their handle until the thread has been joined.
@@ -5204,6 +5206,9 @@ struct App {
     terminate_asked: bool,
     /// The app's leaving has been done, by its own Quit or by `leave_at_once`: never twice.
     left: bool,
+    /// The system ends the app and gives it only so long: told to stop (SIGTERM), or a Windows session
+    /// ending. Not a Mac's Dock Quit, nor its log-out, which macOS calls off if the app takes long.
+    hurried: bool,
     /// The loop was woken before the time it set, and no event has come since (`new_events`):
     /// it sleeps on (see `WAKES_FOR_NOTHING_SLEPT_THROUGH`).
     woke_for_nothing: bool,
@@ -8391,7 +8396,7 @@ impl App {
             self.with_state(|state| state.notices.trouble(said));
         }
         for said in whole_file::take_unsaid() {
-            self.with_state(|state| state.notices.trouble(said));
+            self.with_state(|state| state.notices.outcome(said));
         }
         tick.again
     }
@@ -9967,6 +9972,11 @@ impl App {
         send: impl FnOnce(control::Reply) + 'static,
     ) {
         let device = self.acting_device.take();
+        // The songs and settings are being copied for a version that goes in as the app closes.
+        if self.safety.copying_at_quit() && safety_copy::app::closing_refuses(args) {
+            send(control::Reply::refused(commands::codes::Code::NotReady, control::closing_words()));
+            return;
+        }
         if self.remote_call && !self.song_editing() {
             let command = args.first().map(|word| word.to_lowercase());
             if let Some(command @ ("undo" | "redo")) = command.as_deref()
@@ -11898,11 +11908,30 @@ impl App {
         }
     }
 
+    /// Waits for the settings files the library's writer doesn't save, as the app goes: all at once, and
+    /// before what they had to tell is kept for the next start (`whole_file::keep_untold`). Until they are
+    /// done, but where the system gives the app only so long (`hurried`).
+    fn wait_for_savers(&self) {
+        self.savers().for_each(gear::here::Saver::leave);
+        let wait = if self.hurried { gear::here::Saver::wait } else { gear::here::Saver::wait_until_done };
+        self.savers().for_each(wait);
+    }
+
     /// Waits for everything handed to the library's writer and takes in how it went: twice, as the media
     /// list written has one more file written after it (`save_settled_fits`).
+    ///
+    /// As the app ends, what stands still for longer than a quit's limit is named for the next start
+    /// meanwhile, the settings files saved apart from the writer too: the system may end the app here.
     fn wait_for_saves(&mut self) {
         for _ in 0..2 {
-            self.writer.drain();
+            if let Some(since) = self.quitting {
+                let mut slow = std::mem::take(&mut self.slow_saves);
+                let apart = || self.savers().for_each(|saver| _ = saver.holds_quit());
+                slow.drain(&self.writer, since, |path| self.plain_name(path), apart);
+                self.slow_saves = slow;
+            } else {
+                self.writer.drain();
+            }
             self.finish_saves();
         }
     }
@@ -12523,6 +12552,9 @@ impl App {
     /// whose file changed outside the app since it was read is never saved over: it waits on
     /// Reload or Keep mine, holding its changes.
     fn save_unsaved(&mut self) {
+        // One a quit kept in "Not saved" and that was changed since is kept there again, as it is now.
+        self.kept_aside.0.retain(|index| !self.unsaved.contains(index));
+        self.kept_aside.1.retain(|index| !self.themes_unsaved.contains(index));
         for index in std::mem::take(&mut self.unsaved) {
             self.save_song_file(index, None);
         }
@@ -12620,6 +12652,18 @@ impl App {
                 )
             }),
         }
+    }
+
+    /// What the next start calls what is saved in this file, as [`App::keep_failed_aside`] names it.
+    fn plain_name(&self, path: &std::path::Path) -> String {
+        let title = match self.whose_file(path) {
+            Some(Saved::Song(index)) => self.show.presentations().get(index).map(|song| song.title.clone()),
+            Some(Saved::Theme(index)) => self.themes.get(index).map(|theme| theme.name.clone()),
+            None => None,
+        };
+        title.unwrap_or_else(|| {
+            path.file_stem().map_or_else(|| file_name(path), |stem| stem.to_string_lossy().into_owned())
+        })
     }
 
     /// Hands the library's writer a save again, after one failed, made from what the app has now:
@@ -12723,10 +12767,11 @@ impl App {
     }
 
     /// While quitting, a file whose save failed is written into the library's "Not saved" folder
-    /// instead, once, so the change is kept: a song or theme named by its title and the time, any
-    /// other (a settings file, the playlists…) by its own name and the time, as the app has it
-    /// now. The log says where, or why it couldn't be.
-    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind) {
+    /// instead, once for each change handed over (`seq`, the failed save's number), so the change
+    /// is kept: a song or theme named by its title and the time, any other (a settings file, the
+    /// playlists…) by its own name and the time, as the app has it now. The log says where, or why
+    /// it couldn't be.
+    fn keep_failed_aside(&mut self, path: &std::path::Path, kind: writer::Kind, seq: u64) {
         let (title, ending, bytes) = match self.whose_file(path) {
             Some(Saved::Song(index)) => {
                 let Some(song) = self.show.presentations().get(index) else { return };
@@ -12743,20 +12788,22 @@ impl App {
                 (stem, ending, (save.content)())
             }
         };
-        if self.kept_failed.iter().any(|kept| kept == path) {
+        if !self.kept_failed.is_new(path, seq, self.writer.handed()) {
             return;
         }
-        self.kept_failed.push(path.to_path_buf());
         match keep_in_not_saved(&title, &ending, &bytes) {
-            Ok(kept) => applog::problem(
-                "saving",
-                &format!(
-                    "{title}: could not be saved; SoftPresenter's version is kept in Not saved/{}",
-                    file_name(&kept)
-                ),
-            ),
+            Ok(kept) => {
+                self.slow_saves.settled(path);
+                applog::problem(
+                    "saving",
+                    &format!(
+                        "{title}: could not be saved; SoftPresenter's version is kept in Not saved/{}",
+                        file_name(&kept)
+                    ),
+                );
+            }
             Err(e) => {
-                applog::last_run::not_saved(&title);
+                self.slow_saves.lost(path, &title);
                 applog::problem("saving", &format!("{title}: changes not saved ({e})"));
             }
         }
@@ -12830,6 +12877,14 @@ impl App {
         self.wait_on(outside::Waiting::Song(index));
     }
 
+    /// What saves the settings files the library's writer doesn't: the outputs', the sources', the
+    /// mixer's and AirPlay's.
+    fn savers(&self) -> impl Iterator<Item = &gear::here::Saver> {
+        let outputs = self.outputs.as_ref().map(outputs::Outputs::saver);
+        let sources = self.live_feed.as_ref().map(live_feed::LiveFeed::saver);
+        [outputs, sources, self.gear.mixer.saver(), self.mirror.saver()].into_iter().flatten()
+    }
+
     /// Takes in what the library's writer did since it was last asked: the files written (now as
     /// the app last saw them), a song kept from a file changed outside meanwhile (held, waiting on
     /// Reload or Keep mine), and what couldn't be written, said in the notices and the log.
@@ -12840,6 +12895,7 @@ impl App {
             let said = match done {
                 writer::Done::Written { path, seq, stamp } => {
                     self.stamps.written(&path, seq, Some(stamp));
+                    self.slow_saves.settled(&path);
                     written.push(path.clone());
                     // The playlists as written, to set beside what the next start reads.
                     if let Some((_, said)) = self.playlists_handed.take_if(|(handed, _)| *handed == seq) {
@@ -12855,11 +12911,7 @@ impl App {
                         if let Some(name) = self.saved_name(&path)
                             && let Some(running) = self.running.as_mut()
                         {
-                            running.home_state.notices.outcome(Ok(crate::i18n::tf(
-                                "notices.save.saved_now",
-                                "{name} is saved now.",
-                                &[("name", &name)],
-                            )));
+                            running.home_state.notices.info(whole_file::saved_now(&name));
                         }
                     }
                     continue;
@@ -12899,7 +12951,7 @@ impl App {
                         // Quitting: never tried again (the quit would wait for ever), but kept
                         // in the library's "Not saved" folder, so the change isn't lost.
                         self.retries.done(&path);
-                        self.keep_failed_aside(&path, kind);
+                        self.keep_failed_aside(&path, kind, seq);
                         kind.problem(&path, &error)
                     } else {
                         // Tried again after a wait (another program may have held the file for
@@ -12907,14 +12959,7 @@ impl App {
                         if !self.retries.failed(&path, Instant::now(), kind, keep_old_in) {
                             continue;
                         }
-                        format!(
-                            "{} {}",
-                            kind.problem(&path, &error),
-                            crate::i18n::t(
-                                "notices.save.trying_again",
-                                "SoftPresenter tries again in a moment; if it still can't when it quits, it keeps the change in the library's Not saved folder."
-                            )
-                        )
+                        whole_file::trying_again(&kind.problem(&path, &error))
                     }
                 }
                 // A settings file the start could neither read nor keep aside: said the first
@@ -13508,7 +13553,8 @@ impl App {
                     ),
                 ),
                 Err(e) => {
-                    applog::last_run::not_saved(&song.title);
+                    let file = self.sources.get(index).cloned().flatten().unwrap_or_default();
+                    self.slow_saves.lost(&load::song_file_for(&file), &song.title);
                     applog::problem("outside", &format!("{}: changes not saved ({e})", song.title));
                 }
             }
@@ -13529,7 +13575,7 @@ impl App {
                     ),
                 ),
                 Err(e) => {
-                    applog::last_run::not_saved(&theme.name);
+                    self.slow_saves.lost(&theme_store::file_of(theme).unwrap_or_default(), &theme.name);
                     applog::problem("outside", &format!("the theme {}: changes not saved ({e})", theme.name));
                 }
             }
@@ -17337,7 +17383,9 @@ impl App {
                 running.home_state.editing.is_none() || running.canvas_for.is_some(),
                 faded,
             );
-            if running.frames == GO_LIVE_AT {
+            // (A version goes in at quit only with the screens clear.)
+            let clear = safety_copy::app::window_shown().is_some_and(|shown| shown.quitting);
+            if running.frames == GO_LIVE_AT && !clear {
                 commands.push(Command::GoTo(sp_engine::SlideRef { presentation: 0, slide: 2 }));
                 // Testing aid: SOFTPRESENTER_CAPTURE_MEDIA=N puts the media bin's Nth item on
                 // screen instead of the first (a video, to see its controls).
@@ -18493,6 +18541,9 @@ impl App {
             self.quit_asked(el);
             return true;
         }
+        if self.safety.copying_at_quit() {
+            return false;
+        }
         if action == A::Import {
             self.choose_files_to_import();
             return true;
@@ -19226,18 +19277,22 @@ impl App {
     /// file the app holds, such as a driver or NDI update run in the room). Everything changed
     /// is saved now, waited for here as the program may be ended soon after, but the app stays
     /// open: the screens never go dark in the middle of a service for it, and the installer
-    /// asks for a restart instead. A save that fails is tried again as usual.
+    /// asks for a restart instead. A save that fails is tried again as usual, and so is one of a
+    /// settings file that takes longer than the system waits (`gear::here::LEAVE_WITHIN`).
     fn save_for_close_app(&mut self) {
         applog::event("quit", "Windows asked SoftPresenter to close, as an installer needs a file it uses: saving");
         let began = Instant::now();
         self.hand_over_all();
         self.say_saving_to_windows();
         self.wait_for_saves();
+        let until = Instant::now() + gear::here::LEAVE_WITHIN;
+        let apart = self.savers().filter(|saver| !saver.saved_by(until)).count();
         self.stop_saying_saving_to_windows();
+        let how = if apart == 0 && !self.retries.any() { "everything" } else { "not everything" };
         applog::event(
             "quit",
             &format!(
-                "everything is saved, in {:.0} ms; SoftPresenter stays open, as the screens may be in use",
+                "{how} is saved, in {:.0} ms; SoftPresenter stays open, as the screens may be in use",
                 began.elapsed().as_secs_f64() * 1000.0
             ),
         );
@@ -19253,14 +19308,14 @@ impl App {
         self.say_saving_to_windows();
     }
 
-    /// While the library's writer has files to write, Windows is told why the app keeps a
-    /// log-off or shut-down waiting ("Saving…", in the language set), which it shows beside the
+    /// While there are files to write, by the library's writer or apart from it, Windows is told why the
+    /// app keeps a log-off or shut-down waiting ("Saving…", in the language set), which it shows beside the
     /// app if the wait is long; taken back once everything is written (`about_to_wait`, and the
     /// leaving). On Windows only.
     fn say_saving_to_windows(&mut self) {
         #[cfg(windows)]
         if !self.saying_saving
-            && !self.writer.is_idle()
+            && (!self.writer.is_idle() || self.savers().any(gear::here::Saver::unsaved))
             && let Some(window) = self
                 .running
                 .as_ref()
@@ -19272,12 +19327,13 @@ impl App {
         }
     }
 
-    /// Takes back what `say_saving_to_windows` told Windows, once the writer has nothing left to
-    /// write.
+    /// Takes back what `say_saving_to_windows` told Windows, once nothing is left to write, or what is
+    /// left was given up.
     fn stop_saying_saving_to_windows(&mut self) {
         #[cfg(windows)]
         if self.saying_saving
             && self.writer.is_idle()
+            && !self.savers().any(gear::here::Saver::unsaved)
             && let Some(window) = self
                 .running
                 .as_ref()
@@ -19285,14 +19341,43 @@ impl App {
         {
             sp_winapi::unblock_shutdown(window);
             self.saying_saving = false;
-            applog::event("quit", "everything is written: Windows is no longer told the app is saving");
+            let given_up = self.savers().any(gear::here::Saver::holds_quit);
+            let how = if given_up { "what could be is written" } else { "everything is written" };
+            applog::event("quit", &format!("{how}: Windows is no longer told the app is saving"));
         }
     }
 
-    /// What a quit does at once, however it came: what was changed is handed to be saved, and
-    /// the screens close (their NDI sources stopped, see `NdiOutput::stop`).
+    /// The first thing of any end, before a line in the log or anything else that may wait for a disk
+    /// (where the library's folder doesn't answer): the screens' windows go, and their thread is told
+    /// to stop (their NDI sources with it, see `NdiOutput::stop`). Once: later there is nothing left
+    /// to close. Wayland can't hide a window: there they go with the thread (`finish_quit_start`), and so
+    /// do the pictures on a box's display planes.
+    fn close_screens(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let output = running.output.take();
+        if let Some(output) = &output {
+            output.request_shutdown();
+        }
+        for have in running.screen_windows.iter_mut().filter(|have| !have.hidden) {
+            have.window.set_visible(false);
+            have.hidden = true;
+        }
+        self.stopping_output = output.or(self.stopping_output.take());
+    }
+
+    /// What a quit does at once, however it came: the screens close, and what was changed is handed to
+    /// be saved.
     fn begin_quit(&mut self) {
+        self.close_screens();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let windows = self.running.iter().flat_map(|running| &running.screen_windows);
+            let closed = windows.filter(|have| have.hidden).count();
+            applog::event("quit", &format!("closed the screens' windows ({closed})"));
+        }
         applog::event("quit", "quitting: saving, then letting go of everything");
+        // Their time, where the system gives only so long, counts from now, while the screens stop.
+        self.savers().for_each(gear::here::Saver::leave);
         stall::quitting();
         // The rooms attached are told first: a box keeps the last picture, and a phone may join.
         self.rooms.goodbye();
@@ -19300,7 +19385,7 @@ impl App {
         if let Some(feed) = self.live_feed.as_mut() {
             feed.stop();
         }
-        // Nor go out: the outputs stop, their settings saved, and their feed with them.
+        // Nor go out: the outputs stop, and their feed with them.
         if let Some(outputs) = self.outputs.as_mut() {
             outputs.stop();
         }
@@ -19314,13 +19399,23 @@ impl App {
         // Nor do the songs of an import that aren't in the library yet.
         let lost = self.stop_all_coming();
         self.with_state(|state| state.pictures_lost.extend(lost));
-        // Whether anything is on the screens as the quit begins, before they close: a newer
-        // version goes in at quit only if not.
+        // Whether anything was on the screens as the quit began: a newer version goes in at quit
+        // only if not.
         self.updates_at_quit_begin();
-        // Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
-        // and so is a playlist's or library's name typed and not yet confirmed; then they are
-        // saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
-        // too, and the app stays open then, with the operator still typing.
+        self.hand_over_typed();
+        // A sync under way is stopped.
+        self.canva.stop();
+        self.quitting = Some(Instant::now());
+        if self.stopping_output.is_none() {
+            self.finish_quit_start();
+        }
+    }
+
+    /// Words typed in Edit Words and not yet finished with Done are kept, as Done keeps them,
+    /// and so is a playlist's or library's name typed and not yet confirmed; then they are
+    /// saved with the rest. Not in `hand_over_all`: Windows asking the app to close runs that
+    /// too, and the app stays open then, with the operator still typing.
+    fn hand_over_typed(&mut self) {
         let kept = self.running.as_mut().map(|running| {
             running.home_state.finish_renames();
             running.home_state.words_to_keep()
@@ -19337,19 +19432,18 @@ impl App {
             self.save_unsaved();
             self.hand_over_lists(true);
         }
-        self.timelychurch.save_again();
-        self.remote.save_at_quit();
-        self.keep_held_aside();
-        // A sync under way is stopped, and the screens close first: nothing waits in front of
-        // the audience.
-        self.canva.stop();
-        self.quitting = Some(Instant::now());
-        self.stopping_output = self.running.as_mut().and_then(|r| r.output.take());
-        if let Some(output) = &self.stopping_output {
-            output.request_shutdown();
-        } else {
-            self.finish_quit_start();
+    }
+
+    /// What was changed since the quit began: the window and `sp` still answer while it waits, and the
+    /// saves the loop makes a moment after a change don't come any more (`pass`). Songs and themes, the
+    /// small choices, the lists and the settings files are handed over as they are now.
+    fn hand_over_since(&mut self) {
+        if !self.unsaved.is_empty() || !self.themes_unsaved.is_empty() {
+            self.save_unsaved();
         }
+        self.hand_over_choices(Instant::now(), true);
+        self.hand_over_lists(true);
+        self.paced.flush(&self.writer);
     }
 
     /// Once the screens have stopped, continue letting go in order. The event loop only calls
@@ -19358,6 +19452,18 @@ impl App {
         if let Some(output) = self.stopping_output.take() {
             output.wait_for_shutdown();
         }
+        // The windows go now that nothing draws in them, before anything below waits for the disk:
+        // Wayland can't hide one (`close_screens`). The loop closes them on its next turn.
+        #[cfg(target_os = "linux")]
+        if let Some(running) = self.running.as_mut() {
+            let closed = running.screen_windows.len();
+            running.screen_windows.clear();
+            applog::event("quit", &format!("closed the screens' windows ({closed})"));
+        }
+        // These write on this thread, where the disk may be slow to answer.
+        self.timelychurch.save_again();
+        self.remote.save_at_quit();
+        self.keep_held_aside();
         // With the screens gone, the display is no longer kept awake, and isn't again.
         self.keep_awake.end();
         if let Some((_, mut player)) = self.video.take() {
@@ -19399,14 +19505,13 @@ impl App {
         let began = Instant::now();
         if self.quitting.is_none() {
             self.begin_quit();
+        } else {
+            self.hand_over_typed();
         }
         if self.stopping_output.is_some() {
             self.finish_quit_start();
         }
-        // A settings change since the quit began is handed over too.
-        self.hand_over_choices(Instant::now(), true);
-        self.hand_over_lists(true);
-        self.paced.flush(&self.writer);
+        self.hand_over_since();
         self.wait_for_saves();
         // (Songs whose files stay after all are in their libraries again: see `quit`.)
         if self.take_in_stays() {
@@ -19416,6 +19521,7 @@ impl App {
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
+        self.wait_for_savers();
         whole_file::keep_untold();
         self.canva.shut_down();
         self.remove_replaced_canva_videos();
@@ -19445,6 +19551,8 @@ impl App {
     /// Quit does is done now (`leave_at_once`), then the loop is told to end.
     fn leave_for_session_end(&mut self, el: &dyn Host) {
         let late = sp_winapi::session_end_late();
+        self.hurried = true;
+        self.close_screens();
         applog::event(
             "quit",
             if late {
@@ -19474,6 +19582,8 @@ impl App {
     /// anything, then the loop is told to end.
     #[cfg(unix)]
     fn leave_as_told(&mut self, el: &dyn Host) {
+        self.hurried = true;
+        self.close_screens();
         applog::event("quit", "told to stop by the system (SIGTERM): saving and stopping first");
         if !self.left {
             self.leave_at_once();
@@ -19523,6 +19633,7 @@ impl App {
             || !self.held_themes.is_empty()
             || !self.writer.is_idle()
             || self.retries.any()
+            || self.savers().any(gear::here::Saver::unsaved)
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
                 self.playlist_save.pending(&state.services) || state.libraries_changed || state.has_words_typed()
@@ -19553,23 +19664,32 @@ impl App {
         self.answer_adding(true);
         // Every file handed to the library's writer is written before the app goes (a big import
         // on a slow disk can take minutes), here in the event loop, so the window still answers.
-        // Said once, after a moment. A settings change since the quit began is handed over too.
-        self.paced.flush(&self.writer);
+        // Said once, after a moment. What was changed since the quit began is handed over too.
+        self.hand_over_since();
         // Whether the writer is idle is looked at before what it did is taken in: it hands over
         // what it did and goes idle at once (`writer::work`), so once it is idle all it did is
         // there to take, a save that failed as the last one ended included (kept in Not saved),
         // never missed between the two.
         let idle = self.writer.is_idle();
+        // (A song it stands still at is named, should the app be ended.)
+        if let Some(since) = self.quitting {
+            let mut slow = std::mem::take(&mut self.slow_saves);
+            slow.look(&self.writer, since, |path| self.plain_name(path));
+            self.slow_saves = slow;
+        }
         self.finish_saves();
+        // The settings files saved apart from it too: each is tried once more, then kept aside.
+        self.savers().for_each(gear::here::Saver::leave);
+        let apart = self.savers().filter(|saver| saver.holds_quit()).count();
         // (Taking it in may have handed over one more: `save_settled_fits`.)
-        if !idle || !self.writer.is_idle() {
+        if !idle || !self.writer.is_idle() || apart > 0 {
             static SAVING_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             let waited = self.quitting.map_or(Duration::ZERO, |since| since.elapsed());
             if waited >= Duration::from_secs(1)
                 && let Some(running) = self.running.as_mut()
                 && !SAVING_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
             {
-                let left = self.writer.left();
+                let left = self.writer.left() + apart;
                 applog::event("saving", &format!("waiting for {left} files to be written before quitting"));
                 running.home_state.notices.info(crate::i18n::tn(
                     "notices.saving_before_quit",
@@ -19580,6 +19700,28 @@ impl App {
                 ));
                 running.home_window.request_redraw();
             }
+            // Once some take long, which: nothing is lost while the app waits.
+            static SLOW_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            let files = self.savers().filter_map(gear::here::Saver::slow).map(|file| crate::i18n::quoted(&file));
+            let slow: Vec<String> =
+                files.chain(self.slow_saves.files().filter_map(|path| self.saved_name(path))).collect();
+            if !slow.is_empty()
+                && let Some(running) = self.running.as_mut()
+                && !SLOW_SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
+            {
+                running.home_state.notices.info(crate::i18n::tf(
+                    "notices.quit.slow",
+                    "Still saving: {names}. The library\u{2019}s folder is slow to answer. SoftPresenter closes as soon as everything is saved.",
+                    &[("names", &writer::listed(&slow))],
+                ));
+                running.home_window.request_redraw();
+            }
+            return;
+        }
+        // Words typed since the quit began are kept as those typed before it are, once nothing else is
+        // waited for (the operator may still be typing until then), and saved in their turn.
+        if self.running.as_ref().is_some_and(|running| running.home_state.has_typed_to_keep()) {
+            self.hand_over_typed();
             return;
         }
         // Songs of an import just taken back whose files stay after all: their libraries, saved
@@ -19996,6 +20138,7 @@ impl App {
                     self.outputs = Some(outputs);
                 }
                 self.unread.extend(self.gear.take_unread());
+                self.unread.extend(self.mirror.unread.take());
                 let (messages, unread) = messages::load();
                 self.unread.extend(unread);
                 running.home_state.messages = messages;
@@ -20337,6 +20480,7 @@ impl App {
                 self.remote_event(el, asked);
                 return;
             }
+            AppEvent::StreamDeck(_) if self.safety.copying_at_quit() => return,
             AppEvent::StreamDeck(told) => {
                 let _stall = stall::inside(stall::Doing::Command);
                 self.streamdeck_event(el, told);
@@ -20607,6 +20751,11 @@ impl App {
         // The screens may be in a slow graphics call. Skip drawing on the shared device
         // while they close so the window's thread can keep handling events.
         if self.stopping_output.is_some() && matches!(event, WindowEvent::RedrawRequested) {
+            return;
+        }
+        // Nothing is changed any more while the copy for a version that goes in is made: the notice
+        // says that the app closes once it is.
+        if self.safety.copying_at_quit() && safety_copy::app::by_hand(&event) {
             return;
         }
         repaints::event(|| {
@@ -20980,20 +21129,17 @@ impl App {
     ///
     /// On every system this is also where an end that did not come through the app's own Quit is
     /// caught (see `leave_at_once`). Once the app has left (its Quit, or the system ending it), a
-    /// settings change made since (an `sp` command answered on the way out) is still handed over
+    /// change made since (an `sp` command answered on the way out) is still handed over
     /// and written, every time.
     fn leaving(&mut self) {
-        // The copies of pictures no longer the backdrop go now; a backdrop not kept past the
-        // quit goes with them.
         let kept = self.running.as_ref().and_then(|r| backdrop::at_next_start(r.home_state.backdrop.clone()));
-        backdrop::sweep(kept.as_ref());
         if self.left {
-            self.hand_over_choices(Instant::now(), true);
-            self.hand_over_lists(true);
-            self.paced.flush(&self.writer);
+            self.hand_over_since();
             // With what the writer did meanwhile: a song or theme whose save failed is kept in Not
             // saved (after the app's Quit), never left unread.
             self.wait_for_saves();
+            self.keep_held_aside();
+            self.wait_for_savers();
             whole_file::keep_untold();
         } else {
             self.leave_at_once();
@@ -21001,6 +21147,10 @@ impl App {
         #[cfg(target_os = "linux")]
         drop(self.running.take());
         finish_replies();
+        // The copies of pictures no longer the backdrop go, last: the folder may not answer. A
+        // backdrop not kept past the quit goes with them.
+        gear::here::stand_still("backdrops");
+        backdrop::sweep(kept.as_ref());
     }
 
     /// The pass the loop makes before it sleeps: what is due is done, and the loop is told how
@@ -21622,21 +21772,51 @@ fn keep_in_not_saved(name: &str, ending: &str, bytes: &[u8]) -> std::io::Result<
     let folder = bible_store::data_dir()
         .map(|dir| dir.join("Not saved"))
         .ok_or_else(|| std::io::Error::other("no library folder"))?;
-    std::fs::create_dir_all(&folder)?;
+    keep_aside_in(&folder, name, ending, bytes, whole_file::write_new)
+}
+
+/// [`keep_in_not_saved`], in the "Not saved" folder given, each new file made by `write`.
+fn keep_aside_in(
+    folder: &std::path::Path,
+    name: &str,
+    ending: &str,
+    bytes: &[u8],
+    write: fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(folder)?;
     let when = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H.%M.%S");
-    write_beside(&folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes)
+    write_beside(folder, &format!("{} {when}", pack::safe_file_name(name)), ending, bytes, write)
 }
 
 /// How long after a quit was stopped another goes ahead (`App::quit_asked`).
 const QUIT_ANYWAY: Duration = Duration::from_secs(5 * 60);
 
-/// Whether the library's "Not saved" folder can take the copies a quit keeps there: a file of a
-/// megabyte, more than any song's, is written and deleted again. The folder is made for the copies
-/// only: without it, the library's own folder is tried.
+/// How long a quit waits to know whether there is room ([`room_in_not_saved`]), with the window and the
+/// screens as they are.
+const ROOM_WITHIN: Duration = Duration::from_secs(2);
+
+/// Whether the library's "Not saved" folder can take the copies a quit keeps there ([`try_room`]).
+/// Tried on a thread of its own, as a network folder may never answer: no answer in time stops no
+/// quit, which then closes the screens and waits for the saves.
 fn room_in_not_saved() -> std::io::Result<()> {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("room to save".to_owned()).spawn(move || {
+        gear::here::stand_still("room");
+        let _ = tell.send(try_room());
+    })?;
+    // (Not said in the log: it may be in the same folder, and the screens are still up.)
+    told.recv_timeout(ROOM_WITHIN).unwrap_or(Ok(()))
+}
+
+/// The file [`try_room`] writes: blanks, and left behind only if the app ends as it does.
+pub(crate) const ROOM_TRIED: &str = ".room.part";
+
+/// A file of a megabyte, more than any song's, is written and deleted again. The "Not saved" folder
+/// is made for the copies only: without it, the library's own folder is tried.
+fn try_room() -> std::io::Result<()> {
     let library = bible_store::data_dir().ok_or_else(|| std::io::Error::other("no library folder"))?;
     let kept = library.join("Not saved");
-    let file = if kept.is_dir() { kept } else { library }.join(".room.part");
+    let file = if kept.is_dir() { kept } else { library }.join(ROOM_TRIED);
     let tried = std::fs::File::create(&file).and_then(|mut file| {
         std::io::Write::write_all(&mut file, &vec![b' '; 1 << 20])?;
         file.sync_all()
@@ -21646,11 +21826,17 @@ fn room_in_not_saved() -> std::io::Result<()> {
 }
 
 /// Writes `bytes` into `folder` as `<base>.<ending>`, or with the first number free after it.
-fn write_beside(folder: &std::path::Path, base: &str, ending: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+fn write_beside(
+    folder: &std::path::Path,
+    base: &str,
+    ending: &str,
+    bytes: &[u8],
+    write: fn(&std::path::Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     for n in 1..=99 {
         let more = if n == 1 { String::new() } else { format!(" {n}") };
         let file = folder.join(format!("{base}{more}.{ending}"));
-        match whole_file::write_new(&file, bytes) {
+        match write(&file, bytes) {
             Ok(()) => return Ok(file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -22485,6 +22671,12 @@ fn main() -> ExitCode {
         stamps,
         outside: outside_changes::OutsideChanges::default(),
         writer: {
+            let proxy = std::sync::Mutex::new(waker.clone());
+            gear::here::wake_with(move || {
+                if let Ok(proxy) = proxy.lock() {
+                    let _ = proxy.send_event(AppEvent::Saved);
+                }
+            });
             let proxy = waker.clone();
             writer::Writer::start(move || {
                 let _ = proxy.send_event(AppEvent::Saved);
@@ -22494,7 +22686,7 @@ fn main() -> ExitCode {
         held_themes: Vec::new(),
         kept_aside: (Vec::new(), Vec::new()),
         retries: writer::Retries::default(),
-        kept_failed: Vec::new(),
+        kept_failed: writer::KeptFailed::default(),
         quit_stopped: None,
         media_cycle: None,
         folder_notes: media::FolderNotes::default(),
@@ -22544,6 +22736,7 @@ fn main() -> ExitCode {
         capture_done: false,
         moved_to: None,
         home_timing: applog::Timing::new("operator window drawings"),
+        slow_saves: writer::Slow::default(),
         quitting: None,
         stopping_output: None,
         #[cfg(target_os = "macos")]
@@ -22553,6 +22746,7 @@ fn main() -> ExitCode {
         #[cfg(windows)]
         end_session_asked: false,
         left: false,
+        hurried: false,
         woke_for_nothing: false,
     };
     if !app.options.list_displays && !repaired_lyrics.is_empty() {
@@ -22684,7 +22878,14 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("made");
         for ending in [crate::load::SONG_EXTENSION, "sptheme"] {
             let kept = ["one", "two", "three"].map(|words| {
-                super::write_beside(&folder, "Twin 2026-12-22 10.00.00", ending, words.as_bytes()).expect("kept")
+                super::write_beside(
+                    &folder,
+                    "Twin 2026-12-22 10.00.00",
+                    ending,
+                    words.as_bytes(),
+                    super::whole_file::write_new,
+                )
+                .expect("kept")
             });
             let names = kept.each_ref().map(|file| file.file_name().unwrap().to_string_lossy().into_owned());
             let named = |more: &str| format!("Twin 2026-12-22 10.00.00{more}.{ending}");

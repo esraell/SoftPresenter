@@ -497,6 +497,11 @@ pub fn write(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a new file"))
 }
 
+/// [`write`], to the settings file at `path`.
+pub fn write_at(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write(path.parent().unwrap_or(Path::new("")), bytes)
+}
+
 /// A settings file others may read (copied in, or made by hand) is made this user's alone.
 fn keep_private(path: &Path) {
     #[cfg(unix)]

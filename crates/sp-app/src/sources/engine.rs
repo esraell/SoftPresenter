@@ -48,13 +48,12 @@ impl Sources {
         let here: Option<Running> = here::load(&settings, computer.as_deref());
         let elsewhere = here.is_none() && !loaded.sources.is_empty();
         let here = here.unwrap_or_default();
-        let saved = sink.clone();
         let sources = Sources {
             sink: Arc::new(Tracker { out: sink, clock: clock.clone(), states: Mutex::new(HashMap::new()) }),
             clock,
             limits: Limits::USUAL,
             inner: Mutex::new(Inner { configs: Vec::new(), gates: HashMap::new() }),
-            saver: Saver::new(settings, What::Sources, computer, config::write, move || saved.saved()),
+            saver: Saver::new(settings, What::Sources, computer, config::write_at),
             unread: Mutex::new(loaded.unread),
             elsewhere: AtomicBool::new(elsewhere),
         };
@@ -184,8 +183,13 @@ impl Sources {
     }
 
     /// Waits until what was changed is on the disk.
+    #[cfg(test)]
     pub fn wait_saved(&self) {
         self.saver.wait();
+    }
+
+    pub fn saver(&self) -> &Saver {
+        &self.saver
     }
 
     /// Starts `config`'s thread, or says it's paused.
@@ -206,12 +210,12 @@ impl Sources {
     }
 
     fn save(&self, inner: &Inner) {
-        self.saver.save(Some(config::to_bytes(&inner.configs)), running(inner));
+        self.saver.save(Some(config::to_bytes(&inner.configs)), &running(inner));
     }
 
     /// Only which run here: the settings, which other computers may share, aren't written again.
     fn save_running(&self, inner: &Inner) {
-        self.saver.save(None, running(inner));
+        self.saver.save(None, &running(inner));
     }
 }
 

@@ -217,6 +217,19 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   full disk), quitting is stopped once and the notices say so; quit again within five minutes, the
   app goes without those changes. A log-out or the Dock's Quit isn't stopped. A song deleted, or read again
   from its file, is no longer tried.
+  The outputs, the live values' sources, the mixer's settings and AirPlay's go the same way,
+  each saved on a thread of its own (`gear::here::Saver`). What another computer with the library
+  saved in the meantime is kept beside the file before a later try goes over it, except the
+  mixer's: each computer has its own settings of its desk.
+  On a Mac and Windows the screens close before SoftPresenter waits for these to be saved, however slow
+  the library's folder is. A quit waits until they are, on a Mac the Dock's Quit and a log-out too. After
+  ten seconds the log says which it still waits for; a song, a theme or a list too (fifty at most), once
+  their saving stands still, not while a long import is still being written. With SoftPresenter's own Quit
+  a notice says it too, while the Dock's Quit and a log-out leave the window no moment to say anything. If the app is ended before they are saved, the next start names them.
+  When Windows ends the session, or the system tells the app to stop (SIGTERM), it waits ten seconds for
+  these four, all together, and the next start names what wasn't saved by then. The next start can name
+  them only where this run's note could be written: on Windows and Linux it is in the library's folder,
+  as the log is, so nothing is named if that folder is the one that doesn't answer.
 - **A settings file that can't be read is kept** (`whole_file.rs`). If the screens, the settings
   (`preferences.json`, with the transition), the playlists, the libraries, the media bin and
   media playlists, the audio playlists, the macros, the timers, the messages, the props, the
@@ -227,8 +240,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   ones, and the notices say so once, in trouble's amber, with where the copy is ("SoftPresenter
   couldn't read its screen settings, so it started with new ones. The old file is kept as …");
   the log says why. A file that isn't there yet is the usual settings, and nothing is said. One
-  the app can neither read nor keep aside (another program has it open, which the notice says in
-  plain words, or every name for a copy is taken) is told, and **never saved over until the app
+  whose bytes the app can't have (another program has it open, a disk that fails for a moment) stays
+  where it is, as nothing says that it is damaged; it, and a damaged one that can't be kept aside
+  (every name for a copy is taken), is told, and **never saved over until the app
   starts again**, even once the app could write there: what is in it may be the church's real
   settings. So is one the app isn't allowed to open (macOS kept it out of Documents), which only
   the log names at the start, as what keeps the app out is said once; the first change that
@@ -4859,7 +4873,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 
 - What is set up here, and the outputs and the live values' sources, is said when it couldn't be
   saved (a full disk, a disk pulled out): once in the notices, and in the command's reply (the
-  warning `not_saved`). It holds until SoftPresenter quits, and goes with the next change saved.
+  warning `not_saved`). SoftPresenter keeps trying to save it, and says when it is; the ATEM's
+  settings hold until SoftPresenter quits, and are saved with the next change.
 - **An ATEM.** Settings › Integrations › ATEM connects to a Blackmagic ATEM switcher by its
   address. Its page shows the model, the video standard, whether its keyer suits SoftPresenter's
   fill and key, and whether the graphics are on air; `sp atem` also says what is on program and

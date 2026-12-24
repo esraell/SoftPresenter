@@ -732,6 +732,11 @@ fn tidy_leftovers(
             if !meta.is_file() || !unchanged_for(&meta, now, LEFT_FOR) {
                 continue;
             }
+            // Only blanks, to see if there is room.
+            if file_name(&path) == crate::ROOM_TRIED {
+                found.push(path);
+                continue;
+            }
             let written = |path: &Path| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
             let saved_since = matches!((written(&target), written(&path)), (Some(target), Some(left)) if target > left);
             if target.is_file() && saved_since {
@@ -760,13 +765,23 @@ fn tidy_leftovers(
     }
 }
 
-/// The file a half-written one was to become: `services.json` for `services.json.part`, and
-/// `<song>.sppres` for `.<song>.sppres.saving`. `None` for any other file.
+/// The file a half-written one was to become: `services.json` for `services.json.part`,
+/// `<song>.sppres` for `.<song>.sppres.saving`, and `outputs.json` for `.outputs.json.123.part`, with
+/// the number of the program that wrote it (`whole_file::replace_note`), or for
+/// `.outputs.json.123-456-0.part`, with a time and a try too (`outputs::config::write`,
+/// `sources::config::write`). `None` for any other file.
 fn becomes(path: &Path) -> Option<PathBuf> {
     let name = file_name(path);
     let real = match name.strip_suffix(".saving") {
         Some(saving) => saving.strip_prefix('.')?,
-        None => name.strip_suffix(".part")?,
+        None => {
+            let real = name.strip_suffix(".part")?;
+            let noted = real.strip_prefix('.').and_then(|real| real.rsplit_once('.'));
+            let by_number = |number: &str| {
+                number.split('-').all(|part| !part.is_empty() && part.bytes().all(|digit| digit.is_ascii_digit()))
+            };
+            noted.filter(|(_, number)| by_number(number)).map_or(real, |(real, _)| real)
+        }
     };
     (!real.is_empty()).then(|| path.with_file_name(real))
 }
@@ -1113,13 +1128,21 @@ mod tests {
         write(&library.join("services.json.part"), "{");
         old(&library.join("services.json.part"));
         write(&library.join("services.json"), "{}");
+        write(&library.join(".outputs.json.4321-567890-0.part"), "{");
+        old(&library.join(".outputs.json.4321-567890-0.part"));
+        write(&library.join("outputs.json"), "{}");
+        write(&library.join(crate::ROOM_TRIED), "    ");
         // A save cut short with no real file, and one newer than its real file: both stay.
+        write(&library.join(".mixer.json.4321.part"), "{");
+        write(&library.join(".sources.json.4321-567890-1.part"), "{");
         write(&library.join("Songs/.b.sppres.saving"), &song_naming(&format!("{USED}.png")));
         write(&library.join("Themes/x.sptheme"), &sp_model::Theme::builtin().to_json());
         write(&library.join("Themes/x.sptheme.part"), "{");
         write(&library.join(format!("Images/{USED}.png")), "picture");
         let (outcome, moved) = tidy(&library, month_on());
-        assert_eq!(moved, [".a.sppres.saving", ".opening-pack-2", "services.json.part"], "{outcome:?}");
+        let outputs = ".outputs.json.4321-567890-0.part";
+        let all = [".a.sppres.saving", ".opening-pack-2", outputs, ".room.part", "services.json.part"];
+        assert_eq!(moved, all, "{outcome:?}");
         assert!(library.join(format!("Images/{USED}.png")).is_file(), "named by a kept save cut short");
         let log = outcome.log_lines().join("\n");
         let (songs, themes) = (Path::new("Songs"), Path::new("Themes"));
@@ -1130,7 +1153,9 @@ mod tests {
         );
         assert!(log.contains(&kept), "{log}");
         assert!(log.contains(&format!("kept {}", themes.join("x.sptheme.part").display())), "{log}");
-        assert_eq!(outcome.notice().as_deref(), Some("Tidied the library: 3 leftover files went to the Trash."));
+        assert!(log.contains("kept .mixer.json.4321.part: a save of mixer.json was cut short"), "{log}");
+        assert!(log.contains("kept .sources.json.4321-567890-1.part: a save of sources.json was cut short"), "{log}");
+        assert_eq!(outcome.notice().as_deref(), Some("Tidied the library: 5 leftover files went to the Trash."));
         // A day or less old, they are left alone.
         let library = self::library("leftovers-new");
         std::fs::create_dir_all(library.join(".opening-pack-3")).unwrap();
@@ -1220,6 +1245,11 @@ mod tests {
         }
         assert_eq!(becomes(Path::new("/l/Songs/.a.sppres.saving")), Some(PathBuf::from("/l/Songs/a.sppres")));
         assert_eq!(becomes(Path::new("/l/media.json.part")), Some(PathBuf::from("/l/media.json")));
+        for number in ["4321", "4321-567890-0"] {
+            let part = format!("/l/.outputs.json.{number}.part");
+            assert_eq!(becomes(Path::new(&part)), Some(PathBuf::from("/l/outputs.json")), "{part}");
+        }
+        assert_eq!(becomes(Path::new("/l/.x.json.part")), Some(PathBuf::from("/l/.x.json")));
         assert_eq!(becomes(Path::new("/l/a.saving")), None);
         assert_eq!(size_words(500), "1 KB");
         assert_eq!(size_words(34 * 1024 * 1024), "34 MB");

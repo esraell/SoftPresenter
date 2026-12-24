@@ -673,6 +673,7 @@ mod tests {
         assert!(!run_line(&mut outputs, "add folder /srv/x", Asked::Computer).ok, "no other word for a kind");
         assert!(!run_line(&mut outputs, "add osc 10.0.0.2:9 --frobnicate", Asked::Computer).ok);
         outputs.stop();
+        outputs.saver().wait();
         let loaded = config::load(&folder);
         assert_eq!(loaded.outputs.len(), 1, "saved");
         assert_eq!(loaded.outputs[0].id, "files-1");
@@ -716,6 +717,7 @@ mod tests {
         assert!(outputs.configs[1].from_page);
         assert_eq!(run_line(&mut outputs, "list", Asked::Computer).data[1]["from_page"], true);
         outputs.stop();
+        outputs.saver().wait();
         let loaded = config::load(&folder);
         assert_eq!(loaded.outputs.iter().map(|output| output.from_page).collect::<Vec<_>>(), [false, true], "kept");
         let _ = std::fs::remove_dir_all(&folder);
@@ -758,6 +760,7 @@ mod tests {
         assert_eq!(kept.as_deref(), Some(secret.as_str()));
         // Never in the settings file, never in a list.
         outputs.stop();
+        outputs.saver().wait();
         let file = std::fs::read_to_string(config::path_in(&folder)).expect("saved");
         assert!(!file.contains(&secret));
         let listed = run_line(&mut outputs, "list", Asked::Computer);

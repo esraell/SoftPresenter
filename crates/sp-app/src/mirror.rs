@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::control::Reply;
+use crate::gear::here::Saver;
 use crate::i18n::{quoted, t, tf};
 use crate::mirror_sound::DeviceSound;
 use crate::outside::Waiting;
@@ -1160,6 +1161,10 @@ fn coded_decoder(turn: u64, frames: sp_video::LiveFrames, shared: &Arc<Shared>, 
 /// What the app does with mirrored screens.
 pub struct Mirror {
     saved: Saved,
+    /// Writes them (none in a run with no data folder, nor in a test).
+    saver: Option<Saver>,
+    /// The settings file, if it was there and couldn't be read: to be said.
+    pub unread: Option<crate::whole_file::Unread>,
     /// A quiet run: the helper is never told to announce itself.
     quiet: bool,
     shared: Arc<Shared>,
@@ -1232,13 +1237,30 @@ impl Mirror {
     /// helper listens on this computer only (127.0.0.1) and announces nothing, so a test copy
     /// never shows up on anyone's phone.
     pub fn open(quiet: bool) -> Mirror {
-        // A file that is there but can't be opened or isn't text is one that can't be read.
-        let file = settings_file().and_then(|file| match std::fs::read(file) {
-            Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
-            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(String::new()),
+        settings_file().map_or_else(|| Mirror::with(Saved::default(), quiet), |file| Mirror::at(file, quiet))
+    }
+
+    /// One that keeps its settings in `file`.
+    fn at(file: PathBuf, quiet: bool) -> Mirror {
+        use crate::whole_file::{What, read, replace_in_folder};
+        let text = read(&file, What::Settings, |text| {
+            serde_json::from_str::<Saved>(text).map(|_| text.to_owned()).map_err(|error| error.to_string())
         });
-        Mirror::with(Saved::read(file.as_deref()), quiet)
+        let (text, unread) = match text {
+            // One that is there but can't be opened: off, and nothing is saved over it.
+            Ok(None) if file.try_exists().unwrap_or(true) => (Some(String::new()), None),
+            Ok(text) => (text, None),
+            Err(unread) => (Some(String::new()), Some(unread)),
+        };
+        let aside = unread.as_ref().is_some_and(|unread| unread.kept.is_ok());
+        let saver = Some(Saver::new(file, What::Settings, None, replace_in_folder));
+        let mirror = Mirror { saver, unread, ..Mirror::with(Saved::read(text.as_deref()), quiet) };
+        // A damaged one, kept aside: there is no file, and the next start would take that for never set
+        // up here. (One whose bytes couldn't be had is still there for the next start.)
+        if aside {
+            mirror.save();
+        }
+        mirror
     }
 
     /// One with nothing kept, for a test.
@@ -1256,6 +1278,8 @@ impl Mirror {
     fn with(saved: Saved, quiet: bool) -> Mirror {
         Mirror {
             saved,
+            saver: None,
+            unread: None,
             quiet,
             shared: Arc::default(),
             room: None,
@@ -1279,12 +1303,13 @@ impl Mirror {
     }
 
     fn save(&self) {
-        let Some(file) = settings_file() else { return };
-        let Ok(text) = serde_json::to_vec_pretty(&self.saved) else { return };
-        let beside = file.with_extension("json.new");
-        if std::fs::write(&beside, text).and_then(|()| std::fs::rename(&beside, &file)).is_err() {
-            crate::applog::problem("mirror", "Could not save the AirPlay settings.");
+        if let (Some(saver), Ok(text)) = (&self.saver, serde_json::to_vec_pretty(&self.saved)) {
+            saver.save_shared(text);
         }
+    }
+
+    pub(crate) fn saver(&self) -> Option<&Saver> {
+        self.saver.as_ref()
     }
 
     /// The name devices see: the one written, or this computer's. A Room box goes by its room's
@@ -3084,11 +3109,77 @@ mod tests {
         }
     }
 
+    /// What another computer with the library saved of AirPlay since the app started is kept beside the
+    /// file before the first save here goes over it.
+    #[test]
+    fn the_first_save_keeps_what_another_computer_changed_since_the_start() {
+        let dir = crate::whole_file::tests::TestDir::new("mirror-elsewhere");
+        let file = dir.0.join("mirror.json");
+        let saved = |name: &str| serde_json::to_vec(&Saved { name: name.to_owned(), ..Saved::default() }).unwrap();
+        std::fs::write(&file, saved("Church")).unwrap();
+        let mut mirror = Mirror::at(file.clone(), true);
+        assert_eq!((mirror.name().as_str(), mirror.unread.is_none()), ("Church", true));
+        std::fs::write(&file, saved("The other computer's")).unwrap();
+        mirror.saved.name = "Ours".to_owned();
+        mirror.save();
+        mirror.saver().unwrap().wait();
+        let now: Saved = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(now.name, "Ours");
+        let kept: Vec<_> = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(crate::whole_file::CHANGED_ELSEWHERE))
+            .map(|entry| std::fs::read(entry.path()).unwrap())
+            .collect();
+        assert_eq!(kept, [saved("The other computer's")]);
+    }
+
+    /// Settings that can't be read are kept aside and told, and count as switched off by somebody, at the
+    /// next start too, when that file is no longer there.
+    #[test]
+    fn settings_that_cant_be_read_are_kept_and_stay_switched_off() {
+        let dir = crate::whole_file::tests::TestDir::new("mirror-unread");
+        let file = dir.0.join("mirror.json");
+        std::fs::write(&file, "{\"on\":tr").unwrap();
+        for unread in [true, false] {
+            let mirror = Mirror::at(file.clone(), true);
+            assert_eq!((mirror.unread.is_some(), mirror.saved.switch), (unread, Switch::SwitchedOff));
+            mirror.saver().unwrap().wait();
+        }
+        let kept = std::fs::read(dir.0.join("mirror (could not be read).json")).unwrap();
+        assert_eq!(kept, b"{\"on\":tr");
+    }
+
+    /// Settings that can't be had for a moment are off for this run only: the file stays as it is, with
+    /// its name and its switch.
+    #[cfg(unix)]
+    #[test]
+    fn settings_that_cant_be_had_for_a_moment_are_not_switched_off_for_good() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::whole_file::tests::TestDir::new("mirror-not-had");
+        let file = dir.0.join("mirror.json");
+        let saved = serde_json::to_vec(&Saved { name: "Hall".to_owned(), ..Saved::default() }).unwrap();
+        std::fs::write(&file, &saved).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The system's administrator reads every file: nothing to check then.
+        let shut = std::fs::read(&file).is_err();
+        let mirror = shut.then(|| Mirror::at(file.clone(), true));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Some(mirror) = mirror else { return };
+        assert_eq!(mirror.saved.switch, Switch::SwitchedOff);
+        mirror.save();
+        mirror.saver().unwrap().wait();
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
+    }
+
     /// `sp mirror` calls it AirPlay too.
     #[test]
     fn sp_mirror_says_airplay() {
         let mirror = Mirror {
             saved: Saved::default(),
+            saver: None,
+            unread: None,
             quiet: true,
             shared: Arc::default(),
             room: None,

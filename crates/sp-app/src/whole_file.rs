@@ -12,10 +12,12 @@
 //!   Windows can't open a folder to flush it), so a power cut leaves the old file or the new one,
 //!   never an empty or half-written one. A save that fails takes its half-written file away.
 //!
-//! A file the app isn't allowed to open (macOS kept it out of Documents) that can't be moved
-//! either is left where it is, and only the log says so at the start: what keeps the app out is
+//! A file whose bytes the app never got is left where it is: nothing says that it is damaged, and the
+//! next start may read it. One the app isn't allowed to open (macOS kept it out of Documents) is only
+//! in the log at the start: what keeps the app out is
 //! said once elsewhere (`library_folder.rs`), not once for each settings file. One that can't be
-//! opened for another reason (another program has it open), or can't be read, and can't be moved
+//! opened or read for another reason (another program has it open, a disk that fails for a moment), or
+//! a damaged one that can't be moved,
 //! is told, saying the old file couldn't be kept. Either way **no save goes over it for the rest
 //! of the run** ([`refuses`]), even once the app could write there (the operator lets it into
 //! Documents, the other program lets the file go): what is in it may be the church's real
@@ -33,7 +35,10 @@
 //! 5.4 ms a file, 10.8 ms with its folder. So none is written on the window's thread or the
 //! screens': every one goes to the library's writer (`writer.rs`), which flushes a folder once
 //! after a run of files into it, and the small settings files are paced (`writer::Paced`), so a
-//! slider dragged doesn't write one at every step.
+//! slider dragged doesn't write one at every step. The outputs', the sources', the mixer's and
+//! AirPlay's each have a thread of their own (`gear::here::Saver`), and say a save that fails as
+//! the library's writer does ([`trying_again`], [`saved_now`]). The ATEM's is saved at once, as it
+//! is changed ([`save_now`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -230,10 +235,10 @@ pub fn tell(notices: &mut crate::notices::Notices, unread: impl IntoIterator<Ite
     }
 }
 
-/// Reads a settings file whole: `Ok(None)` when there is none. One that is there but can't be
-/// read, isn't text, or that `parse` refuses (with a reason, for the log) is kept aside and comes
-/// back as the [`Unread`] to tell the operator. One the app isn't allowed to open that can't be
-/// moved either is `Ok(None)` too, said only in the log (see the module's notes). One that is
+/// Reads a settings file whole: `Ok(None)` when there is none. One that isn't text, or that `parse`
+/// refuses (with a reason, for the log), is kept aside and comes back as the [`Unread`] to tell the
+/// operator. One whose bytes can't be had stays where it is, and comes back as that too, but for one the
+/// app isn't allowed to open: `Ok(None)`, said only in the log (see the module's notes). One that is
 /// there and neither read nor kept aside is never saved over this run ([`refuses`]).
 pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, String>) -> Result<Option<T>, Unread> {
     let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
@@ -250,7 +255,15 @@ pub fn read<T>(path: &Path, what: What, parse: impl FnOnce(&str) -> Result<T, St
         }
         Err(e) => {
             let refused = e.kind() == std::io::ErrorKind::PermissionDenied;
-            return match set_aside(path, None, &format!("{name} could not be read ({e}).")) {
+            let why = format!("{name} could not be read ({e}).");
+            // A folder of that name is no settings file, and would be in every save's way.
+            let kept = if std::fs::metadata(path).is_ok_and(|there| there.is_dir()) {
+                set_aside(path, None, &why)
+            } else {
+                crate::applog::problem("settings", &format!("{why} It stays as it is, and isn't saved over."));
+                Err(crate::notices::write_problem(&e))
+            };
+            return match kept {
                 Err(_) if refused => {
                     leave_unread(path, false);
                     Ok(None)
@@ -505,8 +518,12 @@ fn let_old_copies_go(path: &Path, kept: &Path) {
 
 /// What the operator is still to be told of files saved outside the window's thread: a save refused
 /// ([`save_refused`]) or that failed (`gear::here`), and a file changed elsewhere
-/// ([`keep_changed_elsewhere`]).
-static UNSAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// ([`keep_changed_elsewhere`]), each an error; and one saved after all.
+static UNSAID: Mutex<Vec<Result<String, String>>> = Mutex::new(Vec::new());
+
+fn unsaid() -> std::sync::MutexGuard<'static, Vec<Result<String, String>>> {
+    UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// For the settings files the library's writer doesn't save (the mixer's, the ATEM's, the
 /// sources' and the outputs'): why a save of `path` is refused this run ([`refuses`]), a sentence;
@@ -522,14 +539,26 @@ pub fn save_refused(path: &Path, what: What) -> Option<String> {
     Some(what.not_saved(&std::io::Error::other(not_read_reason())))
 }
 
-/// Keeps something to tell the operator until the window's thread takes it ([`take_unsaid`]).
-pub fn say(said: String) {
-    UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(said);
+/// Keeps a problem to tell the operator until the window's thread takes it ([`take_unsaid`]).
+pub fn say(problem: String) {
+    unsaid().push(Err(problem));
+}
+
+/// The same for what is saved after all, once that it wasn't was said.
+pub fn say_saved(said: String) {
+    unsaid().push(Ok(said));
+}
+
+/// Takes back a problem not told yet; false when it was.
+pub fn unsay(problem: &str) -> bool {
+    let mut unsaid = unsaid();
+    let at = unsaid.iter().position(|said| said.as_ref().is_err_and(|said| said == problem));
+    at.map(|at| unsaid.remove(at)).is_some()
 }
 
 /// What was kept for the notices, once.
-pub fn take_unsaid() -> Vec<String> {
-    std::mem::take(&mut *UNSAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+pub fn take_unsaid() -> Vec<Result<String, String>> {
+    std::mem::take(&mut *unsaid())
 }
 
 /// Where this computer keeps what the last saves of a quit had to tell, for the next start: with its
@@ -542,7 +571,7 @@ fn untold_file() -> Option<PathBuf> {
 /// kept for the next start ([`untold`]).
 pub fn keep_untold() {
     if let Some(file) = untold_file() {
-        keep_untold_in(&file, take_unsaid());
+        keep_untold_in(&file, take_unsaid().into_iter().filter_map(Result::err).collect());
     }
 }
 
@@ -575,17 +604,34 @@ fn take_untold(file: &Path) -> Vec<String> {
     said
 }
 
-/// Saves a small settings file whole, at once: for the mixer's and the ATEM's, which are saved
-/// only when somebody changes a setting of theirs. Never over a file the start could neither read
-/// nor keep aside. The error is a sentence.
+/// Saves a small settings file whole, at once: for the ATEM's, saved only when somebody changes
+/// one, who is answered with the error. Never over a file the start could neither read nor keep
+/// aside. The error is a sentence.
 pub fn save_now(path: &Path, what: What, bytes: &[u8]) -> Result<(), String> {
     if let Some(refused) = save_refused(path, what) {
         return Err(refused);
     }
-    path.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| replace_note(path, bytes))
-        .map_err(|error| what.not_saved(&error))
+    replace_in_folder(path, bytes).map_err(|error| what.not_saved(&error))
+}
+
+/// [`replace_note`], its folder made if it isn't there.
+pub fn replace_in_folder(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    replace_note(path, bytes)
+}
+
+/// What the operator is told, once, of a save that failed (`problem`) and is tried again.
+pub fn trying_again(problem: &str) -> String {
+    let then = t(
+        "notices.save.trying_again",
+        "SoftPresenter tries again in a moment; if it still can't when it quits, it keeps the change in the library's Not saved folder.",
+    );
+    format!("{problem} {then}")
+}
+
+/// What the operator is told once a save that failed is written.
+pub fn saved_now(name: &str) -> String {
+    tf("notices.save.saved_now", "{name} is saved now.", &[("name", name)])
 }
 
 /// [`read`], with the usual value when there is no file or it was kept aside.
@@ -654,7 +700,7 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// [`write_new`], to a file only its user may read (made so, never changed after).
-fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_new_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg_attr(not(unix), expect(unused_mut, reason = "only Unix has a mode to set"))]
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
@@ -953,6 +999,47 @@ pub mod tests {
         assert!(!path.exists());
     }
 
+    /// A file whose bytes can't be had for a moment is no damaged one: it stays where it is, no save goes
+    /// over it this run, and the next start reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_bytes_cant_be_had_stays_where_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TestDir::new("not-had");
+        let path = dir.0.join("timers.json");
+        std::fs::write(&path, "[]").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The system's administrator reads every file: nothing to check then.
+        let shut = std::fs::read(&path).is_err();
+        let unread = shut.then(|| read(&path, What::Timers, |_| -> Result<u32, String> { Ok(1) }));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Some(unread) = unread else { return };
+        assert!(!matches!(unread, Ok(Some(_))), "{unread:?}");
+        assert!(refuses(&path));
+        assert_eq!(std::fs::read(&path).unwrap(), b"[]");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
+    }
+
+    /// The same for another reason than leave (here a link that leads round to itself, which nobody can
+    /// open): the start tells it, and that no save goes over it, so the first save refused says no more.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_nobody_can_open_stays_where_it_is_and_the_start_tells_it() {
+        let dir = TestDir::new("round");
+        let path = dir.0.join("timers.json");
+        std::os::unix::fs::symlink("timers.json", &path).unwrap();
+        let error = std::fs::read(&path).expect_err("it leads nowhere");
+        assert_ne!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let unread = read(&path, What::Timers, |_| -> Result<u32, String> { Ok(1) }).expect_err("told");
+        assert_eq!(unread.kept, Err(crate::notices::write_problem(&error)));
+        assert!(refuses(&path));
+        let done = saved(settings_save(path.clone(), What::Timers, b"[1]".to_vec()));
+        assert!(refused_as_not_read(&done, What::Timers), "{done:?}");
+        assert_eq!(std::fs::read_link(&path).unwrap(), Path::new("timers.json"), "as it was");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "nothing beside it");
+        assert_eq!(refusal(&path), None, "the start's notice said so already");
+    }
+
     /// A file the app isn't allowed to open that can't be moved either (its folder can't be
     /// changed) is left as it is, and not told: no save can go over it. One that can't be opened
     /// for another reason is told, saying it couldn't be kept.
@@ -1104,10 +1191,12 @@ pub mod tests {
     /// Takes what is kept for the notices and `ours` picks out: other tests keep theirs in the same
     /// list, and they stay in it.
     pub fn take_unsaid_of(ours: impl Fn(&str) -> bool) -> Vec<String> {
-        let mut unsaid = UNSAID.lock().unwrap();
-        let (taken, others) = std::mem::take(&mut *unsaid).into_iter().partition(|said| ours(said));
+        let mut unsaid = unsaid();
+        let (taken, others): (Vec<_>, Vec<_>) = std::mem::take(&mut *unsaid)
+            .into_iter()
+            .partition(|said| ours(said.as_ref().unwrap_or_else(|problem| problem)));
         *unsaid = others;
-        taken
+        taken.into_iter().map(|said| said.unwrap_or_else(|problem| problem)).collect()
     }
 
     /// Those that name something in `folder`.
@@ -1291,8 +1380,11 @@ pub mod tests {
             let (Some((mixer, no_mixer_told)), Some((atem, no_atem_told))) = (mixer, atem) else { return };
             assert!(mixer.address.is_empty() && atem.address.is_empty());
             assert_eq!((no_mixer_told, no_atem_told), (None, None), "said only in the log so far");
+            let saver = crate::mixer::store::saver(&files[0].1, None);
+            saver.save_gear(&mixer, (false, false));
+            saver.wait();
             let refused = [
-                crate::mixer::store::save(Some(&files[0].1), &mixer, None).expect_err("refused"),
+                saver.saving().done().expect("done").expect_err("refused"),
                 crate::atem::save(Some(&files[1].1), &atem, None).expect_err("refused"),
             ];
             let unsaid = take_unsaid_of(|said| refused.iter().any(|refused| refused == said));
@@ -1319,6 +1411,7 @@ pub mod tests {
             let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
             let unread = read(&path, What::Screens, |_| -> Result<u32, String> { Ok(1) }).expect_err("told");
             assert_eq!(unread.kept, Err("another program has the file open".to_owned()));
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1, "it stays, and nothing is beside it");
             drop(held);
             let done = saved(settings_save(path.clone(), What::Screens, b"{}".to_vec()));
             assert!(refused_as_not_read(&done, What::Screens), "{done:?}");

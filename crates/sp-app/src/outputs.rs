@@ -344,9 +344,8 @@ impl Outputs {
             output.paused = !here.has(&output.id);
         }
         let hub = Arc::new(Hub::new(Box::new(wake)));
-        let saved = hub.clone();
         let mut outputs = Outputs {
-            saver: Saver::new(settings, What::Outputs, computer, config::write, move || (saved.wake)()),
+            saver: Saver::new(settings, What::Outputs, computer, config::write_at),
             unread: loaded.unread,
             elsewhere,
             configs: loaded.outputs,
@@ -373,11 +372,10 @@ impl Outputs {
         self.hub.clone()
     }
 
-    /// Stops every output (at quit), once its settings are saved.
+    /// Stops every output (at quit). Its settings may still be on their way to the disk ([`Saver`]).
     pub fn stop(&mut self) {
         self.stopped = true;
         self.sync();
-        self.saver.wait();
         for held in std::mem::take(&mut self.held) {
             (held.send)(Reply::failed(crate::i18n::t(
                 "outputs.test_quit",
@@ -468,13 +466,17 @@ impl Outputs {
         std::mem::take(&mut self.hub.told.lock().unwrap_or_else(PoisonError::into_inner).notices)
     }
 
+    pub fn saver(&self) -> &Saver {
+        &self.saver
+    }
+
     fn save(&self) {
-        self.saver.save(Some(config::to_bytes(&self.configs)), self.running());
+        self.saver.save(Some(config::to_bytes(&self.configs)), &self.running());
     }
 
     /// Only which run here: the settings, which other computers may share, aren't written again.
     fn save_running(&self) {
-        self.saver.save(None, self.running());
+        self.saver.save(None, &self.running());
     }
 
     /// The outputs that run at this computer.
@@ -777,15 +779,20 @@ mod tests {
             let reply = outputs.command(&words, Asked::Computer);
             assert!(reply.ok, "{line}: {}", reply.text);
         };
+        // As a computer that quits: stopped, and saved.
+        let stopped = |outputs: &mut Outputs| {
+            outputs.stop();
+            outputs.saver().wait();
+        };
         let mut church = at(Some("church"));
         run(&mut church, "add osc 127.0.0.1:9 --rate 5");
         assert!(church.feed().listening());
-        church.stop();
+        stopped(&mut church);
         for told in [true, false] {
             let mut office = at(Some("office"));
             assert!(!office.feed().listening(), "never switched on there");
             assert_eq!(office.elsewhere, told, "said once");
-            office.stop();
+            stopped(&mut office);
         }
         let mut office = at(Some("office"));
         run(&mut office, "set osc-1 rate=9");
@@ -793,18 +800,18 @@ mod tests {
         run(&mut office, "resume osc-1");
         assert!(office.feed().listening());
         run(&mut office, "pause osc-1");
-        office.stop();
+        stopped(&mut office);
         let shared = std::fs::read_to_string(config::path_in(&folder)).expect("saved");
         assert!(!shared.contains("paused"), "not for every computer: {shared}");
         let mut church = at(Some("church"));
         assert!(church.feed().listening() && !church.elsewhere, "still on at the first");
         assert_eq!(church.configs[0].rate, Some(9), "with the change");
-        church.stop();
+        stopped(&mut church);
         // A computer that can't be told from others: on until it quits.
         let mut unknown = at(None);
         run(&mut unknown, "resume osc-1");
         assert!(unknown.feed().listening());
-        unknown.stop();
+        stopped(&mut unknown);
         assert!(!at(None).feed().listening());
         let _ = std::fs::remove_dir_all(&folder);
     }

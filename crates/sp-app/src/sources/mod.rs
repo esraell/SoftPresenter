@@ -53,8 +53,6 @@ pub trait ValueSink: Send + Sync {
     /// answer again, "not modified", a file unchanged, or a stream still open. At most about
     /// once a second.
     fn still_good(&self, _source: &str, _paths: &Paths, _at: SystemTime) {}
-    /// A save of the sources' settings is done, or failed.
-    fn saved(&self) {}
 }
 
 /// Where a source's values go: the paths it set.

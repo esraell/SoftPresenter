@@ -71,6 +71,7 @@
   "remote.not_written": "Die Datei {file} konnte nicht geschrieben werden: {error}",
   "remote.forget.not_saved": "Vergessene Geräte werden jetzt abgewiesen, aber die Fernsteuerung konnte das nicht speichern. {error}. SoftPresenter versucht es gleich noch einmal; gelingt es auch beim Beenden nicht, werden sie beim nächsten Öffnen möglicherweise wieder eingelassen.",
   "remote.off.not_saved": "Die Fernsteuerung ist jetzt aus, aber das konnte nicht gespeichert werden. {error}. SoftPresenter versucht es gleich noch einmal; gelingt es auch beim Beenden nicht, ist die Fernsteuerung beim nächsten Öffnen möglicherweise wieder an.",
+  "remote.on.not_saved": "Die Fernsteuerung ist jetzt an, aber das konnte nicht gespeichert werden. {error}. SoftPresenter versucht es gleich noch einmal; gelingt es auch beim Beenden nicht, ist die Fernsteuerung beim nächsten Öffnen möglicherweise aus.",
   "remote.no_random": "Die Zufallsquelle des Systems hat nicht geantwortet.",
   "remote.paired.unnamed": "Ein gekoppeltes Gerät",
   "remote.password.needs": "Ein Passwort braucht mindestens {n} Zeichen (Buchstaben, Ziffern oder Sonderzeichen).",

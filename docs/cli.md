@@ -2888,7 +2888,8 @@ what kind of refusal it is, in a word a script can match ([below](#codes-and-exi
 AirPlay tile was made but AirPlay is still off, and `not_saved` when a
 change was made in the app but isn't on the disk: its song's file changed outside the app, so it
 isn't saved over it, or the settings of the mixer, the switcher, the live values' sources or the
-outputs couldn't be saved (a full disk, say), so the change holds until SoftPresenter quits
+outputs couldn't be saved (a full disk, say), so the change holds for now and SoftPresenter goes on
+trying to save it, but the switcher's only with its next change
 (the reply is ok, and `data.applied` is true: don't make the change again). A change from the
 command line also gives `data.state`: `version`, the number of the last event said (the `seq` of
 [Remote Control's events](remote-api.md)), which every change moves on, and `token`, as `status`

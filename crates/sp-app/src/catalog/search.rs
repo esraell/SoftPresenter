@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::fold::fold;
+use super::fold::{compare_titles, fold};
 use super::store::{Catalog, Entry, LangIndex};
 
 /// One catalog song a search found.
@@ -53,8 +53,8 @@ impl Catalog {
     /// first lines of its sections. The songs whose title is what was typed come first, then
     /// those whose title starts with it, then those with every word in the title, then the rest;
     /// within each, songs of the languages in `prefer` (in that order) before others, then by
-    /// title. A song in `skip` (those already in the library, by key) is left out. Languages
-    /// that aren't downloaded add nothing.
+    /// title, a number in it by what it counts (2 before 10). A song in `skip` (those already in
+    /// the library, by key) is left out. Languages that aren't downloaded add nothing.
     pub fn search(&self, typed: &str, limit: usize, prefer: &[String], skip: &HashSet<String>) -> Found {
         let indexes: Vec<Arc<LangIndex>> =
             self.installed().iter().filter_map(|lang| self.index(lang).ok().flatten()).collect();
@@ -99,7 +99,8 @@ pub fn search_indexes(
     let total = matched.len();
     // The best few only: a partial sort, then the few put in order.
     let order = |a: &(Rank, usize, &Entry, &str), b: &(Rank, usize, &Entry, &str)| {
-        (a.0, a.1, &a.2.title, &a.2.key).cmp(&(b.0, b.1, &b.2.title, &b.2.key))
+        let by_title = || compare_titles(&a.2.title, &b.2.title).then_with(|| a.2.key.cmp(&b.2.key));
+        (a.0, a.1).cmp(&(b.0, b.1)).then_with(by_title)
     };
     if matched.len() > limit {
         if limit > 0 {

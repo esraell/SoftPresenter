@@ -182,10 +182,9 @@ pub fn load(path: Option<&Path>, computer: Option<&str>) -> (Settings, Option<Un
     (settings, kept.unread)
 }
 
-/// Keeps the settings as `computer`'s own. The error is a sentence.
-pub fn save(path: Option<&Path>, settings: &Settings, computer: Option<&str>) -> Result<(), String> {
-    let Some(path) = path else { return Ok(()) };
-    here::save(path, What::Mixer, computer, settings, (settings.connect, settings.automations))
+/// What saves the settings at `path`, and as `computer`'s own.
+pub fn saver(path: &Path, computer: Option<&str>) -> here::Saver {
+    here::Saver::new(path.to_path_buf(), What::Mixer, computer.map(str::to_owned), crate::whole_file::replace_in_folder)
 }
 
 /// Whether an address is on the studio's own network: a private, loopback or link-local one.
@@ -280,7 +279,8 @@ mod tests {
         let mut settings = Settings { address: "192.168.1.20".to_owned(), ..Settings::default() };
         settings.allow.mutes = true;
         settings.names.insert(Strip::Input(1), "Pastor".to_owned());
-        save(Some(&path), &settings, Some("here")).expect("save");
+        // Written once it is dropped.
+        saver(&path, Some("here")).save_gear(&settings, (false, false));
         assert_eq!(load(Some(&path), Some("here")), (settings, None));
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("\"ch1\": \"Pastor\""), "{text}");
@@ -299,7 +299,7 @@ mod tests {
             What::Mixer,
             &good,
             |path| load(Some(path), None).1,
-            |path| save(Some(path), &Settings::default(), None).expect("saved"),
+            |path| saver(path, None).save_gear(&Settings::default(), (false, false)),
         );
     }
 
