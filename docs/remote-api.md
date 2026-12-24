@@ -1388,7 +1388,7 @@ that is lost keeps the last picture for 4 seconds, then the page shows nothing, 
 every 6 seconds.
 
 `now` carries for them, beside what it had: `song_credits`, `message_text`, `value_numbers`,
-`value_data`, and each timer's `kind`, `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and `local_offset_seconds`.
+`value_data`, and each timer's `number`, `kind`, `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and `local_offset_seconds`.
 
 ### On this computer: the listener
 
@@ -1955,7 +1955,7 @@ other than they do, and like them it never ticks: a time running says when it st
              "audio": null, "audio_started_at": null,
              "message": null, "message_text": null, "props": [], "stage_message": null,
              "audience_on": true, "stage_on": true,
-             "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000,
+             "timers": {"…": {"number": 1, "name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000,
                               "kind": {"type": "countdown", "seconds": 1800}, "days": [], "overrun": false, "by_itself": false, "on_screen": true,
                               "held_seconds": null, "local_offset_seconds": null}},
              "values": {"speaker": "Pastor Lee", "offering": "$1,250"}, "value_numbers": {"offering": 1250}}}
@@ -1973,7 +1973,7 @@ other than they do, and like them it never ticks: a time running says when it st
   for a video; `audio` (the track) and `audio_started_at`; `stage_message`, the stage's message
   while it is up.
 - `audience_on`, `stage_on`: whether those screens show anything.
-- `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
+- `timers`, by id: `number` (its place in the app's list, from 1), `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
   `total_ms` for one with an end, and its `kind`, `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and
   `local_offset_seconds` as the `timers` part has them. `values`, by name: the words the screens
   show for it; `value_numbers`, by name: the number itself, for a value that is one;

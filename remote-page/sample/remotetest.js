@@ -231,11 +231,15 @@
     // The app's own test (messages.rs) has the same rows: what is typed, and what the screens show (here with each timer's seconds in place of its time)
     const had = { timers: DOC.timers, messages: DOC.messages, open: state.msgOpen, draft: state.quickDraft, message: state.message }, wrong = [];
     try {
-      DOC.timers = [['Sermon', 60], ['sermon', 120], ['Part 1: Talk', 180], ['A}B', 240], ['A', 300], ['Walk  In', 360], ['Twin', 420], ['Twin', 480], ['Проповедь', 540]].map(([name, left], n) => ({ id: 'tk' + n, name, kind: 'down', start: left, left, run: false }));
+      DOC.timers = [['Sermon', 60], ['sermon', 120], ['Part 1: Talk', 180], ['A}B', 240], ['A', 300], ['Walk  In', 360], ['Twin', 420], ['Twin', 480], ['Проповедь', 540], ['Λογος', 600]].map(([name, left], n) => ({ id: 'tk' + n, name, kind: 'down', start: left, left, run: false }));
       for (const [typed, want] of [['{Clock} {clock} {CLOCK} { Clock }', 'C C C C'], ['{Timer: Sermon} {timer:Sermon} {TIMER : Sermon }', '60 60 60'], ['{Timer: sermon} {Timer: SERMON}', '120 60'], ['{timer:part 1: talk}', '180'],
-        ['{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}', '240 300 300, 300'], ['{timer:walk in}{timer:Twin}', '360420'], ['{timer:проповедь}', '540'], ['In {Timer: Gone} now{timer:}{Timer: }', 'In  now'],
+        ['{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}', '240 300 300, 300'], ['{timer:walk in}{timer:Twin}', '360420'], ['{timer:проповедь}', '540'], ['{timer:ΛΟΓΟΣ}', '600'], ['In {Timer: Gone} now{timer:}{Timer: }', 'In  now'],
         ['{sic} {Clocks} {Timer} {Timer Sermon} {} {', '{sic} {Clocks} {Timer} {Timer Sermon} {} {'], ['{Timer: Sermon', '{Timer: Sermon'], ['{Timer: oops {Clock} {{Clock}}', '{Timer: oops C {C}']]) {
         const got = fillMessage(typed, () => 'C', t => String(t.left)); if (got !== want) wrong.push(`${typed}: ${got}`); }
+      // Words made to be slow (64 KB of tokens never closed) are read in one pass; the bound is far above what that takes
+      DOC.timers = [...DOC.timers, ...['}'.repeat(999), '{timer:'.repeat(142)].map((name, n) => ({ id: 'tl' + n, name, kind: 'down', start: 1, left: 1, run: false }))]; const from = performance.now();
+      for (const slow of ['{timer:'.repeat(9000) + '}', '{timer:'.repeat(4600) + '}'.repeat(32000), '{'.repeat(64000)]) fillMessage(slow, () => 'C', () => 'T');
+      const took = Math.round(performance.now() - from); ok(`and words made to be slow don’t hold the page (${took} ms)`, took < 10000);
       ok(`are filled in as on the screens, in the old form too, and other braces stay ${wrong.join('; ')}`, !wrong.length);
       DOC.messages = [{ id: 'mt1', name: 'Soon', text: 'In {timer:Gone}', leaves: 0, look: 'Band' }, { id: 'mt2', name: 'Talk', text: 'In {timer:Sermon}', leaves: 0, look: 'Band' }];
       state.message = null; state.quickDraft = 'In {Timer: Gone}'; state.msgOpen = 'mt2'; click('tab:Messages'); if (q('[data-a="msgTo:screens"]')) click('msgTo:screens'); renderRight();
@@ -244,7 +248,7 @@
       const type = words => { const f = q('#quickMsg'); f.value = words; f.dispatchEvent(new Event('input', { bubbles: true })); };
       type('Welcome {sic}'); const without = says(); type('In {timer:Gone}'); ok('and it comes and goes as the words are typed', without === 1 && says() === 2); type('');
       const hint = () => { const f = q('[data-c="messageSet:mt2,text"]'); return f ? f.closest('label').title : ''; }, bad = [];
-      for (const code of ['de', 'es', 'ru', 'uk']) { await UI.set(code); await wait(60); if (/What the screens/.test(hint()) || !/\{Clock\}/.test(hint()) || !/\{Timer: /.test(hint()) || /There is no such timer/.test(q('#tabbody').textContent)) bad.push(`${code}: ${hint()}`); }
+      for (const code of ['de', 'es', 'ru', 'uk']) { await UI.set(code); await wait(60); if (/What the screens/.test(hint()) || !/\{Clock\}/.test(hint()) || !/\{Timer: Name\}/.test(hint()) || /There is no such timer/.test(q('#tabbody').textContent)) bad.push(`${code}: ${hint()}`); }
       ok(`the hint beside the words is in the app’s language, its {Clock} and {Timer: …} as they are typed ${bad.join('; ')}`, !bad.length);
     } finally { await UI.set('en'); DOC.timers = had.timers; DOC.messages = had.messages; state.msgOpen = had.open; state.quickDraft = had.draft; state.message = had.message; click('tab:Timers'); }
   });

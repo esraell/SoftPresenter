@@ -165,34 +165,65 @@ fn after_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
     start.eq_ignore_ascii_case(word).then(|| rest.trim_start())
 }
 
-/// The timer a typed name stands for: the first called exactly so, or else the first called so but
-/// for capitals and spaces.
-fn timer_called(timers: &[Timer], typed: &str) -> Option<usize> {
-    let plain = |name: &str| name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let typed = typed.trim();
-    timers.iter().position(|timer| timer.name.trim() == typed).or_else(|| {
-        let typed = plain(typed);
-        timers.iter().position(|timer| plain(&timer.name) == typed)
-    })
+/// The longest name of a timer looked for in a message, in characters. The cards show a name on one
+/// line, so no real one comes near it; and a phone may send 64 KB of `{timer:`, where each could
+/// otherwise be the start of a name as long as all that follows.
+const LONGEST_NAME: usize = 1000;
+
+/// A letter as names are compared: capitals the same, and the two small forms of the Greek sigma.
+fn plain_letter(letter: char) -> impl Iterator<Item = char> {
+    letter.to_lowercase().map(|letter| if letter == '\u{3c2}' { '\u{3c3}' } else { letter })
+}
+
+/// A timer's name as it is compared: its words with one space between them, in plain letters.
+fn plain_name(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().flat_map(plain_letter).collect()
+}
+
+/// Where the brace stands that ends a token, when the words before it are the timer called `plain`
+/// (a [`plain_name`]). It stops at the first letter that differs, and after [`LONGEST_NAME`].
+fn name_end(typed: &str, plain: &str) -> Option<usize> {
+    let mut wanted = plain.chars();
+    let (mut begun, mut space) = (false, false);
+    for (at, letter) in typed.char_indices().take(LONGEST_NAME) {
+        if letter.is_whitespace() {
+            space = begun;
+            continue;
+        }
+        if letter == '}' && wanted.as_str().is_empty() {
+            return Some(at);
+        }
+        if space && wanted.next() != Some(' ') {
+            return None;
+        }
+        (begun, space) = (true, false);
+        if plain_letter(letter).any(|letter| wanted.next() != Some(letter)) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The token `text` starts with (at its `{`), and the words after it. `None` for anything else in
-/// braces, which stays as it was typed.
-fn token<'a>(text: &'a str, timers: &[Timer]) -> Option<(Token, &'a str)> {
+/// braces, which stays as it was typed. `plain` has each timer's [`plain_name`].
+///
+/// A timer called exactly as typed is meant, or else the first called so but for capitals and
+/// spaces.
+fn token<'a>(text: &'a str, timers: &[Timer], plain: &[String]) -> Option<(Token, &'a str)> {
     let inside = text.strip_prefix('{')?;
     if let Some(rest) = after_word(inside, "clock").and_then(|rest| rest.strip_prefix('}')) {
         return Some((Token::Clock, rest));
     }
     let name = after_word(inside, "timer")?.strip_prefix(':')?;
-    // A timer may have a brace in its name: the token ends at the last one that makes a timer's name.
-    let most = timers.iter().map(|timer| timer.name.matches('}').count()).max().unwrap_or(0) + 1;
-    let ends = || name.match_indices('}').map(|(end, _)| end).take(most);
-    let shown = ends().filter_map(|end| Some((timer_called(timers, &name[..end])?, end))).last();
-    if let Some((timer, end)) = shown {
+    // A timer may have a brace in its name: the longest name that fits is the one meant.
+    let fits = plain.iter().enumerate().filter_map(|(at, plain)| Some((at, name_end(name, plain)?)));
+    let best =
+        fits.max_by_key(|(at, end)| (*end, timers[*at].name.trim() == name[..*end].trim(), std::cmp::Reverse(*at)));
+    if let Some((timer, end)) = best {
         return Some((Token::Timer(Some(timer)), &name[end + 1..]));
     }
     // One never closed ends at the next token's brace: no name of a timer, and typed words still.
-    let end = ends().next().filter(|end| !name[..*end].contains('{'))?;
+    let end = name.find(['{', '}']).filter(|end| name[*end..].starts_with('}'))?;
     Some((Token::Timer(None), &name[end + 1..]))
 }
 
@@ -202,12 +233,16 @@ fn token<'a>(text: &'a str, timers: &[Timer]) -> Option<(Token, &'a str)> {
 /// preview (`fillMessage` in `remote-page/src/core.js`) and the overlays (`filled` in
 /// `remote/overlay/overlay.js`) read them the same way.
 fn each_token(text: &str, timers: &[Timer], mut each: impl FnMut(Token) -> Option<String>) -> String {
+    if !text.contains('{') {
+        return text.to_owned();
+    }
+    let plain: Vec<String> = timers.iter().map(|timer| plain_name(&timer.name)).collect();
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('{') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let (typed, after, value) = match token(rest, timers) {
+        let (typed, after, value) = match token(rest, timers, &plain) {
             Some((token, after)) => (&rest[..rest.len() - after.len()], after, each(token)),
             None => ("{", &rest[1..], None),
         };
@@ -261,10 +296,12 @@ pub fn rename_timer(messages: &mut [Message], timers: &[Timer], index: usize, ne
 /// True when the words have a token whose value changes as time passes. Asked without the timers,
 /// so also for a timer that isn't there.
 pub fn has_tokens(text: &str) -> bool {
+    // A token has its end: what follows the last brace has none.
+    let text = text.rfind('}').map_or("", |last| &text[..=last]);
     text.match_indices('{').any(|(at, _)| {
-        let rest = &text[at..];
-        let timer = || after_word(&rest[1..], "timer").is_some_and(|rest| rest.starts_with(':') && rest.contains('}'));
-        matches!(token(rest, &[]), Some((Token::Clock, _))) || timer()
+        let inside = &text[at + 1..];
+        after_word(inside, "clock").is_some_and(|rest| rest.starts_with('}'))
+            || after_word(inside, "timer").is_some_and(|rest| rest.starts_with(':'))
     })
 }
 
@@ -463,6 +500,7 @@ mod tests {
             ("Twin", 420),
             ("Twin", 480),
             ("\u{41f}\u{440}\u{43e}\u{43f}\u{43e}\u{432}\u{435}\u{434}\u{44c}", 540),
+            ("\u{39b}\u{3bf}\u{3b3}\u{3bf}\u{3c2}", 600),
         ]
         .map(|(name, seconds)| Timer {
             kind: crate::timers::Kind::Countdown { seconds },
@@ -478,6 +516,7 @@ mod tests {
             ("{timer:part 1: talk}", "00:03:00"),
             ("{Timer: A}B} {Timer: A} {Timer: A}, {Timer: A}", "00:04:00 00:05:00 00:05:00, 00:05:00"),
             ("{timer:walk in}{timer:Twin}", "00:06:0000:07:00"),
+            ("{timer:\u{39b}\u{39f}\u{393}\u{39f}\u{3a3}}", "00:10:00"),
             ("{timer:\u{43f}\u{440}\u{43e}\u{43f}\u{43e}\u{432}\u{435}\u{434}\u{44c}}", "00:09:00"),
             // No such timer: nothing, never braces.
             ("In {Timer: Gone} now{timer:}{Timer: }", "In  now"),
@@ -509,6 +548,40 @@ mod tests {
         assert!(names_no_timer("{timer:sermon} {Timer: Gone}", &timers) && names_no_timer("{Timer:}", &timers));
     }
 
+    /// Words made to be slow (a phone may send 64 KB of them, and they are kept) are read in one
+    /// pass: when each `{timer:` was compared with all the words after it this took minutes. The
+    /// bound is far above what a pass takes on a slow computer.
+    #[test]
+    fn many_tokens_never_closed_are_read_in_one_pass() {
+        const LONG: usize = 64 * 1024;
+        let open = "{timer:";
+        let mut names: Vec<String> = (0..20).map(|n| format!("Timer {n}")).collect();
+        names.push("}".repeat(LONGEST_NAME - 1));
+        names.push(open.repeat(LONGEST_NAME / open.len()));
+        names.push(format!("a{}", "}".repeat(LONG)));
+        let timers: Vec<Timer> = names.into_iter().map(Timer::new).collect();
+        let from = Instant::now();
+        for text in [
+            format!("{}}}", open.repeat(LONG / open.len())),
+            open.repeat(LONG / open.len()),
+            format!("{}{}", open.repeat(LONG / 14), "}".repeat(LONG / 2)),
+            "{timer:}}}}}}}".repeat(LONG / 14),
+            format!("{}}}", "{timer: a ".repeat(LONG / 10)),
+            format!("{{timer:{}}}", " ".repeat(LONG)),
+            "{".repeat(LONG),
+        ] {
+            fill_in(&text, &timers, Instant::now(), 0, crate::clock::Reading::sample(false));
+            has_tokens(&text);
+            names_no_timer(&text, &timers);
+        }
+        assert!(from.elapsed() < std::time::Duration::from_secs(30), "{:?}", from.elapsed());
+        // The longest name still found, and one longer, which is no timer's.
+        let name = |long: usize| [Timer::new("n".repeat(long))];
+        let typed = |long: usize| format!("{{timer:{}}}", "N".repeat(long));
+        assert_eq!(timers_shown(&typed(LONGEST_NAME - 1), &name(LONGEST_NAME - 1)), [0]);
+        assert!(names_no_timer(&typed(LONGEST_NAME), &name(LONGEST_NAME)));
+    }
+
     /// The page's hint beside a message's words is in every language, with both tokens as the app
     /// reads them.
     #[test]
@@ -519,7 +592,10 @@ mod tests {
             page.split(hint).skip(1).filter_map(|rest| rest.split_once('"')).map(|(said, _)| said).collect();
         assert_eq!(said.len(), 4, "{said:?}");
         for said in said {
-            assert!(!said.starts_with("What") && said.contains(CLOCK_TOKEN) && said.contains("{Timer: "), "{said}");
+            assert!(
+                !said.starts_with("What") && said.contains(CLOCK_TOKEN) && said.contains(&timer_token("Name")),
+                "{said}"
+            );
             assert!(has_tokens(said) && said.matches('{').count() == 2, "{said}");
         }
     }

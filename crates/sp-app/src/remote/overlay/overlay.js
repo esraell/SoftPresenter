@@ -195,46 +195,46 @@
   /// exact name wins over one that differs in capitals or spaces, and a name may have a brace in it.
   /// Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
   function filled(text, now) {
-    const timers = Object.values(now.timers || {}).filter((timer) => typeof timer.name === "string");
-    const plain = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
-    const called = (typed) =>
-      timers.find((timer) => timer.name.trim() === typed.trim()) || timers.find((timer) => plain(timer.name) === plain(typed));
-    const most = Math.max(0, ...timers.map((timer) => timer.name.split("}").length - 1));
+    if (!text.includes("{")) return text;
+    const timers = timersOf(now);
+    const names = timers.map((timer) => plainName(timer.name));
+    const clockAt = /\{\s*clock\s*\}/iy;
+    const timerAt = /\{\s*timer\s*:/iy;
+    const brace = /[{}]/g;
     let out = "";
     let at = 0;
     for (;;) {
       const open = text.indexOf("{", at);
       if (open < 0) return out + text.slice(at);
       out += text.slice(at, open);
-      const rest = text.slice(open);
-      const time = /^\{\s*clock\s*\}/i.exec(rest);
-      if (time) {
+      clockAt.lastIndex = timerAt.lastIndex = open;
+      if (clockAt.test(text)) {
         out += new Date(serverNow()).toLocaleTimeString(language, { hour: "numeric", minute: "2-digit" });
-        at = open + time[0].length;
+        at = clockAt.lastIndex;
         continue;
       }
-      const head = /^\{\s*timer\s*:/i.exec(rest);
-      if (head) {
-        const from = head[0].length;
-        let end = from - 1;
-        let first = -1;
+      if (timerAt.test(text)) {
+        const from = timerAt.lastIndex;
+        let end = -1;
+        let exact = false;
         let found = null;
-        let stop = 0;
-        for (let n = 0; n <= most; n++) {
-          end = rest.indexOf("}", end + 1);
-          if (end < 0) break;
-          if (first < 0) first = end;
-          const timer = called(rest.slice(from, end));
-          if (timer) [found, stop] = [timer, end + 1];
-        }
+        // The longest name that fits, then the exact one, then the first.
+        names.forEach((plain, i) => {
+          const to = nameEnd(text, from, plain);
+          if (to < 0 || to < end) return;
+          const alike = timers[i].name.trim() === text.slice(from, to).trim();
+          if (to > end || (alike && !exact)) [end, exact, found] = [to, alike, timers[i]];
+        });
         if (found) {
           out += timerNow(found).text;
-          at = open + stop;
+          at = end + 1;
           continue;
         }
         // One never closed is typed words still.
-        if (first >= 0 && !rest.slice(from, first).includes("{")) {
-          at = open + first + 1;
+        brace.lastIndex = from;
+        const next = brace.exec(text);
+        if (next && next[0] === "}") {
+          at = next.index + 1;
           continue;
         }
       }
@@ -243,7 +243,44 @@
     }
   }
 
-  const namedTimers = (now) => Object.fromEntries(Object.values(now.timers || {}).map((timer) => [timer.name, timer]));
+  /// The longest name of a timer looked for in a message, in characters: no real one comes near it,
+  /// and without a bound words made to be slow would be (`LONGEST_NAME` in messages.rs).
+  const LONGEST_NAME = 1000;
+  const plainLetter = (c) => (c === "ς" ? "σ" : c.toLowerCase());
+  const plainName = (name) => [...name.trim().replace(/\s+/g, " ")].map(plainLetter).join("");
+  /// Where the brace stands that ends a token, when the words from `from` are the timer called
+  /// `plain`; -1 if they aren't. It stops at the first letter that differs.
+  function nameEnd(text, from, plain) {
+    let at = from;
+    let n = 0;
+    let begun = false;
+    let space = false;
+    for (let left = LONGEST_NAME; left && at < text.length; left--) {
+      const c = String.fromCodePoint(text.codePointAt(at));
+      if (/\s/.test(c)) {
+        space = begun;
+        at += c.length;
+        continue;
+      }
+      if (c === "}" && n === plain.length) return at;
+      if (space && plain[n++] !== " ") return -1;
+      begun = true;
+      space = false;
+      const letter = plainLetter(c);
+      if (!plain.startsWith(letter, n)) return -1;
+      n += letter.length;
+      at += c.length;
+    }
+    return -1;
+  }
+
+  /// The timers in the order of the app's list; `now` has them by id.
+  const timersOf = (now) =>
+    Object.values(now.timers || {})
+      .filter((timer) => typeof timer.name === "string")
+      .sort((a, b) => (a.number || 0) - (b.number || 0));
+  /// By name, the first of two called the same.
+  const namedTimers = (now) => Object.fromEntries(timersOf(now).reverse().map((timer) => [timer.name, timer]));
 
   // ---- The layers ----------------------------------------------------------------------
 

@@ -561,7 +561,7 @@ impl crate::App {
     /// `playlist_end`, `continuous_off`), `next_song`, `next_slide`, `next_group`, `next_words`;
     /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
     /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
-    /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
+    /// `stage_on`; `timers` (by id: `number` in the list, `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
     /// `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds`, `local_offset_seconds` as the `timers` part has
     /// them), `values` (by name: the words the screens show), `value_numbers` (by name: a number's own value)
     /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
@@ -609,7 +609,8 @@ impl crate::App {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|timer| {
+            .enumerate()
+            .filter_map(|(at, timer)| {
                 let kind = &timer["kind"];
                 let total_ms = match kind["type"].as_str() {
                     Some("countdown") => kind["seconds"].as_u64().map(|seconds| seconds * 1000),
@@ -617,6 +618,7 @@ impl crate::App {
                     _ => None,
                 };
                 let entry = json!({
+                    "number": at + 1,
                     "name": timer["name"],
                     "started_at": timer["started_at"],
                     "counted_ms": timer["counted_ms"],

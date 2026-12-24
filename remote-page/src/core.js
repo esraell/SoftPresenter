@@ -791,19 +791,36 @@ function showMessage(id, quiet) { const m = byId(DOC.messages, id); state.messag
 // A message's words with {Clock} and {Timer: Name} filled in, in any case and with or without spaces, by the app's own rule (each_token
 // in crates/sp-app/src/messages.rs; the overlays' is `filled` in remote/overlay/overlay.js). A timer's exact name wins over one that differs in
 // capitals or spaces, and a name may have a brace in it. Nothing stands for a timer that isn't there. Anything else in braces stays as typed.
+const LONGEST_NAME = 1000;      // in characters: no real name comes near it, and without a bound words made to be slow would be (the app's LONGEST_NAME)
+const plainLetter = c => c === 'ς' ? 'σ' : c.toLowerCase(), plainName = s => [...s.trim().replace(/\s+/g, ' ')].map(plainLetter).join('');
+// Where the brace stands that ends a token, when the words from `from` are the timer called `plain`; -1 if they aren't. It stops at the first letter that differs.
+function nameEnd(text, from, plain) {
+  let at = from, n = 0, begun = false, space = false;
+  for (let left = LONGEST_NAME; left && at < text.length; left--) {
+    const c = String.fromCodePoint(text.codePointAt(at));
+    if (/\s/.test(c)) { space = begun; at += c.length; continue; }
+    if (c === '}' && n === plain.length) return at;
+    if (space && plain[n++] !== ' ') return -1;
+    begun = true; space = false; const letter = plainLetter(c); if (!plain.startsWith(letter, n)) return -1;
+    n += letter.length; at += c.length;
+  }
+  return -1;
+}
 function fillMessage(text, clock, value, gone = () => '') {
-  const plain = s => s.trim().replace(/\s+/g, ' ').toLowerCase(), most = Math.max(0, ...DOC.timers.map(t => t.name.split('}').length - 1));
-  const called = typed => DOC.timers.find(t => t.name.trim() === typed.trim()) || DOC.timers.find(t => plain(t.name) === plain(typed));
+  if (!text.includes('{')) return text;
+  const names = DOC.timers.map(t => plainName(t.name)), clockAt = /\{\s*clock\s*\}/iy, timerAt = /\{\s*timer\s*:/iy, brace = /[{}]/g;
   let out = '', at = 0;
   for (;;) {
     const open = text.indexOf('{', at); if (open < 0) return out + text.slice(at);
-    out += text.slice(at, open); const rest = text.slice(open), time = /^\{\s*clock\s*\}/i.exec(rest), head = /^\{\s*timer\s*:/i.exec(rest);
-    if (time) { out += clock(); at = open + time[0].length; continue; }
-    if (head) {
-      const from = head[0].length; let end = from - 1, first = -1, found = null, stop = 0;
-      for (let n = 0; n <= most; n++) { end = rest.indexOf('}', end + 1); if (end < 0) break; if (first < 0) first = end; const t = called(rest.slice(from, end)); if (t) { found = t; stop = end + 1; } }
-      if (found) { out += value(found); at = open + stop; continue; }
-      if (first >= 0 && !rest.slice(from, first).includes('{')) { out += gone(); at = open + first + 1; continue; }      // one never closed is typed words still
+    out += text.slice(at, open); clockAt.lastIndex = timerAt.lastIndex = open;
+    if (clockAt.test(text)) { out += clock(); at = clockAt.lastIndex; continue; }
+    if (timerAt.test(text)) {
+      const from = timerAt.lastIndex; let end = -1, exact = false, found = null;      // the longest name that fits, then the exact one, then the first
+      names.forEach((plain, i) => { const to = nameEnd(text, from, plain); if (to < 0 || to < end) return;
+        const same = DOC.timers[i].name.trim() === text.slice(from, to).trim(); if (to > end || (same && !exact)) { end = to; exact = same; found = DOC.timers[i]; } });
+      if (found) { out += value(found); at = end + 1; continue; }
+      brace.lastIndex = from; const next = brace.exec(text);
+      if (next && next[0] === '}') { out += gone(); at = next.index + 1; continue; }      // one never closed is typed words still
     }
     out += '{'; at = open + 1;
   }
