@@ -765,6 +765,9 @@ impl Worker {
             (false, false) => &self.flags.plays,
         };
         let began = Instant::now();
+        // Asked before the check: a new FFmpeg may come in meanwhile, and what the older one couldn't
+        // play is then looked at again.
+        let ffmpeg = (self.tools.ffmpeg)();
         let check = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.tools.check)(&job.path, stop)))
             .unwrap_or(Check { picture: Err(Why::Unfinished), sound: Sound::None });
         if self.quitting() {
@@ -825,7 +828,7 @@ impl Worker {
             told: before.map(|kept| kept.told).unwrap_or_default(),
             anew: false,
             holds: true,
-            ffmpeg: (self.tools.ffmpeg)(),
+            ffmpeg,
             used: true,
         };
         self.found_of(&kept, job.library);

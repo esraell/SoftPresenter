@@ -460,7 +460,9 @@ On Windows, the app's own FFmpeg is kept in `%LOCALAPPDATA%\SoftPresenter\ffmpeg
 checked at each start by the programs' SHA-256s, and copied there from beside the program or
 fetched where it isn't the app's own; once checked, the lookup (`sp_video::ffmpeg`) tries it
 first, before the program's own folder. `ffmpeg.part` beside it holds a copy or a fetch under
-way, and is gone once it is over. A test copy with `SOFTPRESENTER_FFMPEG_FETCH_URL` uses
+way, and is gone once it is over. `ffmpeg.next` holds a fetched one waiting to go in,
+because the older one in `ffmpeg` was in use; that one is never deleted while it has both
+programs. A test copy with `SOFTPRESENTER_FFMPEG_FETCH_URL` uses
 `ffmpeg/` in its data folder instead.
 
 On Windows, with 256 song files or more, `songs-at-start.cache` holds a copy of the text of every song file,

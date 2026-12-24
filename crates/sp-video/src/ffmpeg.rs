@@ -154,8 +154,9 @@ fn shown_name(path: &Path) -> String {
 /// Why an AV1 video can't be played where nothing decodes it, after its name, and what to do.
 pub const NO_AV1: &str = "this computer can't play AV1 video. Save it as H.264 (.mp4) and add it again.";
 
-/// What is said of a video FFmpeg gave no picture of, for which it `said` this. The app's own FFmpeg
-/// decodes AV1 only on the graphics chip (docs/licences/ffmpeg.md), and many computers' chips can't.
+/// What is said of a video FFmpeg gave no picture of, for which it `said` this. An FFmpeg
+/// without dav1d (docs/licences/ffmpeg.md says which of the app's own have it) decodes AV1 only on
+/// the graphics chip, and many computers' chips can't.
 fn unplayable(name: &str, said: &str) -> String {
     if av1_needs_a_chip(said) {
         format!("{name}: {NO_AV1}")
