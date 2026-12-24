@@ -4046,7 +4046,8 @@ body.md3 .media-h > .mh-pick:first-child { flex: 0 1 auto; min-width: 64px; over
 }
 @media (--phone) {
   body.ph2.ph-set #slides.settings .st-out.main { min-height: 60px !important; height: auto !important; grid-row: auto !important; grid-column: auto !important; align-content: center; }
-  body.ph2.ph-set #slides.settings select.sel, body.ph2 #sheet select { -webkit-appearance: none; appearance: none; height: 44px; min-height: 44px; padding: 0 34px 0 14px; border-radius: 12px; background: var(--key) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23aaa' stroke-width='2'%3E%3Cpath d='M1 1.500l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center; color: var(--ink); font-size: 16px; border: 0; }
+  /* the arrow is drawn with gradients: the page's policy refuses a picture written into the stylesheet (data:) */
+  body.ph2.ph-set #slides.settings select.sel, body.ph2 #sheet select { -webkit-appearance: none; appearance: none; height: 44px; min-height: 44px; padding: 0 34px 0 14px; border-radius: 12px; background: linear-gradient(45deg, transparent 50%, #aaa 50%) right 18px center / 6px 6px no-repeat, linear-gradient(135deg, #aaa 50%, transparent 50%) right 12px center / 6px 6px no-repeat, var(--key); color: var(--ink); font-size: 16px; border: 0; }
 }
 @media (--phone) { body.ph2[data-ph="slides"] .ph-view button { min-width: 46px; } }
 

@@ -262,6 +262,8 @@
     const media = [...document.styleSheets].flatMap(sh => { try { return [...sh.cssRules]; } catch { return []; } }).filter(r => r.media).map(r => r.media.mediaText);
     const phone = media.filter(m => m.includes('max-width: 720px'));
     ok('every phone rule holds for a phone held sideways too', phone.length > 50 && phone.every(m => m.includes(SIDE) && SHORT.every(x => m.includes(x))));
+    { const pick = document.createElement('select'); $('sheet').append(pick); const im = getComputedStyle(pick).backgroundImage; pick.remove();
+      ok('a choice in a sheet has its arrow, and no picture the page’s policy refuses', !(document.body.classList.contains('ph2') && matchMedia(PH_QUERY).matches) || (/gradient/.test(im) && !/data:/.test(im))); }
     ok('the page’s own phone test says so too', typeof PH_QUERY === 'string' && PH_QUERY.includes('(max-width: 720px)') && PH_QUERY.includes(SIDE) && SHORT.every(x => PH_QUERY.includes(x)));
     ok('a tablet never counts: only a screen whose short side is at most 500 px', phone.every(m => m.split(',').filter(q => q.includes(SIDE)).every(q => SHORT.some(x => q.includes(x)))));
     ok('a phone that says it can hover counts as well: no rule asks for hover', [PH_QUERY, ...media.filter(m => m.includes('orientation: landscape'))].every(m => !m.includes('hover')));
