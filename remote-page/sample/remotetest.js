@@ -1650,6 +1650,45 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
     ok('connecting by itself it says the same name, by which the app tells it that it was disconnected; after Connect Again another', hellos.length === 3 && hellos.every(p => /^\w{8,64}$/.test(p)) && hellos[0] !== hellos[1] && hellos[1] === hellos[2]);
     await until(() => !REMOTE.waiting.size);
   });
+  await run('Back after the phone’s lock', async () => {
+    // The page's timers stand still while a phone is locked, and nobody tells it that its connection died meanwhile.
+    if (REMOTE.status !== 'on') { REMOTE.hold = false; remoteConnect(); } await until(() => REMOTE.status === 'on' && !REMOTE.waiting.size);
+    const Real = FixtureSocket, made = []; let net = 'up';      // up: a new connection opens; refused: it is closed before it opens; silent: nothing is ever heard of it
+    FixtureSocket = class extends Real {
+      constructor() { super(); made.push(this); if (net === 'up') return; const how = net; let st = 0; this.shutOut = true;
+        Object.defineProperty(this, 'readyState', { get: () => st, set: v => { if (v === 3) st = 3; } }); if (how === 'refused') setTimeout(() => this.close(1006), 5); }
+      dispatchEvent(e) { return this.shutOut && e.type === 'open' ? true : super.dispatchEvent(e); } };
+    const wake = (type = 'visibilitychange') => type === 'visibilitychange' ? document.dispatchEvent(new Event(type)) : type === 'pageshow' ? window.dispatchEvent(new PageTransitionEvent(type, { persisted: true })) : window.dispatchEvent(new Event(type));
+    const dead = () => { const ws = REMOTE.socket; ws.send = () => {}; ws.emit = () => {}; return ws; }, back = ws => REMOTE.status === 'on' && !!REMOTE.socket && REMOTE.socket !== ws;
+    const one = () => made.filter(x => x.readyState !== 3).length <= 1, took = async (f, ms) => { const t = Date.now(); return await until(f, ms) ? Date.now() - t : Infinity; };
+    try {
+      { const ws = REMOTE.socket, sends = []; ws.send = text => { sends.push(JSON.parse(text)); return Real.prototype.send.call(ws, text); };
+        for (let n = 0; n < 5; n++) wake(); await wait(1800); wake('online'); await wait(100); delete ws.send;
+        const asked = sends.filter(m => m.type === 'command');
+        ok('a connection that lives is asked once each time, with something that changes nothing, and kept', asked.length === 2 && asked.every(m => m.args.join(' ') === 'status' && !('sent' in m)) && REMOTE.socket === ws && !made.length && REMOTE.status === 'on'); }
+      for (const type of ['visibilitychange', 'online', 'pageshow']) { const ws = dead(); REMOTE.lastBeat = Date.now(); wake(type); const t = await took(() => back(ws), 2600);
+        ok(`a connection that died is noticed in a second and a half (${type})`, t > 1200 && t < 2300 && ws.readyState === 3 && one()); }
+      { const ws = dead(), was = Object.getOwnPropertyDescriptor(document, 'visibilityState'), n = made.length; Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+        try { wake(); await wait(1800); ok('going out of sight asks nothing and drops nothing', REMOTE.socket === ws && made.length === n); } finally { if (was) Object.defineProperty(document, 'visibilityState', was); else delete document.visibilityState; }
+        REMOTE.retry = 8000; REMOTE.since = Date.now() - 60000; ws.close(1006); await wait(100); wake();
+        ok('waiting eight seconds for its next try, it tries at once', await took(() => back(ws), 1000) < 400 && made.length === n + 1 && one()); }
+      { net = 'refused'; REMOTE.since = Date.now() - 60000; REMOTE.socket.close(1006); const n = made.length; for (let k = 0; k < 60; k++) { wake(); await wait(50); }
+        ok('shown and hidden quickly it tries no more than once a second', made.length - n >= 2 && made.length - n <= 5 && one());
+        net = 'up'; await until(() => REMOTE.status === 'on', 9000); }
+      { net = 'silent'; REMOTE.since = Date.now() - 60000; const n = made.length, ws = REMOTE.socket; REMOTE.retry = 8000; ws.close(1006); wake(); await wait(100); const first = REMOTE.socket;
+        await wait(2300); ok('a try that hangs after waking is given up in two seconds, and the next one sent', made.length === n + 2 && first.readyState === 3 && one());
+        await wait(2000); const third = REMOTE.socket; await wait(2300);
+        ok('the third has its usual time, for a slow network', made.length === n + 3 && REMOTE.socket === third && third.readyState === 0);
+        net = 'up'; third.close(1006); await until(() => REMOTE.status === 'on', 9000); }
+      { // a room phone asks whether it is still known before it tries again: that goes first
+        const ws = REMOTE.socket, n = made.length; REMOTE.socket = null; REMOTE.status = 'lost'; let stopped = 0; REMOTE.asking = { since: Date.now(), stop: { abort: () => { stopped++; } } };
+        wake(); await wait(100); const young = stopped; REMOTE.asking.since -= 60000; wake(); await wait(100);
+        ok('a room phone’s own question goes before a try, and one left from before the lock is given up', made.length === n && young === 0 && stopped === 1);
+        REMOTE.asking = null; REMOTE.socket = ws; REMOTE.status = 'on'; renderTop(); }
+      { const n = made.length; REMOTE.socket.close(4000); await wait(50); wake(); await wait(1200); ok('disconnected at the computer, it stays so', made.length === n && REMOTE.status === 'stopped'); click('remoteAgain'); await until(() => REMOTE.status === 'on'); }
+    } finally { FixtureSocket = Real; net = 'up'; if (REMOTE.status !== 'on') { REMOTE.status = 'connecting'; if (!REMOTE.socket) remoteConnect(); await until(() => REMOTE.status === 'on', 9000); } }
+    await until(() => !REMOTE.waiting.size);
+  });
   await run('Pictures, videos and video inputs from this device', async () => {
     const X = window.XMLHttpRequest, pick = window.pickFiles, wasBin = REMOTE.parts.bin, wasInputs = REMOTE.parts.inputs, posts = [];
     const change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
