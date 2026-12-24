@@ -128,9 +128,10 @@ fn an_import_of_the_files_takes_the_pair_once_and_names_the_songs_left_out() {
         let files = |paths: &[PathBuf]| -> Vec<PathBuf> {
             crate::load::files_to_import(paths).into_iter().map(|(file, _)| file).collect()
         };
-        assert_eq!(files(&[words.clone(), songs.clone()]), [songs.clone()]);
+        let the_songs = std::slice::from_ref(&songs);
+        assert_eq!(files(&[words.clone(), songs.clone()]), the_songs);
         assert_eq!(files(std::slice::from_ref(&words)), [words]);
-        assert_eq!(files(std::slice::from_ref(&tree.0)), [songs.clone()], "a folder chosen");
+        assert_eq!(files(std::slice::from_ref(&tree.0)), the_songs, "a folder chosen");
         let mut titles = Vec::new();
         let cautions = crate::load::read_songbook_file_each(&songs, &|| false, &mut |song, book| {
             assert_eq!(book, None);
