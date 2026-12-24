@@ -615,7 +615,7 @@ mod tests {
 
     /// Outputs in a folder of their own, their secrets in a test store there.
     fn outputs(name: &str) -> (Outputs, std::path::PathBuf) {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-{name}-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-outputs-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let mut outputs = Outputs::start(folder.clone(), || {});

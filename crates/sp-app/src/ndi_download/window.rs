@@ -585,7 +585,7 @@ mod tests {
     use super::*;
 
     fn fresh(name: &str) -> NdiDownload {
-        let data = std::env::temp_dir().join(format!("softpresenter-ndi-window-{name}-{}", std::process::id()));
+        let data = crate::test_folder::folder().join(format!("softpresenter-ndi-window-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
         let mut download = NdiDownload { data: Some(data), ..NdiDownload::default() };
         download.open(Place::Settings);

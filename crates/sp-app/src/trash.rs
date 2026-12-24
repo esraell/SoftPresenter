@@ -290,7 +290,7 @@ mod freedesktop {
         use super::*;
 
         fn folder(name: &str) -> PathBuf {
-            let at = std::env::temp_dir().join(format!("sp-trash-{name}-{}", std::process::id()));
+            let at = crate::test_folder::folder().join(format!("sp-trash-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&at);
             std::fs::create_dir_all(&at).unwrap();
             at.canonicalize().unwrap()

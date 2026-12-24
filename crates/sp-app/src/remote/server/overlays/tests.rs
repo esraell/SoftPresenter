@@ -85,7 +85,7 @@ impl Drop for Test {
 }
 
 fn start_test(name: &str) -> Test {
-    let folder = std::env::temp_dir().join(format!("sp-overlays-{name}-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("sp-overlays-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).expect("a folder");
     let fake = Arc::new(Fake::default());

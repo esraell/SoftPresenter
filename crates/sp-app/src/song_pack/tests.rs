@@ -18,7 +18,7 @@ impl Library {
     }
 
     fn uncopied(name: &str) -> Library {
-        let dir = std::env::temp_dir().join(format!("sp-song-pack-{}-{name}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-song-pack-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Songs")).unwrap();
         let library = Library(dir);

@@ -27,6 +27,10 @@ use aes::cipher::{KeyIvInit, StreamCipher};
 use plist::{Dictionary, Value};
 use sha2::{Digest, Sha512};
 
+#[cfg(unix)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
+
 const WAIT: Duration = Duration::from_secs(15);
 
 fn ffmpeg() -> Option<PathBuf> {
@@ -879,7 +883,8 @@ struct Told {
 impl Told {
     fn new(ffmpeg: &std::path::Path, name: &str) -> Told {
         use std::os::unix::fs::PermissionsExt;
-        let told = Told { folder: std::env::temp_dir().join(format!("sp-mirror-{name}-{}", std::process::id())) };
+        let told =
+            Told { folder: crate::test_folder::folder().join(format!("sp-mirror-{name}-{}", std::process::id())) };
         std::fs::create_dir_all(&told.folder).unwrap();
         let number = told.folder.join("number");
         let words = format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", number.display(), ffmpeg.display());

@@ -7349,7 +7349,7 @@ pub(crate) mod tests {
             crate::skipped(&format!("no FFmpeg that decodes AV1 on the processor here: {test} wasn't checked"));
             return None;
         }
-        let dir = std::env::temp_dir().join(format!("softpresenter-{test}-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("av1.mkv");
         std::fs::write(&path, clip).unwrap();
@@ -7662,7 +7662,8 @@ pub(crate) mod tests {
             return None;
         }
         let film_number = FILMS.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("softpresenter-damaged-film-{}-{film_number}", std::process::id()));
+        let dir = crate::test_folder::folder()
+            .join(format!("softpresenter-damaged-film-{}-{film_number}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("Film {disk}.mkv"));
         std::fs::write(&path, film).unwrap();
@@ -7967,7 +7968,7 @@ pub(crate) mod tests {
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
         crate::decode_on_chip_with(Arc::new(StandIns));
         *DOES.lock().unwrap_or_else(PoisonError::into_inner) = does;
-        let dir = std::env::temp_dir().join(format!("softpresenter-{test}-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mkv");
         let made = tool("ffmpeg").is_some_and(|ffmpeg| {
@@ -8090,7 +8091,7 @@ pub(crate) mod tests {
             crate::skipped(&format!("FFmpeg isn't on this computer: {test} wasn't checked"));
             return None;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-{test}-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("grey.mkv");
         let made = Command::new(ffmpeg)
@@ -8420,7 +8421,7 @@ pub(crate) mod tests {
             crate::skipped(&format!("FFmpeg isn't on this computer: {test} wasn't checked"));
             return None;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-{test}-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-{test}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("numbered.mkv");
         let mut make = Command::new(ffmpeg);

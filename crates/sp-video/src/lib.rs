@@ -39,6 +39,10 @@ pub mod web_proxy;
 
 pub mod check;
 
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
+
 mod ffmpeg;
 #[cfg(windows)]
 pub use ffmpeg::set_ffmpeg_sha256_reader;

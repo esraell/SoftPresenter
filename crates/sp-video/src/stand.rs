@@ -450,7 +450,7 @@ mod tests {
 
     impl Watched {
         fn standing(name: &str) -> Watched {
-            let path = std::env::temp_dir().join(format!("softpresenter-{name}-{}.mp4", std::process::id()));
+            let path = crate::test_folder::folder().join(format!("softpresenter-{name}-{}.mp4", std::process::id()));
             std::fs::write(&path, vec![7; 3_000_000]).unwrap();
             let mut watched = Watched { notice: Notice::default(), now: Instant::now(), path };
             for clock in [0.0, 0.5, 1.0] {

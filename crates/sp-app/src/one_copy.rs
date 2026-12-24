@@ -363,7 +363,7 @@ mod tests {
     }
 
     fn folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("softpresenter-one-copy-{}-{name}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-one-copy-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         folder
