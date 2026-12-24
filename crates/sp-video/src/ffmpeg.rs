@@ -847,7 +847,8 @@ fn av1_needs_a_chip(line: &str) -> bool {
 /// What FFmpeg has said since a run's last picture came, to tell one that gives no more: a video
 /// its decoder can't decode has it write errors for every picture, and go on through the file as
 /// fast as it can read it, round and round where it loops by itself (`-stream_loop`), and never
-/// stop. A video with some broken pictures says as much, but in a moment, and its pictures come.
+/// stop. A video damaged in the middle says as much, for as long as the damage takes to read, and
+/// its pictures come after it: once a video has given one, only the chip's decoder is given up.
 #[derive(Default)]
 struct Fruitless {
     lines: u32,
@@ -866,13 +867,20 @@ impl Fruitless {
     const ON_CHIP: Duration = Duration::from_secs(1);
     const ON_PROCESSOR: Duration = Duration::from_secs(5);
 
+    /// How long a run that only writes errors goes on, with the graphics chip's decoder or FFmpeg's
+    /// own, in a video that `played`: that has given a picture, in this run or one before. `None`:
+    /// to the file's end, where FFmpeg stops by itself.
+    fn most(on_chip: bool, played: bool) -> Option<Duration> {
+        if on_chip { Some(Self::ON_CHIP) } else { (!played).then_some(Self::ON_PROCESSOR) }
+    }
+
     /// A picture came.
     fn picture(&mut self) {
         *self = Self::default();
     }
 
-    /// FFmpeg wrote a line at `now`: whether to give the run up.
-    fn line(&mut self, line: &str, now: Instant, on_chip: bool) -> bool {
+    /// FFmpeg wrote a line at `now`: whether to give the run up, after `most` of them.
+    fn line(&mut self, line: &str, now: Instant, most: Option<Duration>) -> bool {
         let first = match self.since {
             Some((first, last)) if now.saturating_duration_since(last) < Self::APART => first,
             _ => {
@@ -882,8 +890,8 @@ impl Fruitless {
         };
         self.since = Some((first, now));
         self.lines = self.lines.saturating_add(1);
-        let most = if on_chip { Self::ON_CHIP } else { Self::ON_PROCESSOR };
-        av1_needs_a_chip(line) || (self.lines >= Self::LINES && now.saturating_duration_since(first) >= most)
+        let lasted = now.saturating_duration_since(first);
+        av1_needs_a_chip(line) || (self.lines >= Self::LINES && most.is_some_and(|most| lasted >= most))
     }
 }
 
@@ -1163,6 +1171,10 @@ fn input(command: &mut Command, path: &Path, from: Option<f64>, goes_round: bool
     }
     if let Some(from) = from {
         command.args(["-ss", &format!("{from:.3}")]);
+    }
+    #[cfg(test)]
+    if path.file_name().is_some_and(|name| name.to_string_lossy().contains(tests::ON_A_SLOW_DISK)) {
+        command.arg("-re");
     }
     command.arg("-i").arg(path).stdin(Stdio::null());
 }
@@ -2327,8 +2339,8 @@ struct Run {
     /// [`Fruitless`]), or stopped with errors in the middle of the video: the player asks again
     /// without it.
     hardware_failed: Arc<AtomicBool>,
-    /// Decoding on the processor, FFmpeg gives no more pictures (see [`Fruitless`]): it is
-    /// stopped, with a problem.
+    /// Decoding on the processor, FFmpeg gives no pictures of a video that has given none (see
+    /// [`Fruitless`]): it is stopped, with a problem.
     given_up: Arc<AtomicBool>,
     /// The run has given a picture.
     gave: Arc<AtomicBool>,
@@ -2568,7 +2580,8 @@ impl Direct {
         let name_errors = shown_name(&self.path);
         let on_hardware = self.hardware.is_some();
         let (fruitless_errors, given_up_v) = (fruitless.clone(), given_up.clone());
-        let (failed_errors, problem_errors) = (hardware_failed.clone(), problem.clone());
+        let (failed_errors, problem_errors, first_picture) =
+            (hardware_failed.clone(), problem.clone(), self.first.clone());
         let drained = std::thread::spawn(move || {
             let mut errors = std::io::BufReader::new(errors);
             let (mut line, mut previous) = (Vec::new(), String::new());
@@ -2592,7 +2605,7 @@ impl Direct {
                     && fruitless_errors.lock().unwrap_or_else(PoisonError::into_inner).line(
                         &said,
                         Instant::now(),
-                        on_hardware,
+                        Fruitless::most(on_hardware, first_picture.get().is_some()),
                     )
                 {
                     if on_hardware {
@@ -2935,7 +2948,7 @@ impl Direct {
             self.why.push("retrying with the processor's scaler".to_owned());
             return Some(from);
         }
-        // Its own decoder gives no more pictures: stopped, not left running on (the thread
+        // Its own decoder gives no pictures: stopped, not left running on (the thread
         // reading its pictures then ends, and the video has a problem).
         if let Some(run) = self.run.as_mut().filter(|run| run.given_up.load(Ordering::Relaxed)) {
             for child in &mut run.children {
@@ -4956,6 +4969,88 @@ mod tests {
         assert!(still.is_ok(), "a still at a damaged picture: {:?}", still.err());
     }
 
+    /// Part of the name of a file FFmpeg reads only as fast as it plays, as from a slow disk (see
+    /// [`input`]): a damaged stretch then takes as long to read as it is.
+    pub(super) const ON_A_SLOW_DISK: &str = "on a slow disk";
+
+    /// Plays a film with a damaged stretch to its end, or to a problem: when each picture that came is
+    /// in the film, the problem, and whether it ended.
+    fn damaged_film(film: &[u8], looping: bool, within: Duration) -> Option<(Vec<f64>, Option<String>, bool)> {
+        static FILMS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if tool("ffmpeg").is_none() {
+            crate::skipped("FFmpeg isn't on this computer: a film with a damaged stretch wasn't checked");
+            return None;
+        }
+        let film_number = FILMS.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("softpresenter-damaged-film-{}-{film_number}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("Film {ON_A_SLOW_DISK}.mkv"));
+        std::fs::write(&path, film).unwrap();
+        let begin = Begin { looping, ..Begin::default() };
+        let mut player =
+            Player::open_with(&path, false, Arc::default(), begin, HARDWARE, Duration::ZERO).expect("it opens");
+        player.play();
+        let (started, mut at) = (Instant::now(), Vec::new());
+        while started.elapsed() < within && !player.ended() && player.problem().is_none() {
+            std::thread::sleep(player.tick().min(Duration::from_millis(5)));
+            at.extend(player.slot.lock().unwrap().frame.take().map(|frame| frame.at));
+        }
+        let ended = (player.problem(), player.ended());
+        drop(player);
+        let _ = std::fs::remove_dir_all(&dir);
+        Some((at, ended.0, ended.1))
+    }
+
+    /// Three seconds of a film, six seconds with every picture's data overwritten, and three more
+    /// (made by `testdata/damaged-films.py`, as the next).
+    const DAMAGED_FOR_6: &[u8] = include_bytes!("../testdata/film-damaged-6.mkv");
+    /// Three seconds, and then eight overwritten, to its end.
+    const DAMAGED_TO_THE_END: &[u8] = include_bytes!("../testdata/film-damaged-to-its-end.mkv");
+
+    /// A film stands on its last picture while a damaged stretch is read, however long that takes, and
+    /// goes on after it. On a slow disk, six seconds of damage took it off the screens.
+    #[test]
+    fn a_film_goes_on_after_a_long_damaged_stretch() {
+        let Some((at, problem, ended)) = damaged_film(DAMAGED_FOR_6, false, Duration::from_secs(40)) else { return };
+        let after = at.iter().filter(|&&at| at > 9.1).count();
+        assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
+        assert!(after > 45 && at.last().is_some_and(|&last| last > 11.8), "{after} after it, to {:?}", at.last());
+        assert!(at.is_sorted(), "nothing is shown twice");
+    }
+
+    /// One with nothing after the damage has only ended, as one cut short has; looping, it goes round.
+    #[test]
+    fn a_film_damaged_to_its_end_has_ended() {
+        let Some((at, problem, ended)) = damaged_film(DAMAGED_TO_THE_END, false, Duration::from_secs(40)) else {
+            return;
+        };
+        assert!(problem.is_none() && ended, "{problem:?}, its last picture at {:?}", at.last());
+        assert!(at.last().is_some_and(|&last| last > 2.8), "{:?}", at.last());
+        let Some((at, problem, _)) = damaged_film(DAMAGED_TO_THE_END, true, Duration::from_secs(20)) else { return };
+        assert_eq!(problem, None);
+        // FFmpeg takes it round by itself, or is started again from its start.
+        let again = !at.is_sorted() || at.last().is_some_and(|&last| last > 11.5);
+        assert!(again, "it showed its good part again: {} pictures, to {:?}", at.len(), at.last());
+    }
+
+    /// Every film in the folder SOFTPRESENTER_DAMAGED_FILMS names: goes on to its last picture.
+    #[test]
+    #[ignore = "for films made by hand with testdata/damaged-films.py"]
+    fn damaged_films_go_on_to_their_ends() {
+        let folder = std::env::var_os("SOFTPRESENTER_DAMAGED_FILMS").expect("the folder's name");
+        for film in std::fs::read_dir(folder).unwrap().map(|film| film.unwrap().path()) {
+            let Some(began) = tool("ffmpeg").map(|_| Instant::now()) else { return };
+            let read = std::fs::read(&film).unwrap();
+            let (at, problem, ended) = damaged_film(&read, false, Duration::from_secs(120)).unwrap();
+            let (last, took) = (at.last().copied().unwrap_or(-1.0), began.elapsed());
+            println!(
+                "{}: {} pictures to {last:.2} s in {took:.1?}, ended {ended}, {problem:?}",
+                film.display(),
+                at.len()
+            );
+        }
+    }
+
     #[test]
     fn errors_with_no_picture_for_long_give_a_run_up() {
         let began = Instant::now();
@@ -4964,20 +5059,26 @@ mod tests {
         // Lines every 10 ms: given up after a second on the chip, after five on the processor.
         for (on_chip, most) in [(true, 1000), (false, 5000)] {
             let mut said = Fruitless::default();
-            let gave_up = (0..1000).map(|n| n * 10).find(|&ms| said.line(error, at(ms), on_chip));
+            let gave_up =
+                (0..1000).map(|n| n * 10).find(|&ms| said.line(error, at(ms), Fruitless::most(on_chip, false)));
             assert_eq!(gave_up, Some(most));
         }
+        // Damaged in the middle: the chip's decoder is given up all the same, FFmpeg's own never.
+        assert_eq!(Fruitless::most(true, true), Some(Duration::from_secs(1)));
+        let mut said = Fruitless::default();
+        assert!((0..100_000).all(|n| !said.line(error, at(n * 10), Fruitless::most(false, true))));
+        let chip = Fruitless::most(true, false);
         // Broken packets at a video's start: thousands of lines in a moment, then its pictures.
         let mut said = Fruitless::default();
-        assert!((0..4000).all(|n| !said.line(error, at(n / 5), true)));
+        assert!((0..4000).all(|n| !said.line(error, at(n / 5), chip)));
         said.picture();
-        assert!((0..4000).all(|n| !said.line(error, at(900 + n / 5), true)));
+        assert!((0..4000).all(|n| !said.line(error, at(900 + n / 5), chip)));
         // An error now and then isn't FFmpeg running on.
         let mut said = Fruitless::default();
-        assert!((0..100).all(|n| !said.line(error, at(n * 600), true)));
+        assert!((0..100).all(|n| !said.line(error, at(n * 600), chip)));
         // FFmpeg's own words for AV1 with no decoder but the chip's: at once.
         let av1 = "[av1 @ 0x7f8] Your platform doesn't support hardware accelerated AV1 decoding.";
-        assert!(Fruitless::default().line(av1, at(0), false) && Fruitless::default().line(av1, at(0), true));
+        assert!([chip, Fruitless::most(false, true)].iter().all(|&most| Fruitless::default().line(av1, at(0), most)));
     }
 
     #[test]
