@@ -212,14 +212,25 @@ impl Readers {
 }
 
 /// Testing aid: SOFTPRESENTER_SLOW_PICTURES=<ms>:<part of a name> makes each file with that in its
-/// name answer the media bin's readers that much later.
+/// name answer the media bin's readers that much later. With SOFTPRESENTER_SLOW_PICTURES_UNTIL=<file>
+/// it answers as soon as that file is there, and that much later at the latest: so a test says when,
+/// however slowly the copy started.
 fn slow_for_a_test(path: &Path) {
     let Some(said) = crate::testing_aids::var("SOFTPRESENTER_SLOW_PICTURES") else { return };
     if let Some((ms, part)) = said.split_once(':')
         && let Ok(ms) = ms.trim().parse()
         && path.file_name().is_some_and(|name| name.to_string_lossy().contains(part))
     {
-        at_file::ask(|| std::thread::sleep(Duration::from_millis(ms)));
+        let until = crate::testing_aids::var_os("SOFTPRESENTER_SLOW_PICTURES_UNTIL").map(PathBuf::from);
+        let (began, most) = (std::time::Instant::now(), Duration::from_millis(ms));
+        at_file::ask(|| match until {
+            Some(until) => {
+                while began.elapsed() < most && !until.exists() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            None => std::thread::sleep(most),
+        });
     }
 }
 

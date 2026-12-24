@@ -792,7 +792,9 @@ drawn from the slides, with outlined, shadowed words and a translation line over
   path, so nothing reaches the copy someone is using.
 - `softpresenter --capture-home FILE.png` saves a picture of the window and quits;
   `SOFTPRESENTER_CAPTURE_AFTER=SECONDS` waits before taking it, and
-  `SOFTPRESENTER_CAPTURE_OUTPUT=FILE.png` saves the first screen's picture.
+  `SOFTPRESENTER_CAPTURE_OUTPUT=FILE.png` saves the first screen's picture, so many seconds after the
+  screens first drew (`_CAPTURE_OUTPUT_AFTER`), or, for a test that has just asked for something, once a
+  file it makes is there (`_CAPTURE_OUTPUT_WHEN`), with what was asked before that on it.
 - Testing aids (environment variables) open a view or do something at start. Those that act or
   fail on purpose work only in a test copy (`SOFTPRESENTER_DATA` set), those for a picture in a
   test copy or a `--capture-home` run (`testing_aids.rs` lists which):

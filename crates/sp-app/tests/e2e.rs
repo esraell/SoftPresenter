@@ -2142,7 +2142,12 @@ fn told_to_stop_while_saves_stand_still_the_app_goes_and_the_next_start_names_th
 /// the list is: else a scaling whose list was lost would count as decided.
 #[test]
 fn a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again() {
-    let Some(run) = Run::new("a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again") else { return };
+    let name = "a_failed_save_of_the_videos_scaling_is_told_as_its_own_and_tried_again";
+    let Some(run) = Run::new(name) else { return };
+    // (Without FFmpeg no video is taken into the media bin, but by a Mac, whose own player plays these.)
+    if !cfg!(target_os = "macos") && no_ffmpeg(name) {
+        return;
+    }
     let videos = ["First.mp4", "Second.mp4"].map(|name| run.file(name));
     for video in &videos {
         std::fs::write(video, vec![7u8; 1000]).expect("a file named as a video");
@@ -17416,14 +17421,16 @@ fn a_picture_cut_in_half_is_marked_and_shown_until_it_is_whole() {
 }
 
 /// A picture added while its file is still being copied, and read as far as it was there, is read again
-/// by itself once the whole file is there, with nothing said of it; and only then.
+/// by itself once the whole file is there, with nothing said of it; and only then. The half file is put
+/// there as it is added, however long the copy took to answer: a file quiet for 10 s counts as finished,
+/// and what the app does when one of those goes on is out of this test's scope.
 fn a_picture_copied_in_two_halves_is_read_again(run: &Run, name: &str) {
     let picture = run.file(name);
     let colours = |x: u32, y: u32| image::Rgb([x as u8, y as u8, (x * y) as u8]);
     image::RgbImage::from_fn(640, 360, colours).save(&picture).expect("the picture");
     let whole = std::fs::read(&picture).expect("the picture");
-    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
     let copy = run.start(&[]);
+    std::fs::write(&picture, &whole[..whole.len() / 2]).expect("half of it");
     copy.ok(&["media", "add", &picture.to_string_lossy()]);
     std::thread::sleep(Duration::from_secs(1));
     std::fs::write(&picture, &whole).expect("all of it");
@@ -21903,8 +21910,16 @@ fn next_and_previous_go_past_pictures_still_being_read() {
         (&[(step, first), (step, "Slow 2.png")], None, "Slow 2.png"),
     ];
     for (asks, key, last) in ways {
-        // Both are read by the time the last one is up, so the other would have come too.
-        let aids = [("SOFTPRESENTER_SLOW_PICTURES", "9000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+        // Testing aid: neither is read until the test has looked at what the screens show meanwhile. Both
+        // are read by the time the last one is up, so the other would have come too.
+        let read = run.file("read-them");
+        let _ = std::fs::remove_file(&read);
+        let until = read.to_string_lossy();
+        let aids = [
+            ("SOFTPRESENTER_SLOW_PICTURES", "120000:Slow"),
+            ("SOFTPRESENTER_SLOW_PICTURES_UNTIL", &*until),
+            ("SOFTPRESENTER_VIDEO_WAIT", "60000"),
+        ];
         let (copy, run) = (run.start(&aids), &run);
         std::thread::scope(|scope| {
             for &(ask, picture) in asks {
@@ -21921,6 +21936,7 @@ fn next_and_previous_go_past_pictures_still_being_read() {
                 assert_eq!(live.as_ref().map(|(title, _)| title.as_str()), Some(song), "{key}{}", run.context());
                 assert!(copy.status()["media"].is_null(), "{last} was still being read{}", run.context());
             }
+            std::fs::write(&read, "").expect("the pictures are read from here on");
             let mut seen = Vec::new();
             wait_until(run, "the last one asked for", Duration::from_secs(20), || {
                 seen.push(copy.status()["media"].clone());
@@ -22053,7 +22069,14 @@ fn late_pictures(copy: &Copy) -> usize {
 fn a_late_picture_leaves_what_is_up_and_a_clear_or_another_ends_the_wait() {
     let Some(run) = Run::new("a_late_picture_leaves_what_is_up_and_a_clear_or_another_ends_the_wait") else { return };
     let names = ["Blue.png", "Slow.png", "Green.png"];
-    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")];
+    // Testing aid: the slow picture is read once the test says so, after everything it is late for.
+    let read = run.file("read-it");
+    let until = read.to_string_lossy();
+    let aids = [
+        ("SOFTPRESENTER_SLOW_PICTURES", "120000:Slow"),
+        ("SOFTPRESENTER_SLOW_PICTURES_UNTIL", &*until),
+        ("SOFTPRESENTER_VIDEO_WAIT", "1000"),
+    ];
     let copy = with_pictures_in_the_bin(&run, &names, &aids);
     let from = run.log().len();
     copy.ok(&["media", "show", "Blue.png"]);
@@ -22071,6 +22094,7 @@ fn a_late_picture_leaves_what_is_up_and_a_clear_or_another_ends_the_wait() {
         assert_eq!(late_pictures(&copy), 0, "{then:?}: the notice goes{}", run.context());
     }
     // Every picture has been read: it doesn't come.
+    std::fs::write(&read, "").expect("the picture is read from here on");
     wait_for_log(&run, from, "read the bin's", Duration::from_secs(30));
     std::thread::sleep(Duration::from_secs(1));
     assert!(copy.status()["media"].is_null(), "it came up after a clear{}", run.context());
@@ -22084,10 +22108,17 @@ fn a_picture_found_broken_once_it_is_late_leaves_the_old_one_up() {
     let copy = with_pictures_in_the_bin(&run, &["Blue.png", "Slow.png"], &[]);
     copy.quit().assert_clean(&run);
     std::fs::write(run.file("Slow.png"), "no picture").expect("a broken one");
-    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "6000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "1000")]);
+    // Testing aid: the broken one is read once the test has seen that it is late.
+    let read = run.file("read-it");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "120000:Slow"),
+        ("SOFTPRESENTER_SLOW_PICTURES_UNTIL", &read.to_string_lossy()),
+        ("SOFTPRESENTER_VIDEO_WAIT", "1000"),
+    ]);
     copy.ok(&["media", "show", "Blue.png"]);
     copy.ok(&["media", "show", "Slow.png"]);
     assert_eq!(late_pictures(&copy), 1, "{}", run.context());
+    std::fs::write(&read, "").expect("the picture is read from here on");
     let status =
         copy.wait_for("it to be found broken", Duration::from_secs(20), |status| status["media_coming"].is_null());
     assert_eq!(status["media"], "Blue.png", "{}", run.context());
@@ -22276,16 +22307,22 @@ fn a_media_playlist_whose_pictures_are_refused_together_leaves_the_screens_as_th
     for name in gone {
         std::fs::remove_file(run.file(name)).expect("the picture is there");
     }
-    // Testing aids: all three are refused at once, after four seconds.
+    // Testing aids: all three are refused at once, when the test says so.
     let from = run.log().len();
-    let copy =
-        run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone"), ("SOFTPRESENTER_PICTURES_TOGETHER", "3:Gone")]);
+    let read = run.file("read-them");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_SLOW_PICTURES", "120000:Gone"),
+        ("SOFTPRESENTER_SLOW_PICTURES_UNTIL", &read.to_string_lossy()),
+        ("SOFTPRESENTER_PICTURES_TOGETHER", "3:Gone"),
+    ]);
     copy.ok(&["media", "show", "Blue.png"]);
     std::thread::scope(|scope| {
         scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
-        copy.wait_for("the first to be asked for", Duration::from_secs(3), |status| {
+        // (Nothing but the test ends this wait, so it can be as long as a slow computer needs.)
+        copy.wait_for("the first to be asked for", Duration::from_secs(20), |status| {
             status["media_coming"] == "Gone 1.png"
         });
+        std::fs::write(&read, "").expect("the pictures are refused from here on");
         wait_for_log(&run, from, "read the bin's", Duration::from_secs(20));
         copy.wait_for("the playlist to stop", Duration::from_secs(10), |status| status["media_playlist"].is_null());
     });
@@ -29267,42 +29304,35 @@ fn the_backdrop_stands_where_the_screens_would_be_black_and_is_kept_or_forgotten
     assert_eq!(copies(), first, "the copies of pictures no longer the backdrop went at the quit");
 
     // The next start has it. Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's
-    // picture once, this long after the screens first drew: here after the blue picture was
-    // shown and Clear All took it off, with only the backdrop up.
-    let on_screen = run.file("on-screen.png");
+    // picture once, with all that was asked before the file `_WHEN` names was made: here after the
+    // blue picture was shown and Clear All took it off, with only the backdrop up.
+    let (on_screen, cleared) = (run.file("on-screen.png"), run.file("cleared"));
     let copy = run.start(&[
         ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
-        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "4"),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_WHEN", &cleared.to_string_lossy()),
     ]);
     assert_eq!(copy.status()["backdrop"]["name"], "Red", "it is there again{}", run.context());
     copy.ok(&["media", "show", "blue"]);
     assert_eq!(copy.status()["media"], "Blue.png");
     copy.ok(&["clear", "all"]);
-    // On a computer too slow to get this far in time, the picture was taken with the blue one up.
-    let taken_too_soon = on_screen.exists();
+    assert!(!on_screen.exists(), "the picture was taken before it was asked for{}", run.context());
+    std::fs::write(&cleared, "").expect("the picture is taken from here on");
     let status = copy.ok(&["status"]);
     assert!(status.text.starts_with("Nothing is on screen."), "{}", status.text);
     assert_eq!(status.data["backdrop"]["missing"], false, "{}", status.data);
-    let asked = Instant::now();
-    while !on_screen.exists() && asked.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if on_screen.exists() && !taken_too_soon {
-        // Read once written in full.
-        std::thread::sleep(Duration::from_millis(300));
-        let shown = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
-        let [r, g, b] = shown.get_pixel(shown.width() / 2, shown.height() / 2).0;
-        assert!(
-            r > 150 && g < 90 && b < 90,
-            "after Clear All the screen's middle was {r},{g},{b}, not the red backdrop's{}",
-            run.context()
-        );
-    } else {
-        say_skipped(
-            &format!("{name}: what the screens show after Clear All"),
-            "this computer was too slow for the screen's picture to be taken at the right moment",
-        );
-    }
+    // (It opens once it has been written in full.)
+    let mut shown = None;
+    wait_until(&run, "the picture of the screen", Duration::from_secs(60), || {
+        shown = image::open(&on_screen).ok();
+        shown.is_some()
+    });
+    let shown = shown.expect("the picture of the screen").to_rgb8();
+    let [r, g, b] = shown.get_pixel(shown.width() / 2, shown.height() / 2).0;
+    assert!(
+        r > 150 && g < 90 && b < 90,
+        "after Clear All the screen's middle was {r},{g},{b}, not the red backdrop's{}",
+        run.context()
+    );
     // With Always Stays Up off it goes with the quit: the settings say nothing of it, and its
     // copy is deleted.
     copy.ok(&["backdrop", "set", "--no-keep"]);
