@@ -29,6 +29,8 @@
     ok('the live preview is the app’s picture', await until(() => !!q('#monLayers img.rm-preview') && q('#monLayers img.rm-preview').src.startsWith('blob:')) && q('#monLayers').children.length === 1);
     ok('opening the page sent the app nothing but questions', REMOTE.sent.every(a => ['slides', 'songs', 'groups'].includes(String(a[0])) || (a[0] === 'playlist' && a.length <= 2 && a[1] !== 'open')) && !REMOTE.sent.some(a => ['go', 'next', 'previous', 'clear', 'media'].includes(String(a[0]))));
     const t = DOC.timers[0]; ok('a running timer is worked out from when it started, on the app’s clock', t && t.run && t.left > 280 && t.left <= 300);
+    { const had = DOC.timers, bar = on => { DOC.timers = [{ id: 'w', name: 'Doors', kind: 'to', left: 60, run: true, app: { by_itself: true, on_screen: on } }]; paintClock(); return !q('#runTimer').hidden; };
+      ok('a countdown counting because it is its day is in the top bar only while a screen shows it', !bar(false) && bar(true)); DOC.timers = had; paintClock(); }
     { const r0 = refusals; click('mode:edit'); const one = refusals > r0; click('mode:settings');
       ok('Edit and Settings can be tapped, and the tap says why they wait (a greyed key looked broken on a phone)', one && refusals > r0 + 1 && state.mode === 'show' && !q('#gear').disabled && q('[data-a="mode:edit"]').classList.contains('rm-not'));
       ok('Bible doesn’t wait: its key is as Service’s', !q('[data-a="mode:bible"]').disabled && !q('[data-a="mode:bible"]').classList.contains('rm-not')); }
