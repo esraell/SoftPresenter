@@ -586,18 +586,18 @@ remoteWrap('go', (orig, key, q, s) => {
   if (d.song && (d.song.appId || d.song.num)) { remoteOpen('shown'); return remoteSend(['go', d.song.appId || d.song.num, ...n]).then(r => { if (!r.ok) remoteOpen(''); return r; }); }      // not put up: Next is aimed as before
   refuse('That can’t be put on screen from here yet.');
 });
-remoteWrap('step', (orig, dir, at = Date.now()) => {
+remoteWrap('step', (orig, dir, at = Date.now(), waited = false) => {
   // On the Bible page a press goes on in what is on screen, or starts nothing: with nothing there it would be the Service's open item,
   // which isn't seen there. Asked again when a press that waited is let go; and since a clear may not have reached this page yet, the app
-  // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes.
-  const bible = phBOpen();
-  if (bible && !state.on && !REMOTE.stepping) return dir > 0 ? refuse(phBHeld()) : undefined;
+  // is told as well (--going-on), and refuses the press unless a slide is on screen when it comes. waited: pressed there and let go now, maybe after a change to Service.
+  const here = phBOpen(), bible = here || waited;
+  if (bible && !state.on && !REMOTE.stepping) return here && dir > 0 ? refuse(phBHeld()) : undefined;
   if (!bible && cueHere() && !state.on) return dir > 0 ? goCue() : moveCue(-1);
   if (Date.now() - REMOTE.lastStep < 90) return;      // a held key repeats faster than the server takes messages
   // A press waits until what the one before did is on this page: sent sooner, it would be aimed at the item on screen before
   // it (at a song's end, the song Continuous has just left) and start that one again. One press waits, the last one; anything else pressed or opened after it drops it, so it can't move
   // past a slide tapped since, or put words up after a Clear.
-  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; return; }
+  if (REMOTE.stepping) { if (REMOTE.overdue.size) return refuse(NO_ANSWER_SAID); REMOTE.stepAgain = dir; REMOTE.stepAgainAt = at; REMOTE.stepAgainBible = bible; return; }
   REMOTE.lastStep = Date.now();
   const aim = REMOTE.away ? null : aimOf(state.openItem), settle = remoteHold();
   remoteSend([dir > 0 ? 'next' : 'previous', ...(aim || []), ...(bible ? ['--going-on'] : [])], bible ? 'change' : false, at).then(r => {
@@ -609,7 +609,7 @@ const OLDER_APP = 'SoftPresenter is older than this page. Load the page again.';
 // answer. drop: nothing went up, so the Next that waited isn't sent either. over: called once it holds nothing any more, before that Next is sent.
 function remoteHold(over = () => {}) {
   const up = remoteUp();
-  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; over(); if (again && Date.now() - REMOTE.stepAgainAt > LATE) refuse(NO_ANSWER_SAID); else if (again) { REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt); } };      // one that waited too long is too late here as well
+  const done = () => { if (REMOTE.stepping !== done) return; REMOTE.stepping = REMOTE.stepped = null; const again = REMOTE.stepAgain; REMOTE.stepAgain = 0; over(); if (again && Date.now() - REMOTE.stepAgainAt > LATE) refuse(NO_ANSWER_SAID); else if (again) { REMOTE.lastStep = 0; step(again, REMOTE.stepAgainAt, REMOTE.stepAgainBible); } };      // one that waited too long is too late here as well
   REMOTE.stepping = done; REMOTE.stepped = null;
   return (r, drop) => { if (REMOTE.stepping !== done) return;
     if (drop) REMOTE.stepAgain = 0;

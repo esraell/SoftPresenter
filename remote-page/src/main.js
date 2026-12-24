@@ -202,18 +202,18 @@ const phBTyped = () => { const f = phBField(); return (f ? f.value : phBR().type
 const phBOpen = () => phBRemote() && (state.mode === 'bible' || (state.mode === 'show' && phApp() && state.phTab === 'bible'));
 // What puts a passage up. On a phone, Show does; Space and what a clicker sends do too with nothing on screen (HomeState::bible_step, pick_key).
 // On the wide page a verse has a ring: the first of the passage found, or the one clicked, until it has gone up; and that of the passage
-// open whenever nothing is on screen. Enter, Space and a clicker put up the verse ringed (picked: found, and not up since). With none
-// ringed, Space and a clicker are Next. The arrows, Previous and the Next key on the page never put a passage up.
+// open whenever nothing is on screen. Enter puts up the verse ringed (picked: found, and not up since); Space and a clicker do only while
+// nothing is on screen, and are Next otherwise, so a song is finished with a reading ringed (pick_key, in running.rs). The arrows, Previous and the Next key on the page never put a passage up.
 // m.sent: a Show is on its way, so a press now is a Next behind it.
 // A key pressed there while nothing is up, or while a Show waits for its answer, acts once: its repeats do nothing until it is let
 // go, or a Space held a moment too long would put the passage up and run on through the chapter.
-const phBRepeats = (e, does) => { if (!e) return false; const m = phBR(); if (!e.repeat) m.held = phBOpen() && (!state.on || !!m.sent || (does === 'next' && phBPuts(e))); return e.repeat && !!m.held; };
+const phBRepeats = (e, does) => { if (!e) return false; const m = phBR(); if (!e.repeat) m.held = phBOpen() && (!state.on || !!m.sent); return e.repeat && !!m.held; };
 // Next is dim while all it does is say how to put a passage up
 const phBDim = () => document.body.classList.toggle('next-held', phBOpen() && !state.on);
 const PH_B_HELD = 'Look up a passage and press Show to put it on screen.';
 const phBRing = () => state.mode === 'bible' && phBReady() && (!!phBR().picked || !state.on);
 // The key pressed puts the passage up: Space, or what a clicker sends
-const phBPuts = e => !!e && !/^Arrow/.test(e.key) && phBOpen() && phBReady() && !phBR().sent && (!state.on || phBRing());
+const phBPuts = e => !!e && !/^Arrow/.test(e.key) && phBOpen() && phBReady() && !phBR().sent && !state.on;
 const phBReady = () => { const m = phBR(); return !!m.found && !m.want && !m.hold && phBTyped() === m.found.passage; };
 const phBSay = (m, why) => { m.why = why; m.off = REMOTE.status !== 'on'; };      // off: said for want of a connection, so it goes once there is one
 const phBNew = (m, why) => { m.why = why; m.hold = true; setTimeout(() => { m.hold = false; phBRedraw(); }, PH_B_HOLD); };
@@ -671,7 +671,7 @@ document.addEventListener('keydown', e => {
     if (state.on || phBRemote()) return state.on ? step(dir) : undefined;      // something on screen: the arrows stay with it, as Space does
     if (cueHere()) return moveCue(dir);                                // nothing on screen: they move the pick
     const bd = bibleDeck(), at = Math.max(0, bd.slides.findIndex(sl => sl.v === B().ref.from)); setCue('bible', state.bible.opts.per === 'verse' ? at : 0); render(); return followLive('.cued'); }      // nothing picked: pick the passage's first verse
-  if (k === 'Enter' && state.mode === 'bible' && phBRemote()) { const at = el.closest && el.closest('button, a, summary, [data-a]'); if (at && !at.matches('#brBody .cued')) return; e.preventDefault(); return brEnter(e); }      // on another key it presses that one, as ever
+  if (k === 'Enter' && state.mode === 'bible' && phBRemote()) { const at = el.closest && el.closest('button, a, summary, [data-a]'); if (at && !at.matches('#brBody .cued') && at !== brAwaited()) return; e.preventDefault(); return brEnter(e); }      // on another key it presses that one, as ever
   if (k === 'Enter' && cueHere() && !(el.closest && el.closest('button, a, summary'))) { e.preventDefault(); return goCue(); }      // the cued slide or verse goes on screen
   if (state.mode === 'bible' && k.length === 1 && /[\p{L}\p{N}]/u.test(k)) { e.preventDefault(); const f = $('bRef'); f.focus(); f.value = k; f.setSelectionRange(1, 1); f.dispatchEvent(new Event('input', { bubbles: true })); return; }      // a letter starts a new reference, rather than jumping the song on screen
   if (state.mode !== 'show') return;

@@ -940,8 +940,8 @@ impl KeyStyle {
 ///   other item only picks it, for Enter, and a double-click (both clicks on that slide) puts it
 ///   on screen ([`slide_click_does`]). On the Bible page every verse takes two clicks, on screen
 ///   or not ([`two_clicks_do`]). Keys, the phone remote and `sp` are the same either way. The
-///   verses of the remote page's Bible at a computer's width follow it by the same rule (`slide_click`
-///   in the state's `app` part).
+///   verses of the remote page's Bible at a computer's width follow it too (`slide_click` in the
+///   state's `app` part), but there two clicks show the verse on screen again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlideClick {
     One,

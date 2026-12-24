@@ -7,8 +7,8 @@
 // that page as it is, and never with bible REFERENCE alone, rows, options, view, books or language, which set it. How this page
 // is laid out (books or history, keys or lists, page or slides) is this page's alone.
 // A click on a verse puts it on the screens. Where the app's own Show a slide with is A Double-Click (parts.app), the first click only
-// rings it, whatever is on the screens, and the next click on the same verse puts it up, soon or late. Enter, Space and a clicker put up
-// the verse ringed (phBRing). There is no Show key here, and nothing else puts a verse up.
+// rings it, whatever is on the screens, and the next click on the same verse puts it up, soon or late. Enter puts up the verse ringed (phBRing),
+// and Space and a clicker too while nothing is on the screens. There is no Show key here, and nothing else puts a verse up.
 
 // chapter: what the passage is read in, as bible text gave it. hist: the history as last read, or null; histFor: what was on
 // screen then. drawn: the passage last brought into view.
@@ -90,7 +90,14 @@ const phBHeld = () => state.mode !== 'bible' ? PH_B_HELD : brOneClick() ? 'Look 
 const brOn = row => { const up = phBUp(); return !!up && row.slides.some(sl => brSame({ group: '', words: up }, { group: '', words: sl.words })); };
 // The verse ringed has come on screen, from here or anywhere: its ring is spent, so that Space goes on from it
 function brSpent(m) { const up = phBUp(), rose = !!up && up !== brNow.was; brNow.was = up; if (rose && m.picked) { const row = brRows().find(r => r.on); if (row && brOn(row)) m.picked = false; } }
-function brEnter(e) { if (!(e && e.repeat) && phBRing() && !phBR().sent) A.phBShow(); }
+// Enter puts up the verse ringed. One picked here and still looked up goes up when it is answered, as by the second click (brShow): its words
+// are there to read already. A reference typed isn't: Enter before its answer puts nothing up.
+const brAwaits = () => { const w = phBR().want; return w && !w.words && !w.again && !w.show ? brRows().findIndex(r => brRef(r, r) === w.ref) : -1; };
+const brAwaited = () => { const n = brAwaits(); return n < 0 ? null : document.querySelector(`#brBody [data-a="brVerse:${n}"]`); };
+function brEnter(e) {
+  if ((e && e.repeat) || phBR().sent) return; if (phBRing()) return A.phBShow();
+  const n = brAwaits(); if (n >= 0) { const row = brRows()[n]; brShow(row, brRef(row, row), Date.now()); }
+}
 // What is open
 function brHead(m, f, other) {
   const again = f && (other || m.hits) ? html`<button class="btn" data-a="phBAgain">Open Again</button>` : '', n = m.hits ? m.hits.verses.length : 0;
@@ -105,7 +112,7 @@ function brBody(m, f) {
   // The verse under a finger is never drawn anew between its press and its click, or the click would be lost: drawn when it is let go
   if (held) { renderWaiting = true; return; }
   if (!f) return phBPart('brBody', ['none', brOneClick()], () => html`<p class="br-say">Type a book, a chapter and a verse in any of the app’s languages, such as John 3:16 or Johannes 3,16. The verses come in the translations chosen at the computer.</p>
-    <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter or Space puts up the verse with the ring.</span></p>`);
+    <p class="br-say">${brOneClick() ? 'Click a verse to put it on screen. Space and the arrows go on through the chapter.' : 'Click a verse to pick it; click it again to put it on screen. Space and the arrows go on through the chapter.'} <span>Enter puts up the verse with the ring; Space does too while nothing is on screen.</span></p>`);
   const rows = brRows(), ring = phBRing() ? rows.findIndex(r => r.on) : -1, live = sl => !!up && brSame({ group: '', words: up }, { group: '', words: sl.words }), slides = B().view === 'slides';
   phBPart('brBody', [f.passage, rows, up, slides, ring], () => html`${slides ? html`<div class="grid">${rows.flatMap((row, at) => row.slides.map(sl => html`<button class="slide ${live(sl) ? 'live' : ''} ${row.on ? 'inrange' : ''} ${at === ring ? 'cued' : ''}" data-a="brVerse:${at}">${thumb(wordsSlideFrom({ words: sl.words, group: sl.group }), { kind: 'songs' })}<div class="strip"><span class="n">${row.label}</span><i class="dot"></i><span class="lbl rm-content">${sl.group}</span></div></button>`))}</div>`
       : rows.map((row, at) => { const lines = row.slides.map(sl => brWords(sl.words)), many = Math.max(...lines.map(l => l.length));
@@ -116,15 +123,15 @@ function brBody(m, f) {
   const at = `${f.passage}|${slides}|${rows.length}`, was = brNow.drawn; if (at === was) return; brNow.drawn = at;
   const near = was && was.endsWith(`|${slides}|${rows.length}`); requestAnimationFrame(() => { const el = $('brBody') && $('brBody').querySelector('.inrange'); if (el) el.scrollIntoView({ block: near ? 'nearest' : 'center' }); });
 }
-// A verse that has just gone up is moved clear of the fade at the foot, just so far and no further, and never so far that its first line
-// goes under what stays at the top. The page isn't moved while the operator scrolls it: a scroll that comes with a wheel or a finger, or
+// A verse that has just gone up is brought into view: down from under what stays at the top, or up clear of the fade at the foot, just so
+// far and no further, and never so far up that its first line goes under the top. The page isn't moved while the operator scrolls it: a scroll that comes with a wheel or a finger, or
 // runs on from one. Those the page makes itself, or the browser as something above grows, aren't theirs.
 for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(how, e => { if (!(e.target instanceof Element) || !e.target.closest('#slides')) return;
   const now = Date.now(); if (how !== 'scroll') brNow.turned = now; else if (now - Math.max(brNow.turned, brNow.scrolled) < 200) brNow.scrolled = now; }, { capture: true, passive: true });
 function brClear() {
   const box = $('slides'), top = box && box.querySelector('.bn-top'), el = box && box.querySelector('#brBody .live'); if (!el || !top || pointerHeld || Date.now() - brNow.scrolled < 400) return;
-  const r = el.getBoundingClientRect(), by = Math.min(r.bottom - box.getBoundingClientRect().bottom + 44, r.top - top.getBoundingClientRect().bottom - 8);
-  if (by > 0) box.scrollTop += by;
+  const r = el.getBoundingClientRect(), head = r.top - top.getBoundingClientRect().bottom - 8, foot = r.bottom - box.getBoundingClientRect().bottom + 44;
+  if (head < 0 || foot > 0) box.scrollTop += Math.min(head, foot);
 }
 // Left: the books, the passage's chapters and verses, as keys or as lists; or the passages that were on screen
 function brLeft() {

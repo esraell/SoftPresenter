@@ -4720,11 +4720,12 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   only if it still reads as it did under the pointer; if not, it is opened to be read. Only a plain click
   counts, or a tap, which may wobble more than a mouse may (16 pixels, not 6): a drag, a press held longer than 0.8 seconds, a click with ⌘ or Control, one that closes a menu or brings the
   window to the front, or one no pointer made, only looks the verse up. Shift-click looks up the verses
-  from the one open to it, and the verse keys at the left only look up. A verse that goes up partly under the fade at the
-  foot is scrolled just clear of it, unless the operator is scrolling. A passage looked up has the ring on its
+  from the one open to it, and the verse keys at the left only look up. A verse that goes up partly or wholly out of view, at the
+  foot or the top, is scrolled just into it, unless the operator is scrolling. A passage looked up has the ring on its
   first verse until it has gone up, and the passage open has it whenever nothing is on screen. **Enter**, and
-  the key set to Show Selected, put up the verse with the ring and do nothing without one. Space and Page Down put it up too;
-  with no ring they are Next. The arrows, Previous and the Next key on the page (dim with nothing on screen) go on in what is
+  the key set to Show Selected, put up the verse with the ring and do nothing without one; pressed while a verse picked in the chapter is still looked up,
+  they put it up when it is. Space and Page Down put it up only while nothing is on screen: with something there they are Next, as at the computer, so a song can be
+  finished with a reading waiting for Enter. The arrows, Previous and the Next key on the page (dim with nothing on screen) go on in what is
   on screen and put nothing up otherwise, and no key starts the item open in Service: the app itself refuses
   such a press unless a slide is on screen when it comes (`next --going-on`), also when a clear made elsewhere
   hasn't reached the page yet. A Next pressed before the app has answered waits for the
