@@ -162,6 +162,7 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
             start += 1;
             said.push(format!("a file hasn't answered: another of the {} goes on", self.name));
         }
+        let mut not_started = None;
         for _ in 0..start {
             line.last += 1;
             let reader = line.last;
@@ -175,6 +176,8 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
             if let Err(e) = started {
                 said.push(format!("could not start a reader of the {}: {e}", self.name));
                 line.at_work.retain(|at| at.reader != reader);
+                // (Tried again then: nobody else may ask.)
+                not_started = Some(now + self.answers_within);
             }
         }
         let stuck = self.waits_for_files(&line, now);
@@ -182,8 +185,8 @@ impl<J: Send + 'static, R: Reads<J>> Readers<J, R> {
             said.push(format!("{} files haven't answered: the other {} wait", MOST_LEFT + self.most, self.name));
         }
         line.said = stuck;
-        let due =
-            line.at_work.iter().map(|reader| reader.at.due(now, self.answers_within)).filter(|due| *due > now).min();
+        let due = line.at_work.iter().map(|reader| reader.at.due(now, self.answers_within));
+        let due = due.chain(not_started).filter(|due| *due > now).min();
         Some((due.filter(|_| !line.jobs.is_empty()), said))
     }
 

@@ -17766,9 +17766,10 @@ fn a_slides_picture_is_sharp_past_a_file_that_hangs(name: &str, hangs_on_a_slide
 }
 
 #[test]
-fn a_slides_picture_is_sharp_past_four_announcements_files_that_hang() {
-    let name = "a_slides_picture_is_sharp_past_four_announcements_files_that_hang";
-    a_slides_picture_is_sharp_past_a_file_that_hangs(name, false, 3);
+fn a_slides_picture_is_sharp_past_eight_announcements_files_that_hang() {
+    let name = "a_slides_picture_is_sharp_past_eight_announcements_files_that_hang";
+    // (Four are as many as one set of readers can be held up at: as many again are drawn, and none read.)
+    a_slides_picture_is_sharp_past_a_file_that_hangs(name, false, 7);
 }
 
 #[test]

@@ -403,13 +403,16 @@ pub(crate) fn coming(file: &str) -> bool {
 /// `drawn` by the screens now.
 ///
 /// One the screens' thread asks for that still waits to be read ahead is read for the screens instead: it
-/// may wait there behind files that don't answer. One a reader is at stays with that reader, so a file that
-/// hangs doesn't hold up another.
+/// may wait there behind a file that doesn't answer. One a reader is at stays with that reader, so a file that
+/// hangs doesn't hold up another. And once nothing read ahead goes on, as too many files don't answer, what
+/// waits there stays, for it is likely to hang as well (a round of a folder that has gone): its small copy is
+/// drawn until one answers, and then it is read and the screens are told, or it is taken over when drawn.
 fn queue_read(kept: &mut Kept, file: &str, kind: ReadKind, drawn: bool) {
     // An outstanding full-size read also makes the small copy.
     if let Some(&stamp) = kept.reading.get(file) {
         if matches!(kind, ReadKind::Screen)
-            && (AHEAD_QUEUE.take_waiting(stamp) || drawn && SCREEN_QUEUE.take_waiting(stamp))
+            && (!AHEAD_QUEUE.readers.stuck(Instant::now()) && AHEAD_QUEUE.take_waiting(stamp)
+                || drawn && SCREEN_QUEUE.take_waiting(stamp))
         {
             SCREEN_QUEUE.push_at(PictureWork::Read { file: file.to_owned(), kind, stamp }, drawn);
         }
