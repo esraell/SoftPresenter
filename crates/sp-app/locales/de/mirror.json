@@ -36,7 +36,7 @@
   "mirror.no_sound": "Der Ton von {name} kann hier nicht wiedergegeben werden. Das Bild ist weiter zu sehen.",
   "mirror.stopped": "{name} überträgt den Bildschirm nicht mehr.",
   "mirror.refused.busy": "{name} wollte den Bildschirm übertragen, aber ein anderes Gerät überträgt gerade seinen.",
-  "mirror.refused.keeps_asking": "{name} hat mehrmals gefragt und wieder abgebrochen und wird deshalb ein, zwei Minuten lang abgewiesen.",
+  "mirror.refused.keeps_asking": "{name} hat mehrmals gefragt und keine Antwort bekommen und wird deshalb ein, zwei Minuten lang abgewiesen.",
   "mirror.refused.lately": "{name} hat es erneut versucht und wurde abgewiesen: Du hast vor weniger als einer Minute „Nicht erlauben“ gewählt.",
   "mirror.refused.timeout": "{name} wollte den Bildschirm übertragen und hat nicht rechtzeitig eine Antwort bekommen. Das Gerät kann es erneut versuchen."
 }

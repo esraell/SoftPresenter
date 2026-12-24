@@ -36,7 +36,7 @@
   "mirror.no_sound": "El sonido de {name} no se puede reproducir aquí. Su imagen se sigue viendo.",
   "mirror.stopped": "{name} dejó de mostrar su pantalla.",
   "mirror.refused.busy": "{name} intentó mostrar su pantalla, pero otro dispositivo ya está mostrando la suya.",
-  "mirror.refused.keeps_asking": "{name} preguntó y colgó varias veces, así que no se le deja entrar durante uno o dos minutos.",
+  "mirror.refused.keeps_asking": "{name} preguntó varias veces sin obtener respuesta, así que no se le deja entrar durante uno o dos minutos.",
   "mirror.refused.lately": "{name} lo intentó de nuevo y no se le dejó entrar: elegiste No permitir hace menos de un minuto.",
   "mirror.refused.timeout": "{name} quería mostrar su pantalla y no se le respondió a tiempo. Puede intentarlo de nuevo."
 }

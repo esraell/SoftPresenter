@@ -58,15 +58,15 @@ const MAX_PER_MINUTE: usize = 30;
 const MAX_REQUESTS: u32 = 100;
 const MAX_REQUESTS_ADDRESS: u32 = 300;
 /// How long an address the operator refused (Don't Allow) is not asked about again, so that
-/// nobody can keep a question in front of the operator. An address that was only not answered
-/// in time may try again at once.
+/// nobody can keep a question in front of the operator.
 const REFUSED_TIME: Duration = Duration::from_secs(60);
 /// How many senders are asked about at once, one from each address.
 const MAX_ASKING: usize = 4;
-/// An address that asked and hung up this often within this time is not asked about again until
-/// the first of those is that long ago.
-const MAX_HUNG_UP: usize = 3;
-const HUNG_UP_TIME: Duration = Duration::from_secs(120);
+/// An address that got no answer this often within this time (nobody gave one, or it hung up
+/// first) is not asked about again until the first of those is that long ago. Until then it may
+/// try again at once.
+const MAX_UNANSWERED: usize = 3;
+const UNANSWERED_TIME: Duration = Duration::from_secs(120);
 /// How often in a minute the operator is told that a sender from one address found another one
 /// showing its screen.
 const MAX_TOLD_BUSY: u32 = 3;
@@ -209,8 +209,8 @@ struct State {
     /// The addresses refused lately, when, and whether the operator has been told that one
     /// tried again.
     refused: Vec<(IpAddr, Instant, bool)>,
-    /// The addresses that asked and hung up before an answer, when, and the same.
-    hung_up: Vec<(IpAddr, Instant, bool)>,
+    /// The addresses that asked and got no answer, when, and the same.
+    unanswered: Vec<(IpAddr, Instant, bool)>,
 }
 
 impl State {
@@ -224,7 +224,7 @@ impl State {
             recent: Vec::new(),
             serving: Vec::new(),
             refused: Vec::new(),
-            hung_up: Vec::new(),
+            unanswered: Vec::new(),
         }
     }
 }
@@ -425,7 +425,7 @@ impl Shared {
 
     /// Begins to ask about a sender from this address: the question's number, and where its
     /// answer comes. Not while one shows its screen, nor about an address refused lately or one
-    /// that keeps asking and hanging up.
+    /// that keeps asking and gets no answer.
     fn ask(&self, peer: IpAddr, now: Instant) -> Result<(u32, mpsc::Receiver<Verdict>), TurnedAway> {
         let Ok(mut state) = self.state.lock() else { return Err(TurnedAway { why: "busy", tell: false }) };
         let state = &mut *state;
@@ -435,9 +435,9 @@ impl Shared {
         {
             return Err(TurnedAway { why: "denied_lately", tell: !std::mem::replace(told, true) });
         }
-        state.hung_up.retain(|(_, at, _)| within(*at, HUNG_UP_TIME));
-        let mut times: Vec<_> = state.hung_up.iter_mut().filter(|(address, ..)| *address == peer).collect();
-        if times.len() >= MAX_HUNG_UP {
+        state.unanswered.retain(|(_, at, _)| within(*at, UNANSWERED_TIME));
+        let mut times: Vec<_> = state.unanswered.iter_mut().filter(|(address, ..)| *address == peer).collect();
+        if times.len() >= MAX_UNANSWERED {
             // Told once, for as long as it goes on.
             let tell = times.iter().all(|(.., told)| !*told);
             times.iter_mut().for_each(|(.., told)| *told = true);
@@ -456,16 +456,20 @@ impl Shared {
     }
 
     /// The question about a sender is over.
-    fn asked(&self, id: u32, verdict: Option<Verdict>, hung_up: bool, now: Instant) {
+    fn asked(&self, id: u32, verdict: Option<Verdict>, now: Instant) {
         let Ok(mut state) = self.state.lock() else { return };
         let Some(at) = state.asking.iter().position(|asking| asking.id == id) else { return };
         let peer = state.asking.remove(at).peer;
         let list = match verdict {
             Some(Verdict::Denied) => &mut state.refused,
-            None if hung_up => &mut state.hung_up,
+            None => &mut state.unanswered,
+            Some(Verdict::Allowed) => {
+                state.unanswered.retain(|(address, ..)| *address != peer);
+                return;
+            }
             _ => return,
         };
-        list.retain(|(_, at, _)| now.saturating_duration_since(*at) < REFUSED_TIME.max(HUNG_UP_TIME));
+        list.retain(|(_, at, _)| now.saturating_duration_since(*at) < REFUSED_TIME.max(UNANSWERED_TIME));
         if list.len() < 256 {
             list.push((peer, now, false));
         }
@@ -942,7 +946,7 @@ fn ask(shared: &Shared, stream: &TcpStream, peer: IpAddr, name: &str, model: &st
         None if waited >= ASK_TIME => Some("timeout"),
         None => Some("gone"),
     };
-    shared.asked(id, verdict, why == Some("gone"), Instant::now());
+    shared.asked(id, verdict, Instant::now());
     let Some(why) = why else {
         log(format!("allowed; the sender waited {} ms for the answer", waited.as_millis()));
         return Ok(id);
@@ -1372,33 +1376,35 @@ mod tests {
         // An answer goes to the one it is for.
         shared.answer(phone, true);
         assert_eq!((answers.try_recv(), third.try_recv().is_err()), (Ok(Verdict::Allowed), true));
-        shared.asked(phone, Some(Verdict::Allowed), false, now);
+        shared.asked(phone, Some(Verdict::Allowed), now);
         assert!(shared.let_in(session(phone, peers[1])));
         // The others' questions end, and a late Allow for one lets nobody in.
         assert_eq!(third.try_recv(), Ok(Verdict::Busy));
-        shared.asked(stranger, Some(Verdict::Allowed), false, now);
+        shared.asked(stranger, Some(Verdict::Allowed), now);
         assert!(!shared.let_in(session(stranger, peers[0])));
         assert_eq!(shared.ask(peers[4], now).unwrap_err().why, "busy");
     }
 
     #[test]
-    fn one_that_asks_and_hangs_up_again_and_again_is_turned_away_for_a_while() {
+    fn one_that_asks_again_and_again_with_no_answer_is_turned_away_for_a_while() {
         let (shared, now) = (asking(), Instant::now());
         let (one, other) = (IpAddr::from([10, 0, 0, 1]), IpAddr::from([10, 0, 0, 2]));
-        // Not answered in time is no fault of the sender's.
-        for _ in 0..5 {
+        // Once let in, what came before is forgotten.
+        for verdict in [None, None, Some(Verdict::Allowed)] {
             let (id, _answers) = shared.ask(one, now).unwrap();
-            shared.asked(id, None, false, now);
+            shared.asked(id, verdict, now);
         }
-        for _ in 0..MAX_HUNG_UP {
-            let (id, _answers) = shared.ask(one, now).unwrap();
-            shared.asked(id, None, true, now);
+        // Half a minute each, as when nobody is at the computer.
+        for turn in 0..MAX_UNANSWERED as u32 {
+            let (id, _answers) = shared.ask(one, now + ASK_TIME * turn).unwrap();
+            shared.asked(id, None, now + ASK_TIME * (turn + 1));
         }
+        let (first, now) = (now + ASK_TIME, now + ASK_TIME * MAX_UNANSWERED as u32);
         // The operator is told once; another device is asked about as ever.
         assert_eq!(shared.ask(one, now).unwrap_err(), away("keeps_asking", true));
         assert_eq!(shared.ask(one, now).unwrap_err(), away("keeps_asking", false));
         assert!(shared.ask(other, now).is_ok());
-        assert!(shared.ask(one, now + HUNG_UP_TIME).is_ok());
+        assert!(shared.ask(one, first + UNANSWERED_TIME).is_ok());
     }
 
     #[test]
@@ -1437,7 +1443,7 @@ mod tests {
         // A refused address is remembered; another is not.
         let now = Instant::now();
         let (id, _answers) = shared.ask(one, now).unwrap();
-        shared.asked(id, Some(Verdict::Denied), false, now);
+        shared.asked(id, Some(Verdict::Denied), now);
         // The first try again is said to the operator; the ones after are not.
         assert_eq!(shared.ask(one, now).unwrap_err(), away("denied_lately", true));
         assert_eq!(shared.ask(one, now).unwrap_err(), away("denied_lately", false));

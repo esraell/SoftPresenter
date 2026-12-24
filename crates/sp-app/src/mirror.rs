@@ -2052,7 +2052,7 @@ impl crate::App {
                     )),
                     "keeps_asking" => notices.info(tf(
                         "mirror.refused.keeps_asking",
-                        "{name} asked and hung up several times, so it is turned away for a minute or two.",
+                        "{name} asked several times and got no answer, so it is turned away for a minute or two.",
                         &[("name", &said_name(&name))],
                     )),
                     _ => {}
