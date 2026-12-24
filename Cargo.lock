@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "sp-app"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -4342,7 +4342,7 @@ dependencies = [
 
 [[package]]
 name = "sp-bible"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "quick-xml 0.42.0",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "sp-capture"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4367,21 +4367,21 @@ dependencies = [
 
 [[package]]
 name = "sp-decklink"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sp-engine"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "sp-model",
 ]
 
 [[package]]
 name = "sp-mirror"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -4396,7 +4396,7 @@ dependencies = [
 
 [[package]]
 name = "sp-model"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "flate2",
  "icu_normalizer",
@@ -4408,7 +4408,7 @@ dependencies = [
 
 [[package]]
 name = "sp-ndi"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "grafton-ndi",
  "libloading",
@@ -4417,7 +4417,7 @@ dependencies = [
 
 [[package]]
 name = "sp-render"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "parley",
  "png",
@@ -4428,7 +4428,7 @@ dependencies = [
 
 [[package]]
 name = "sp-video"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "block2 0.6.2",
  "gtk",
@@ -4463,7 +4463,7 @@ dependencies = [
 
 [[package]]
 name = "sp-wayland"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "raw-window-handle",
  "smithay-clipboard",
@@ -4471,7 +4471,7 @@ dependencies = [
 
 [[package]]
 name = "sp-winapi"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "nix",
  "windows 0.62.2",
