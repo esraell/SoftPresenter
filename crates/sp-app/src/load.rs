@@ -417,19 +417,14 @@ pub fn import_songbook(path: &Path) -> Result<Songbook, String> {
 
 /// The same, with the reason alone when it gives no songs (see [`Refused`]).
 pub fn read_songbook_file(path: &Path) -> Result<Songbook, Refused> {
-    read_songbook_file_until(path, &|| false)
-}
-
-/// The same, stopping part way once `until` says so (Settings › Song files' Find, stopped): what
-/// it gives then is only part of the file, for the caller to set aside.
-pub fn read_songbook_file_until(path: &Path, until: &dyn Fn() -> bool) -> Result<Songbook, Refused> {
     let mut songs = Vec::new();
-    let cautions = read_songbook_file_each(path, until, &mut |song, book| songs.push((song, book)))?;
+    let cautions = read_songbook_file_each(path, &|| false, &mut |song, book| songs.push((song, book)))?;
     Ok(Songbook { songs, cautions: cautions.into_iter().map(|caution| caution.said).collect() })
 }
 
 /// The same, each song handed to `each` as it is made, so the songs are never all held at once
 /// (Settings › Song files' Find counts them so); what the operator should know of it, after.
+/// Once `until` says to stop, it gives only part of the file.
 pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if has_extension(path, SONGBOOK_ZIP_ENDING) {

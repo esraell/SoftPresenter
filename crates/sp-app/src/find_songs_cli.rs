@@ -93,6 +93,8 @@ enum Taken {
     Songs(usize, Vec<find_songs::ReadSong>, Box<pack::Brought>),
     /// What the operator should be told of a source (a file that couldn't be read).
     Problems(Vec<String>),
+    /// What the import had no more room for: told before the other problems.
+    NoRoom(Vec<String>),
     /// Songs of a source that can't come in, each with why.
     Out(Vec<find_songs::LeftOut>),
     Done,
@@ -410,7 +412,7 @@ impl crate::App {
                     }
                     let left_out = room.said();
                     if !left_out.is_empty() {
-                        let _ = tx.send(Taken::Problems(left_out));
+                        let _ = tx.send(Taken::NoRoom(left_out));
                     }
                 }));
                 let _ = tx.send(if read.is_ok() { Taken::Done } else { Taken::Failed });
@@ -506,6 +508,7 @@ impl crate::App {
                 }
                 Ok(Taken::Songs(at, songs, brought)) => importing.queue.push_back((at, songs.into(), brought)),
                 Ok(Taken::Problems(problems)) => importing.problems.extend(problems),
+                Ok(Taken::NoRoom(said)) => find_songs::tell_first(&mut importing.problems, said),
                 Ok(Taken::Out(out)) => importing.out.extend(out),
                 Ok(Taken::Done) => importing.read_all = true,
                 Ok(Taken::Failed) => (importing.read_all, importing.failed) = (true, true),

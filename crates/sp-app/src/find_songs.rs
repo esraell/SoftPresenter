@@ -1518,53 +1518,9 @@ pub type LeftOut = (String, NoWords);
 
 /// Reads a source again to import it, through the import's own readers: its songs, each with
 /// the file it came from, and anything the operator should be told of it. The songs of a pair of
-/// databases that can't come go to `out`. `until`: stop part way.
-pub fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftOut>) -> (Vec<ReadSong>, Vec<String>) {
-    match &source.read {
-        Read::Database { file } => {
-            let mut songs = Vec::new();
-            let read = load::song_pair::read_each(file, until, &mut |carried| match carried {
-                Carried::Song(stored) => match stored.song {
-                    Ok(song) => {
-                        let read = load::ImportedFile { wordless: stored.wordless, ..load::ImportedFile::words(song) };
-                        songs.push((read, file.clone()));
-                    }
-                    Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
-                },
-                // On its row already (`Source::said`), and never here: what is told here goes into
-                // the log, and it names a song.
-                Carried::Said(_) => {}
-                // This reader hands over nothing else.
-                Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
-            });
-            match read {
-                Ok(()) => (songs, Vec::new()),
-                Err(refused) => (Vec::new(), vec![refused.said]),
-            }
-        }
-        Read::Songbook { file, book } => match load::read_songbook_file_until(file, until) {
-            Ok(read) => (
-                read.songs
-                    .into_iter()
-                    .filter(|(_, name)| name == book)
-                    .map(|(song, _)| (load::ImportedFile::words(song), file.clone()))
-                    .collect(),
-                read.cautions,
-            ),
-            Err(refused) => (Vec::new(), vec![refused.said]),
-        },
-        Read::Files(files) => {
-            let mut room = Room::here();
-            let (songs, mut problems) = read_files(files, until, &mut room);
-            problems.extend(room.said());
-            (songs, problems)
-        }
-        Read::Nothing => (Vec::new(), Vec::new()),
-    }
-}
-
-/// The same, for one of the sources of an import that share `room`: a file it has no more room
-/// for is left out, and so is all of a source once it is full. `Room::said` names them.
+/// databases that can't come go to `out`. `until`: stop part way. The sources of an import share
+/// `room`: a file it has no more room for is left out, a songbook or library is read as far as
+/// there is room, and once it is full the rest are passed over. `Room::said` names them.
 pub(crate) fn read_within(
     source: &Source,
     until: &dyn Fn() -> bool,
@@ -1578,11 +1534,57 @@ pub(crate) fn read_within(
     if let Read::Files(files) = &source.read {
         return read_files(files, until, room);
     }
-    // Its reader has limits of its own; what it holds is counted for the sources after it.
-    let mut read = read_again(source, until, out);
-    read.0.iter_mut().for_each(|(read, _)| read.shrink_to_fit());
-    room.fill(read.0.iter().map(|(read, _)| held(read)).sum());
-    read
+    let before = room.held();
+    let mut songs = Vec::new();
+    // Each song is counted as it is made: a small database can make gigabytes of them.
+    let full = std::cell::Cell::new(false);
+    let stop = || full.get() || until();
+    let mut take = |mut read: load::ImportedFile, file: &Path| {
+        read.shrink_to_fit();
+        if !full.get() && room.takes(held(&read)) {
+            songs.push((read, file.to_owned()));
+        } else {
+            full.set(true);
+        }
+    };
+    let read = match &source.read {
+        Read::Database { file } => load::song_pair::read_each(file, &stop, &mut |carried| match carried {
+            Carried::Song(stored) => match stored.song {
+                Ok(song) => {
+                    let read = load::ImportedFile { wordless: stored.wordless, ..load::ImportedFile::words(song) };
+                    take(read, file);
+                }
+                Err(why) => out.push((load::song_pair::title_words(&stored.title), why)),
+            },
+            // On its row already (`Source::said`), and never here: what is told here goes into
+            // the log, and it names a song.
+            Carried::Said(_) => {}
+            // This reader hands over nothing else.
+            Carried::Playlist(_) | Carried::Media(_) | Carried::Look(_) | Carried::Left(_) => {}
+        })
+        .map(|()| Vec::new()),
+        Read::Songbook { file, book } => load::read_songbook_file_each(file, &stop, &mut |song, name| {
+            if name == *book {
+                take(load::ImportedFile::words(song), file);
+            }
+        })
+        .map(|cautions| cautions.into_iter().map(|caution| caution.said).collect()),
+        Read::Files(_) | Read::Nothing => Ok(Vec::new()),
+    };
+    match read {
+        Ok(cautions) => {
+            if full.get() {
+                let missing = source.songs.saturating_sub(songs.len()).max(1);
+                room.read_partly(source.name.clone(), missing, before == 0);
+            }
+            (songs, cautions)
+        }
+        // None of its songs come in, so they take no room.
+        Err(refused) => {
+            room.back_to(before);
+            (Vec::new(), vec![refused.said])
+        }
+    }
 }
 
 /// Reads song files again to import them, one after another, until `until`; `room` keeps the names
@@ -1744,6 +1746,13 @@ pub fn import_failed_words() -> &'static str {
         "settings.find.import_failed",
         "Something went wrong, so it stopped before every song had come in. Report or Request\u{2026} can send us what happened.",
     )
+}
+
+/// Puts what an import had no room for before its other problems: the notice says only the first
+/// three ([`problems_words`]), and files that can't be read would hide it.
+pub(crate) fn tell_first(problems: &mut Vec<String>, mut no_room: Vec<String>) {
+    no_room.append(problems);
+    *problems = no_room;
 }
 
 /// What the notice says of the songs and files an import couldn't read (or read with a caution):
@@ -2584,6 +2593,58 @@ pub(crate) mod tests {
         for name in ["Broken.pro", "Torn.pro"] {
             assert!(problems.iter().any(|said| said.contains(name)), "{name}: {problems:?}");
         }
+    }
+
+    /// A source read again by itself, with all the room this computer has.
+    fn read_again(source: &Source, until: &dyn Fn() -> bool, out: &mut Vec<LeftOut>) -> (Vec<ReadSong>, Vec<String>) {
+        let mut room = Room::here();
+        let (songs, mut problems) = read_within(source, until, out, &mut room);
+        problems.extend(room.said());
+        (songs, problems)
+    }
+
+    /// A small database or songbook can make more songs than there is room for: they are counted
+    /// one by one, those there is room for come, and it is said how many didn't.
+    #[test]
+    fn a_library_is_read_as_far_as_there_is_room_and_says_how_many_songs_are_missing() {
+        use sp_model::song_database_example::{Song, files, rich_text};
+        let tree = Tree::new("room-library-part");
+        let words = || rich_text(&[("Verse 1", &["A line made up for this test"])]);
+        let titles = ["Song 1", "Song 2", "Song 3", "Song 4", "Song 5"];
+        let (songs, words) = files(&titles.map(|title| Song::new(title, words())));
+        tree.write("Data/SongWords.db", &words);
+        tree.write("Data/Songs.db", &songs);
+        tree.write("Books/Hymns.sps", sp_model::songbook_examples::SONGBOOK);
+        for folder in ["Data", "Books"] {
+            let found = search(at(&tree, &[folder]), Library::default(), Vec::new());
+            let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
+            // With room for them all, all come.
+            let (whole, told) = read_again(source, &|| false, &mut Vec::new());
+            assert_eq!((whole.len(), told), (source.songs, Vec::new()));
+            let two: usize = whole[..2].iter().map(|(read, _)| held(read)).sum();
+            let missing = source.songs - 2;
+            let said = format!(
+                "{} was only partly read: {missing} songs were left out, as this import is too large.",
+                source.name
+            );
+            let mut room = Room::of(two);
+            let read = read_within(source, &|| false, &mut Vec::new(), &mut room);
+            assert_eq!((read.0.len(), read.1.len()), (2, 0));
+            assert_eq!((room.held(), room.said()), (two, vec![said.clone()]));
+            // After other files, it may fit by itself.
+            let mut room = Room::of(two + 1);
+            assert!(room.takes(1));
+            assert_eq!(read_within(source, &|| false, &mut Vec::new(), &mut room).0.len(), 2);
+            assert_eq!(room.said(), [format!("{said} Import it by itself.")]);
+        }
+    }
+
+    /// Files that can't be read don't hide from the notice what there was no room for.
+    #[test]
+    fn what_there_was_no_room_for_is_told_before_files_that_cant_be_read() {
+        let mut problems: Vec<String> = (1..=4).map(|n| format!("Broken {n}.")).collect();
+        tell_first(&mut problems, vec!["Large 1.".to_owned(), "Large 2.".to_owned()]);
+        assert_eq!(problems_words(&problems).unwrap(), "Large 1. Large 2. Broken 1. and 3 more");
     }
 
     /// The folders of one import have one room together: what it has no room for is named.

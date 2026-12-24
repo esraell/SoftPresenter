@@ -116,6 +116,8 @@
   "notices.import.too_large": "{name} es demasiado grande para ser una canción.",
   "notices.import.too_large_together": "{name} no se importó: estos archivos juntos son demasiado grandes. Impórtalo por separado.",
   "notices.import.too_large_for_one": "{name} no se importó: estos archivos juntos son demasiado grandes. Impórtalos en carpetas más pequeñas.",
+  "notices.import.partly_read": ["{name} se leyó solo en parte: se dejó fuera {n} canción, porque esta importación es demasiado grande.", "{name} se leyó solo en parte: se dejaron fuera {n} canciones, porque esta importación es demasiado grande."],
+  "notices.import.partly_read_together": ["{name} se leyó solo en parte: se dejó fuera {n} canción, porque esta importación es demasiado grande. Impórtalo por separado.", "{name} se leyó solo en parte: se dejaron fuera {n} canciones, porque esta importación es demasiado grande. Impórtalo por separado."],
   "notices.import.not_text": "{name} no se lee como texto (¿es el archivo correcto?).",
   "notices.import.no_words": "{name} no tiene letra.",
   "notices.import.no_output": "no dio ningún resultado",

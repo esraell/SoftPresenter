@@ -164,6 +164,9 @@ pub(crate) struct Room {
     held: usize,
     /// What was left out, as its file is called.
     out: Vec<String>,
+    /// What came in only in part: its name, how many of its songs didn't, and whether it had all
+    /// the room to itself.
+    partly: Vec<(String, usize, bool)>,
 }
 
 impl Room {
@@ -173,7 +176,7 @@ impl Room {
     }
 
     pub(crate) fn of(most: usize) -> Room {
-        Room { most, held: 0, out: Vec::new() }
+        Room { most, held: 0, out: Vec::new(), partly: Vec::new() }
     }
 
     /// Whether there is room for a file that holds this much; it is taken then.
@@ -185,9 +188,13 @@ impl Room {
         fits
     }
 
-    /// What is held already, whether there was room for it or not.
-    pub(crate) fn fill(&mut self, size: usize) {
-        self.held = self.held.saturating_add(size);
+    pub(crate) fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Gives back what was taken since this much was held.
+    pub(crate) fn back_to(&mut self, held: usize) {
+        self.held = held;
     }
 
     pub(crate) fn is_full(&self) -> bool {
@@ -198,10 +205,15 @@ impl Room {
         self.out.push(name);
     }
 
-    /// What is said of each file left out, once all have been read: one is to be imported by
-    /// itself, many in smaller folders.
+    pub(crate) fn read_partly(&mut self, name: String, missing: usize, alone: bool) {
+        self.partly.push((name, missing, alone));
+    }
+
+    /// What is said of each source read only in part and each file left out, once all have been
+    /// read: one file is to be imported by itself, many in smaller folders.
     pub(crate) fn said(&self) -> Vec<String> {
-        self.out.iter().map(|name| too_large_together(name, self.out.len())).collect()
+        let partly = self.partly.iter().map(|(name, missing, alone)| only_partly_read(name, *missing, *alone));
+        partly.chain(self.out.iter().map(|name| too_large_together(name, self.out.len()))).collect()
     }
 }
 
@@ -269,6 +281,29 @@ fn held_by(read: &SongRead) -> usize {
         SongRead::Song { song, .. } => song.as_ref().map_or(0, held_by_song),
         SongRead::Document { read, .. } => held(read),
         SongRead::Bundle { opened, .. } => opened.songs.iter().map(|read| held_by_song(&read.song)).sum(),
+    }
+}
+
+/// What is said of a songbook or library there wasn't room for all of. One that shared the room
+/// with others may fit by itself.
+fn only_partly_read(name: &str, missing: usize, alone: bool) -> String {
+    let name = [("name", name)];
+    if alone {
+        i18n::tn(
+            "notices.import.partly_read",
+            missing as u64,
+            "{name} was only partly read: {n} song was left out, as this import is too large.",
+            "{name} was only partly read: {n} songs were left out, as this import is too large.",
+            &name,
+        )
+    } else {
+        i18n::tn(
+            "notices.import.partly_read_together",
+            missing as u64,
+            "{name} was only partly read: {n} song was left out, as this import is too large. Import it by itself.",
+            "{name} was only partly read: {n} songs were left out, as this import is too large. Import it by itself.",
+            &name,
+        )
     }
 }
 
