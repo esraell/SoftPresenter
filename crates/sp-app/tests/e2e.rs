@@ -12367,68 +12367,234 @@ fn stage_picture_times(log: &str) -> Vec<(f64, String)> {
         .collect()
 }
 
+/// Five parts side by side over the one item of `with_one_large_item`'s layout, so that one figure for
+/// another shows.
+const LARGE_ITEM: &str = "460,390,200,300;660,390,200,300;860,390,200,300;1060,390,200,300;1260,390,200,300";
+
+/// A copy with NDI's stand-in and `switches`, two slides to fade between ("Two slides", the first on
+/// the screens, its own fade over), a transition of `seconds`, and the stage layout "Large": nothing
+/// but a clock that shows its seconds, or a timer (`item`). `None`, said, on a computer that draws in
+/// software.
+fn with_one_large_item<'r>(run: &'r Run, item: &str, seconds: u32, switches: &[(&str, &str)]) -> Option<Copy<'r>> {
+    std::fs::create_dir_all(&run.data).expect("the data folder");
+    let shows = if item == "clock" { r#"{"hours_24":true,"seconds":true}"# } else { "{}" };
+    let layout = format!(
+        r#"[{{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e41","name":"Large","boxes":[],"objects":[{{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e42","name":"Item","role":"{item}","frame":{{"x":460.0,"y":390.0,"w":1000.0,"h":300.0}},"shows":{shows},"kind":"text","text":""}}]}}]"#
+    );
+    std::fs::write(run.data.join("stage-layouts.json"), layout).expect("the stage layouts");
+    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM")]);
+    let file = run.file("Two slides.txt");
+    std::fs::write(&file, words).expect("the song's file");
+    let mut all = vec![("SOFTPRESENTER_PRETEND_NDI", "1")];
+    all.extend(switches);
+    let copy = run.start(&all);
+    if draws_in_software(&copy) {
+        say_skipped(run.name, "this computer draws in software, too slowly for a fade to keep its time");
+        copy.quit().assert_clean(run);
+        return None;
+    }
+    copy.ok(&["song", "import", &file.to_string_lossy()]);
+    copy.ok(&["settings", "set", &format!("transition=dissolve:{seconds}")]);
+    copy.ok(&["go", "Two slides", "1"]);
+    // (The first slide may fade in, or not.)
+    std::thread::sleep(Duration::from_secs(u64::from(seconds) + 2));
+    Some(copy)
+}
+
+/// Adds a stage screen on NDI with that layout.
+fn add_the_large_stage_screen(copy: &Copy<'_>) {
+    copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Large stage"]);
+    copy.ok(&["screen", "set", "Choir", "layout=Large"]);
+}
+
+/// Each fade that ran to its end, from the log: how many seconds it took, how many pictures it drew,
+/// and how many of them went to NDI and DeckLink.
+fn fades_drawn(log: &str) -> Vec<(f64, u32, u32)> {
+    log.lines()
+        .filter_map(|line| {
+            let (seconds, rest) = line.split_once(" fade of ")?.1.split_once(" s drew ")?;
+            let steps = rest.split(' ').next()?.parse().ok()?;
+            let sent = rest
+                .split_once(" of its pictures went to NDI")
+                .and_then(|(before, _)| before.rsplit(' ').next()?.parse().ok())
+                .unwrap_or(0);
+            Some((seconds.parse().ok()?, steps, sent))
+        })
+        .collect()
+}
+
+/// Goes to the other slide (`step`) and waits for the end of its fade.
+fn fade_to(run: &Run, copy: &Copy<'_>, step: &str) {
+    let ended = fades_drawn(&run.log()).len();
+    copy.ok(&[step]);
+    let began = Instant::now();
+    while fades_drawn(&run.log()).len() == ended && began.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(fades_drawn(&run.log()).len() > ended, "the fade never ended, or was cut short{}", run.context());
+}
+
+/// The stage screen's clock (or timer) showed each second once in what the log says from `from` on: it
+/// never stood for a second more than its own, and changed no more often than seconds went by. (One
+/// passed over makes it stand 2 s; what is left up to that, and either way of the count, is for a busy
+/// computer. A picture sent again with the same figures is no change.)
+fn assert_each_second_came_once(run: &Run, from: usize) {
+    let log = run.log();
+    let pictures = stage_picture_times(log.get(from..).unwrap_or_default());
+    let (first, last) = match pictures.as_slice() {
+        [first, .., last] => (first, last),
+        _ => panic!("fewer than two pictures were sent to the stage: {pictures:?}{}", run.context()),
+    };
+    let changed: Vec<f64> = pictures.windows(2).filter(|two| two[0].1 != two[1].1).map(|two| two[1].0).collect();
+    let mut stood_since = first.0;
+    let mut longest = 0.0_f64;
+    for at in changed.iter().copied().chain([last.0]) {
+        longest = longest.max(at - stood_since);
+        stood_since = at;
+    }
+    let (span, changes) = (last.0 - first.0, changed.len() as f64);
+    say(&format!("{}: {changes} changes in {span:.1} s, the longest stood {longest:.2} s", run.name));
+    assert!(longest < 1.8, "it stood for {longest:.2} s: {pictures:?}{}", run.context());
+    assert!((changes - span).abs() <= 1.5, "{changes} changes in {span:.1} s: {pictures:?}{}", run.context());
+}
+
 /// A stage screen's clock goes on through the audience's fade. While a fade was under way only its
 /// steps were drawn, so the clock stood until the second after its end: 2 to 3 s with a fade of 1 s.
 #[test]
 fn a_stage_clock_on_ndi_goes_on_through_a_fade() {
-    let name = "a_stage_clock_on_ndi_goes_on_through_a_fade";
-    let Some(run) = Run::new(name) else { return };
-    // A layout with nothing but a large clock that shows its seconds, sampled in five parts, so that
-    // one figure for another shows.
-    std::fs::create_dir_all(&run.data).expect("the data folder");
-    std::fs::write(
-        run.data.join("stage-layouts.json"),
-        r#"[{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e41","name":"Large clock","boxes":[],"objects":[{"id":"6f0e1c52-8d1e-4d39-9f38-1a2b3c4d5e42","name":"Clock","role":"clock","frame":{"x":460.0,"y":390.0,"w":1000.0,"h":300.0},"shows":{"hours_24":true,"seconds":true},"kind":"text","text":""}]}]"#,
-    )
-    .expect("the stage layouts");
-    let words = song_text(&[("Verse 1", "I"), ("Verse 2", "MMMMMM\nMMMMMM")]);
-    let file = run.file("Two slides.txt");
-    std::fs::write(&file, words).expect("the song's file");
-    let copy = run.start(&[
-        ("SOFTPRESENTER_PRETEND_NDI", "1"),
-        (
-            "SOFTPRESENTER_NDI_SAMPLE",
-            "460,390,200,300;660,390,200,300;860,390,200,300;1060,390,200,300;1260,390,200,300",
-        ),
-    ]);
-    if draws_in_software(&copy) {
-        say_skipped(name, "this computer draws in software, too slowly for a fade to keep its time");
-        copy.quit().assert_clean(&run);
+    let Some(run) = Run::new("a_stage_clock_on_ndi_goes_on_through_a_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 5, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
         return;
-    }
-    copy.ok(&["song", "import", &file.to_string_lossy()]);
-    copy.ok(&["screen", "add", "stage", "Choir", "on", "ndi", "Large clock"]);
-    copy.ok(&["screen", "set", "Choir", "layout=Large clock"]);
-    copy.ok(&["settings", "set", "transition=dissolve:5"]);
-    copy.ok(&["go", "Two slides", "1"]);
-    let fades = || run.log().matches(" fade of ").count();
-    let wait_for_fade = |ended: usize| {
-        let began = Instant::now();
-        while fades() < ended && began.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(fades() >= ended, "the fade never ended{}", run.context());
     };
-    // The first slide may fade in, or not: it is over by then.
-    std::thread::sleep(Duration::from_secs(7));
-    let (before, from) = (fades(), run.log().len());
-    copy.ok(&["next"]);
-    wait_for_fade(before + 1);
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
     std::thread::sleep(Duration::from_millis(2500));
-    let pictures = stage_picture_times(run.log().get(from..).unwrap_or_default());
-    // The longest time one clock stayed on the screen. Handed over again unchanged, it still stood.
-    let (mut longest, mut changes) = (0.0_f64, 0);
-    let mut stood_since = pictures.first().unwrap_or_else(|| panic!("no picture was sent{}", run.context())).clone();
-    for (at, clock) in &pictures {
-        if *clock != stood_since.1 {
-            longest = longest.max(at - stood_since.0);
-            stood_since = (*at, clock.clone());
-            changes += 1;
-        }
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// The same where the audience's own picture on NDI fades: the clock goes with the fade's pictures.
+#[test]
+fn a_stage_clock_on_ndi_goes_on_through_a_fade_that_goes_to_ndi_too() {
+    let Some(run) = Run::new("a_stage_clock_on_ndi_goes_on_through_a_fade_that_goes_to_ndi_too") else { return };
+    let switches = [("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM), ("SOFTPRESENTER_NDI", "Stream")];
+    let Some(copy) = with_one_large_item(&run, "clock", 5, &switches) else { return };
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    std::thread::sleep(Duration::from_millis(2500));
+    let fade = *fades_drawn(run.log().get(from..).unwrap_or_default()).last().expect("the fade");
+    assert!(fade.2 > 0, "the audience's fade went to NDI: {fade:?}{}", run.context());
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// Short fades one after another, each ending somewhere else in its second: none is missing or comes
+/// twice round a fade's end.
+#[test]
+fn a_stage_clock_on_ndi_misses_no_second_round_the_ends_of_fades() {
+    let Some(run) = Run::new("a_stage_clock_on_ndi_misses_no_second_round_the_ends_of_fades") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 1, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
+        return;
+    };
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    for step in ["next", "previous", "next", "previous", "next", "previous"] {
+        fade_to(&run, &copy, step);
+        std::thread::sleep(Duration::from_millis(1200));
     }
-    // 5 s of fade and 2.5 s after it. A second passed over makes it 2 s; the rest is left to a busy computer.
-    assert!(changes >= 5, "the clock changed {changes} times in the fade and after: {pictures:?}{}", run.context());
-    assert!(longest < 1.8, "the clock stood for {longest:.2} s: {pictures:?}{}", run.context());
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// A countdown on a stage screen goes on through a fade as its clock does.
+#[test]
+fn a_stage_countdown_on_ndi_goes_on_through_a_fade() {
+    let Some(run) = Run::new("a_stage_countdown_on_ndi_goes_on_through_a_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "timer", 5, &[("SOFTPRESENTER_NDI_SAMPLE", LARGE_ITEM)]) else {
+        return;
+    };
+    copy.ok(&["timer", "new", "Sermon", "countdown", "5:00"]);
+    // Half way through a second: a stage screen is drawn as the computer's seconds begin, so the
+    // countdown's own never begin just as it is drawn.
+    let into_second = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_millis()));
+    std::thread::sleep(Duration::from_millis((1450 - into_second) % 1000));
+    copy.ok(&["timer", "start", "Sermon"]);
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_each_second_came_once(&run, from);
+    copy.quit().assert_clean(&run);
+}
+
+/// The time on the stage costs the audience's fade nothing: as many steps, and as many of its pictures
+/// sent, with a stage clock on NDI as without one. (A guard of the clock's place in the fade: the
+/// fault it was mended with stood still, and cost nothing either.)
+#[test]
+fn a_stage_clock_takes_no_pictures_from_the_audiences_fade() {
+    let Some(run) = Run::new("a_stage_clock_takes_no_pictures_from_the_audiences_fade") else { return };
+    let Some(copy) = with_one_large_item(&run, "clock", 3, &[("SOFTPRESENTER_NDI", "Stream")]) else { return };
+    let two_fades = || {
+        let from = run.log().len();
+        for step in ["next", "previous"] {
+            fade_to(&run, &copy, step);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let fades = fades_drawn(run.log().get(from..).unwrap_or_default());
+        assert_eq!(fades.len(), 2, "{fades:?}{}", run.context());
+        fades.iter().fold((0, 0), |(steps, sent), fade| (steps + fade.1, sent + fade.2))
+    };
+    let without = two_fades();
+    add_the_large_stage_screen(&copy);
+    std::thread::sleep(Duration::from_millis(1500));
+    let with = two_fades();
+    say(&format!("two fades of 3 s (steps, sent to NDI): {without:?} without a stage clock, {with:?} with one"));
+    assert!(without.0 > 0 && without.1 > 0, "{without:?}{}", run.context());
+    let enough = |with: u32, without: u32| f64::from(with) >= 0.7 * f64::from(without);
+    assert!(enough(with.0, without.0), "steps: {with:?}, {without:?} without{}", run.context());
+    assert!(enough(with.1, without.1), "sent to NDI: {with:?}, {without:?} without{}", run.context());
+    // Nor is the stage's own picture counted as one of the fade's.
+    assert!(enough(without.1, with.1), "sent to NDI: {with:?}, {without:?} without{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
+/// A message that counts down on the audience's screens never cuts their fade short: it goes on once
+/// the fade has ended. (A guard: a whole drawing at each second would end the fade at the first.)
+#[test]
+fn a_message_with_the_time_cuts_no_fade_short() {
+    let Some(run) = Run::new("a_message_with_the_time_cuts_no_fade_short") else { return };
+    let whole = [("SOFTPRESENTER_NDI_SAMPLE", "0,0,1920,1080"), ("SOFTPRESENTER_NDI", "Stream")];
+    let Some(copy) = with_one_large_item(&run, "clock", 3, &whole) else { return };
+    copy.ok(&["timer", "new", "Walk-in", "countdown", "5:00"]);
+    copy.ok(&["timer", "start", "Walk-in"]);
+    copy.ok(&["message", "show", "--text", "Starts in {Timer: Walk-in}"]);
+    add_the_large_stage_screen(&copy);
+    // (The message's own fade is over by then.)
+    std::thread::sleep(Duration::from_secs(5));
+    let from = run.log().len();
+    fade_to(&run, &copy, "next");
+    let ended = run.log().len();
+    std::thread::sleep(Duration::from_millis(4000));
+    let fades = fades_drawn(run.log().get(from..).unwrap_or_default());
+    assert!(matches!(fades.as_slice(), [(seconds, ..)] if *seconds > 2.7), "to its end: {fades:?}{}", run.context());
+    assert_each_second_came_once(&run, from);
+    // The message's time goes on after it.
+    let log = run.log();
+    let sent: Vec<&str> = (log.get(ended..).unwrap_or_default().lines())
+        .filter_map(|line| line.split_once("the NDI picture of the audience screen ")?.1.split_once(" is "))
+        .map(|(_, mean)| mean.trim())
+        .collect();
+    let changes = sent.windows(2).filter(|two| two[0] != two[1]).count();
+    assert!((2..=6).contains(&changes), "{changes} changes in 4 s after the fade: {sent:?}{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
