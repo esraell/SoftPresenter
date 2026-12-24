@@ -928,6 +928,9 @@ pub struct HomeState {
     /// The text field with the keyboard as the window was last drawn, if one had it: a command
     /// deletes nothing whose name or words are being typed ([`Self::leaves_open_item`]).
     pub typing_field: Option<egui::Id>,
+    /// When the field a name was being typed in went away by itself in the Service view, and when a
+    /// key was last kept from the show for it (`name_key_ignored` in `main.rs`).
+    pub name_gone: Option<(std::time::Instant, std::time::Instant)>,
     /// True when the Program preview shows what the stage screens show, not the audience's.
     pub preview_stage: bool,
     /// True when the window's last drawing painted the Program preview (not in the Edit view,
@@ -3003,6 +3006,7 @@ impl Default for HomeState {
             props_editor_open: false,
             stage_rename: None,
             typing_field: None,
+            name_gone: None,
             stage_rename_started: false,
             preview_stage: false,
             preview_painted: true,
@@ -5047,6 +5051,16 @@ pub fn home_ui(
     state.drawn_live = Some(show.live());
     let focused = ui.memory(|memory| memory.focused());
     state.typing_field = focused.filter(|_| ui.ctx().text_edit_focused());
+    let (pressed, clicking) =
+        ui.input(|input| (input.pointer.any_pressed(), input.pointer.any_down() || input.pointer.any_released()));
+    if crate::studio::name_field_gone(ui.ctx()) {
+        // A click or a window opened over it is the operator's own.
+        let by_itself = !clicking && !state.bible_open && crate::nothing_takes_the_keys(state, ui.ctx());
+        let now = std::time::Instant::now();
+        state.name_gone = by_itself.then_some((now, now));
+    } else if pressed || state.typing_field.is_some() {
+        state.name_gone = None;
+    }
     // Only a click puts a slide on screen from here.
     if commands.iter().any(|command| matches!(command, Command::GoTo(_) | Command::GoToStep { .. })) {
         state.chosen_here();

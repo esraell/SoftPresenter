@@ -2954,9 +2954,13 @@ fn find_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
 /// control has the keyboard, neither Settings nor the Edit view is open, and no sheet, question,
 /// menu or Options is open over the window.
 fn enter_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
-    !ctx.text_edit_focused()
-        && ctx.memory(|memory| memory.focused().is_none())
-        && !state.preferences_open
+    !ctx.text_edit_focused() && ctx.memory(|memory| memory.focused().is_none()) && nothing_takes_the_keys(state, ctx)
+}
+
+/// Whether the Service or the Bible view is open with nothing over it that takes the keys: no
+/// editor, window, sheet, menu or question.
+fn nothing_takes_the_keys(state: &home::HomeState, ctx: &egui::Context) -> bool {
+    !state.preferences_open
         && state.edit_kind().is_none()
         && !state.key_sheet
         && !window_over_the_window(state)
@@ -2964,6 +2968,46 @@ fn enter_key_is_free(state: &home::HomeState, ctx: &egui::Context) -> bool {
         && state.new_song_sheet.is_none()
         && state.choosing_input.is_none()
         && !state.alert_open()
+}
+
+/// Whether a key pressed in the home window at `now` is the next of a name whose field went away by
+/// itself (`HomeState::name_gone`: a phone deleted the header, say), and so does nothing, rather than
+/// change the slide on screen. The keys are the show's again after a second without one, at a click,
+/// and four seconds after the field went, so that nobody pressing Space again and again is locked
+/// out. Only keys that type or edit are kept: Escape, the F rows and a clicker's Page Up and Page
+/// Down always go where they go.
+fn name_key_ignored(state: &mut home::HomeState, ctx: &egui::Context, key: &Pressed, now: Instant) -> bool {
+    let Some((gone, last)) = state.name_gone else { return false };
+    if now.duration_since(last) >= Duration::from_secs(1) || now.duration_since(gone) >= Duration::from_secs(4) {
+        state.name_gone = None;
+        return false;
+    }
+    let types = matches!(
+        key.logical,
+        Key::Character(_)
+            | Key::Named(
+                NamedKey::Space
+                    | NamedKey::Enter
+                    | NamedKey::Backspace
+                    | NamedKey::Delete
+                    | NamedKey::ArrowLeft
+                    | NamedKey::ArrowRight
+                    | NamedKey::ArrowUp
+                    | NamedKey::ArrowDown
+                    | NamedKey::Home
+                    | NamedKey::End
+            )
+    );
+    let ignored = types
+        && !key.held.super_key()
+        && !key.held.control_key()
+        && !ctx.text_edit_focused()
+        && !state.bible_open
+        && nothing_takes_the_keys(state, ctx);
+    if ignored {
+        state.name_gone = Some((gone, now));
+    }
+    ignored
 }
 
 /// Where a key pressed in the home window goes (see `window_event`), judged from the window as
@@ -2982,6 +3026,8 @@ enum KeyGoes {
     /// Enter: the slide picked goes on screen, or the open item of the playlist
     /// (`enter_key_is_free`).
     Enter,
+    /// Nowhere: the next key of a name whose field went away (`name_key_ignored`).
+    Ignored,
     /// The window's: passed to the interface, which acts on it as it next draws.
     Window,
 }
@@ -20517,8 +20563,11 @@ impl App {
             && let Some(running) = self.running.as_mut()
         {
             let pressed = Pressed::of(key, self.held);
-            let goes =
-                home_key_goes(&running.home_state, &running.egui_ctx, &self.show, &pressed, key.repeat, keys::f_keys());
+            let goes = if name_key_ignored(&mut running.home_state, &running.egui_ctx, &pressed, Instant::now()) {
+                KeyGoes::Ignored
+            } else {
+                home_key_goes(&running.home_state, &running.egui_ctx, &self.show, &pressed, key.repeat, keys::f_keys())
+            };
             match &goes {
                 KeyGoes::Find => {
                     running.home_state.open_find();
@@ -20527,7 +20576,7 @@ impl App {
                 KeyGoes::Show(press) => self.key_press(&pressed, *press),
                 KeyGoes::Typed(action) => self.typed_key_press(&pressed, *action),
                 KeyGoes::Enter => self.enter_key(),
-                KeyGoes::Window => {}
+                KeyGoes::Ignored | KeyGoes::Window => {}
             }
             if log_keys() {
                 self.log_key(key, waited, &goes);
@@ -24625,6 +24674,8 @@ mod tests {
         time: f64,
         entered: Vec<Option<usize>>,
         f_keys: bool,
+        /// When the keys are pressed, for what goes by the time between them.
+        now: Instant,
         /// The words the last frame drew, and where.
         words: Vec<(String, egui::Rect)>,
     }
@@ -24661,6 +24712,7 @@ mod tests {
                 time: 0.0,
                 entered: Vec::new(),
                 f_keys: false,
+                now: Instant::now(),
                 words: Vec::new(),
             };
             keyboard.draw();
@@ -24780,7 +24832,11 @@ mod tests {
             if key_waits_for_drawing(&self.waiting, asked, &key, repeat, &self.state.keys, &self.show, self.f_keys) {
                 self.draw();
             }
+            if name_key_ignored(&mut self.state, &self.ctx, &key, self.now) {
+                return;
+            }
             match home_key_goes(&self.state, &self.ctx, &self.show, &key, repeat, self.f_keys) {
+                KeyGoes::Ignored => unreachable!("asked above"),
                 KeyGoes::Find => self.state.open_find(),
                 KeyGoes::Show(KeyPress::Letter(command)) => {
                     self.show.apply(command);
@@ -26488,6 +26544,112 @@ mod tests {
         keyboard.draw();
         assert_eq!(keyboard.live(), Some((0, 0)), "the slide on screen stays");
         assert_eq!(typed(&keyboard).as_deref(), Some("Welcome  "), "typed on");
+    }
+
+    /// A header's name being typed in the Service view, with Alpha's first slide on screen.
+    fn naming_a_header() -> Keyboard {
+        let mut keyboard = Keyboard::new(alpha_and_beta_listed());
+        keyboard.state.services.put_at(2, crate::service::Item::Header { name: "Welcome".to_owned() });
+        keyboard.state.rename_item(2);
+        keyboard.draw();
+        keyboard.draw();
+        assert!(keyboard.ctx.text_edit_focused(), "its field has the keyboard");
+        keyboard
+    }
+
+    /// The header being named deleted by a phone, and the window drawn without its field; the keys
+    /// are pressed at that moment until a test moves `now`.
+    fn header_named_deleted() -> Keyboard {
+        let mut keyboard = naming_a_header();
+        keyboard.state.services.remove_items(0, &[2]);
+        keyboard.draw();
+        keyboard.now = keyboard.state.name_gone.expect("the field went away by itself").0;
+        keyboard.draw();
+        assert!(!keyboard.ctx.text_edit_focused(), "the keyboard is nobody's");
+        keyboard
+    }
+
+    #[test]
+    fn the_next_keys_of_a_name_whose_field_went_away_change_no_slide() {
+        let space = Key::Named(NamedKey::Space);
+        let millis = std::time::Duration::from_millis;
+        let mut keyboard = header_named_deleted();
+        for key in [space.clone(), Key::Named(NamedKey::ArrowRight), Key::Named(NamedKey::Enter)] {
+            keyboard.press(key);
+        }
+        assert_eq!((keyboard.live(), keyboard.entered.len()), (Some((0, 0)), 0), "typed for the name");
+        // A second without a key: the show's again.
+        keyboard.now += millis(1000);
+        keyboard.press(space.clone());
+        assert_eq!(keyboard.live(), Some((0, 1)));
+
+        // Pressed again and again: the show's four seconds after the field went.
+        let mut keyboard = header_named_deleted();
+        for _ in 0..4 {
+            keyboard.now += millis(900);
+            keyboard.press(space.clone());
+            assert_eq!(keyboard.live(), Some((0, 0)));
+        }
+        keyboard.now += millis(900);
+        keyboard.press(space.clone());
+        assert_eq!(keyboard.live(), Some((0, 1)));
+
+        // A click gives them back at once.
+        let mut keyboard = header_named_deleted();
+        keyboard.click(egui::pos2(640.0, 400.0));
+        assert_eq!(keyboard.state.name_gone, None);
+    }
+
+    #[test]
+    fn a_clicker_the_f_rows_and_a_phone_run_the_show_while_a_names_keys_are_ignored() {
+        let mut keyboard = header_named_deleted();
+        let now = keyboard.now;
+        for key in [NamedKey::F1, NamedKey::F5, NamedKey::F12, NamedKey::Escape, NamedKey::PageUp, NamedKey::PageDown] {
+            let ignored = name_key_ignored(&mut keyboard.state, &keyboard.ctx, &us(&Key::Named(key)), now);
+            assert!(!ignored, "{key:?}");
+        }
+        keyboard.press(Key::Named(NamedKey::PageDown));
+        assert_eq!(keyboard.live(), Some((0, 1)), "a clicker's Next");
+        keyboard.show.apply(Command::Next);
+        assert_eq!(keyboard.live(), Some((0, 2)), "a phone's or a deck's Next");
+        assert!(keyboard.state.name_gone.is_some(), "and a name's keys are still ignored");
+    }
+
+    #[test]
+    fn a_name_field_the_operator_leaves_holds_no_keys_back() {
+        let pressed = |key| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for key in [egui::Key::Enter, egui::Key::Escape, egui::Key::Tab] {
+            let mut keyboard = naming_a_header();
+            keyboard.waiting.push(pressed(key));
+            for _ in 0..3 {
+                keyboard.draw();
+                assert_eq!(keyboard.state.name_gone, None, "{key:?}");
+            }
+        }
+        let mut keyboard = naming_a_header();
+        keyboard.click(egui::pos2(640.0, 400.0));
+        assert_eq!(keyboard.state.name_gone, None, "a click elsewhere");
+        // The find box takes the keyboard.
+        let mut keyboard = naming_a_header();
+        keyboard.state.open_find();
+        for _ in 0..3 {
+            keyboard.draw();
+            assert_eq!(keyboard.state.name_gone, None, "the find box");
+        }
+        // A window opened over it, and the header gone under that.
+        let mut keyboard = naming_a_header();
+        keyboard.state.key_sheet = true;
+        keyboard.state.services.remove_items(0, &[2]);
+        for _ in 0..3 {
+            keyboard.draw();
+            assert_eq!(keyboard.state.name_gone, None, "a window over it");
+        }
     }
 
     /// A phone or `sp` chooses another song, or brings another playlist to the front, while a name is

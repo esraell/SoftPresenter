@@ -1241,7 +1241,19 @@ pub fn rename_field_at(
     if starts {
         field.request_focus();
     }
+    if field.has_focus() {
+        let drawn = (id, child.ctx().cumulative_pass_nr());
+        child.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("name typed"), drawn));
+    }
     field
+}
+
+/// Whether the name field that had the keyboard is not drawn in this pass, asked at its end: what it
+/// named was taken away or scrolled out of sight. One ended with Return, Escape, Tab or a click was
+/// drawn as it lost the keyboard, and one whose keyboard another field took no longer has it.
+pub fn name_field_gone(ctx: &egui::Context) -> bool {
+    let typed = ctx.data(|data| data.get_temp::<(egui::Id, u64)>(egui::Id::unique("name typed")));
+    typed.is_some_and(|(id, pass)| ctx.memory(|memory| memory.has_focus(id)) && pass != ctx.cumulative_pass_nr())
 }
 
 /// A small heading in capitals, as each section starts with.
