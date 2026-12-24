@@ -113,6 +113,7 @@
   "notices.import.sound": "{name} ist eine Audiodatei: Audio gehört in den Tab „Audio“.",
   "notices.import.not_song_kind": "{name}: Aus dieser Art von Datei lassen sich keine Lieder importieren. Lieder kommen aus Text-, Liedtext- und ChordPro-Dateien, OpenLyrics-Dateien (.xml), RTF-, Word- und OpenDocument-Dateien, .pro- und .proBundle-Dateien, .sps- und .sqlite-Liederbüchern (gezippt oder nicht) und Liedern von SoftPresenter; PDFs, Präsentationsdateien (.pptx, .ppsx, .key, .odp, .ppt, .pps) und Ordner mit Bildern werden als Folien importiert.",
   "notices.import.too_large": "{name} ist zu groß für ein Lied.",
+  "notices.import.too_large_together": "{name} wurde nicht importiert: Diese Dateien sind zusammen zu groß. Importiere die Datei einzeln.",
   "notices.import.not_text": "{name} lässt sich nicht als Text lesen (ist es die richtige Datei?).",
   "notices.import.no_words": "{name} enthält keinen Text.",
   "notices.import.no_output": "keine Ausgabe",

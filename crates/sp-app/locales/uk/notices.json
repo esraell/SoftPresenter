@@ -113,6 +113,7 @@
   "notices.import.sound": "{name} — це звук: звуки додаються на вкладці «Аудіо».",
   "notices.import.not_song_kind": "{name} — не той тип файлу, з якого імпортуються пісні. Пісні імпортуються з текстових файлів, файлів зі словами й ChordPro, файлів OpenLyrics (.xml), RTF, файлів Word і OpenDocument, файлів .pro і .proBundle, збірників .sps і .sqlite (у zip чи ні) і пісень SoftPresenter; PDF, файли презентацій (.pptx, .ppsx, .key, .odp, .ppt, .pps) і папки із зображеннями імпортуються як слайди.",
   "notices.import.too_large": "{name} завеликий для пісні.",
+  "notices.import.too_large_together": "{name} не імпортовано: ці файли разом завеликі. Імпортуйте його окремо.",
   "notices.import.not_text": "{name} не читається як текст (чи це той файл?).",
   "notices.import.no_words": "{name} не містить слів.",
   "notices.import.no_output": "немає результату",

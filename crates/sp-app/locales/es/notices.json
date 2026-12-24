@@ -113,6 +113,7 @@
   "notices.import.sound": "{name} es un sonido: los sonidos van en la pestaña Audio.",
   "notices.import.not_song_kind": "{name} no es un tipo de archivo del que se importen canciones. Las canciones vienen de archivos de texto, de letras y ChordPro, archivos OpenLyrics (.xml), texto enriquecido, archivos de Word y OpenDocument, archivos .pro y .proBundle, cancioneros .sps y .sqlite (comprimidos en zip o no) y canciones de SoftPresenter; los PDF, las presentaciones (.pptx, .ppsx, .key, .odp, .ppt, .pps) y las carpetas de imágenes entran como diapositivas.",
   "notices.import.too_large": "{name} es demasiado grande para ser una canción.",
+  "notices.import.too_large_together": "{name} no se importó: estos archivos juntos son demasiado grandes. Impórtalo por separado.",
   "notices.import.not_text": "{name} no se lee como texto (¿es el archivo correcto?).",
   "notices.import.no_words": "{name} no tiene letra.",
   "notices.import.no_output": "no dio ningún resultado",
