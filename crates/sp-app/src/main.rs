@@ -3530,9 +3530,11 @@ struct Running {
     /// Set when taking on a size live held the GPU for longer than `LIVE_RESIZE_WAIT`: the rest
     /// of that drag waits for the size to settle again, as before, until it ends.
     home_resize_held_back: bool,
-    /// When the window's surface was last set up, and how long that took: what the steps of a
-    /// drag held back go by (`surface_setup::takes_size_on`).
-    home_last_set_up: surface_setup::LastSetUp,
+    /// How long the last set-up of the window's surface took: with Vulkan on Windows a drag is
+    /// held back from its first size on where that was long.
+    home_set_up_took: Duration,
+    /// Since when a new size has waited to be taken on.
+    home_resize_since: Option<Instant>,
     /// When the window was last told a size.
     home_size_changed: Option<Instant>,
     /// The windows audience screens are drawn in, one per screen that has one.
@@ -4681,9 +4683,11 @@ impl App {
             &home_surface.get_capabilities(handle.adapter()).present_modes,
         );
         let longest_side = gpu.device.limits().max_texture_dimension_2d;
+        let setting_up = Instant::now();
         let home_set_up = surface_setup::SetUp::new(home_config, longest_side, Instant::now(), |config| {
             surface_setup::set_up(&gpu.device, &home_surface, config)
         });
+        let home_set_up_took = setting_up.elapsed();
         start_steps::mark("window's surface configured");
 
         let egui_ctx = egui::Context::default();
@@ -4750,7 +4754,8 @@ impl App {
             home_set_up,
             home_resize: None,
             home_resize_held_back: false,
-            home_last_set_up: Default::default(),
+            home_set_up_took,
+            home_resize_since: None,
             home_size_changed: None,
             screen_windows: Vec::new(),
             retired: Vec::new(),
@@ -15645,7 +15650,8 @@ impl App {
             home_set_up,
             home_resize,
             home_resize_held_back,
-            home_last_set_up,
+            home_set_up_took,
+            home_resize_since,
             home_size_changed,
             gpu,
             egui_ctx,
@@ -15675,11 +15681,11 @@ impl App {
         // `LIVE_RESIZE_WAIT` the rest of the drag falls back to taking the size on once it has
         // stopped changing for `SETTLE` (the window is stretched until then): the audience must
         // not see the operator resizing a window.
-        // With Vulkan on Windows a drag held back has a size taken on now and then in between, and
-        // the window is shown nothing while its surface has another size (see
-        // `surface_setup::shown_only_when_it_fits`).
-        use surface_setup::SETTLE;
-        const LIVE_RESIZE_WAIT: Duration = Duration::from_millis(8);
+        // With Vulkan on Windows the window is shown nothing while its surface has another size
+        // (see `surface_setup::shown_only_when_it_fits`), a drag is held back from its first size
+        // where the last set-up took long, and one that never rests has a size taken on every
+        // two seconds.
+        use surface_setup::{LIVE_RESIZE_WAIT, SETTLE};
         // The surface always follows the window. A size the window took without a resize being
         // handled (moved onto the work area as it opened, on a slow computer) left egui drawing
         // for one size onto a surface of another, which the GPU refuses on every frame; the
@@ -15690,11 +15696,16 @@ impl App {
         // later at the soonest and less often the longer it fails (see `surface_setup`).
         let inner = home_window.inner_size();
         let window_size = (inner.width, inner.height);
-        let in_steps = surface_setup::shown_only_when_it_fits(gpu.device.adapter_info().backend);
+        let only_when_it_fits = surface_setup::shown_only_when_it_fits(gpu.device.adapter_info().backend);
+        if only_when_it_fits && home_resize.is_some() && *home_set_up_took > LIVE_RESIZE_WAIT {
+            *home_resize_held_back = true;
+        }
         // In mid-drag: held back, and told a size within the last `SETTLE`.
-        let dragging =
-            in_steps && *home_resize_held_back && home_size_changed.is_some_and(|told| told.elapsed() < SETTLE);
+        let dragging = only_when_it_fits
+            && *home_resize_held_back
+            && home_size_changed.is_some_and(|told| told.elapsed() < SETTLE);
         let mut took_size_on = false;
+        let mut take_on_at = None;
         if home_resize.is_none() && home_set_up.due(window_size, Instant::now()) {
             // The next size of a drag waits for its turn too; a set-up that was lost does not.
             let since = if dragging && !home_set_up.fits(window_size) { Duration::ZERO } else { SETTLE };
@@ -15703,8 +15714,11 @@ impl App {
         if let Some((size, changed)) = *home_resize {
             let settled = changed.elapsed() >= SETTLE;
             let size = (size.width, size.height);
-            let last = in_steps.then_some(*home_last_set_up);
-            if surface_setup::takes_size_on(*home_resize_held_back, changed, last, Instant::now()) {
+            let since = *home_resize_since.get_or_insert_with(Instant::now);
+            let waiting = only_when_it_fits.then_some(since);
+            take_on_at = surface_setup::taken_on_at(*home_resize_held_back, changed, waiting);
+            if take_on_at.is_none_or(|at| at <= Instant::now()) {
+                take_on_at = None;
                 let configuring = Instant::now();
                 let behind = home_set_up.behind(size);
                 // Not yet its turn after a failure: kept, and looked at again at the next drawing.
@@ -15719,16 +15733,16 @@ impl App {
                     }
                     steps.set_up = configuring.elapsed();
                     if behind {
-                        home_last_set_up.note(Instant::now(), steps.set_up);
+                        *home_set_up_took = steps.set_up;
                     }
-                    *home_resize = None;
+                    (*home_resize, *home_resize_since) = (None, None);
                 }
             } else {
                 home_window.request_redraw();
             }
         }
-        // A step may have taken a drag's last size on: the drag is over once that size has rested.
-        if in_steps && !dragging && home_resize.is_none() && home_set_up.fits(window_size) && !took_size_on {
+        // A drag whose last size was taken on before it rested is over once it has.
+        if only_when_it_fits && !dragging && home_resize.is_none() && home_set_up.fits(window_size) && !took_size_on {
             *home_resize_held_back = false;
         }
         // While the surface has another size than the window (a drag held back, a set-up still
@@ -15925,8 +15939,8 @@ impl App {
 
         // Looked at anew: another program may have changed the size since the drawing began.
         let inner = home_window.inner_size();
-        let dragging = dragging || (in_steps && took_size_on && *home_resize_held_back);
-        let showing = if in_steps {
+        let dragging = dragging || (only_when_it_fits && took_size_on && *home_resize_held_back);
+        let showing = if only_when_it_fits {
             home_set_up.showing((inner.width, inner.height), dragging, took_size_on)
         } else {
             surface_setup::Showing::Now
@@ -15959,6 +15973,11 @@ impl App {
                 let refresh = home_window.current_monitor().and_then(|on| on.refresh_rate_millihertz());
                 std::thread::sleep(surface_setup::out_after(refresh));
             }
+        }
+        // A size not taken on yet has the window drawn again when it is due, whatever else does or
+        // doesn't come. Not a minimised window: it is told its size once it is back.
+        if let Some(at) = take_on_at.filter(|_| inner.width > 0 && inner.height > 0) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Settling);
         }
         // A surface still to be set up (a set-up lost, or a picture it refused) has the window
         // drawn again when its next try is due, never sooner than a frame from now.

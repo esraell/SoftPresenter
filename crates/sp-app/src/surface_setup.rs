@@ -761,43 +761,28 @@ pub(crate) fn software_graphics(name: &str, kind: wgpu::DeviceType) -> bool {
 
 /// How long a window has to keep its size for a drag to count as at rest.
 pub(crate) const SETTLE: Duration = Duration::from_millis(120);
-/// The least time between two sizes taken on while a drag is held back (see [`takes_size_on`]).
-const STEP: Duration = Duration::from_millis(120);
-/// That time is at least this many times what the last set-up took: a set-up holds the screens'
-/// pictures up while it waits for the GPU, and on a slow computer they come first.
-const STEP_TO_SET_UP: u32 = 6;
+/// The longest a set-up may take for the rest of a drag to be followed live.
+pub(crate) const LIVE_RESIZE_WAIT: Duration = Duration::from_millis(8);
+/// The longest a drag that is held back and never rests goes without a size taken on, where the
+/// window is shown nothing meanwhile: so it doesn't look as if it had stopped.
+const LONGEST_HELD: Duration = Duration::from_secs(2);
 
-/// When the operator window's surface was last set up, and how long that took.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct LastSetUp(Option<(Instant, Duration)>);
-
-impl LastSetUp {
-    pub(crate) fn note(&mut self, ended: Instant, took: Duration) {
-        self.0 = Some((ended, took));
-    }
-
-    /// How long until a drag that is held back may have its next size taken on.
-    fn next_step_after(self, now: Instant) -> Duration {
-        self.0.map_or(Duration::ZERO, |(ended, took)| {
-            let every = STEP.max(took.saturating_mul(STEP_TO_SET_UP));
-            every.saturating_sub(now.saturating_duration_since(ended))
-        })
-    }
-}
-
-/// Whether a new size of the operator's window is taken on now. At once, unless the drag is held
-/// back because a set-up took long; then once the size has kept for [`SETTLE`]. With `steps`, a
-/// drag that is held back has a size taken on now and then as well ([`STEP`]), so the contents
-/// follow it. A size not taken on now has to be looked at again.
-pub(crate) fn takes_size_on(held_back: bool, changed: Instant, steps: Option<LastSetUp>, now: Instant) -> bool {
-    !held_back
-        || now.saturating_duration_since(changed) >= SETTLE
-        || steps.is_some_and(|last| last.next_step_after(now).is_zero())
+/// When a new size of the operator's window is taken on; `None` for at once, as it is unless the
+/// drag is held back because a set-up took long. Held back, that is once the size, which came at
+/// `changed`, has kept for [`SETTLE`]. `waiting_since`, given where the window is shown nothing
+/// meanwhile ([`shown_only_when_it_fits`]), is when the surface was first behind since its last
+/// set-up ended: [`LONGEST_HELD`] after that a size is taken on all the same.
+///
+/// No more often: each set-up is another chance for a driver to hold the window's thread (on an
+/// Intel UHD 770 with Vulkan, 1 in 40 took half a second or a whole one).
+pub(crate) fn taken_on_at(held_back: bool, changed: Instant, waiting_since: Option<Instant>) -> Option<Instant> {
+    let rests = changed + SETTLE;
+    held_back.then(|| waiting_since.map_or(rests, |since| rests.min(since + LONGEST_HELD)))
 }
 
 /// Whether the operator's window is shown nothing while its surface has another size than it, and
-/// has sizes taken on in steps meanwhile, so that it never shows a picture of a size it no longer
-/// has: with Vulkan on Windows, where a driver may still copy such a picture into the window on a
+/// a drag held back from its first size where the last set-up took long, so that it never shows a
+/// picture of a size it no longer has: with Vulkan on Windows, where a driver may still copy such a picture into the window on a
 /// thread of its own as the size changes again.
 pub(crate) fn shown_only_when_it_fits(backend: wgpu::Backend) -> bool {
     cfg!(windows) && backend == wgpu::Backend::Vulkan
@@ -807,53 +792,116 @@ pub(crate) fn shown_only_when_it_fits(backend: wgpu::Backend) -> bool {
 mod tests {
     use super::*;
 
-    /// Drags a window for two seconds, a new size every 16 ms, each drawing coming 4 ms after
-    /// the one before, with set-ups that take `took`. Gives when each size was taken on, in
-    /// milliseconds from the start of the drag, and whether it was the last one.
-    fn dragged(took: u64, steps: bool) -> Vec<(u64, bool)> {
+    /// How the set-ups of a window go.
+    #[derive(Clone, Copy)]
+    struct Way {
+        /// How long each takes, in milliseconds, the one before these as well.
+        took: u64,
+        /// The window is shown only pictures of its own size.
+        only_when_it_fits: bool,
+        /// Drawings come every 4 ms, not only with a new size and when the rule asks for one.
+        drawn_all_the_time: bool,
+    }
+
+    const SLOW: Way = Way { took: 20, only_when_it_fits: true, drawn_all_the_time: true };
+
+    /// Gives a window whose surface has the size 0 these sizes, each with its time (in
+    /// milliseconds), and goes by the rule for a long time after. Returns its set-ups: when each
+    /// was made, and at which size.
+    fn set_ups(sizes: &[(u64, u32)], way: Way) -> Vec<(u64, u32)> {
         let start = Instant::now();
-        let ms = Duration::from_millis;
-        let (last_size, mut now, mut taken) = (2000 / 16, 0, Vec::new());
-        let (mut held_back, mut has, mut last) = (false, u64::MAX, LastSetUp::default());
-        while now < 4000 {
-            let size = (now / 16).min(last_size);
-            let changed = start + ms(size * 16);
-            if has != size && takes_size_on(held_back, changed, steps.then_some(last), start + ms(now)) {
-                taken.push((now, size == last_size));
-                has = size;
-                now += took;
-                last.note(start + ms(now), ms(took));
-                held_back = took > 8;
+        let ms = |ms| start + Duration::from_millis(ms);
+        let slow = Duration::from_millis(way.took) > LIVE_RESIZE_WAIT;
+        let (mut has, mut made) = (0, Vec::new());
+        let (mut held_back, mut waiting, mut heard, mut wake) = (false, None, 0, None);
+        let (mut now, end) = (0, sizes.last().expect("a size").0 + 10_000);
+        while now < end {
+            let told = sizes.iter().filter(|(at, _)| *at <= now).count();
+            let comes = told > heard || wake.is_some_and(|at| at <= ms(now));
+            if told > 0 && (comes || way.drawn_all_the_time) {
+                let (changed, size) = sizes[told - 1];
+                let pending = told > heard || waiting.is_some();
+                (heard, wake) = (told, None);
+                held_back |= pending && way.only_when_it_fits && slow;
+                if pending {
+                    let since = *waiting.get_or_insert(ms(now));
+                    let at = taken_on_at(held_back, ms(changed), way.only_when_it_fits.then_some(since));
+                    if at.is_none_or(|at| at <= ms(now)) {
+                        waiting = None;
+                        if size != has {
+                            made.push((now, size));
+                            has = size;
+                            now += way.took;
+                            held_back = slow;
+                        }
+                    } else {
+                        wake = at;
+                    }
+                }
             }
-            now += 4;
+            now += if way.drawn_all_the_time { 4 } else { 1 };
         }
-        assert_eq!(has, last_size, "the last size is always taken on");
-        taken
+        assert_eq!(has, sizes[sizes.len() - 1].1, "the last size is always taken on");
+        made
+    }
+
+    /// A new size every 16 ms, for this long.
+    fn drag(lasts: u64) -> Vec<(u64, u32)> {
+        (0..=lasts / 16).map(|n| (n * 16, n as u32 + 1)).collect()
     }
 
     #[test]
-    fn a_drag_that_is_held_back_has_its_size_taken_on_in_steps() {
-        // Before: the first size, and then the last once the drag rests.
-        assert_eq!(dragged(20, false).len(), 2);
-        // In steps: about seven a second, and the last soon after the drag ends.
-        let taken = dragged(20, true);
-        assert!((13..=16).contains(&taken.len()), "{taken:?}");
-        assert!(taken.windows(2).all(|two| two[1].0 - two[0].0 >= 140), "{taken:?}");
-        let (at, last) = taken[taken.len() - 1];
-        assert!(last && at <= 2000 + 130, "{taken:?}");
-        // A computer that sets up quickly takes every size on, as ever.
-        assert!(dragged(2, true).len() > 100);
+    fn one_new_size_is_taken_on_once_soon_after_it_came() {
+        // Maximised, put back, snapped to a side, moved to another display.
+        for took in [20, 45, 500, 1000] {
+            let made = set_ups(&[(0, 7), (5000, 9)], Way { took, ..SLOW });
+            assert_eq!(made.iter().map(|(_, size)| *size).collect::<Vec<_>>(), [7, 9], "{took} ms: {made:?}");
+            assert!((120..=124).contains(&made[0].0) && (5120..=5124).contains(&made[1].0), "{took} ms: {made:?}");
+        }
     }
 
     #[test]
-    fn slow_set_ups_come_further_apart_and_the_last_size_still_comes_soon() {
-        for took in [45, 100, 500] {
-            let taken = dragged(took, true);
-            let during: Vec<u64> = taken.iter().map(|(at, _)| *at).filter(|at| *at < 2000).collect();
-            assert!(during.windows(2).all(|two| two[1] - two[0] >= took * 7), "{took} ms: {taken:?}");
-            let (at, last) = taken[taken.len() - 1];
-            assert!(last && at <= 2000 + 130 + took, "{took} ms: {taken:?}");
+    fn a_drag_has_one_set_up_once_it_rests() {
+        for lasts in [16, 400, 1800] {
+            let (sizes, made) = (drag(lasts), set_ups(&drag(lasts), SLOW));
+            let (rests, last) = sizes[sizes.len() - 1];
+            assert_eq!(made.len(), 1, "{lasts} ms: {made:?}");
+            assert!(made[0].1 == last && (rests + 120..=rests + 124).contains(&made[0].0), "{lasts} ms: {made:?}");
         }
+        // Where pictures of another size may be shown: the first size as well, as ever.
+        assert_eq!(set_ups(&drag(1800), Way { only_when_it_fits: false, ..SLOW }).len(), 2);
+    }
+
+    #[test]
+    fn a_size_that_never_rests_is_taken_on_every_two_seconds_from_the_last_ones_end() {
+        for took in [20, 500, 1000] {
+            let made = set_ups(&drag(20_000), Way { took, ..SLOW });
+            assert!((2000..=2004).contains(&made[0].0), "{took} ms: {made:?}");
+            // (The last one comes as the size rests.)
+            let (_, during) = made.split_last().expect("some");
+            assert!(during.len() >= 6 && made.len() <= 11, "{took} ms: {made:?}");
+            assert!(during.windows(2).all(|two| two[1].0 >= two[0].0 + took + 2000), "{took} ms: {made:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_that_comes_back_to_the_surfaces_own_is_not_set_up() {
+        let made = set_ups(&[(0, 5), (16, 6), (32, 0)], SLOW);
+        assert!(made.is_empty(), "{made:?}");
+    }
+
+    #[test]
+    fn the_last_size_is_taken_on_with_nothing_else_to_wake_the_window() {
+        let still = Way { drawn_all_the_time: false, ..SLOW };
+        assert_eq!(set_ups(&[(0, 7)], still), [(120, 7)]);
+        assert_eq!(set_ups(&drag(160), still), [(280, 11)]);
+    }
+
+    #[test]
+    fn a_computer_that_sets_up_quickly_follows_a_drag_live() {
+        let quick = Way { took: 2, ..SLOW };
+        assert!(set_ups(&drag(2000), quick).len() > 100);
+        assert_eq!(set_ups(&[(0, 7)], quick), [(0, 7)], "one size, at once");
     }
 
     #[test]
