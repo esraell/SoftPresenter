@@ -783,6 +783,9 @@ trait Computer {
     /// A stream that took nothing for this many looks is broken though nothing was told.
     const STALLED_LOOKS: Option<u32>;
 
+    /// Its speakers get silence, whatever plays.
+    fn silent(&self) -> bool;
+
     fn default_output(&mut self) -> Option<Self::Id>;
 
     /// Whether the default output may be opened now, or has to be seen running first.
@@ -861,6 +864,11 @@ impl Computer for System {
     /// then would wait on the display.
     #[cfg(not(windows))]
     const STALLED_LOOKS: Option<u32> = None;
+
+    /// A test copy (`SOFTPRESENTER_QUIET`) is never heard in the room.
+    fn silent(&self) -> bool {
+        std::env::var_os("SOFTPRESENTER_QUIET").is_some()
+    }
 
     /// On Linux "the default" is the sound server's, which moves what plays by itself.
     #[cfg(target_os = "linux")]
@@ -1013,9 +1021,8 @@ impl<C: Computer> Keeper<C> {
         let opened = computer.open(None, true, &broken);
         let form = opened.as_ref().map_or(FORM_WITHOUT_OUTPUT, |opened| opened.form);
         let (mixer, mixed) = rodio::mixer::mixer(form.channels, form.rate);
-        // A test copy (`SOFTPRESENTER_QUIET`) is never heard in the room.
-        let speakers_silent = std::env::var_os("SOFTPRESENTER_QUIET").is_some();
-        let kept = Kept::new(Tap::new(mixed, form.channels, form.rate, speakers_silent), form.channels, form.rate);
+        let tap = Tap::new(mixed, form.channels, form.rate, computer.silent());
+        let kept = Kept::new(tap, form.channels, form.rate);
         let mut keeper = Keeper {
             computer,
             kept,
@@ -1611,6 +1618,11 @@ pub(crate) mod tests {
         const ERRORS_END: u32 = 1;
         const STALLED_LOOKS: Option<u32> = Some(20);
 
+        /// The tests listen to what it plays, and run with `SOFTPRESENTER_QUIET` set.
+        fn silent(&self) -> bool {
+            false
+        }
+
         fn default_output(&mut self) -> Option<u32> {
             self.outputs().default
         }
@@ -1797,15 +1809,17 @@ pub(crate) mod tests {
     fn frames_heard(fake: &Fake, sources: u8) -> Vec<(u32, u64, f32)> {
         let outputs = fake.0.lock().unwrap();
         let step = f32::from(sources) * 1.5 / (FADE.as_secs_f32() * RATE as f32);
+        let mut first = true;
         for opening in 1..=outputs.opened.len() {
             let heard = outputs.heard.iter().filter(|(.., serial)| *serial == opening);
             let loud: Vec<f32> = heard.map(|(_, frame, _)| frame[1]).collect();
             // From the first frame with sound in it: a source's own beginning, on the first
-            // output opened, is no click. Every later opening has to come in from silence.
+            // output that plays, is no click. Every later one has to come in from silence.
             let Some(begins) = loud.iter().position(|loud| *loud > 0.0) else { continue };
-            assert!(opening == 1 || loud[begins] <= step, "opening {opening} comes in with a click");
+            assert!(std::mem::take(&mut first) || loud[begins] <= step, "opening {opening} comes in with a click");
             assert!(loud[begins..].windows(2).all(|two| (two[1] - two[0]).abs() <= step), "opening {opening} clicks");
         }
+        assert!(!first, "nothing was heard at all");
         let heard = outputs.heard.iter().filter(|(_, frame, _)| frame[1] > 0.0);
         heard.map(|(on, frame, _)| (*on, f64::from(frame[0] / frame[1]).round() as u64, frame[1])).collect()
     }
@@ -1980,6 +1994,9 @@ pub(crate) mod tests {
             type Id = u32;
             const ERRORS_END: u32 = 3;
             const STALLED_LOOKS: Option<u32> = None;
+            fn silent(&self) -> bool {
+                false
+            }
             fn default_output(&mut self) -> Option<u32> {
                 self.0.default_output()
             }
