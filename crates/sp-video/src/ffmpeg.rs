@@ -3186,6 +3186,7 @@ impl Frames {
     /// that come as planes (a player opened to lend them) are only lent, by
     /// [`Frames::next_with`]: this takes them and gives nothing.
     pub fn next(&self) -> Option<Frame> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
@@ -3201,9 +3202,14 @@ impl Frames {
         })
     }
 
+    pub(crate) fn pace(&self) -> Arc<crate::pace::Pace> {
+        self.pace.clone()
+    }
+
     /// Lends the newest picture, as [`crate::Frames::next_with`] says; its room is then filled
     /// with a later picture, not let go.
     pub fn next_with<R>(&self, show: impl FnOnce(Lending<'_>) -> R) -> Option<R> {
+        self.pace.looked();
         let (decoded, counted) = {
             let mut slot = self.slot.lock().ok()?;
             (slot.frame.take()?, std::mem::take(&mut slot.frame_out))
