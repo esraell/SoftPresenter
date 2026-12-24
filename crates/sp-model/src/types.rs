@@ -1096,8 +1096,9 @@ pub struct Slide {
     /// letter. Kept in capitals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hot_key: Option<char>,
-    /// Goes on to the next slide by itself this many seconds after it is put on screen.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Goes on to the next slide by itself this many seconds after it is put on screen: at most
+    /// [`Slide::LONGEST_ADVANCE`], also as read from a file.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "Slide::read_advance")]
     pub advance: Option<f32>,
     /// Why this slide, brought in from a presentation file, needs a look before it is used.
     /// Kept with the slide, so it survives a restart, until the person marks it as checked.
@@ -1129,6 +1130,26 @@ pub struct Slide {
 }
 
 impl Slide {
+    /// The longest a slide waits before it goes on by itself, in seconds: a day.
+    pub const LONGEST_ADVANCE: f32 = 86_400.0;
+
+    /// A wait of so many seconds as a slide may have it: one past a day is a day, and nothing, less
+    /// than nothing or no number at all is none.
+    fn bounded_advance(seconds: Option<f32>) -> Option<f32> {
+        seconds.filter(|seconds| *seconds > 0.0).map(|seconds| seconds.min(Slide::LONGEST_ADVANCE))
+    }
+
+    /// Reads `advance` from a file, which may hold any number.
+    fn read_advance<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<f32>, D::Error> {
+        Ok(Slide::bounded_advance(Option::deserialize(from)?))
+    }
+
+    /// How long after it is put on screen the slide goes on by itself, if it does. Whatever number
+    /// `advance` is, it is a time.
+    pub fn goes_on_after(&self) -> Option<std::time::Duration> {
+        Slide::bounded_advance(self.advance).map(std::time::Duration::from_secs_f32)
+    }
+
     /// Whether the slide is a picture or video of the media bin and nothing else: it has no
     /// objects of its own, and puts media on screen when it goes on (Add to Song as Slide, a
     /// video dragged from the bin into a song).
@@ -2027,6 +2048,34 @@ mod tests {
         assert_eq!((object.fill, object.gradient), (None, None));
         let filled = Object { fill: Some(Rgba::rgb(20, 40, 60)), ..object };
         assert_eq!(serde_json::from_str::<Object>(&serde_json::to_string(&filled).unwrap()).unwrap(), filled);
+    }
+
+    #[test]
+    fn a_slide_goes_on_after_a_day_at_most_whatever_its_file_says() {
+        use std::time::Duration;
+        let after = |advance| Slide { advance: Some(advance), ..Slide::new(Vec::new()) }.goes_on_after();
+        assert_eq!(Slide::new(Vec::new()).goes_on_after(), None);
+        assert_eq!(after(2.5), Some(Duration::from_millis(2500)));
+        let day = Some(Duration::from_secs(86_400));
+        for long in [86_400.0, 1e30, f32::MAX, f32::INFINITY] {
+            assert_eq!(after(long), day, "{long}");
+        }
+        for none in [0.0, -0.0, -1.0, -1e30, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(after(none), None, "{none}");
+        }
+        // As a song's file brings it: a number too large for an f32 is read as endless.
+        let mut slide = serde_json::to_value(Slide::new(Vec::new())).unwrap();
+        for (said, read) in [
+            ("1e30", Some(86_400.0)),
+            ("1e300", Some(86_400.0)),
+            ("8.5", Some(8.5)),
+            ("0", None),
+            ("-1e30", None),
+            ("null", None),
+        ] {
+            slide["advance"] = serde_json::from_str(said).unwrap();
+            assert_eq!(serde_json::from_value::<Slide>(slide.clone()).unwrap().advance, read, "{said}");
+        }
     }
 
     /// The owner, 26 November: a web page, an AirPlay box and an NDI source fill the slide,

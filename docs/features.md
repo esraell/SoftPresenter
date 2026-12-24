@@ -1993,17 +1993,22 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   24-hour clock. Type a target such as `10:30`, `1030` or `7 pm`, or use the clock key to
   step by an hour or to the next or previous five-minute mark. Stop holds the time left on
   the card and the screens. Reset holds the time left as of now, and Start updates it to the
-  time left until the target.
+  time left until the target. It counts over midnight: to 12:00 AM on New Year's Eve, or to 9:00 AM
+  from 9:00 PM the evening before. After its time it stays at zero (or runs over) for 12 hours, or
+  for 6 hours when the target is between 6:00 PM and 6:00 AM, then counts to the next day's.
+  So a timer to 10:00 AM made on Saturday afternoon shows zero (or runs over) until 10:00 PM,
+  then counts down by itself if it is running.
   - **Days** sets the days of the week a countdown to a time of day counts by itself: "Sunday
     10:00" is set once. On such a day it counts from midnight, or from when the app is opened,
     and stands at zero from its time until the day is over (or runs over, with Runs over on). On
     other days, and when the app is opened after its time, it is stopped at zero. Start on
-    another day counts to its time that day, as for any countdown to a time of day. Stop or Reset
-    on its day holds until somebody starts it, or until its next day. A new time or new days let
-    it count by itself again. A Stop or Reset isn't kept when the app closes: opened again that
-    day before its time, the countdown counts by itself again. It counts within the day: one set
-    to 00:10 counts from midnight only, as its card says, and 00:00 with days is refused, as
-    nothing is left to count. (`sp timer new Service to 10:00 on sunday`,
+    another day counts to its time that day. Stop or Reset on its day holds until somebody starts
+    it, or until its next day. A new time or new days let it count by itself again. A Stop or
+    Reset isn't kept when the app closes: opened again that day before its time, the countdown
+    counts by itself again. It counts within the day, never over midnight as a countdown without
+    days does: on Sunday at 10:00 PM, one to Sunday 10:00 AM stands at zero. One set to 00:10
+    counts from midnight only, as its card says, and 00:00 with days is refused, as nothing is
+    left to count. (`sp timer new Service to 10:00 on sunday`,
     `sp timer set Service days sun,wed`.)
   - It goes on a screen only when somebody shows it, in a message, a prop, a slide or a stage
     layout that names it. A box set to the first timer running doesn't take it, and the bar
@@ -2015,7 +2020,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     of the slide stays. Nothing else is taken off, and only what was up while it counted: a
     message, prop or slide shown after zero stays. The countdown itself isn't stopped or reset.
     A box that has left the slide comes back when somebody starts the countdown again or gives
-    it more time, and leaves at its next zero; a message or a prop is shown again by hand.
+    it more time, and leaves at its next zero. It stays away when the countdown goes on to the next
+    day's time by itself. A message or a prop is shown again by hand.
     Its boxes in stage layouts, in a theme's own layout and on the Announcements layer stay.
     (`sp timer set NAME clear on|off`.)
 - **Messages**: type words at the top of the tab and press Show or Return. The screens show

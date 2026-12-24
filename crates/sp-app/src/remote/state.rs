@@ -562,7 +562,7 @@ impl crate::App {
     /// `media`, `media_started_at`, `media_duration_ms`; `audio`, `audio_started_at`; `message`,
     /// `message_text` (its words, tokens as written), `props`, `stage_message`; `audience_on`,
     /// `stage_on`; `timers` (by id: `name`, `started_at`, `counted_ms`, `total_ms`, and `kind`,
-    /// `overrun`, `by_itself`, `on_screen`, `held_seconds`, `local_offset_seconds` as the `timers` part has
+    /// `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds`, `local_offset_seconds` as the `timers` part has
     /// them), `values` (by name: the words the screens show), `value_numbers` (by name: a number's own value)
     /// and `value_data` (by name: what it holds as JSON, a record's fields or a list's item).
     fn now_part(&self, parts: &[(&'static str, Value)]) -> Value {
@@ -622,6 +622,7 @@ impl crate::App {
                     "counted_ms": timer["counted_ms"],
                     "total_ms": total_ms,
                     "kind": kind,
+                    "days": timer["days"],
                     "overrun": timer["overrun"],
                     "by_itself": timer["by_itself"],
                     "on_screen": timer["on_screen"],

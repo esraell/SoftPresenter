@@ -528,15 +528,14 @@ fn the_pages_script_and_style_keep_to_the_pages_policy() {
     assert!(OVERLAY_CSS.contains("background: transparent"));
 }
 
-/// A countdown to a time of day stands at zero from its time until midnight, as in the window: its
-/// page never goes on to the next day's. (Nothing here runs a script: this holds the page to
-/// adding no day, and what it is sent to what it reads.)
+/// A countdown to a time of day with days of the week counts within its day on the page, as in the
+/// window; one without counts over midnight. (Nothing here runs a script: this holds the page to
+/// asking for the days, and what it is sent to what it reads.)
 #[test]
-fn a_timers_page_adds_no_day_to_a_countdown_to_a_time_of_day() {
-    assert!(OVERLAY_JS.contains("left = to - day;"));
-    assert!(!OVERLAY_JS.contains("left += "));
-    let kept = overlay_now(r#"{"timers":{"a":{"by_itself":true}}}"#).expect("kept");
-    assert_eq!(kept, r#"{"timers":{"a":{"by_itself":true}}}"#);
+fn a_timers_page_counts_one_with_days_within_its_day() {
+    assert!(OVERLAY_JS.contains("left = (timer.days || []).length ? to - day : beside(to, day);"));
+    let kept = overlay_now(r#"{"timers":{"a":{"days":["sun"]}}}"#).expect("kept");
+    assert_eq!(kept, r#"{"timers":{"a":{"days":["sun"]}}}"#);
 }
 
 #[test]

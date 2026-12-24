@@ -963,6 +963,72 @@ fn starts_answers_and_quits_cleanly() {
     run.sp(&["status"]).ok.then(|| panic!("a copy still answers after quitting{}", run.context()));
 }
 
+/// The time zone (as `TZ` says one) in which it is `before` ahead of midnight at `now`: so many
+/// hours, minutes and seconds behind UTC. The app takes it from `TZ` on every system, Windows too.
+fn zone_before_midnight(now: std::time::SystemTime, before: Duration) -> String {
+    let utc = now.duration_since(std::time::UNIX_EPOCH).expect("a clock past 1970").as_secs() % 86_400;
+    let behind = (utc + before.as_secs()) % 86_400;
+    format!("TST+{}:{:02}:{:02}", behind / 3600, behind / 60 % 60, behind % 60)
+}
+
+/// A countdown to 12:00 AM started before midnight, in the app itself: it counts to midnight,
+/// stands at zero after it, and starts the next night only hours later. The copy's time zone is one
+/// where midnight is near, so the test waits a minute, not until the night.
+#[test]
+fn a_countdown_to_midnight_counts_over_it_and_stands_at_zero() {
+    let Some(run) = Run::new("a_countdown_to_midnight_counts_over_it_and_stands_at_zero") else { return };
+    // A copy that answers late, on a slow computer, has missed its midnight or nearly: another is
+    // started with more time.
+    let mut waiting = None;
+    for before in [40, 150] {
+        let began = Instant::now();
+        let before = Duration::from_secs(before);
+        let zone = zone_before_midnight(std::time::SystemTime::now(), before);
+        let copy = run.start(&[("TZ", zone.as_str())]);
+        if began.elapsed() + Duration::from_secs(20) < before {
+            waiting = Some((copy, began + before));
+            break;
+        }
+        copy.quit().assert_clean(&run);
+    }
+    let Some((copy, midnight)) = waiting else {
+        panic!("no copy answered in time before its midnight{}", run.context())
+    };
+    copy.ok(&["timer", "new", "New Year", "to", "00:00"]);
+    copy.ok(&["timer", "start", "New Year"]);
+    // The seconds left as `sp timers` says them, and between which two moments it was asked.
+    let left = || {
+        let asked = Instant::now();
+        let timers = copy.ok(&["timers"]).data;
+        let ours = timers.as_array().into_iter().flatten().find(|timer| timer["name"] == "New Year");
+        let shows = ours.and_then(|timer| timer["shows"].as_str()).unwrap_or_else(|| panic!("a time: {timers}"));
+        let parts: Vec<u64> = shows.split(':').map(|part| part.parse().unwrap_or_else(|_| panic!("{shows}"))).collect();
+        let [hours, minutes, seconds] = parts[..] else { panic!("{shows}") };
+        (hours * 3600 + minutes * 60 + seconds, asked, Instant::now())
+    };
+    // Before midnight what is left is the time until it, to the two seconds that whole seconds
+    // (the zone's and the shown one) make.
+    let mut before = 0;
+    loop {
+        let (shown, asked, answered) = left();
+        if answered + Duration::from_secs(2) >= midnight {
+            break;
+        }
+        let (most, least) = ((midnight - asked).as_secs() + 2, (midnight - answered).as_secs().saturating_sub(2));
+        assert!((least..=most).contains(&shown), "{shown} s left, not {least} to {most}{}", run.context());
+        before += 1;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(before > 0, "it was seen counting{}", run.context());
+    // After it, at zero, and there to stay.
+    std::thread::sleep((midnight + Duration::from_secs(2)).saturating_duration_since(Instant::now()));
+    for _ in 0..6 {
+        assert_eq!(left().0, 0, "after midnight{}", run.context());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// `ready`: all is well with a playlist until something is broken; then each fault is named. It
 /// changes nothing on the screens, nor which playlist the window shows, and the window's data
 /// folder has nothing left of it.
@@ -1131,7 +1197,7 @@ fn a_window_a_wayland_desktop_does_not_show_stops_nothing() {
         "SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set, but there is no Wayland desktop here"
     );
     let run = Run::new(name).expect("a copy can be started where SOFTPRESENTER_E2E_ONE_WINDOW_SHOWN is set");
-    let copy = run.start(&[]);
+    let copy = run.start(&[("SOFTPRESENTER_FADE_IN_SOFTWARE", "1")]);
     let log = run.log();
     assert!(log.contains("this is a Wayland desktop"), "the copy's windows are a Wayland desktop's{}", run.context());
     assert!(log.contains("Screen 1: asked for a window"), "Screen 1 is a window{}", run.context());
@@ -13616,6 +13682,8 @@ fn copy_whose_screens_panic<'a>(run: &'a Run, panic: &str, more: &[(&str, &str)]
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
         ("SOFTPRESENTER_OUTPUT_PANIC", panic),
+        // Software graphics only cut, and some of these panics come during a fade.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ];
     switches.extend_from_slice(more);
     let copy = run.start(&switches);
@@ -13788,6 +13856,8 @@ fn one_of_ndi_and_decklink_is_switched_off(name: &'static str, off: &str) {
         ("SOFTPRESENTER_PRETEND_DECKLINK", "1"),
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "560,200,800,560"),
+        // Software graphics only cut, and it is switched off and on in the middle of a fade.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ]);
     copy.ok(&["song", "import", &file.to_string_lossy()]);
     copy.ok(&["settings", "set", "transition=cut"]);
@@ -14467,6 +14537,32 @@ fn the_screens_start_again_after_a_panic_in_a_fade() {
 #[test]
 fn the_screens_cut_after_two_panics_in_fades() {
     the_screens_cut_after_two_panics("the_screens_cut_after_two_panics_in_fades", "fade:3@2");
+}
+
+/// On graphics that draw in software a slide change and a clear are cuts, though a dissolve is set,
+/// and the log says so once; on a chip or a card the same steps dissolve and it never says so. The
+/// setting is the same after either.
+#[test]
+fn slides_dissolve_on_a_graphics_chip_and_cut_in_software() {
+    let name = "slides_dissolve_on_a_graphics_chip_and_cut_in_software";
+    let Some(run) = Run::new(name) else { return };
+    let copy = run.start(&[("SOFTPRESENTER_NDI", "Watched"), ("SOFTPRESENTER_PRETEND_NDI", "2")]);
+    let software = draws_in_software(&copy);
+    copy.ok(&["settings", "set", "transition=dissolve:0.5"]);
+    let said = "The screens are drawn in software: a slide change or a clear is a cut, not a fade";
+    let awaited = if software { said } else { " fade of " };
+    for step in [&["go", "Sample song"][..], &["next"], &["clear", "all"]] {
+        copy.ok(step);
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    wait_for_log(&run, 0, awaited, Duration::from_secs(60));
+    let set = copy.ok(&["settings"]).text;
+    assert!(set.to_lowercase().contains("dissolve"), "the setting stays: {set}");
+    let quitted = copy.quit();
+    quitted.assert_clean(&run);
+    let (cuts, fades) = (quitted.log.matches(said).count(), quitted.log.matches(" fade of ").count());
+    say(&format!("{name}: in software: {software}; said {cuts} times; {fades} fades"));
+    assert_eq!((cuts, fades > 0), (usize::from(software), !software), "in software: {software}{}", run.context());
 }
 
 #[test]
@@ -24423,6 +24519,8 @@ fn the_rooms_waiting_screen_is_in_the_window_and_never_goes_out_on_ndi_or_deckli
             ("SOFTPRESENTER_NDI", "Watched"),
             ("SOFTPRESENTER_PRETEND_NDI", "2"),
             ("SOFTPRESENTER_NDI_SAMPLE", "1000,600,800,250"),
+            // The steps of the fades are looked at too, and software graphics only cut.
+            ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
             ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
             ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "0"),
         ],
@@ -27588,6 +27686,8 @@ fn a_prop_follows_live_values_over_the_slides_and_its_key() {
         ("SOFTPRESENTER_PRETEND_NDI", "2"),
         ("SOFTPRESENTER_NDI_SAMPLE", "150,910,400,40;650,910,300,40;1120,910,200,40;560,60,440,120;600,995,300,30"),
         ("SOFTPRESENTER_TRACE_LIVE", "1"),
+        // Software graphics only cut, and the prop is looked at through a dissolve.
+        ("SOFTPRESENTER_FADE_IN_SOFTWARE", "1"),
     ]);
     copy.ok(&["value", "add", "fundraiser", "kind=record", "prefix=$"]);
     let linked = copy.ok(&["prop", "link", "Fundraiser", "Raised", "fields"]);

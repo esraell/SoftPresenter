@@ -4382,7 +4382,7 @@ dependencies = [
 
 [[package]]
 name = "sp-app"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -4447,7 +4447,7 @@ dependencies = [
 
 [[package]]
 name = "sp-bible"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "quick-xml 0.42.0",
@@ -4457,7 +4457,7 @@ dependencies = [
 
 [[package]]
 name = "sp-capture"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4472,21 +4472,21 @@ dependencies = [
 
 [[package]]
 name = "sp-decklink"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "cc",
 ]
 
 [[package]]
 name = "sp-engine"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "sp-model",
 ]
 
 [[package]]
 name = "sp-kms"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "drm",
  "drm-ffi",
@@ -4495,7 +4495,7 @@ dependencies = [
 
 [[package]]
 name = "sp-mirror"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -4510,7 +4510,7 @@ dependencies = [
 
 [[package]]
 name = "sp-model"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "flate2",
  "icu_normalizer",
@@ -4523,7 +4523,7 @@ dependencies = [
 
 [[package]]
 name = "sp-ndi"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "grafton-ndi",
  "libloading",
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "sp-render"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "parley",
  "png",
@@ -4544,7 +4544,7 @@ dependencies = [
 
 [[package]]
 name = "sp-streamdeck"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "image",
  "nix",
@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "sp-video"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "alsa",
  "block2 0.6.2",
@@ -4589,7 +4589,7 @@ dependencies = [
 
 [[package]]
 name = "sp-wayland"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "raw-window-handle",
  "smithay-clipboard",
@@ -4597,7 +4597,7 @@ dependencies = [
 
 [[package]]
 name = "sp-winapi"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "nix",
  "windows 0.62.2",

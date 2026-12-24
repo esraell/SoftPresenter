@@ -1130,6 +1130,9 @@ pub fn clock(time: Duration) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// The furthest place in a track that can be asked for: 1,000 hours.
+const LONGEST_SEEK: Duration = Duration::from_secs(1000 * 3600);
+
 /// Where `sp audio seek TIME` goes in a track at `position`, of `length` when it is known:
 /// `1:23` (or `1:02:03`), `83` or `83.5` seconds, or `+15` and `-15` from where it is (back
 /// past the start goes to the start). A place past the end is refused, with the track's length.
@@ -1158,7 +1161,8 @@ pub fn seek_to(typed: &str, position: Duration, length: Option<Duration>) -> Res
         seconds = seconds * 60.0 + value;
     }
     let to = if sign == 0.0 { seconds } else { (position.as_secs_f64() + sign * seconds).max(0.0) };
-    let to = Duration::from_secs_f64(to);
+    // A number no track is long enough for is no time either, whether or not its length is known.
+    let to = Duration::try_from_secs_f64(to).ok().filter(|to| *to <= LONGEST_SEEK).ok_or_else(usage)?;
     match length {
         Some(length) if to > length => {
             Err(format!("The track is {} long; {} is past its end.", clock(length), clock(to)))
@@ -1679,6 +1683,14 @@ mod tests {
         for typed in ["", "abc", "1:", ":30", "1:60", "1.5:00", "1:2:3:4", "--15", "+", "-1e3x", "nan", "inf"] {
             assert!(at(typed).is_err(), "{typed:?}");
         }
+        // Nor is a number no track is long enough for, whether or not the length is known.
+        for typed in ["1e30", "+1e30", "99999999999999999999", "1e18", "1001:00:00"] {
+            for length in [length, None] {
+                let said = seek_to(typed, s(60), length).unwrap_err();
+                assert!(said.starts_with("Not a time"), "{typed:?}, {length:?}: {said}");
+            }
+        }
+        assert_eq!(at("-1e30"), Ok(s(0)), "back past the start: the start");
         // A track of no known length takes any place.
         assert_eq!(seek_to("99:00", s(0), None), Ok(s(5940)));
     }

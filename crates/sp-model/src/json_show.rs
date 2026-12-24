@@ -43,8 +43,6 @@ const MOST_BOXES: usize = 100;
 const LONGEST_PATH: usize = 4_096;
 /// The most showings of slides followed, over all of a song's layouts.
 const MOST_USES: usize = 200_000;
-/// The longest a slide waits before it goes on, in seconds: a day.
-const LONGEST_WAIT: f64 = 86_400.0;
 
 type Fields = Map<String, Value>;
 
@@ -767,7 +765,7 @@ fn follow_uses<'a>(
             let Some(slide) = group.and_then(|group| group.slides.get_mut(*slide)) else { continue };
             if let Some((_, off, seconds)) = first.get(*id) {
                 slide.enabled = !off;
-                slide.advance = seconds.map(|seconds| seconds.min(LONGEST_WAIT) as f32);
+                slide.advance = seconds.map(|seconds| seconds.min(f64::from(Slide::LONGEST_ADVANCE)) as f32);
             }
             if let Some(file) = &file {
                 behind.push((slide.id, file.clone()));

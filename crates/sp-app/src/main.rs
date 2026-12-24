@@ -6416,8 +6416,7 @@ impl App {
             return None;
         }
         let (_, since) = self.live_since?;
-        let seconds = self.show.live_slide().and_then(|(_, slide)| slide.advance).filter(|s| *s > 0.0)?;
-        Some(since + Duration::from_secs_f32(seconds))
+        Some(since + self.show.live_slide()?.1.goes_on_after()?)
     }
 
     /// Where the show is, for a slide that goes on to the next by itself: any step counts (a new
@@ -25391,6 +25390,42 @@ mod tests {
                     assert!(!pass(&mut state, moment((20, 0, 5), 1)), "{row}: by itself after midnight");
                 }
             }
+        }
+    }
+
+    /// Without days it stands at zero for 12 or 6 hours and then counts to the next day's time by
+    /// itself: the box that left at zero stays away then, and leaves no second time at the next zero.
+    #[test]
+    fn a_box_that_left_stays_away_when_the_countdown_goes_on_to_the_next_day() {
+        let begun = Instant::now();
+        // An hour before its time, and how long after that it counts again.
+        for (hour, stands) in [(10, 12), (19, 6)] {
+            let timer = timers::Timer {
+                kind: timers::Kind::CountdownTo { hour, minute: 0, second: 0 },
+                clear_after_zero: true,
+                ..clearing_timer(begun)
+            };
+            let mut slide = props::Prop::new("Welcome".to_owned()).slide;
+            slide.objects.push(timer_box(&timer));
+            let mut state = HomeState { timers: vec![timer], ..HomeState::default() };
+            let first = (u64::from(hour) - 1) * 3600;
+            // Whether the box is on the slide after a look so many seconds after the first, and
+            // whether the countdown has time left then.
+            let mut look = |after: u64| {
+                let now = begun + Duration::from_secs(after);
+                let day = u32::try_from((first + after) % 86_400).expect("within a day");
+                leave_at_zero(&mut state, Some(&slide), now, day);
+                (left_out(&state, &slide).is_none(), state.timers[0].value(now, day) > 0)
+            };
+            assert_eq!(look(0), (true, true), "to {hour}");
+            assert_eq!(look(3600), (true, false), "to {hour}");
+            assert_eq!(look(3601), (false, false), "to {hour}");
+            let again = 3600 + stands * 3600;
+            assert_eq!(look(again - 1), (false, false), "to {hour}");
+            for after in [again, again + 1, again + 7200, 25 * 3600, 25 * 3600 + 1] {
+                assert!(!look(after).0, "to {hour}, {after} s on");
+            }
+            assert!(look(again).1, "to {hour}: it does count again");
         }
     }
 

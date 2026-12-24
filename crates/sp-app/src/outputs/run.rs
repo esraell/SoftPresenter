@@ -51,18 +51,21 @@ pub fn timer_times(timer: &Value, at_ms: u64) -> TimerTimes {
     }
 }
 
-/// What is left of a countdown to a time of day, as the window works it out: until that time today
-/// while it runs (`local_offset_seconds` is the computer's clock less UTC), standing at zero after
+/// What is left of a countdown to a time of day, as the window works it out (`timers::ms_left`): until
+/// that time comes, over midnight too, or within the day for one with `days`, while it runs (`local_offset_seconds` is the computer's clock less UTC), standing at zero after
 /// it unless it may run over; and what it was stopped at. `None` for any other timer.
 fn to_time_of_day(timer: &Value, at_ms: u64) -> Option<i64> {
     const DAY: i64 = 24 * 3600 * 1000;
+    let time = |ms: i64| std::time::Duration::from_millis(u64::try_from(ms).unwrap_or(0));
     let kind = timer.get("kind").filter(|kind| kind.get("type").and_then(Value::as_str) == Some("countdown_to"))?;
     let part = |name: &str| kind.get(name).and_then(Value::as_i64).unwrap_or(0);
     let Some(offset) = timer.get("local_offset_seconds").and_then(Value::as_i64) else {
         return timer.get("held_seconds").and_then(Value::as_i64).map(|held| held * 1000);
     };
     let into_day = i64::try_from(at_ms).ok()?.saturating_add(offset * 1000).rem_euclid(DAY);
-    let left = (part("hour") * 3600 + part("minute") * 60 + part("second")) * 1000 - into_day;
+    let target = (part("hour") * 3600 + part("minute") * 60 + part("second")) * 1000;
+    let has_days = timer.get("days").and_then(Value::as_array).is_some_and(|days| !days.is_empty());
+    let left = crate::timers::ms_left(time(target), time(into_day), has_days);
     let over = timer.get("overrun").and_then(Value::as_bool) == Some(true);
     Some(if over { left } else { left.max(0) })
 }
@@ -511,10 +514,16 @@ mod tests {
         assert_eq!(timer_times(&timer, at(9, 30)).left_ms, Some(30 * 60_000));
         assert_eq!(timer_times(&timer, at(9, 30)).elapsed_ms, 90 * 60_000);
         assert_eq!(timer_times(&timer, at(10, 5)).left_ms, Some(0));
+        // Twelve hours after its time it counts to the next day's; one with days stands at zero.
+        assert_eq!(timer_times(&timer, at(22, 30)).left_ms, Some(690 * 60_000));
+        let mut with_days = timer.clone();
+        with_days["days"] = json!(["sun"]);
+        assert_eq!(timer_times(&with_days, at(9, 30)).left_ms, Some(30 * 60_000));
+        assert_eq!(timer_times(&with_days, at(22, 30)).left_ms, Some(0));
         // One that counts by itself is followed to its zero, and on only if it may run over; one
-        // somebody started is followed on, for it counts again after midnight.
+        // somebody started is followed on, for it counts to the next day's time later.
         let followed = |timer: &Value, ms| timers_running(&json!({"timers": {"a": timer}}), ms);
-        let mut weekly = timer.clone();
+        let mut weekly = with_days.clone();
         (weekly["by_itself"], weekly["on_screen"]) = (json!(true), json!(true));
         assert!(followed(&weekly, at(10, 0) - 1));
         assert!(!followed(&weekly, at(10, 0)) && !followed(&weekly, at(10, 5)));

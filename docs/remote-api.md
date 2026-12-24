@@ -876,7 +876,7 @@ how things stand; an event says that something happened, and who did it, which a
 | `message.shown`, `message.hidden`, `prop.shown`, `prop.hidden` | `id`, `name` |
 | `stage.message` | `shown`, `text` |
 | `timer.started`, `timer.stopped`, `timer.reset` | `id`, `name`. One with days of the week says `timer.started` by itself on each of them, at midnight or as the app opens, `timer.zero` at its time and `timer.stopped` as the day ends, on a screen or not |
-| `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over |
+| `timer.zero`, `timer.overrun` | `id`, `name`: a running timer reached its end, or went past it while it may run over (a countdown to a time of day started after that time says neither until the time comes again) |
 | `audience.switched` | `on` |
 | `screen.health` | `id`, `name`, `state`, `reason`: a screen's health changed, as [the `outputs` part](#the-state-part-by-part) has it (said as the app learns it; not for a screen just added) |
 | `announcements.step` | `title` |
@@ -1388,7 +1388,7 @@ that is lost keeps the last picture for 4 seconds, then the page shows nothing, 
 every 6 seconds.
 
 `now` carries for them, beside what it had: `song_credits`, `message_text`, `value_numbers`,
-`value_data`, and each timer's `kind`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and `local_offset_seconds`.
+`value_data`, and each timer's `kind`, `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and `local_offset_seconds`.
 
 ### On this computer: the listener
 
@@ -1803,8 +1803,8 @@ the page like the rest of `audio`.
 A countdown to a time of day also has a localised `description` with the target in the
 computer's 12- or 24-hour format. `days` are the days of the week it counts by itself on
 (`["sun", "wed"]`, `[]` for none), and `by_itself` is true while it runs only because it is one
-of them. It runs from the start of the day, stops when the day is over, and its time left is worked
-out like that of any countdown to a time of day: it stands at zero from its time. `on_screen` is
+of them. It runs from the start of the day, stops when the day is over, and stands at zero from
+its time until then: with `days`, the time left is worked out within the day ([Times](#times)). `on_screen` is
 true while a screen shows the timer; one that is `by_itself` and not `on_screen` is best left out
 where running timers are named, as the app's top bar does. `clear_after_zero` is true for a
 countdown whose message, prop or slide box leaves the screens after it reaches zero.
@@ -1956,7 +1956,7 @@ other than they do, and like them it never ticks: a time running says when it st
              "message": null, "message_text": null, "props": [], "stage_message": null,
              "audience_on": true, "stage_on": true,
              "timers": {"…": {"name": "Sermon", "started_at": 1795370000123, "counted_ms": 0, "total_ms": 1800000,
-                              "kind": {"type": "countdown", "seconds": 1800}, "overrun": false, "by_itself": false, "on_screen": true,
+                              "kind": {"type": "countdown", "seconds": 1800}, "days": [], "overrun": false, "by_itself": false, "on_screen": true,
                               "held_seconds": null, "local_offset_seconds": null}},
              "values": {"speaker": "Pastor Lee", "offering": "$1,250"}, "value_numbers": {"offering": 1250}}}
 
@@ -1974,7 +1974,7 @@ other than they do, and like them it never ticks: a time running says when it st
   while it is up.
 - `audience_on`, `stage_on`: whether those screens show anything.
 - `timers`, by id: `name`, `started_at` (`null` while stopped), `counted_ms` before that, and
-  `total_ms` for one with an end, and its `kind`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and
+  `total_ms` for one with an end, and its `kind`, `days`, `overrun`, `by_itself`, `on_screen`, `held_seconds` and
   `local_offset_seconds` as the `timers` part has them. `values`, by name: the words the screens
   show for it; `value_numbers`, by name: the number itself, for a value that is one;
   `value_data`, by name: what it holds as JSON (a record's fields, a list's current item).
@@ -2046,9 +2046,15 @@ every snapshot, change and beat carries the server's `now`. Keep
   countdown shows `seconds*1000 - counted` (below 0 only with `overrun`), a count up
   `start*1000 + counted` (stopping at `end`). A stopped timer has `started_at: null` and
   calculates its value using only `counted_ms`;
-- a **countdown to a time of day** shows the target minus the app's local seconds since
-  midnight while running (below zero only with `overrun`). Add `local_offset_seconds` to the
-  server time in whole seconds and take it modulo 86,400 to get local seconds since midnight.
+- a **countdown to a time of day** counts to the next time that time comes, over midnight too.
+  While it runs, add `local_offset_seconds` to the server time in whole seconds and take it modulo
+  86,400: the app's local seconds since midnight. `since` is those less the target (`hour * 3600 +
+  minute * 60 + second`), modulo 86,400 so that it is never below 0: how long ago the time last
+  came. For 12 hours after a target from 6:00 up to 18:00, and for 6 hours after any other, show 0
+  (`-since` with `overrun`); from then on show `86400 - since`. (Up to 1.0.2 the app showed the
+  target less the seconds since midnight, so a countdown to 0:00 stood at 0 all evening.)
+  One whose `days` name any day never counts over midnight: while it runs, show the target less
+  the local seconds since midnight, and 0 once that is below zero (as it is with `overrun`).
   While stopped, show the signed `held_seconds` sampled by the app at Stop or Reset;
 - a **playing video or track**: position `= Date.now() + offset - started_at`; paused, it is
   `position_ms` (and `started_at` is null);
