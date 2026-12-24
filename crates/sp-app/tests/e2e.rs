@@ -25951,12 +25951,11 @@ fn a_video_never_copied_whole_is_said_not_to_be_on_the_slide() {
     slow.copy.quit().assert_clean(&run);
 }
 
-/// A video the library had at the start, whose still can't be read, put on a slide during a service: it
-/// isn't checked beside the background that plays, which is said, and is as soon as that is off, though
-/// words are still on the screens. It waited until they were free, with nothing said.
+/// A video the library had at the start, whose still can't be read, put on a slide during a service: it is
+/// checked beside the background that plays, as someone asked for it. It waited until the background was off.
 #[test]
-fn a_video_put_on_a_slide_in_a_service_is_checked_once_no_video_plays() {
-    let name = "a_video_put_on_a_slide_in_a_service_is_checked_once_no_video_plays";
+fn a_video_put_on_a_slide_in_a_service_is_checked_beside_the_background() {
+    let name = "a_video_put_on_a_slide_in_a_service_is_checked_beside_the_background";
     let Some(run) = Run::new(name) else { return };
     let (Some(good), Some(bad)) = (small_video(&run, name, "Good.mp4"), small_video(&run, name, "Bad.mp4")) else {
         return;
@@ -25977,16 +25976,13 @@ fn a_video_put_on_a_slide_in_a_service_is_checked_once_no_video_plays() {
     slow.copy.ok(&["media", "show", "good"]);
     slow.copy.wait_for("it on screen", Duration::from_secs(20), |status| status["media"] == "Good.mp4");
     wait_for_log(&run, from, "marked Unreadable", Duration::from_secs(30));
+    let checked = || run.log()[from..].contains("Bad.mp4 can't be played here");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!checked(), "nobody asked for it yet{}", run.context());
     slow.hand(&["slide", "Alpha", "2"]);
     slow.hand(&["add", "Bad.mp4"]);
-    let said = |words: &str| notices_said(&slow.copy).iter().any(|text| text.contains(words));
-    wait_until(&run, "that it waits", Duration::from_secs(20), || said("Bad.mp4 goes in once it has been checked"));
-    std::thread::sleep(Duration::from_secs(3));
-    let checked = || run.log()[from..].contains("Bad.mp4 can't be played here");
-    assert!(!checked(), "checked beside a video that plays{}", run.context());
-    slow.copy.ok(&["clear", "media"]);
     wait_until(&run, "it to be checked", Duration::from_secs(40), checked);
-    wait_until(&run, "the wait to be over", Duration::from_secs(20), || !said("goes in once it has been checked"));
+    slow.copy.wait_for("the background still on", Duration::from_secs(5), |status| status["media"] == "Good.mp4");
     assert!(slow.pictures(&["slide", "Alpha", "2"]).is_empty(), "it can't be played{}", run.context());
     slow.copy.quit().assert_clean(&run);
 }

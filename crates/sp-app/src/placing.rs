@@ -138,8 +138,6 @@ pub(crate) struct AwaitsStill {
     may_come_whole: bool,
     /// Its check was asked for, for this.
     check_asked: bool,
-    /// The notice that says that it waits for its check.
-    told: Option<String>,
 }
 
 impl AwaitsStill {
@@ -236,15 +234,6 @@ fn not_added(name: &str) -> String {
     tf("notices.images.place_gone", "{name} wasn\u{2019}t added: what it was for is gone.", &[("name", name)])
 }
 
-/// What is said of a video that can't go in before it has been checked, while another plays.
-fn waits_for_its_check(name: &str) -> String {
-    tf(
-        "notices.video.in_once_checked",
-        "{name} goes in once it has been checked. That can wait until no video plays on the screens.",
-        &[("name", name)],
-    )
-}
-
 /// What is said of a video that was still being copied, it seemed, and never came whole.
 fn never_came_whole(name: &str) -> String {
     tf(
@@ -324,7 +313,6 @@ impl App {
             plays_since: None,
             may_come_whole: false,
             check_asked: false,
-            told: None,
         });
         self.take_stills();
     }
@@ -456,7 +444,7 @@ impl App {
             let state = &mut running.home_state;
             let unchecked = state.files.unchecked(&item.path);
             // Its copying may only have stood still when it was found damaged. Its check looks again, and says
-            // when that is over: it can't look while a video plays, and no time may run out meanwhile.
+            // when that is over.
             let may_come_whole = state.files.may_come_whole(&item.path);
             let problem = match video {
                 // (Its check may still say that it plays without a still.)
@@ -464,19 +452,12 @@ impl App {
                     None => {
                         waits.may_come_whole = may_come_whole;
                         let once_more = !unchecked && !may_come_whole && state.files.picture_refused(&item.path);
-                        if !unchecked && let Some(told) = waits.told.take() {
-                            state.notices.withdraw_warning(&told);
-                        }
                         waits.reads_once_more(once_more, now);
-                        if unchecked {
+                        if unchecked || may_come_whole {
                             // One of the library's own would wait until the screens are free, all through
                             // a service.
-                            let ask = !std::mem::replace(&mut waits.check_asked, true);
-                            if ask && self.media_check.placed(&item.path) {
-                                let words = waits_for_its_check(&waits.name);
-                                state.notices.warning(words.clone());
-                                waits.told = Some(words);
-                                running.home_window.request_redraw();
+                            if !std::mem::replace(&mut waits.check_asked, true) {
+                                self.media_check.placed(&item.path);
                             }
                         } else if once_more {
                             // Before whatever else waits.
@@ -501,9 +482,6 @@ impl App {
             took = true;
             if let Some(running) = self.running.as_mut() {
                 running.home_state.standing_in.retain(|one| one.id != waits.stand_in);
-                if let Some(told) = &waits.told {
-                    running.home_state.notices.withdraw_warning(told);
-                }
                 running.home_window.request_redraw();
             }
             if let Some(problem) = problem {
@@ -520,9 +498,6 @@ impl App {
         self.bringing.stills = stay;
         let Some(running) = self.running.as_mut() else { return };
         let state = &mut running.home_state;
-        for told in gone.iter().filter_map(|waits| waits.told.as_ref()) {
-            state.notices.withdraw_warning(told);
-        }
         let before = state.standing_in.len();
         state.standing_in.retain(|one| one.item != Some(item.id));
         if state.standing_in.len() != before {
@@ -1011,7 +986,6 @@ mod tests {
             plays_since: None,
             may_come_whole: false,
             check_asked: false,
-            told: None,
         };
         assert!(waits.until().is_none() && !waits.is_over(now), "not known to play: its first still");
         waits.reads_once_more(true, now);

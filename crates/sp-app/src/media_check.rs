@@ -58,8 +58,8 @@ const TRIES: u32 = 12;
 const SETTLES: u32 = 4;
 
 /// At which look after a file was found damaged, unchanged since, it is no longer taken for one that is
-/// still being copied: the third, some 70 s after. Looks are counted and not time, as they wait while a
-/// video plays.
+/// still being copied: the third, some 70 s after. Looks are counted and not time, so none is given
+/// up that wasn't looked at.
 const WHOLE_BY: u32 = 3;
 /// How long after the start the library's own videos wait to be checked.
 const AFTER_START: Duration = Duration::from_secs(5);
@@ -492,8 +492,8 @@ enum Ask {
     /// Its tile has no picture, as it couldn't be read: only what is found of it brings one, so it is
     /// looked at whatever plays, in its turn.
     NoPicture(PathBuf),
-    /// It was put on a slide, and only this check says whether it can go in without a still. It is
-    /// looked at though the screens are in use, but never beside a video that plays.
+    /// It was put on a slide, and only this check says whether it can go in without a still, or has come
+    /// whole: someone asked for it, so it too is looked at whatever plays.
     Placed(PathBuf),
     /// A video was on the screens for a while: whether they fell behind on it.
     Played(PathBuf, bool),
@@ -535,8 +535,6 @@ struct Job {
     library: bool,
     /// Someone waits for the answer ([`Ask::Now`]), at this look or the next.
     asked: bool,
-    /// A slide waits for the answer ([`Ask::Placed`]).
-    placed: bool,
     /// A look at it came to nothing for the computer's sake, not the file's. It gets one more.
     unsure: bool,
     tries: u32,
@@ -556,7 +554,7 @@ struct Worker {
     with: String,
     changed: bool,
     new: VecDeque<Job>,
-    /// The videos asked about by [`Ask::NoPicture`], until they turn out to play.
+    /// The videos asked about by [`Ask::NoPicture`] and [`Ask::Placed`], until they turn out to play.
     no_picture: HashSet<PathBuf>,
     library: VecDeque<Job>,
     measure_new: VecDeque<PathBuf>,
@@ -618,16 +616,13 @@ impl Worker {
     }
 
     fn take(&mut self, ask: Ask) {
-        let job = |library| {
-            move |path| Job { path, library, asked: false, placed: false, unsure: false, tries: 0, was: None }
-        };
+        let job = |library| move |path| Job { path, library, asked: false, unsure: false, tries: 0, was: None };
         match ask {
             Ask::New(paths) => {
                 for path in paths {
                     // One that waited for later, or with the library's own, is looked at now.
                     self.later.retain(|(_, job)| job.path != path);
                     self.library.retain(|job| job.path != path);
-                    self.new.retain(|job| job.path != path || !job.placed);
                     if !self.new.iter().any(|job| job.path == path) {
                         self.new.push_back(job(false)(path));
                     }
@@ -645,6 +640,7 @@ impl Worker {
                 self.no_picture.insert(path);
             }
             Ask::Placed(path) => {
+                self.no_picture.insert(path.clone());
                 // One just added is looked at sooner than this: only the library's own are taken over.
                 let later = self.later.iter().map(|(_, job)| job);
                 if self.new.iter().chain(later).any(|job| job.path == path && !job.library) {
@@ -652,7 +648,8 @@ impl Worker {
                 }
                 self.later.retain(|(_, job)| job.path != path);
                 self.library.retain(|job| job.path != path);
-                self.new.push_back(Job { placed: true, ..job(false)(path) });
+                self.new.retain(|job| job.path != path);
+                self.new.push_back(job(false)(path));
             }
             Ask::Played(path, behind) => {
                 let Some(stamp) = Stamp::of(&path) else { return };
@@ -717,10 +714,7 @@ impl Worker {
 
     /// Whether a file is looked at though a video plays. (A picture's costs nothing: a few bytes.)
     fn whatever_plays(&self, job: &Job) -> bool {
-        job.asked
-            || (!job.library
-                && !job.placed
-                && (self.no_picture.contains(&job.path) || !crate::media::is_video(&job.path)))
+        job.asked || (!job.library && (self.no_picture.contains(&job.path) || !crate::media::is_video(&job.path)))
     }
 
     /// Does the most pressing thing there is to do; false when there is nothing now.
@@ -785,14 +779,21 @@ impl Worker {
         }
     }
 
+    /// Whether this look is the one at which a file whose copying may only have stood still is given up,
+    /// where the look itself can't tell: the file has gone, or can't be opened.
+    fn never_came_whole(&mut self, job: &Job) -> bool {
+        let kept = self.kept.get_mut(&job.path).filter(|_| job.tries >= WHOLE_BY);
+        kept.is_some_and(|kept| std::mem::take(&mut kept.not_whole))
+    }
+
     /// Looks whether a video plays.
     fn look(&mut self, job: Job) {
         let Some(stamp) = Stamp::of(&job.path) else {
             // It has gone: whoever waits for its check (a slide, a tile with no picture) doesn't past the
             // second look. What was said of it before stays.
-            let waited = job.placed || self.no_picture.contains(&job.path);
+            let waited = self.no_picture.contains(&job.path);
             let answered = self.kept.get(&job.path).is_some_and(|kept| kept.used);
-            if waited && !answered && job.tries >= 1 {
+            if self.never_came_whole(&job) || waited && !answered && job.tries >= 1 {
                 self.say(Found::Unknown(job.path.clone()));
             }
             return self.look_again(job, None);
@@ -845,8 +846,9 @@ impl Worker {
             Err(why) if !why.is_sure() => {
                 // There, and not to be opened for now (another program has it to itself, say): the
                 // window doesn't wait for an answer past the second look.
-                let waited = self.kept.get(&job.path).is_some_and(|kept| kept.not_whole);
-                if (job.tries == 1 || waited) && same {
+                // (The copying of one may go on, by a program that lets no other read it.)
+                let copied = self.kept.get(&job.path).is_some_and(|kept| kept.not_whole);
+                if same && (self.never_came_whole(&job) || !copied && job.tries == 1) {
                     self.say(Found::Unknown(job.path.clone()));
                 }
                 return self.look_again(job, None);
@@ -1175,11 +1177,9 @@ impl Checks {
         self.ask(Ask::Now(path.to_owned()));
     }
 
-    /// A video put on a slide waits for its check: it is looked at as soon as no other plays. True when
-    /// one does now.
-    pub fn placed(&self, path: &Path) -> bool {
+    /// A video put on a slide waits for its check: it is looked at whatever plays.
+    pub fn placed(&self, path: &Path) {
         self.ask(Ask::Placed(path.to_owned()));
-        self.flags.plays.load(Ordering::SeqCst)
     }
 
     /// A video was on the screens for a while: whether they fell behind on it. Its tile says so,
@@ -1259,23 +1259,27 @@ impl Checks {
     }
 
     /// What was said to be wrong with a file no longer is: the notice goes, or says it of the others it
-    /// was said of.
+    /// was said of. One that was cleared from the list is forgotten.
     fn take_back(&mut self, path: &Path, notices: &mut crate::notices::Notices) {
-        for mut said in std::mem::take(&mut self.said) {
-            let before = said.of.len();
-            said.of.retain(|(of, _)| of != path);
-            if said.of.len() != before {
-                let now = (!said.of.is_empty()).then(|| words_for(said.kind, &said.of));
-                let old = std::mem::replace(&mut said.words, now.clone().unwrap_or_default());
-                match now {
-                    Some(now) => notices.reword(&old, &now),
-                    None => notices.withdraw(&old),
-                }
-            }
-            if !said.of.is_empty() {
-                self.said.push(said);
+        let Some(at) = self.said.iter().position(|said| said.of.iter().any(|(of, _)| of == path)) else { return };
+        let Said { kind, words: old, mut of } = self.said.remove(at);
+        of.retain(|(of, _)| of != path);
+        if of.is_empty() || !notices.lists_trouble(&old) {
+            notices.withdraw(&old);
+            return;
+        }
+        let mut words = words_for(kind, &of);
+        // Another that says the same by now is one with it.
+        while let Some(at) = self.said.iter().position(|said| said.words == words) {
+            let other = self.said.remove(at);
+            if notices.lists_trouble(&words) {
+                notices.withdraw(&words);
+                of.extend(other.of);
+                words = words_for(kind, &of);
             }
         }
+        notices.reword(&old, &words);
+        self.said.push(Said { kind, words, of });
     }
 }
 
@@ -2002,37 +2006,56 @@ mod tests {
             checks.tell(&two(10), &mut notices);
             checks.tell(&two(20), &mut notices);
             assert_eq!(said(&notices), [many(4)]);
+            // Nor do two that come to the same count become one that says half of it.
+            checks.tell(&[30, 31, 32].map(|n| (PathBuf::from(format!("/{n}.mp4")), damaged.clone())), &mut notices);
+            assert_eq!(said(&notices), [many(3), many(4)]);
+            checks.take_back(Path::new("/10.mp4"), &mut notices);
+            assert_eq!(said(&notices), [many(6)]);
         });
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// One put on a slide isn't looked at beside a video that plays. It may still come whole for as long as
-    /// that lasts, and is found to be when the video is over.
+    /// One put on a slide, found damaged as its copying stood still, is found to be whole though a background
+    /// plays all the while: also when it was still being copied at one of the looks in between.
     #[test]
-    fn a_video_that_may_come_whole_isnt_given_up_while_another_plays() {
-        let dir = folder("held-up");
+    fn a_video_put_on_a_slide_comes_whole_though_another_plays() {
+        let dir = folder("beside");
         let video = dir.join("copied.mp4");
         std::fs::write(&video, "some").expect("the start of it");
-        let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = Arc::clone(&looks);
-        let check = move |path: &Path, _: &AtomicBool| {
-            seen.fetch_add(1, Ordering::SeqCst);
+        let check = |path: &Path, _: &AtomicBool| {
             let whole = std::fs::read(path).is_ok_and(|bytes| bytes.ends_with(b"end"));
             if whole { plays() } else { cant(Why::Unreadable) }
         };
         let run = Run::new(tools(check, 9.0), None);
+        run.flags.busy.store(true, Ordering::SeqCst);
+        run.flags.plays.store(true, Ordering::SeqCst);
+        run.asks.send(Ask::Library(vec![video.clone()])).expect("asked");
         run.asks.send(Ask::Placed(video.clone())).expect("asked");
         assert!(last_marks(&run.all(SETTLE + QUIET)).not_whole);
-        run.flags.plays.store(true, Ordering::SeqCst);
-        std::fs::write(&video, "some, and the end").expect("all of it");
-        let before = looks.load(Ordering::SeqCst);
-        assert!(run.all(AGAIN + QUIET).is_empty(), "nothing is said of it");
-        assert_eq!(looks.load(Ordering::SeqCst), before, "nor is it opened beside the one that plays");
-        run.flags.plays.store(false, Ordering::SeqCst);
-        run.asks.send(Ask::Free).expect("asked");
+        std::fs::write(&video, "some more").expect("more of it");
+        assert_eq!(run.found.recv_timeout(AGAIN), Ok(Found::Anew(video.clone())));
+        std::fs::write(&video, "some more, and the end").expect("all of it");
         let found = run.all(SETTLE + QUIET);
         assert!(matches!(found.first(), Some(Found::Video { marks, .. }) if marks.cant.is_none()), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One found damaged while it was new goes away (its copying was cancelled): what waits for it has its
+    /// answer at the third look, and not before, as a file being replaced is away for a moment.
+    #[test]
+    fn a_video_that_goes_away_before_it_came_whole_is_given_up_at_the_third_look() {
+        let dir = folder("cancelled");
+        let video = dir.join("copied.mp4");
+        std::fs::write(&video, "some").expect("the start of it");
+        let run = Run::new(tools(|_, _| cant(Why::Unreadable), 9.0), None);
+        run.new_file(&video);
+        assert!(last_marks(&run.all(SETTLE + QUIET)).not_whole);
+        let gone = Instant::now();
+        std::fs::remove_file(&video).expect("the file");
+        assert_eq!(run.found.recv_timeout(AGAIN * 8), Ok(Found::Unknown(video)));
+        assert!(gone.elapsed() > AGAIN * 3, "after {:?}", gone.elapsed());
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2298,46 +2321,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// One of the library's own that is put on a slide is looked at while the screens are in use, but not
-    /// beside a video that plays, and given up when one begins. When its file has gone, that is an answer.
+    /// One of the library's own is looked at once the screens are free. Put on a slide it is asked for, and is
+    /// looked at though a video plays, as one just added is. When its file has gone, that is an answer.
     #[test]
-    fn a_video_put_on_a_slide_is_looked_at_as_soon_as_no_other_plays() {
+    fn a_video_put_on_a_slide_is_looked_at_though_another_plays() {
         let dir = folder("placed");
         let (video, gone) = (old_file(&dir, "a.mp4"), dir.join("gone.mp4"));
         let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = Arc::clone(&looks);
-        // The first look goes on until it is given up.
-        let check = move |_: &Path, stop: &AtomicBool| {
-            if seen.fetch_add(1, Ordering::SeqCst) > 0 {
-                return plays();
-            }
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            cant(Why::Unfinished)
+        let check = move |_: &Path, _: &AtomicBool| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            plays()
         };
         let run = Run::new(tools(check, 9.0), None);
-        let looked = || looks.load(Ordering::SeqCst);
         run.flags.busy.store(true, Ordering::SeqCst);
         run.flags.plays.store(true, Ordering::SeqCst);
         run.asks.send(Ask::Library(vec![video.clone(), gone.clone()])).expect("asked");
         run.asks.send(Ask::NoPicture(video.clone())).expect("asked");
+        assert!(run.all(QUIET).is_empty());
+        assert_eq!(looks.load(Ordering::SeqCst), 0, "nobody asked for it");
         run.asks.send(Ask::Placed(video.clone())).expect("asked");
-        assert!(run.all(QUIET).is_empty());
-        assert_eq!(looked(), 0, "not beside a video that plays");
-        let plays_now = |plays| {
-            run.flags.plays.store(plays, Ordering::SeqCst);
-            run.asks.send(Ask::Free).expect("asked");
-        };
-        plays_now(false);
-        while looked() == 0 {
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        plays_now(true);
-        assert!(run.all(QUIET).is_empty());
-        assert_eq!(looked(), 1, "given up for the one that plays");
-        plays_now(false);
-        assert_eq!(run.all(QUIET), [Found::Video { path: video, marks: Marks::default() }], "the screens in use");
+        assert_eq!(run.all(QUIET), [Found::Video { path: video, marks: Marks::default() }], "beside the other");
+        assert_eq!(looks.load(Ordering::SeqCst), 1);
         run.asks.send(Ask::Placed(gone.clone())).expect("asked");
         assert_eq!(run.all(AGAIN + QUIET), [Found::Unknown(gone)]);
         run.end();
