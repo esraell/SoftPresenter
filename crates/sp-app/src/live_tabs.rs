@@ -57,15 +57,66 @@ fn tab_name(ui: &egui::Ui, name: &str, ink: Color32) -> Arc<egui::Galley> {
     spaced(ui, &name.to_uppercase(), fixed_semibold(size), ink, 0.3)
 }
 
+/// How many tab keys stand in each row while every name fits its key.
+const TAB_ROWS: [usize; 2] = [4, 3];
+
+/// How wide each tab key's name makes it: a name keeps clear of the key's rim at its left and
+/// of the lamp in its corner.
+fn tab_key_needs(ui: &egui::Ui, names: &[&str]) -> Vec<f32> {
+    names.iter().map(|name| tab_name(ui, name, TEXT).size().x + 6.0 + 14.0).collect()
+}
+
+/// How many tab keys are always there: all but Translation's.
+const TABS_ALWAYS: usize = 6;
+
+/// How many tab keys there are: Translation's too, once VoxLive is connected and has screens.
+fn tab_count(show: &sp_engine::Show, state: &HomeState) -> usize {
+    let voxlive =
+        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
+    if voxlive { TABS_ALWAYS + 1 } else { TABS_ALWAYS }
+}
+
+/// The least width at which the six tab keys that are always there stand in no more rows than
+/// they do in a block `full` wide, every name whole ([`tab_key_places`]): what the right
+/// column's width may come down to without the keys taking height from the page under them.
+///
+/// Translation's key is never counted. It comes with VoxLive's first answer and with the first
+/// screen made there, which may be in the middle of a service: it wraps under the others then,
+/// and the column keeps its width, so no key over it moves.
+///
+/// The answer is kept, with the widths and `full` it is for, and only looked for again when one
+/// of them changes (another language, another size).
+pub(crate) fn tab_keys_least(ui: &egui::Ui, full: f32) -> f32 {
+    let needs = tab_key_needs(ui, &tab_names()[..TABS_ALWAYS]);
+    let id = egui::Id::unique("tab keys' least width");
+    let kept: Option<(Vec<f32>, f32, f32)> = ui.data(|data| data.get_temp(id));
+    if let Some((_, _, least)) = kept.filter(|(for_needs, for_full, _)| *for_needs == needs && *for_full == full) {
+        return least;
+    }
+    let least = least_for_the_rows(&needs, full);
+    ui.data_mut(|data| data.insert_temp(id, (needs, full, least)));
+    least
+}
+
+/// The least width at which keys that need `needs` stand in no more rows than in `full`.
+fn least_for_the_rows(needs: &[f32], full: f32) -> f32 {
+    let rows = |width: f32| kit::wrap_keys(needs, &TAB_ROWS, width, TAB_KEYS_APART).len();
+    let usual = rows(full);
+    let mut least = full;
+    while least > 1.0 && rows(least - 1.0) <= usual {
+        least -= 1.0;
+    }
+    least
+}
+
 /// Where each tab key stands in a block `width` wide whose top left corner is `min`: four in
 /// the first row and three in the second, each row filling the width, while every name fits
 /// its key; when one doesn't, each key as wide as its name needs, wrapping as they fall
 /// (`kit::wrap_keys`). The lower edge of the last row's keys is the block's foot.
 fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) -> Vec<Rect> {
-    // A name keeps clear of the key's rim at its left and of the lamp in its corner.
-    let needs: Vec<f32> = names.iter().map(|name| tab_name(ui, name, TEXT).size().x + 6.0 + 14.0).collect();
+    let needs = tab_key_needs(ui, names);
     let mut places = Vec::with_capacity(names.len());
-    for (row, widths) in kit::wrap_keys(&needs, &[4, 3], width, TAB_KEYS_APART).into_iter().enumerate() {
+    for (row, widths) in kit::wrap_keys(&needs, &TAB_ROWS, width, TAB_KEYS_APART).into_iter().enumerate() {
         let mut x = min.x;
         for wide in widths {
             let top = min.y + (TAB_KEY + TAB_ROWS_APART) * row as f32;
@@ -85,11 +136,8 @@ fn tab_key_places(ui: &egui::Ui, min: egui::Pos2, width: f32, names: &[&str]) ->
 /// playing, captions on screen. What a key chooses changes with a cut.
 pub fn live_tabs(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, thumb: &mut Thumb) {
     let width = ui.available_width();
-    // Translation's tab, once VoxLive is connected and has screens.
-    let voxlive =
-        state.voxlive_slot.and_then(|slot| show.presentations().get(slot)).is_some_and(|item| item.slide_count() > 0);
     let names = tab_names();
-    let count = if voxlive { 7 } else { 6 };
+    let count = tab_count(show, state);
     let names = &names[..count];
     if state.live_tab >= count {
         state.live_tab = 0;
@@ -270,6 +318,32 @@ fn two_line_card(under: f32, words: impl Fn(usize) -> Arc<egui::Galley>) -> (Arc
     (one, tall)
 }
 
+/// The least room a card's name has beside its keys. Where they would leave it less, in a
+/// narrow right column, it has a line of its own over them ([`name_line`]).
+const NAME_LEAST: f32 = 60.0;
+/// That line, as tall as the ⋯ key at its end, and the room under it.
+const NAME_LINE: f32 = 26.0;
+const NAME_LINE_APART: f32 = 4.0;
+
+/// `card`, whose keys and what else stands in its row take `taken` of it, and whether its name
+/// stands on a line of its own over them: where it would have less than [`NAME_LEAST`] beside
+/// them. The card is then a line taller. By the column's width alone, never by a name, so the
+/// cards of a tab are alike. Its contents ask [`card_lines`] where the two lines are.
+fn name_line(ui: &egui::Ui, card: kit::Card, taken: f32) -> (kit::Card, bool) {
+    let above = card.head_width(ui.available_width()) - taken < NAME_LEAST;
+    (if above { card.tall(kit::CARD_TALL + NAME_LINE + NAME_LINE_APART) } else { card }, above)
+}
+
+/// The two lines of a card's `row`: the name's, with the ⋯ key at its end, and the one its
+/// keys stand in. With the name beside the keys (`above` false) both are the whole row.
+fn card_lines(row: Rect, above: bool) -> (Rect, Rect) {
+    if above {
+        (row.with_max_y(row.min.y + NAME_LINE), row.with_min_y(row.min.y + NAME_LINE + NAME_LINE_APART))
+    } else {
+        (row, row)
+    }
+}
+
 /// A tab's heading: its name in small capitals and, when it adds things, a small + key at its
 /// right with `add` as its hint (`kit::heading`). A page's first heading stays put while the
 /// page scrolls: once whatever else goes in its row is drawn, the tab calls
@@ -407,29 +481,30 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     let day = timers::seconds_into_day();
     let form = state.clock.known().clone();
     let mut asked = None;
+    // What a timer's row holds beside its name: the readout, the three keys and the gaps.
+    let taken = timer_readout_wide(ui) + 34.0 + 34.0 + 26.0 + 4.0 * TIMER_GAP;
     for index in 0..state.timers.len() {
         let timer = &state.timers[index];
         let id = timer.id;
         let card_id = egui::Id::unique(("timer card", id));
-        let shown = kit::Card::new(card_id)
-            .open(state.timer_open == Some(id))
-            .lamp(timer.running().then_some(kit::OK))
-            .show_with_underlay(
-                ui,
-                &mut (),
-                |ui, row, ()| {
-                    let [reset, _, _] = timer_keys(row);
-                    carry_card(
-                        ui,
-                        row.with_max_x(reset.min.x - TIMER_GAP),
-                        egui::Id::unique(("timer carried", id)),
-                        crate::home::CardDrag::Timer(id),
-                        &timer.name,
-                    );
-                },
-                |ui, row, ()| timer_head(ui, row, card_id, timer, now, day),
-                |ui, ()| timer_settings(ui, timer, &form, pending == Some(id)),
-            );
+        let card = kit::Card::new(card_id).open(state.timer_open == Some(id)).lamp(timer.running().then_some(kit::OK));
+        let (card, above) = name_line(ui, card, taken);
+        let shown = card.show_with_underlay(
+            ui,
+            &mut (),
+            |ui, row, ()| {
+                let [reset, _, _] = timer_keys(row, above);
+                carry_card(
+                    ui,
+                    row.with_max_x(reset.min.x - TIMER_GAP),
+                    egui::Id::unique(("timer carried", id)),
+                    crate::home::CardDrag::Timer(id),
+                    &timer.name,
+                );
+            },
+            |ui, row, ()| timer_head(ui, row, above, card_id, timer, now, day),
+            |ui, ()| timer_settings(ui, timer, &form, pending == Some(id)),
+        );
         // A click on the card alone folds its settings out or away (the later clicks of a
         // double-click change nothing: the kit sees to that).
         let toggled = shown.toggled();
@@ -506,25 +581,49 @@ fn timers_tab(ui: &mut egui::Ui, state: &mut HomeState) {
 
 const TIMER_GAP: f32 = 8.0;
 
-fn timer_keys(row: Rect) -> [Rect; 3] {
-    let slot = |right, size| Rect::from_center_size(pos2(right - size / 2.0, row.center().y), vec2(size, size));
-    let more = slot(row.max.x, 26.0);
-    let start = slot(more.min.x - TIMER_GAP, 34.0);
-    let reset = slot(start.min.x - TIMER_GAP, 34.0);
+/// Where a timer's keys are in its row: Reset, Start and, at the end of the name's line, the
+/// ⋯ key (`above`: the name has a line of its own, [`card_lines`]).
+fn timer_keys(row: Rect, above: bool) -> [Rect; 3] {
+    let (names, keys) = card_lines(row, above);
+    let slot =
+        |line: Rect, right, size| Rect::from_center_size(pos2(right - size / 2.0, line.center().y), vec2(size, size));
+    let more = slot(names, names.max.x, 26.0);
+    let start = slot(keys, if above { keys.max.x } else { more.min.x - TIMER_GAP }, 34.0);
+    let reset = slot(keys, start.min.x - TIMER_GAP, 34.0);
     [reset, start, more]
 }
 
-fn timer_head(ui: &egui::Ui, row: Rect, card_id: egui::Id, timer: &Timer, now: Instant, day: u32) -> Option<TimerAsk> {
-    let [reset, start, more] = timer_keys(row);
-    let y = row.center().y;
+/// How wide a timer's readout is: always room for the minus sign of a timer running over, so
+/// turning Runs over on or off never changes the window's size.
+fn timer_readout_wide(ui: &egui::Ui) -> f32 {
+    spaced(ui, "-00:00:00", fixed(17.0), TEXT_DIM, 0.0).size().x + 20.0
+}
+
+fn timer_head(
+    ui: &egui::Ui,
+    row: Rect,
+    above: bool,
+    card_id: egui::Id,
+    timer: &Timer,
+    now: Instant,
+    day: u32,
+) -> Option<TimerAsk> {
+    let [reset, start, more] = timer_keys(row, above);
+    let (names, keys) = card_lines(row, above);
+    let y = keys.center().y;
     let time_font = fixed(17.0);
-    // Always room for the minus sign of a timer running over, so turning Runs over on or off
-    // never changes the window's size.
-    let wide = spaced(ui, "-00:00:00", time_font.clone(), TEXT_DIM, 0.0).size().x + 20.0;
+    let wide = timer_readout_wide(ui);
     let right = reset.min.x - TIMER_GAP;
-    let readout = Rect::from_min_size(pos2(right - wide, y - 15.0), vec2(wide, 30.0));
-    let name = fitted(ui, &timer.name, name_font(), TEXT, readout.min.x - TIMER_GAP - row.min.x, 2);
-    ui.painter().galley(pos2(row.min.x, y - name.size().y / 2.0), name, TEXT);
+    // Under its name the readout starts where the name does, and gives up some of the room round
+    // its figures where the row needs it.
+    let readout = if above {
+        Rect::from_min_size(pos2(row.min.x, y - 15.0), vec2(wide.min(right - row.min.x), 30.0))
+    } else {
+        Rect::from_min_size(pos2(right - wide, y - 15.0), vec2(wide, 30.0))
+    };
+    let (after, lines) = if above { (more.min.x, 1) } else { (readout.min.x, 2) };
+    let name = fitted(ui, &timer.name, name_font(), TEXT, after - TIMER_GAP - row.min.x, lines);
+    ui.painter().galley(pos2(row.min.x, names.center().y - name.size().y / 2.0), name, TEXT);
     kit::window(ui.painter(), readout, 6.0);
     let running = timer.running();
     let lit = kit::lit_amount(ui.ctx(), card_id.with("readout"), running, kit::Pace::Lamp);
@@ -1392,15 +1491,19 @@ fn props_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     let mut asked = None;
     let mut next_open = state.prop_open;
     let select_name = std::mem::take(&mut state.prop_name_focus);
+    // What a prop's row holds beside its name: its picture, Show, the ⋯ key and the gaps.
+    let taken = PROP_PICTURE.x + prop_key_wide(ui) + 26.0 + 3.0 * 8.0;
     for (index, prop) in state.props.iter_mut().enumerate() {
         let id = prop.id;
         let showing = state.props_live.iter().any(|(live, _)| live.id == id);
         let open = state.prop_open == Some(id);
         let card_id = egui::Id::unique(("prop card", id));
-        let shown = kit::Card::new(card_id).open(open).lamp(showing.then_some(kit::HOT)).show(
+        let card = kit::Card::new(card_id).open(open).lamp(showing.then_some(kit::HOT));
+        let (card, above) = name_line(ui, card, taken);
+        let shown = card.show(
             ui,
             prop,
-            |ui, row, prop| prop_head(ui, row, thumb, prop, showing),
+            |ui, row, prop| prop_head(ui, row, above, thumb, prop, showing),
             |ui, prop| prop_settings(ui, prop, show, select_name, &mut state.prop_pictures),
         );
         let toggled = shown.toggled();
@@ -1456,35 +1559,55 @@ fn props_tab(ui: &mut egui::Ui, show: &sp_engine::Show, state: &mut HomeState, t
     }
 }
 
+/// A prop's picture on its card.
+const PROP_PICTURE: egui::Vec2 = vec2(34.0 * 16.0 / 9.0, 34.0);
+
+/// How wide a prop's Show key is: as wide as Hide, whichever it says.
+fn prop_key_wide(ui: &egui::Ui) -> f32 {
+    kit::word_key_width(ui, &[t("tools.show", "Show"), t("tools.hide", "Hide")])
+}
+
+/// A prop's card: its picture, its name with how long it stays under it, Show and the ⋯ key.
+/// With the name on a line of its own (`above`, [`card_lines`]) how long it stays is said between
+/// the picture and Show, in two rows.
 fn prop_head(
     ui: &mut egui::Ui,
     row: Rect,
+    above: bool,
     thumb: &mut Thumb,
     prop: &crate::props::Prop,
     showing: bool,
 ) -> Option<PropAsk> {
     let id = prop.id;
-    let y = row.center().y;
-    let picture = Rect::from_min_size(pos2(row.min.x, y - 17.0), vec2(34.0 * 16.0 / 9.0, 34.0));
+    let (names, keys) = card_lines(row, above);
+    let y = keys.center().y;
+    let picture = Rect::from_min_size(pos2(row.min.x, y - PROP_PICTURE.y / 2.0), PROP_PICTURE);
     kit::window(ui.painter(), picture, 4.0);
     prop_picture(ui, thumb, picture, 4.0, prop);
 
     let (show, hide) = (t("tools.show", "Show"), t("tools.hide", "Hide"));
-    let wide = kit::word_key_width(ui, &[show, hide]);
-    let more = Rect::from_center_size(pos2(row.max.x - 13.0, y), vec2(26.0, 26.0));
-    let button = Rect::from_center_size(pos2(more.min.x - 8.0 - wide / 2.0, y), vec2(wide, kit::FIELD));
+    let wide = prop_key_wide(ui);
+    let more = Rect::from_center_size(pos2(row.max.x - 13.0, names.center().y), vec2(26.0, 26.0));
+    let after = if above { keys.max.x } else { more.min.x - 8.0 };
+    let button = Rect::from_center_size(pos2(after - wide / 2.0, y), vec2(wide, kit::FIELD));
     let left = picture.max.x + 8.0;
     let room = button.min.x - 8.0 - left;
-    let name = fitted(ui, &prop.name, name_font(), TEXT, room, 1);
     let words = prop.auto_clear.map_or_else(
         || t("dash.prop.stays", "Stays until taken off").to_owned(),
         |seconds| tf("dash.prop.clears_after", "Clears itself after {seconds}s", &[("seconds", &seconds.to_string())]),
     );
-    let sub = fitted(ui, &words, FontId::proportional(12.0), TEXT_FAINT, room, 1);
-    let top = y - (name.size().y + sub.size().y) / 2.0;
-    let below_name = top + name.size().y;
-    ui.painter().galley(pos2(left, top), name, TEXT);
-    ui.painter().galley(pos2(left, below_name), sub, TEXT_FAINT);
+    let sub = fitted(ui, &words, FontId::proportional(12.0), TEXT_FAINT, room, if above { 2 } else { 1 });
+    let (name_at, sub_at, name) = if above {
+        let name = fitted(ui, &prop.name, name_font(), TEXT, more.min.x - 8.0 - row.min.x, 1);
+        let name_at = pos2(row.min.x, names.center().y - name.size().y / 2.0);
+        (name_at, pos2(left, y - sub.size().y / 2.0), name)
+    } else {
+        let name = fitted(ui, &prop.name, name_font(), TEXT, room, 1);
+        let top = y - (name.size().y + sub.size().y) / 2.0;
+        (pos2(left, top), pos2(left, top + name.size().y), name)
+    };
+    ui.painter().galley(name_at, name, TEXT);
+    ui.painter().galley(sub_at, sub, TEXT_FAINT);
 
     let hint = if showing {
         t("tools.prop.hide.hint", "Take this prop off the screens")
@@ -2716,18 +2839,22 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
         // The keys: previous, back 15 seconds, play or pause, forward 15, next.
         let (keys, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
         let y = keys.center().y;
-        let mut x = keys.center().x - (4.0 * 40.0 + 50.0 + 4.0 * 8.0) / 2.0;
+        // As wide as they are made, or, in a narrow column, each as much less as the row lacks.
+        const APART: f32 = 4.0 * 8.0;
+        const KEYS: f32 = 4.0 * 40.0 + 50.0;
+        let part = ((width - APART) / KEYS).min(1.0);
+        let mut x = keys.center().x - (KEYS * part + APART) / 2.0;
         let mut next_rect = |wide: f32, tall: f32| {
             let rect = Rect::from_min_size(pos2(x, y - tall / 2.0), vec2(wide, tall));
             x += wide + 8.0;
             rect
         };
         let (previous, back, play, forward, next) = (
-            next_rect(40.0, 32.0),
-            next_rect(40.0, 32.0),
-            next_rect(50.0, 36.0),
-            next_rect(40.0, 32.0),
-            next_rect(40.0, 32.0),
+            next_rect(40.0 * part, 32.0),
+            next_rect(40.0 * part, 32.0),
+            next_rect(50.0 * part, 36.0),
+            next_rect(40.0 * part, 32.0),
+            next_rect(40.0 * part, 32.0),
         );
         let loaded = playing.track.is_some();
         let steps = list.len() > 1 || loaded;
@@ -2898,12 +3025,15 @@ fn audio_tab(ui: &mut egui::Ui, state: &mut HomeState) {
     }
 }
 
-/// How tracks follow one another: the three play modes and the crossfade.
+/// How tracks follow one another: the three play modes and the crossfade. The three share a row
+/// evenly while each has its name's room; in a narrow column each is as wide as its name needs,
+/// and one that doesn't fit the row goes under it ([`kit::wrap_keys`]).
 fn audio_modes(ui: &mut egui::Ui, state: &mut HomeState) {
+    const APART: f32 = 6.0;
+    // The room round a name, both sides together.
+    const ROUND_NAME: f32 = 10.0;
     let width = ui.available_width();
-    let (options, _) = ui.allocate_exact_size(vec2(width, kit::ROCKER + 2.0), Sense::hover());
-    let wide = (options.width() - 12.0) / 3.0;
-    for (at, (id, words, hint, on)) in [
+    let modes = [
         (
             "audio through",
             t("tools.audio.through", "Play through"),
@@ -2925,9 +3055,23 @@ fn audio_modes(ui: &mut egui::Ui, state: &mut HomeState) {
             ),
             &mut state.audio.looping,
         ),
-    ].into_iter().enumerate() {
-        let min = options.min + vec2(at as f32 * (wide + 6.0), 0.0);
-        let rect = Rect::from_min_size(min, vec2(wide, kit::ROCKER));
+    ];
+    let needs: Vec<f32> = modes
+        .iter()
+        .map(|(_, words, ..)| crate::studio::widest(ui, &[*words], &crate::studio::medium(12.5)) + ROUND_NAME)
+        .collect();
+    let rows = kit::wrap_keys(&needs, &[3], width, APART);
+    let tall = rows.len() as f32 * (kit::ROCKER + APART) - APART + 2.0;
+    let (options, _) = ui.allocate_exact_size(vec2(width, tall), Sense::hover());
+    let mut places = Vec::with_capacity(modes.len());
+    for (row, widths) in rows.into_iter().enumerate() {
+        let mut min = options.min + vec2(0.0, row as f32 * (kit::ROCKER + APART));
+        for wide in widths {
+            places.push(Rect::from_min_size(min, vec2(wide, kit::ROCKER)));
+            min.x += wide + APART;
+        }
+    }
+    for ((id, words, hint, on), rect) in modes.into_iter().zip(places) {
         if kit::word_key(ui, rect, egui::Id::unique(id), words, *on, true).hint(hint).clicked() {
             *on = !*on;
             state.audio_changed = true;
@@ -3908,6 +4052,216 @@ mod tests {
         let ids = tracks.iter().map(|track| track.id).collect();
         state.audio.shown_mut().tracks = tracks;
         ids
+    }
+
+    /// The widths the tool tabs have in the right column: its narrow form's in the language in
+    /// use, the wider form's at 1280 and 1366 points, and the usual one.
+    fn tab_widths(ctx: &egui::Context) -> [f32; 4] {
+        let mut narrow = 0.0;
+        ctx.run_ui(RawInput::default(), |ui| narrow = crate::studio::right_least_narrow(ui, 2))
+            .drop_without_applying_deltas();
+        [narrow, 302.0, 320.0, crate::studio::RIGHT_WIDTH].map(|column| column - 2.0 * crate::small_window::RIGHT_INSET)
+    }
+
+    /// Every piece of text the tabs draw in a column `wide` across, laid out, with its place.
+    fn laid(
+        ctx: &egui::Context,
+        show: &sp_engine::Show,
+        state: &mut HomeState,
+        wide: f32,
+    ) -> Vec<(Arc<egui::Galley>, Rect)> {
+        fn walk(shape: &egui::Shape, into: &mut Vec<(Arc<egui::Galley>, Rect)>) {
+            match shape {
+                egui::Shape::Text(text) => into.push((text.galley.clone(), text.visual_bounding_rect())),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, into)),
+                _ => {}
+            }
+        }
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(wide, 1400.0))),
+                time: Some(next(ctx)),
+                ..RawInput::default()
+            };
+            let output = ctx.run_ui(raw, |ui| live_tabs(ui, show, state, &mut |_| None));
+            texts.clear();
+            output.shapes.iter().for_each(|clipped| walk(&clipped.shape, &mut texts));
+            output.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    /// Whether what stands on `plate` stands well: its keys inside it, none over another, and
+    /// every word on it either whole inside one key or clear of them all, and of the other words.
+    fn stands_well(what: &str, plate: Rect, keys: &[Rect], texts: &[(Arc<egui::Galley>, Rect)]) {
+        for (at, key) in keys.iter().enumerate() {
+            assert!(plate.contains_rect(*key), "{what}: {key:?} in {plate:?}");
+            assert!(key.width() >= crate::studio::LEAST_CLICK && key.height() >= crate::studio::LEAST_CLICK, "{what}");
+            for other in &keys[at + 1..] {
+                assert!(!key.shrink(0.01).intersects(other.shrink(0.01)), "{what}: {key:?} {other:?}");
+            }
+        }
+        let on_it: Vec<_> =
+            texts.iter().filter(|(_, at)| at.is_positive() && at.shrink(0.5).intersects(plate)).collect();
+        for (at, (said, place)) in on_it.iter().enumerate() {
+            let said = said.text();
+            assert!(plate.contains_rect(*place), "{what}: {said} {place:?} leaves {plate:?}");
+            for key in keys {
+                let clear = key.contains_rect(*place) || !key.shrink(0.01).intersects(*place);
+                assert!(clear, "{what}: {said} {place:?} runs over the edge of {key:?}");
+            }
+            for (other, over) in &on_it[at + 1..] {
+                let apart = !place.shrink(0.5).intersects(over.shrink(0.5));
+                assert!(apart, "{what}: {said} {place:?} runs into {} {over:?}", other.text());
+            }
+        }
+    }
+
+    /// In every language and every width of the column a timer's and a prop's card says its name
+    /// (a short one whole, a long one cut short with enough of it to tell it by) beside or over
+    /// its keys, which are all there; the cards of a tab are alike; and in the usual column they
+    /// are what they always were.
+    #[test]
+    fn a_timers_and_a_props_card_say_their_names_in_every_width_of_the_column() {
+        use crate::i18n::{Language, with_language};
+        let long = "Countdown to the evening service in the small hall downstairs, with the choir";
+        let names = ["Sermon", long, "Logo"];
+        let show = show();
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                ctx.options_mut(|options| options.zoom_factor = 0.9);
+                let mut state = HomeState::default();
+                state.timers.extend(names.map(|name| Timer::new(name.to_owned())));
+                // Two of them running, one of them for hours.
+                state.timers[0].start(Instant::now());
+                state.timers[1].kind = timers::Kind::Countdown { seconds: 12 * 3600 };
+                state.timers[1].reset(0);
+                state.timers[1].start(Instant::now());
+                state.props.extend(names.map(|name| crate::props::Prop::new(name.to_owned())));
+                state.props[1].auto_clear = Some(15);
+                let timers: Vec<_> = state.timers.iter().map(|timer| timer.id).collect();
+                let props: Vec<_> = state.props.iter().map(|prop| prop.id).collect();
+                for wide in tab_widths(&ctx) {
+                    for (tab, card, keys, ids) in [
+                        (0, "timer card", &["timer reset", "timer start", "timer more"][..], &timers),
+                        (2, "prop card", &["prop show", "prop more"][..], &props),
+                    ] {
+                        state.live_tab = tab;
+                        let texts = laid(&ctx, &show, &mut state, wide);
+                        let place = |id: egui::Id| ctx.read_response(id).expect("drawn").rect;
+                        let mut talls = Vec::new();
+                        for (id, name) in ids.iter().zip(names) {
+                            let what = format!("{language:?}, {wide} wide, {card} {name}");
+                            let plate = place(egui::Id::unique((card, *id)).with("card"));
+                            let keys: Vec<Rect> = keys.iter().map(|key| place(egui::Id::unique((*key, *id)))).collect();
+                            stands_well(&what, plate, &keys, &texts);
+                            let (said, _) = texts
+                                .iter()
+                                .find(|(said, at)| said.text() == name && plate.contains(at.center()))
+                                .unwrap_or_else(|| panic!("{what}: its name is on it"));
+                            let shown: usize = said.rows.iter().map(|row| row.text().chars().count()).sum();
+                            assert!(shown >= name.chars().count().min(6), "{what}: {shown} letters of it");
+                            assert!(!said.elided || name == long, "{what}: whole");
+                            talls.push(plate.height());
+                        }
+                        assert!(talls.iter().all(|tall| *tall == talls[0]), "{language:?}, {wide} wide: {talls:?}");
+                        if wide >= 340.0 {
+                            assert_eq!(talls[0], kit::CARD_TALL, "{language:?}: as it was in the usual column");
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    /// The figures of a timer over by hours, the longest there are, fit their readout in the
+    /// narrowest column too.
+    #[test]
+    fn a_timers_readout_holds_its_longest_time_in_the_narrowest_column() {
+        let ctx = crate::studio::tests::styled();
+        ctx.options_mut(|options| options.zoom_factor = 0.9);
+        let show = show();
+        let mut state = HomeState::default();
+        state.timers.push(Timer::new("Sermon".to_owned()));
+        let id = state.timers[0].id;
+        let wide = crate::studio::LEFT_WIDTH - 2.0 * crate::small_window::RIGHT_INSET;
+        laid(&ctx, &show, &mut state, wide);
+        let mut figures = 0.0;
+        ctx.run_ui(RawInput::default(), |ui| {
+            figures = spaced(ui, "-00:00:00", fixed(17.0), TEXT, 0.0).size().x;
+        })
+        .drop_without_applying_deltas();
+        laid(&ctx, &show, &mut state, wide);
+        let place = |id: egui::Id| ctx.read_response(id).expect("drawn").rect;
+        let row = kit::Card::new(egui::Id::unique("measured")).lamp(None);
+        let card = place(egui::Id::unique(("timer card", id)).with("card"));
+        let row_left = card.max.x - 8.0 - row.head_width(card.width());
+        let room = place(egui::Id::unique(("timer reset", id))).min.x - TIMER_GAP - row_left;
+        assert!(room >= figures + 4.0, "{figures} in {room}");
+    }
+
+    /// The audio player in every language and every width of the column: its five keys and the
+    /// three that say how tracks follow stand inside it, apart, each with its name whole.
+    #[test]
+    fn the_audio_players_keys_stand_inside_it_in_every_width_of_the_column() {
+        use crate::i18n::{Language, with_language};
+        let show = show();
+        for language in Language::ALL {
+            with_language(language, || {
+                let ctx = crate::studio::tests::styled();
+                ctx.options_mut(|options| options.zoom_factor = 0.9);
+                let mut state = HomeState { live_tab: 5, ..HomeState::default() };
+                state.audio_playing.track = Some(tracks(&mut state, &["Walk-in", "Prelude"])[0]);
+                for wide in tab_widths(&ctx) {
+                    let what = format!("{language:?}, {wide} wide");
+                    let texts = laid(&ctx, &show, &mut state, wide);
+                    let place = |id: &str| ctx.read_response(egui::Id::unique(id)).expect("drawn").rect;
+                    let keys = [
+                        "audio previous",
+                        "audio back",
+                        "audio play",
+                        "audio forward",
+                        "audio next",
+                        "audio through",
+                        "audio shuffle",
+                        "audio loop",
+                    ]
+                    .map(place);
+                    // From the level's row to the crossfade's, and the player's padding of 12.
+                    let block = Rect::from_min_max(
+                        pos2(12.0, keys[0].min.y - 4.0),
+                        pos2(wide - 12.0, place("audio crossfade").min.y),
+                    )
+                    .expand(0.01);
+                    for (at, key) in keys.iter().enumerate() {
+                        assert!(block.contains_rect(*key), "{what}: {key:?} in {block:?}");
+                        assert!(key.width() >= crate::studio::LEAST_CLICK, "{what}: {key:?}");
+                        for other in &keys[at + 1..] {
+                            assert!(!key.shrink(0.01).intersects(other.shrink(0.01)), "{what}: {key:?} {other:?}");
+                        }
+                    }
+                    let modes = [
+                        t("tools.audio.through", "Play through"),
+                        t("tools.audio.shuffle", "Shuffle"),
+                        t("tools.audio.loop", "Loop"),
+                    ];
+                    for (words, key) in ["\u{2212}15", "+15"]
+                        .into_iter()
+                        .zip([keys[1], keys[3]])
+                        .chain(modes.into_iter().zip(keys[5..].iter().copied()))
+                    {
+                        let inside = texts.iter().any(|(said, at)| said.text() == words && key.contains_rect(*at));
+                        assert!(inside, "{what}: {words} whole in {key:?}");
+                    }
+                    if wide >= 340.0 {
+                        assert_eq!(keys[..5].iter().map(Rect::width).sum::<f32>().round(), 210.0, "{what}: as made");
+                        assert!(keys[5..].iter().all(|key| key.min.y == keys[5].min.y), "{what}: one row");
+                    }
+                }
+            });
+        }
     }
 
     #[test]
