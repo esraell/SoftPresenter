@@ -2064,6 +2064,16 @@ impl Clock {
         self.handed_known.load(Ordering::Relaxed).then(|| self.handed_behind.load(Ordering::Relaxed) as f64 / 1e6)
     }
 
+    /// How long after its time on the clock a picture is put out as things stand (see
+    /// [`picture_wait`]), and whether one may be called late by that. It may not while the sound
+    /// plays and how far the clock is past it isn't known yet, as after a Play until the first of
+    /// the sound is there: the wait is short by that much then.
+    fn picture_timing(&self, heard_after: Option<Duration>, shown_after: Option<Duration>) -> (f64, bool) {
+        let behind = self.handed_behind();
+        let known = heard_after.is_none() || behind.is_some() || !self.state.lock().is_ok_and(|state| state.has_sound);
+        (picture_wait(heard_after, behind, shown_after), known)
+    }
+
     /// True while paused.
     fn paused(&self) -> bool {
         self.state.lock().is_ok_and(|state| state.paused)
@@ -4526,8 +4536,9 @@ impl Direct {
                     // the clock starts (with the sound, which waits for this picture): a paused video
                     // shows it, and one lined up to follow another has it ready when it takes over.
                     let due = begins + given as f64 / fps;
-                    wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
-                    if let Some(at) = came.map(|at| at - wait) {
+                    let mut known;
+                    (wait, known) = clock_v.picture_timing(heard_after, crate::live::shown_after(false));
+                    if let Some(at) = came.filter(|_| known).map(|at| at - wait) {
                         behind.came(due, at);
                         // The pictures shown come late while fuller ones are tried: no more of that.
                         if at > due && starting.as_ref().is_some_and(|start| start.trial) {
@@ -4549,7 +4560,7 @@ impl Direct {
                         // (As it stands now: the sound, as it starts, says how far the clock
                         // is past the sound handed over, and for which refreshes the pictures
                         // are put out.)
-                        wait = picture_wait(heard_after, clock_v.handed_behind(), crate::live::shown_after(false));
+                        (wait, known) = clock_v.picture_timing(heard_after, crate::live::shown_after(false));
                         match clock_v.elapsed() {
                             _ if due <= 0.0 => break,
                             Some(now) if now + 0.002 >= due + wait => break,
@@ -4574,9 +4585,10 @@ impl Direct {
                     {
                         ahead = again(behind.light(), (0.0, true, None), true);
                     }
-                    // While others are being started, the pictures are shown as they come.
+                    // While others are being started, the pictures are shown as they come; and while the
+                    // wait isn't known, none is late.
                     let verdict = now
-                        .filter(|_| shown > 1 && starting.is_none())
+                        .filter(|_| shown > 1 && starting.is_none() && known)
                         .map_or(Verdict::Show, |now| behind.picture(due, now));
                     match (verdict, now) {
                         (Verdict::Show, _) => {}
@@ -9901,6 +9913,63 @@ pub(crate) mod tests {
         taken.pass(1, 0);
         let behind = taken.sound.clock.handed_behind().expect("measured");
         assert!(behind.abs() < 0.0001, "{behind:.4} s");
+    }
+
+    /// On a Room box's Pi, played on before FFmpeg has more sound, how far the clock is past the sound
+    /// isn't known until there is some, and the pictures' wait is short by that: none is left out as
+    /// late meanwhile, and from the first block of the sound on the rule goes on.
+    #[test]
+    fn no_picture_is_left_out_while_the_cards_delay_is_not_known() {
+        const FPS: f64 = 60.0;
+        let heard_after = Some(Duration::from_millis(43));
+        // The next picture, and what the rule says of each whose time has come.
+        let (mut behind, mut next) = (Behind::on(true, FPS, Light::Whole), 0u32);
+        let mut put_out = |taken: &Taken| {
+            let mut said = Vec::new();
+            loop {
+                let due = f64::from(next) / FPS;
+                let (wait, known) = taken.sound.clock.picture_timing(heard_after, None);
+                let now = taken.sound.clock.elapsed().unwrap();
+                if now + 0.002 < due + wait {
+                    return said;
+                }
+                said.push(if known { behind.picture(due, now - wait) } else { Verdict::Show });
+                next += 1;
+            }
+        };
+        let mut taken = Taken::new(false);
+        taken.pass(20, 0);
+        taken.source.heard_block = Some(Duration::from_millis(43));
+        // The card has fallen 40 ms behind the clock, as it does over a long video.
+        crate::sound::tests::pass(Duration::from_millis(40));
+        for _ in 0..400 {
+            taken.pass(1, (taken.time + 1) % 10);
+            put_out(&taken);
+        }
+        assert!(taken.sound.clock.handed_behind().is_some_and(|behind| behind > 0.035));
+        taken.set_paused(true);
+        taken.pass(60, 9);
+        put_out(&taken);
+        // Played on with no sound there: the clock goes, and the card takes silence.
+        taken.source.taken.clear();
+        let sound = std::mem::take(&mut *taken.sound.waiting.lock().unwrap());
+        taken.set_paused(false);
+        taken.pass(1, 0);
+        assert_eq!(taken.sound.clock.handed_behind(), None, "not known yet");
+        let said = put_out(&taken);
+        assert!(said.len() > 1 && said.iter().all(|verdict| *verdict == Verdict::Show), "{said:?}");
+        // The first block of the sound says it, and the rule holds again: a picture 50 ms late is left out.
+        *taken.sound.waiting.lock().unwrap() = sound;
+        taken.pass(10, 0);
+        let (wait, known) = taken.sound.clock.picture_timing(heard_after, None);
+        assert!(known && put_out(&taken).iter().all(|verdict| *verdict == Verdict::Show));
+        let now = taken.sound.clock.elapsed().unwrap() - wait;
+        assert_eq!(behind.picture(now - 0.05, now), Verdict::Skip);
+        // Nor does a sound that is over keep the rule from holding.
+        taken.sound.clock.handed_known.store(false, Ordering::Relaxed);
+        assert!(!taken.sound.clock.picture_timing(heard_after, None).1);
+        taken.sound.clock.sound_ended();
+        assert!(taken.sound.clock.picture_timing(heard_after, None).1);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::{Clock, Decoded, PlaneLayout, Room, Slot, picture_wait, quiet, trace, trace_picture, tracing};
+use super::{Clock, Decoded, PlaneLayout, Room, Slot, quiet, trace, trace_picture, tracing};
 use crate::Colours;
 use crate::chip::Own;
 use crate::flv::{Flv, Unit};
@@ -548,11 +548,11 @@ impl Pictures {
             if !run.sound_drives {
                 run.clock.start();
             }
-            let mut wait;
+            let (mut wait, mut known);
             loop {
                 // (As it stands now: the sound, as it starts, says how far the clock is past
                 // the sound handed over, and for which refreshes the pictures are put out.)
-                wait = picture_wait(run.heard_after, run.clock.handed_behind(), crate::live::shown_after(false));
+                (wait, known) = run.clock.picture_timing(run.heard_after, crate::live::shown_after(false));
                 if run.stop.load(Ordering::Relaxed) {
                     return End::Stopped;
                 }
@@ -578,7 +578,8 @@ impl Pictures {
             let due_at = Instant::now().checked_sub(Duration::from_secs_f64(late)).unwrap_or_else(Instant::now);
             second.latest = second.latest.max(late);
             if shown > 1 {
-                feeder.keeps_up.came(late, run.fps, picture.micros / 1000);
+                // (None is late while the wait isn't known.)
+                feeder.keeps_up.came(if known { late } else { 0.0 }, run.fps, picture.micros / 1000);
             }
             if let Some(heard_after) = run.heard_after {
                 crate::live::note_put_out_late(feed, late);
