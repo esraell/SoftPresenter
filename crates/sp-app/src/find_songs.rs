@@ -3129,8 +3129,9 @@ pub(crate) mod tests {
             [
                 row("OpenLP", "OpenLP \u{203a} data", Kind::Folder, 3),
                 row("openlp", "Copies \u{203a} openlp", Kind::Folder, 3),
-                // A song beside the database is found as before.
-                row("openlp", "Copies \u{203a} openlp", Kind::SongFiles, 1),
+                // A song beside the database is found too, in the folder openlp of Copies: a row of files
+                // has its folder as its name, as everywhere.
+                row("openlp", "Copies", Kind::SongFiles, 1),
                 row("Away (cloud).qsp", "Packs", Kind::Folder, 0),
                 row("Empty", "Packs", Kind::Folder, 0),
                 row("Sunday", "Packs", Kind::Folder, 3),
@@ -3215,7 +3216,17 @@ pub(crate) mod tests {
         let found = search(vec![documents], Library::default(), Vec::new());
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         assert_eq!((source.name.as_str(), source.kind, source.fresh()), ("Our Church", Kind::Folder, 2));
-        assert_eq!((source.listed[0].title.as_str(), source.listed[0].is), ("Lantern", Is::Out(NoWords::InCloud)));
+        // Library by library, in each those that can't come first: whatever order the disk gives.
+        let listed: Vec<(&str, &str, bool)> = source
+            .listed
+            .iter()
+            .map(|song| {
+                let away = song.is == Is::Out(NoWords::InCloud);
+                (song.library.as_deref().unwrap_or_default(), song.title.as_str(), away)
+            })
+            .collect();
+        let expected = [("Fast", "Harbour", false), ("Our Church", "Lantern", true), ("Our Church", "River", false)];
+        assert_eq!(listed, expected);
         assert!(source.caution.is_some(), "a song that can't come is said on the row");
         // Read again for the import, each song with the library it names.
         let mut out = Vec::new();
@@ -3248,7 +3259,8 @@ pub(crate) mod tests {
         let [source] = found.as_slice() else { panic!("one library: {found:#?}") };
         let lists: Vec<(usize, usize)> = source.playlists.iter().map(|list| (list.new.len(), list.missing)).collect();
         assert_eq!((source.fresh(), lists), (2, vec![(1, 2), (1, 0)]), "River is here, two aren't there");
-        assert_eq!(source.left.len(), 2);
+        // Each playlist left its timer: one kind of thing, and both are counted.
+        assert_eq!(source.left, [LeftBehind { kind: LeftKind::Timers, count: 2, names: Vec::new() }]);
         let (songs, _) = read_again(source, &|| false, &mut Vec::new());
         let keys: Vec<Option<&str>> = songs.iter().map(|(read, _)| read.key.as_deref()).collect();
         assert_eq!(keys, [Some("River"), Some("Fast/Harbour"), Some("Hill")]);
