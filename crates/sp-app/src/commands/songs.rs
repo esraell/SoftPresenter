@@ -1731,7 +1731,7 @@ mod tests {
     #[test]
     fn a_verse_put_in_front_is_refused_with_the_first_slide_open_in_the_editor() {
         let why = "Slide 1 of River is open in the editor at the computer, so nothing was changed. Close it there, then try again.";
-        let path = std::env::temp_dir().join(format!("sp-song-verse-in-front-{}.txt", std::process::id()));
+        let path = crate::test_folder::folder().join(format!("sp-song-verse-in-front-{}.txt", std::process::id()));
         std::fs::write(&path, VERSE_IN_FRONT).expect("the file");
         let file = path.to_string_lossy().into_owned();
         for words in [["song", "words", "River", VERSE_IN_FRONT], ["song", "text", "River", file.as_str()]] {
@@ -1818,7 +1818,7 @@ mod tests {
     /// deleted, and each playlist the songs' new titles change.
     #[test]
     fn a_song_or_library_plan_changes_nothing_and_carrying_it_out_does_what_it_said() {
-        let file = std::env::temp_dir().join(format!("sp-song-plan-words-{}.txt", std::process::id()));
+        let file = crate::test_folder::folder().join(format!("sp-song-plan-words-{}.txt", std::process::id()));
         std::fs::write(&file, "[Verse 1]\nFrom a file\n\n[Verse 2]\nAnd more").expect("the words file");
         let path = file.to_string_lossy().into_owned();
         let shown = file.file_name().expect("a name").to_string_lossy().into_owned();
@@ -2237,7 +2237,7 @@ mod tests {
         // Nothing has changed outside since: nothing new is read.
         assert!(!read_again_named(&mut bench, &use_it, &[RIVER]));
         // Each planned row that names a song finds it to read again.
-        let file = std::env::temp_dir().join("words.txt").to_string_lossy().into_owned();
+        let file = crate::test_folder::folder().join("words.txt").to_string_lossy().into_owned();
         for words in [
             &["song", "rename", "River", "to", "Rivers"][..],
             &["song", "theme", "River", "Dark"],

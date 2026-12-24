@@ -815,7 +815,7 @@ mod tests {
 
     #[test]
     fn files_held_over_the_window_are_judged_by_their_names_alone() {
-        let folder = std::env::temp_dir().join(format!("sp-held-{}", Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("sp-held-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&folder).unwrap();
         let files = [
             ("Genesis.txt", Kind::Song),

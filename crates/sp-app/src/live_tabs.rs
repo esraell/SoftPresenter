@@ -4826,7 +4826,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut show = show();
         // Two pictures of one name, from two folders: telling them apart reads the files.
-        let folder = std::env::temp_dir();
+        let folder = crate::test_folder::folder();
         for place in ["first", "second"] {
             show.add_media(sp_model::MediaItem::new("Logo.png".into(), folder.join(place).join("Logo.png")));
         }

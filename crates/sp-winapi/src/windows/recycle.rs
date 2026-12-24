@@ -197,7 +197,7 @@ mod tests {
     #[test]
     #[ignore = "puts a file in this user's real Recycle Bin"]
     fn a_file_and_a_folder_go_to_the_real_recycle_bin() {
-        let base = std::env::temp_dir().canonicalize().unwrap();
+        let base = crate::test_folder::folder().canonicalize().unwrap();
         let file = base.join(format!("softpresenter-recycle-test-{}.txt", std::process::id()));
         std::fs::write(&file, "test").unwrap();
         to_recycle_bin(&file).unwrap();

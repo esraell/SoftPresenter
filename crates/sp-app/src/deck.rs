@@ -984,7 +984,7 @@ mod tests {
 
     #[test]
     fn a_folder_of_pictures_is_a_deck_but_one_with_songs_is_not() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-deck-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-deck-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         for name in ["Slide10.png", "Slide2.png", ".hidden.png", "notes.md"] {

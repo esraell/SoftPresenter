@@ -430,7 +430,8 @@ mod tests {
     #[test]
     fn a_test_says_what_the_webhook_answered() {
         let (port, got) = listener(vec![204, 500]);
-        let folder = std::env::temp_dir().join(format!("sp-outputs-webhook-test-{}-{}", std::process::id(), run_id()));
+        let folder =
+            crate::test_folder::folder().join(format!("sp-outputs-webhook-test-{}-{}", std::process::id(), run_id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let secrets = crate::secrets::Store::TestCopy(folder.clone());
         let config = OutputConfig::new("webhook-1".into(), Kind::Webhook, format!("http://127.0.0.1:{port}/hook"));

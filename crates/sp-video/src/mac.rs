@@ -1765,7 +1765,8 @@ mod tests {
             let at = bytes.windows(4).position(|four| four == b"hvc1").expect("the sample names its codec");
             bytes[at..at + 4].copy_from_slice(kind);
             let name = String::from_utf8_lossy(kind);
-            let path = std::env::temp_dir().join(format!("softpresenter-decodes-{name}-{}.mp4", std::process::id()));
+            let path =
+                crate::test_folder::folder().join(format!("softpresenter-decodes-{name}-{}.mp4", std::process::id()));
             std::fs::write(&path, bytes).expect("the sample written");
             let plays = plays(&path);
             let _ = std::fs::remove_file(&path);
@@ -1830,7 +1831,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: a file's pictures weren't counted");
             return;
         };
-        let path = std::env::temp_dir().join(format!("softpresenter-uneven-{}.mp4", std::process::id()));
+        let path = crate::test_folder::folder().join(format!("softpresenter-uneven-{}.mp4", std::process::id()));
         let made = std::process::Command::new(ffmpeg)
             .args(["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=60:d=6"])
             .args(["-vf", "select='lt(t,1)+lt(t,3)*not(mod(n,2))+not(mod(n,30))'", "-fps_mode", "vfr", "-c:v", "mpeg4"])

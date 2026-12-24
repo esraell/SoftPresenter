@@ -224,7 +224,7 @@ fn usfm_books_in_a_zip_read_with_what_ebible_says_beside_them() {
 
 #[test]
 fn a_folder_of_usx_books_reads_with_its_bundles_details() {
-    let folder = std::env::temp_dir().join(format!("softpresenter-usx-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("softpresenter-usx-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(folder.join("release/USX_1")).unwrap();
     let usx = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -550,7 +550,7 @@ fn what_a_file_says_cannot_break_the_bible_file_made_from_it() {
 
 #[test]
 fn files_are_told_apart_by_what_they_hold() {
-    let folder = std::env::temp_dir().join(format!("softpresenter-sniff-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("softpresenter-sniff-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(folder.join("books")).unwrap();
     let write = |name: &str, bytes: &[u8]| {
@@ -759,7 +759,7 @@ fn text_that_grows_when_decoded_counts_against_what_may_be_unpacked() {
 #[test]
 fn a_folder_of_too_many_entries_is_refused_whatever_they_are() {
     let small = Limits { file: 1 << 20, entry: 1 << 20, unpacked: 1 << 20, entries: 10 };
-    let folder = std::env::temp_dir().join(format!("softpresenter-entries-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("softpresenter-entries-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     for n in 0..20 {
@@ -785,7 +785,7 @@ fn only_the_first_attributes_of_an_element_are_taken() {
 #[cfg(unix)]
 #[test]
 fn a_pipe_is_never_opened() {
-    let folder = std::env::temp_dir().join(format!("softpresenter-pipe-{}", std::process::id()));
+    let folder = crate::test_folder::folder().join(format!("softpresenter-pipe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let pipe = folder.join("bible.xml");

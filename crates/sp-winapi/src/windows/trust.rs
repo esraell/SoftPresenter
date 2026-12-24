@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn a_file_with_no_signature_is_refused_and_says_so() {
-        let folder = std::env::temp_dir().join(format!("sp-trust-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-trust-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let file = folder.join("unsigned.exe");
         std::fs::write(&file, b"MZ not a real program").expect("a file");

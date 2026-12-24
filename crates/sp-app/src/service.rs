@@ -1900,8 +1900,8 @@ mod tests {
 
     #[test]
     fn the_bible_history_comes_back_as_it_was_saved() {
-        let path =
-            std::env::temp_dir().join(format!("softpresenter-history-{}/bible-history.json", std::process::id()));
+        let path = crate::test_folder::folder()
+            .join(format!("softpresenter-history-{}/bible-history.json", std::process::id()));
         assert!(load_history_from(&path).0.is_empty(), "no file yet is no history");
         let history = vec![
             HistoryEntry { passage: "John 3:16".to_owned(), at: "2026-11-19T10:42:05".to_owned(), numbering: None },

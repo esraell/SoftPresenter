@@ -14,6 +14,10 @@ pub mod ended;
 
 mod look;
 pub use look::FileLook;
+
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 /// How a file is, with the time it last changed in any way, asked of the file itself without
 /// opening its words, or of an open file; and whether a folder's files tell of every change.
 #[cfg(windows)]
@@ -899,7 +903,7 @@ mod tests {
     /// and refused, with the system's reason, when there is nothing to move or a name holds a NUL.
     #[test]
     fn a_file_is_moved_over_the_one_there_written_through() {
-        let dir = std::env::temp_dir().join(format!("sp-winapi-move-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-winapi-move-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (part, file) = (dir.join("preferences.json.part"), dir.join("preferences.json"));

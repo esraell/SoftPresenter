@@ -2492,7 +2492,7 @@ mod tests {
 
     #[test]
     fn a_deck_that_does_not_come_in_takes_away_its_own_pictures_only() {
-        let folder = std::env::temp_dir().join(format!("softpresenter-pptx-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("softpresenter-pptx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("church.png"), b"the church's own").unwrap();

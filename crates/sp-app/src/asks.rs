@@ -491,7 +491,7 @@ mod tests {
     fn the_switchers_question_names_the_macro_and_asks_nothing_it_would_refuse() {
         use crate::atem::{Status, fake};
         let words = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        let folder = std::env::temp_dir().join(format!("sp-asks-atem-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-asks-atem-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let switcher = fake::Fake::start(fake::studio(1));
         let mut atem = Atem::at(Some(folder.join("atem.json")), std::sync::Arc::new(|_: &str| {}), None);

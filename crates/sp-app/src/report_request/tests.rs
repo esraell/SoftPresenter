@@ -898,7 +898,7 @@ fn live_the_window_gathers_is_clicked_through_and_sends_to_a_local_worker() {
     let address =
         std::env::var("SOFTPRESENTER_REQUEST_LIVE").expect("SOFTPRESENTER_REQUEST_LIVE=http://127.0.0.1:<port>");
     assert!(crate::reports::is_local_test_address(&address), "a server on this computer only: {address}");
-    let dir = std::env::temp_dir().join(format!("sp-report-request-live-{}", std::process::id()));
+    let dir = crate::test_folder::folder().join(format!("sp-report-request-live-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let line =

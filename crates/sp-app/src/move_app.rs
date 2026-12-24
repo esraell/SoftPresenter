@@ -1038,7 +1038,7 @@ mod tests {
         if !cfg!(unix) {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("sp-move-test-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-move-test-{}", std::process::id()));
         let home = dir.to_string_lossy().into_owned();
         let app = dir.join("Downloads/SoftPresenter.app");
         std::fs::create_dir_all(app.join("Contents")).unwrap();
@@ -1114,7 +1114,7 @@ mod tests {
         if !cfg!(target_os = "macos") {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("sp-move-carry-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-move-carry-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         // A small app, signed ad hoc so codesign can check the copy, marked as downloaded.
         let source = dir.join("Downloads/SoftPresenter.app");

@@ -1007,7 +1007,7 @@ mod tests {
         }
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    fn made_folder(name: &str) -> PathBuf {
         let dir = crate::test_folder::folder().join(format!("softpresenter-bin-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1160,7 +1160,7 @@ mod tests {
 
     #[test]
     fn the_screens_get_the_small_copy_until_the_full_size_picture_is_read() {
-        let dir = temp_dir("full");
+        let dir = made_folder("full");
         let (big, tiny) = (dir.join("big.png"), dir.join("tiny.png"));
         image::RgbaImage::from_pixel(2000, 1000, image::Rgba([200, 10, 10, 255])).save(&big).unwrap();
         image::RgbaImage::from_pixel(100, 50, image::Rgba([10, 10, 200, 255])).save(&tiny).unwrap();
@@ -1190,7 +1190,7 @@ mod tests {
     /// is said to be gone, apart from one that is there and can't be read.
     #[test]
     fn a_file_that_isnt_there_is_said_to_be_gone() {
-        let dir = temp_dir("gone");
+        let dir = made_folder("gone");
         let mut pictures = quiet();
         let id = Uuid::new_v4();
         pictures.read(id, &dir.join("on a drive not plugged in.png"));
@@ -1201,7 +1201,7 @@ mod tests {
 
     #[test]
     fn a_file_that_cant_be_read_says_so_and_its_full_size_picture_isnt_asked_for_again() {
-        let dir = temp_dir("broken");
+        let dir = made_folder("broken");
         let broken = dir.join("broken.png");
         std::fs::write(&broken, b"not a picture").unwrap();
         let mut pictures = quiet();

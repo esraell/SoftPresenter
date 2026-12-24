@@ -324,12 +324,12 @@ mod tests {
 
     #[test]
     fn a_test_writes_in_the_folder_and_leaves_nothing_behind() {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-files-test-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-outputs-files-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         test(&folder).expect("written");
         assert_eq!(std::fs::read_dir(&folder).expect("made").count(), 0);
         std::fs::remove_dir_all(&folder).expect("cleaned up");
-        let file = std::env::temp_dir().join(format!("sp-outputs-files-test-{}.txt", std::process::id()));
+        let file = crate::test_folder::folder().join(format!("sp-outputs-files-test-{}.txt", std::process::id()));
         std::fs::write(&file, "a file, not a folder").expect("a file");
         assert_eq!(test(&file), Err(Trouble::Folder));
         std::fs::remove_file(&file).expect("cleaned up");
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn only_what_changed_is_written_whole_inside_the_folder() {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-files-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-outputs-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         let at = 1_700_000_010_000;
         let mut written = HashMap::new();

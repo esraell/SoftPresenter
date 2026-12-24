@@ -1524,7 +1524,7 @@ mod tests {
     #[test]
     #[ignore = "needs the computer's sound output"]
     fn plays_pauses_seeks_loops_and_stops_a_track() {
-        let path = std::env::temp_dir().join(format!("pc-play-{}.wav", Uuid::new_v4()));
+        let path = crate::test_folder::folder().join(format!("pc-play-{}.wav", Uuid::new_v4()));
         std::fs::write(&path, quiet_wav(8000 * 3)).unwrap();
         let track = Track::of(path.clone());
         let mut player = Player::default();
@@ -1579,9 +1579,9 @@ mod tests {
     #[test]
     #[ignore = "needs the computer's sound output"]
     fn a_broken_track_leaves_the_one_playing() {
-        let path = std::env::temp_dir().join(format!("pc-play-{}.wav", Uuid::new_v4()));
+        let path = crate::test_folder::folder().join(format!("pc-play-{}.wav", Uuid::new_v4()));
         std::fs::write(&path, quiet_wav(8000 * 3)).unwrap();
-        let broken = std::env::temp_dir().join(format!("pc-broken-{}.mp3", Uuid::new_v4()));
+        let broken = crate::test_folder::folder().join(format!("pc-broken-{}.mp3", Uuid::new_v4()));
         std::fs::write(&broken, b"not audio at all").unwrap();
         let (good, bad) = (Track::of(path.clone()), Track::of(broken.clone()));
         let mut player = Player::default();

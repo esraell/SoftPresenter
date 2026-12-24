@@ -1350,7 +1350,7 @@ mod tests {
             crate::skipped("FFmpeg isn't on this computer: its times past a container's clock weren't read");
             return;
         };
-        let dir = std::env::temp_dir().join(format!("softpresenter-long-times-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-long-times-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for (own, codec, offset) in [(Own::Hevc, "libx265", 95_430), (Own::H264, "libx264", 2_147_470)] {
             let clip = dir.join(format!("{codec}.mp4"));

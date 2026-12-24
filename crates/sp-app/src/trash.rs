@@ -396,7 +396,7 @@ mod tests {
     fn a_file_goes_to_the_real_trash() {
         // In the home folder where there is one, so it goes to the user's own Trash.
         let home = std::env::var_os("HOME").map(PathBuf::from);
-        let base = home.clone().unwrap_or_else(std::env::temp_dir);
+        let base = home.clone().unwrap_or_else(crate::test_folder::folder);
         let name = format!("softpresenter-trash-test-{}.txt", std::process::id());
         let file = base.join(&name);
         std::fs::write(&file, "test").unwrap();

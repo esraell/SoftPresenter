@@ -1415,7 +1415,7 @@ mod tests {
     /// file, no folder, and no link, which would name a file somewhere else.
     #[test]
     fn files_left_in_uploads_are_found() {
-        let folder = std::env::temp_dir().join(format!("sp-left-{}", Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("sp-left-{}", Uuid::new_v4()));
         std::fs::create_dir_all(folder.join("Folder.mp4")).expect("a folder");
         for name in ["Broken.mp4", "Used.mp4", "Notes.txt"] {
             std::fs::write(folder.join(name), b"x").expect("a file");
@@ -2425,7 +2425,7 @@ mod tests {
 
     #[test]
     fn a_folder_lists_its_pictures_and_videos_by_name_without_hidden_ones() {
-        let dir = std::env::temp_dir().join(format!("softpresenter-folder-test-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("softpresenter-folder-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["b.mp4", "a.png", ".downloading.mp4", "notes.txt"] {
             std::fs::write(dir.join(name), b"x").unwrap();

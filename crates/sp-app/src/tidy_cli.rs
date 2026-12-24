@@ -878,7 +878,7 @@ mod tests {
 
     #[test]
     fn backups_never_go_over_a_folder_or_file_already_there() {
-        let dir = std::env::temp_dir().join(format!("sp-tidy-backup-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-tidy-backup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let first = backup_folder(&dir, BACKUP_FOLDER, "2026-11-25");
@@ -974,7 +974,7 @@ mod tests {
     /// name inside, and its words) and by what an import makes of it now (its file's name).
     #[test]
     fn a_folders_documents_are_known_by_their_old_names_and_their_files() {
-        let dir = std::env::temp_dir().join(format!("sp-tidy-folder-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-tidy-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("Hymns")).unwrap();
         // Made up for this test: the name inside is the first line as first typed.

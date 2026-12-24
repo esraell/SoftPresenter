@@ -11,6 +11,9 @@
 mod books;
 pub mod import;
 mod numbering;
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 
 use std::io::{Read, Write};
 

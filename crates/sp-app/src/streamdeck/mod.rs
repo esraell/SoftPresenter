@@ -1559,7 +1559,7 @@ mod tests {
 
     #[test]
     fn the_painter_keeps_a_face_it_was_sent_and_stops_when_the_deck_is_gone() {
-        let folder = std::env::temp_dir().join(format!("sp-streamdeck-paint-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-streamdeck-paint-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let model = sp_streamdeck::model(0x008f).expect("the XL");
@@ -1588,7 +1588,7 @@ mod tests {
 
     #[test]
     fn a_file_that_cant_be_read_is_kept_aside() {
-        let folder = std::env::temp_dir().join(format!("sp-streamdeck-load-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-streamdeck-load-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let path = folder.join("deck.json");

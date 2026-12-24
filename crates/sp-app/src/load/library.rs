@@ -745,7 +745,7 @@ mod tests {
 
     #[test]
     fn a_home_folder_and_a_drives_top_are_never_one_library() {
-        let folder = std::env::temp_dir().join(format!("sp-library-{}", sp_model::Uuid::new_v4()));
+        let folder = crate::test_folder::folder().join(format!("sp-library-{}", sp_model::Uuid::new_v4()));
         std::fs::create_dir_all(folder.join("Users").join("someone").join("Songs")).unwrap();
         let home = folder.join("Users").join("someone").canonicalize().unwrap();
         for (at, too_much) in [

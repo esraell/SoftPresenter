@@ -116,7 +116,7 @@ mod tests {
     /// length with the old written time put back, given a second name, written through that.
     #[test]
     fn a_file_asked_itself_tells_of_every_change_at_once() {
-        let folder = std::env::temp_dir().join(format!("sp-winapi-look-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-winapi-look-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         assert!(tells_of_changes(&folder).unwrap());

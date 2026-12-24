@@ -735,7 +735,7 @@ mod tests {
     /// last, so an output started later doesn't begin with an old one.
     #[test]
     fn outputs_listen_while_any_runs_and_forget_the_old_now_when_none_does() {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-feed-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-outputs-feed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let mut outputs = Outputs::start(folder.clone(), || {});
@@ -770,7 +770,7 @@ mod tests {
     /// resumed there, and what is switched there changes nothing at the first.
     #[test]
     fn an_output_runs_only_at_a_computer_it_was_switched_on_at() {
-        let folder = std::env::temp_dir().join(format!("sp-outputs-per-computer-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-outputs-per-computer-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let at = |computer: Option<&str>| Outputs::start_at(folder.clone(), || {}, computer.map(str::to_owned));

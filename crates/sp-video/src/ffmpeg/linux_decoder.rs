@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn render_nodes_are_read_as_sysfs_lists_them() {
         use std::os::unix::fs::symlink;
-        let root = std::env::temp_dir().join(format!("sp-drm-{}", std::process::id()));
+        let root = crate::test_folder::folder().join(format!("sp-drm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (drm, bus) = (root.join("class/drm"), root.join("devices"));
         for (name, place, vendor, device, driver) in [

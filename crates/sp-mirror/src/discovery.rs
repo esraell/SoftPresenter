@@ -294,7 +294,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_held_tool_is_stopped_when_its_pipe_closes() {
-        let folder = std::env::temp_dir().join(format!("sp-mirror-held-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-mirror-held-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (running, stopped) = (folder.join("running"), folder.join("stopped"));
         // A stand-in that says when it runs and when it is told to stop.

@@ -873,7 +873,7 @@ mod tests {
     fn a_folder_linked_from_elsewhere_stops_the_tidy() {
         // A Songs folder that is a link would go unread, and every picture its songs show would
         // look unused: nothing may move.
-        let base = std::env::temp_dir().join(format!("sweep-linked-{}", std::process::id()));
+        let base = crate::test_folder::folder().join(format!("sweep-linked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let library = base.join("library");
         let elsewhere = base.join("elsewhere");

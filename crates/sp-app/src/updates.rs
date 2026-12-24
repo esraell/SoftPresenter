@@ -3347,7 +3347,7 @@ mod tests {
         use tokio_rustls::rustls;
         // A server on this computer with a certificate it signed itself, as a network's filter
         // answers for GitHub with a certificate of its own.
-        let folder = std::env::temp_dir().join(format!("sp-updates-blocked-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-updates-blocked-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("a folder");
         let names = crate::remote::cert::Names { names: vec!["localhost".to_owned()], until: 0 };
         let cert = crate::remote::cert::make(&folder, &names, true).expect("a certificate");

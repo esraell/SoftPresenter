@@ -78,6 +78,10 @@
 #[allow(unsafe_code)]
 mod runtime;
 
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
+
 mod receive;
 pub use receive::{Asked, Audio, Finder, FinderState, Incoming, IncomingState, Layout, Video};
 

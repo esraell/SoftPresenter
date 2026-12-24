@@ -14526,7 +14526,8 @@ mod tests {
             loose: old.loose,
         };
         let bible = sp_bible::Bible::from_verse_lines(info.clone(), "JOH 3:16 Words put right.", str::to_owned);
-        let path = std::env::temp_dir().join(format!("softpresenter-test-bible-again-{}.spbible", std::process::id()));
+        let path =
+            crate::test_folder::folder().join(format!("softpresenter-test-bible-again-{}.spbible", std::process::id()));
         std::fs::write(&path, bible.to_bytes()).unwrap();
         page.shelf.put_installed(path.clone(), info);
         assert!(words(&mut page).contains("Words put right."), "{}", words(&mut page));
@@ -15793,7 +15794,7 @@ mod tests {
 
     #[test]
     fn a_video_is_known_while_a_copied_slide_or_object_shows_it() {
-        let video = std::env::temp_dir().join("Clip.mp4");
+        let video = crate::test_folder::folder().join("Clip.mp4");
         let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
         let mut state = HomeState::default();
         assert!(!state.copied_shows_file(&video));
@@ -15810,7 +15811,7 @@ mod tests {
     fn a_picture_pastes_between_songs_and_templates_with_its_file_and_look() {
         use sp_model::{Build, BuildEffect, ImageFit, Object, ObjectKind, Uuid};
 
-        let path = std::env::temp_dir().join(format!("sp-clipboard-{}.png", Uuid::new_v4()));
+        let path = crate::test_folder::folder().join(format!("sp-clipboard-{}.png", Uuid::new_v4()));
         image::RgbImage::from_pixel(16, 9, image::Rgb([30, 60, 90])).save(&path).unwrap();
         let mut picture = Object::image(path.to_string_lossy().into_owned(), "Welcome".to_owned(), 16, 9);
         if let ObjectKind::Image { file_name, fit, .. } = &mut picture.kind {
@@ -25372,7 +25373,7 @@ mod tests {
         use crate::file_drop::{DropTarget, Kind};
         use crate::versions::Showing;
         // A folder of 31 song files (words written for the test), as the Finder drops it.
-        let folder = std::env::temp_dir().join(format!("sp-drop-many-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-drop-many-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         for n in 1..=31 {

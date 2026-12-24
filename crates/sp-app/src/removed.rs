@@ -2237,7 +2237,7 @@ mod tests {
     #[test]
     fn a_step_that_can_bring_a_video_back_says_so() {
         use sp_model::{Object, Slide};
-        let video = std::env::temp_dir().join("Clip.mp4");
+        let video = crate::test_folder::folder().join("Clip.mp4");
         let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
         let (with, without) = (Slide::new(vec![object.clone()]), Slide::new(Vec::new()));
         let bare = crate::stage::new_layout("Band".to_owned());

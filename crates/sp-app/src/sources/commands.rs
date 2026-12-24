@@ -579,7 +579,7 @@ mod tests {
     /// header; carried out twice, it is refused the second time, as the source has changed.
     #[test]
     fn a_change_is_planned_then_made_and_a_stale_one_is_refused() {
-        let folder = std::env::temp_dir().join(format!("sp-sources-plan-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-sources-plan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         let sources = Sources::start(folder.clone(), Arc::new(Nowhere));
@@ -623,7 +623,7 @@ mod tests {
     /// and one for a file that isn't are the same but for their names.
     #[test]
     fn a_plan_says_nothing_of_a_file() {
-        let folder = std::env::temp_dir().join(format!("sp-sources-plan-file-{}", std::process::id()));
+        let folder = crate::test_folder::folder().join(format!("sp-sources-plan-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(folder.join("there.json"), "{}").expect("a file");

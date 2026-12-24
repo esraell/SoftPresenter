@@ -2637,7 +2637,7 @@ mod tests {
 
     #[test]
     fn a_video_taken_off_the_slide_is_known_while_undo_can_bring_it_back() {
-        let video = std::env::temp_dir().join("Clip.mp4");
+        let video = crate::test_folder::folder().join("Clip.mp4");
         let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
         let mut draft = EditDraft::of_slide(Slide::new(Vec::new()), 0);
         assert!(!draft.steps_show_file(&video));

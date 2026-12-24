@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_file_that_cant_be_read_allows_nothing() {
-        let dir = std::env::temp_dir().join(format!("sp-mixer-store-{}", std::process::id()));
+        let dir = crate::test_folder::folder().join(format!("sp-mixer-store-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join(FILE);
         std::fs::write(&path, "{ not json").expect("write");

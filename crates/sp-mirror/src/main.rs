@@ -47,6 +47,9 @@ mod request;
 mod server;
 mod sound;
 mod stream;
+#[cfg(test)]
+#[path = "../../sp-app/src/test_folder.rs"]
+mod test_folder;
 
 use std::io::Read;
 use std::path::PathBuf;
