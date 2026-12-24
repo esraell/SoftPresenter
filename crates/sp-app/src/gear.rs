@@ -147,11 +147,11 @@ impl Gear {
         let mixer = self.mixer.take_elsewhere().map(|why| match why {
             Elsewhere::Moved(was) if was.automations => t(
                 "notices.mixer.moved_rules",
-                "This library's mixer address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the mixer nothing. Check the address in Settings › Integrations › Mixer: if it is this room's mixer, connect there; if not, type the right one. Mixer automations are off too: turn them on there again.",
+                "The mixer's address in this library was changed on another computer, so SoftPresenter hasn't connected to it here. If this is this room's mixer, connect in Settings › Integrations › Mixer. If not, type the right address there. Mixer automations are off until you switch them on there.",
             ),
             Elsewhere::Moved(_) => t(
                 "notices.mixer.moved",
-                "This library's mixer address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the mixer nothing. Check the address in Settings › Integrations › Mixer: if it is this room's mixer, connect there; if not, type the right one.",
+                "The mixer's address in this library was changed on another computer, so SoftPresenter hasn't connected to it here. If this is this room's mixer, connect in Settings › Integrations › Mixer. If not, type the right address there.",
             ),
             Elsewhere::Never if rules => t(
                 "notices.mixer.not_here_rules",
@@ -165,7 +165,7 @@ impl Gear {
         let atem = self.atem.take_elsewhere().map(|why| match why {
             Elsewhere::Moved(_) => t(
                 "notices.atem.moved",
-                "This library's ATEM address has changed since this computer connected to it, so SoftPresenter hasn't connected and sends the ATEM nothing. Check the address in Settings › Integrations › ATEM: if it is this room's ATEM, connect there; if not, type the right one.",
+                "The ATEM's address in this library was changed on another computer, so SoftPresenter hasn't connected to it here. If this is this room's ATEM, connect in Settings › Integrations › ATEM. If not, type the right address there.",
             ),
             Elsewhere::Never => t(
                 "notices.atem.not_here",
@@ -986,7 +986,7 @@ mod tests {
             let mut gear = open_at("church");
             let told = gear.take_elsewhere();
             assert_eq!(told.len(), 2, "{start}: the mixer and the switcher: {told:?}");
-            assert!(told[0].contains("Mixer automations are off too"), "{start}: {told:?}");
+            assert!(told[0].contains("Mixer automations are off until you switch them on there."), "{start}: {told:?}");
             assert!(told[1].contains("ATEM"), "{start}: {told:?}");
             gear.start();
             assert_eq!(gear.tick().again, None, "{start}: nothing runs");
