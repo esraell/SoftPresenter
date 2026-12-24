@@ -96,71 +96,114 @@ pub fn media_slide(imported: Imported) -> sp_model::Slide {
 
 /// The slides media dragged from the bin into a song make, in the order given, and a sentence
 /// for each item that couldn't make one: it is left out, and the others go in. A picture is
-/// kept in the library (by `import`) and fills a slide of its own, labelled with its name in the
+/// in the library, as brought with it, and fills a slide of its own, labelled with its name in the
 /// bin as a video's slide is ([`crate::home::media_slide_label`]); a video is linked to its bin
 /// item ([`crate::home::linked_media_slide`]), so it plays as the item is set to there, looping
 /// or not and fitted as it is, and nothing of it is read now.
-pub fn dropped_media_slides<'a>(
-    items: impl IntoIterator<Item = &'a sp_model::MediaItem>,
-    import: impl Fn(&sp_model::MediaItem) -> Result<Imported, String>,
+pub fn dropped_media_slides(
+    items: impl IntoIterator<Item = (sp_model::MediaItem, Option<Result<Brought, String>>)>,
 ) -> (Vec<sp_model::Slide>, Vec<String>) {
     let mut slides = Vec::new();
     let mut problems = Vec::new();
-    for item in items {
-        if item.ndi.is_some() || crate::media::is_video(&item.path) {
-            slides.push(crate::home::linked_media_slide(item));
-            continue;
-        }
-        match import(item) {
-            Ok(picture) => {
-                let label = Some(crate::home::media_slide_label(item));
-                slides.push(sp_model::Slide { label, ..media_slide(picture) });
+    for (item, brought) in items {
+        match brought {
+            None => slides.push(crate::home::linked_media_slide(&item)),
+            Some(Ok(picture)) => {
+                let label = Some(crate::home::media_slide_label(&item));
+                slides.push(sp_model::Slide { label, ..media_slide(picture.keep()) });
             }
-            Err(problem) => problems.push(problem),
+            Some(Err(problem)) => problems.push(problem),
         }
     }
     (slides, problems)
 }
 
-/// Copies a picture into the Images folder under a name of its own. The error is a sentence for
-/// the operator.
-pub fn import(path: &Path) -> Result<Imported, String> {
-    import_into(path, None, folder)
+/// Whether an item of the media bin is shown from its bin item and not kept in the library: a
+/// video, or a video input.
+pub fn stays_linked(item: &sp_model::MediaItem) -> bool {
+    item.ndi.is_some() || crate::media::is_video(&item.path)
 }
 
-/// Brings in a bin item under the name the operator sees in the bin.
-pub fn import_from_bin(item: &sp_model::MediaItem) -> Result<Imported, String> {
-    import_into(&item.path, Some(&item.name), folder)
+/// The names of the copies made that nothing shows yet, so that none of them is taken for a file
+/// kept in the library ([`crate::pack::same_file_in`]): it goes again if what it is for has gone.
+static NOT_KEPT_YET: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn not_kept_yet() -> std::sync::MutexGuard<'static, Vec<String>> {
+    NOT_KEPT_YET.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// An item of the media bin for the slide in the editor. A video stays where it is and takes the
-/// shape of its `still`, read when it came into the bin, so nothing of it is read now (that would
-/// start FFmpeg while the window and Clear wait); `why` says why it has none. A picture is brought
-/// in ([`import_from_bin`]).
-pub fn for_the_editor(
-    item: &sp_model::MediaItem,
-    still: Option<&sp_render::Picture>,
-    why: impl FnOnce() -> Option<String>,
-) -> Result<Imported, String> {
-    if !crate::media::is_video(&item.path) {
-        return import_from_bin(item);
+/// Whether a file of the library's is a copy that nothing shows yet, or one still being written.
+pub(crate) fn is_not_kept_yet(file: &str) -> bool {
+    file.ends_with(".tmp") || not_kept_yet().iter().any(|made| made == file)
+}
+
+/// A picture or video brought in, with the copy made of it, if one was: that is deleted again
+/// unless the picture is kept ([`Brought::keep`]), so none is left that nothing shows.
+#[derive(Debug)]
+pub struct Brought {
+    picture: Imported,
+    made: Option<PathBuf>,
+}
+
+impl Brought {
+    /// The picture, for what shows it from now on.
+    pub fn keep(mut self) -> Imported {
+        if self.made.take().is_some() {
+            not_kept_yet().retain(|made| *made != self.picture.file);
+        }
+        self.picture.clone()
     }
-    let still = still.ok_or_else(|| {
-        why().unwrap_or_else(|| {
-            tf(
-                "notices.images.not_read_yet",
-                "{name}: its picture hasn\u{2019}t been read yet. Try again in a moment.",
-                &[("name", &item.name)],
-            )
-        })
-    })?;
-    Ok(Imported {
+}
+
+impl From<Imported> for Brought {
+    /// One that is there already.
+    fn from(picture: Imported) -> Brought {
+        Brought { picture, made: None }
+    }
+}
+
+impl Drop for Brought {
+    fn drop(&mut self) {
+        if let Some(made) = self.made.take() {
+            let _ = std::fs::remove_file(made);
+            not_kept_yet().retain(|made| *made != self.picture.file);
+        }
+    }
+}
+
+/// Copies a picture into the Images folder under a name of its own; one of the media bin
+/// (`bin_name`, the name the operator sees there) is the file kept already, if there is one. A
+/// video stays where it is. The error is a sentence for the operator. Never on the window's
+/// thread (see `bringing`).
+pub fn bring(path: &Path, bin_name: Option<&str>) -> Result<Brought, String> {
+    bring_into(path, bin_name, folder)
+}
+
+/// A video of the media bin for a box of its own, in the shape of its still: it stays where it
+/// is, so nothing of it is read.
+pub fn linked_video(item: &sp_model::MediaItem, still: &sp_render::Picture) -> Imported {
+    Imported {
         file: item.path.to_string_lossy().into_owned(),
         name: item.name.clone(),
         file_name: Some(item.name.clone()),
         width: still.width(),
         height: still.height(),
-    })
+    }
+}
+
+/// Deletes what copies cut short left in the Images folder (the app was ended part-way): none is
+/// written to for a minute.
+pub fn clear_cut_short(images: &Path) {
+    let Ok(entries) = std::fs::read_dir(images) else { return };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(60)));
+        if old && entry.path().extension().is_some_and(|ending| ending == "tmp") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The name of a bin picture already kept in the library, either by path or by contents. Never
@@ -188,11 +231,11 @@ fn kept_picture(path: &Path, images: &Path) -> Option<String> {
         .or_else(|| matching(media.as_path()).map(in_media))
 }
 
-fn import_into(
+fn bring_into(
     path: &Path,
     bin_name: Option<&str>,
     folder: impl FnOnce() -> Option<PathBuf>,
-) -> Result<Imported, String> {
+) -> Result<Brought, String> {
     let file_name = bin_name.map(str::to_owned).or_else(|| source_file_name(path));
     let name = |fallback: &str| {
         bin_name.map_or_else(
@@ -205,7 +248,8 @@ fn import_into(
     if crate::media::is_video(path) {
         let still = crate::media::load_picture(path)?;
         let file = path.to_string_lossy().into_owned();
-        return Ok(Imported { file, name: name("Video"), file_name, width: still.width(), height: still.height() });
+        let (width, height) = (still.width(), still.height());
+        return Ok(Imported { file, name: name("Video"), file_name, width, height }.into());
     }
     let (width, height) = measure(path)?;
     let dir = folder().ok_or_else(|| {
@@ -214,15 +258,20 @@ fn import_into(
     if bin_name.is_some()
         && let Some(file) = kept_picture(path, &dir)
     {
-        return Ok(Imported { file, name: name("Picture"), file_name, width, height });
+        return Ok(Imported { file, name: name("Picture"), file_name, width, height }.into());
     }
     std::fs::create_dir_all(&dir).map_err(|e| {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
     let ending = path.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy().to_lowercase()));
     let file = format!("{}{ending}", sp_model::Uuid::new_v4());
-    copy_into(path, &dir, &file)?;
-    Ok(Imported { file, name: name("Picture"), file_name, width, height })
+    // (Noted before it is there to be found, and let go of as this is, when the copy fails.)
+    not_kept_yet().push(file.clone());
+    let made = Some(dir.join(&file));
+    let picture = Imported { file, name: name("Picture"), file_name, width, height };
+    let brought = Brought { picture, made };
+    copy_into(path, &dir, &brought.picture.file)?;
+    Ok(brought)
 }
 
 pub(crate) fn source_file_name(path: &Path) -> Option<String> {
@@ -231,9 +280,11 @@ pub(crate) fn source_file_name(path: &Path) -> Option<String> {
 
 /// How big a picture is, in pixels, the way up the camera held it. A picture in a format only
 /// the system reads (HEIC, TIFF...) is measured by the system. Only the file's start is read.
+#[track_caller]
 pub fn measure(path: &Path) -> Result<(u32, u32), String> {
     let shown = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
-    crate::media::picture_size(path).map_err(|e| {
+    let size = crate::media::picture_size(path);
+    size.map_err(|e| {
         tf(
             "notices.images.not_picture",
             "{name}: not a picture SoftPresenter can open ({error}).",
@@ -243,12 +294,15 @@ pub fn measure(path: &Path) -> Result<(u32, u32), String> {
 }
 
 /// Copies a picture into a folder under a name.
+#[track_caller]
 pub fn copy_into(path: &Path, folder: &Path, file: &str) -> Result<(), String> {
+    crate::bringing::window_reads("a file copied into the library");
     let shown = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
     // Copied under another name and then renamed, so a quit part way never leaves a picture that
     // is there but cut short.
     let writing = folder.join(format!("{file}.tmp"));
     std::fs::copy(path, &writing).and_then(|_| std::fs::rename(&writing, folder.join(file))).map_err(|e| {
+        let _ = std::fs::remove_file(&writing);
         tf(
             "notices.images.not_copied",
             "Could not copy {name}: {error}",
@@ -268,13 +322,9 @@ mod tests {
         let path = PathBuf::from("/nowhere/Waves.mp4");
         let item = sp_model::MediaItem::new("Waves".to_owned(), path.clone());
         let still = sp_render::Picture::from_rgba(64, 36, vec![255; 64 * 36 * 4]).unwrap();
-        let video = for_the_editor(&item, Some(&still), || None).expect("nothing of it is read");
+        let video = linked_video(&item, &still);
         assert_eq!((video.file.as_str(), video.name.as_str()), (path.to_str().unwrap(), "Waves"));
         assert_eq!((video.width, video.height, video.file_name.as_deref()), (64, 36, Some("Waves")));
-        // With no still there is no shape to give it: said, with why when that is known.
-        let known = for_the_editor(&item, None, || Some("Waves can't be read.".to_owned()));
-        assert_eq!(known.unwrap_err(), "Waves can't be read.");
-        assert!(for_the_editor(&item, None, || None).unwrap_err().starts_with("Waves: "));
     }
 
     #[test]
@@ -284,7 +334,7 @@ mod tests {
         let path = dir.join("Sunday Morning.png");
         image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&path).unwrap();
         for (bin_name, expected) in [(None, "Sunday Morning.png"), (Some("Welcome screen"), "Welcome screen")] {
-            let imported = import_into(&path, bin_name, || Some(dir.join("Images"))).unwrap();
+            let imported = bring_into(&path, bin_name, || Some(dir.join("Images"))).unwrap().keep();
             let saved = serde_json::to_value(imported.object()).unwrap();
             let restored: sp_model::Object = serde_json::from_value(saved).unwrap();
             let sp_model::ObjectKind::Image { file, file_name, .. } = restored.kind else {
@@ -294,6 +344,26 @@ mod tests {
             assert_ne!(file, "Sunday Morning.png");
             assert!(dir.join("Images").join(file).is_file());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A copy that nothing shows yet is deleted again if what it is for has gone, so a second add
+    /// of the same picture makes its own; once it is kept, the next add uses it.
+    #[test]
+    fn a_copy_not_kept_yet_is_nobody_elses() {
+        let dir = std::env::temp_dir().join(format!("sp-image-taken-{}", sp_model::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Red.png");
+        image::RgbImage::from_pixel(16, 9, image::Rgb([200, 20, 30])).save(&path).unwrap();
+        let bring = || bring_into(&path, Some("Red.png"), || Some(dir.join("Images"))).unwrap();
+        let (first, second) = (bring(), bring());
+        assert_ne!(first.picture.file, second.picture.file);
+        assert!(crate::pack::same_file_in(&dir.join("Images"), &path).is_none(), "nor a song pack's");
+        drop(first);
+        let second = second.keep();
+        assert!(dir.join("Images").join(&second.file).is_file());
+        assert_eq!(bring().keep().file, second.file);
+        assert!(dir.join("Images").join(&second.file).is_file(), "one kept before isn't deleted");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -321,23 +391,24 @@ mod tests {
         let item = |name: &str| sp_model::MediaItem::new(name.to_owned(), Path::new("nowhere").join(name));
         let mut clip = item("Announcements.mp4");
         (clip.looping, clip.fit) = (false, sp_model::ImageFit::Fit);
-        let items = [item("first.png"), clip.clone(), item("broken.png"), item("second.jpg")];
-        let read = std::cell::RefCell::new(Vec::new());
-        let (slides, problems) = dropped_media_slides(&items, |item| {
-            assert!(!crate::media::is_video(&item.path), "a video is never read: {}", item.name);
-            read.borrow_mut().push(item.name.clone());
-            match item.name.as_str() {
-                "broken.png" => Err("broken.png: not a picture SoftPresenter can open.".to_owned()),
-                name => Ok(Imported {
-                    file: format!("kept-{name}"),
-                    name: name.to_owned(),
-                    file_name: Some(name.to_owned()),
-                    width: 16,
-                    height: 9,
-                }),
-            }
-        });
-        assert_eq!(read.into_inner(), ["first.png", "broken.png", "second.jpg"]);
+        let kept = |name: &str| {
+            let picture = Imported {
+                file: format!("kept-{name}"),
+                name: name.to_owned(),
+                file_name: Some(name.to_owned()),
+                width: 16,
+                height: 9,
+            };
+            Some(Ok(Brought::from(picture)))
+        };
+        assert!(stays_linked(&clip) && !stays_linked(&item("first.png")), "a video is never read");
+        let broken = || Some(Err("broken.png: not a picture SoftPresenter can open.".to_owned()));
+        let (slides, problems) = dropped_media_slides([
+            (item("first.png"), kept("first.png")),
+            (clip.clone(), None),
+            (item("broken.png"), broken()),
+            (item("second.jpg"), kept("second.jpg")),
+        ]);
         // The one that can't be added is said; the others go in, in their order.
         assert_eq!(problems, ["broken.png: not a picture SoftPresenter can open."]);
         assert_eq!(slides.len(), 3);
@@ -358,7 +429,7 @@ mod tests {
         assert_eq!(video.actions, [sp_model::ShowAction::Media { id: clip.id }]);
         assert_eq!(video.label.as_deref(), Some("Announcements"));
         // Nothing can be added: no slides, each said.
-        let (slides, problems) = dropped_media_slides(&items[2..3], |_| Err("no".to_owned()));
+        let (slides, problems) = dropped_media_slides([(item("broken.png"), broken())]);
         assert_eq!((slides.len(), problems.len()), (0, 1));
     }
 
@@ -370,7 +441,8 @@ mod tests {
         std::fs::create_dir_all(&media).unwrap();
         let path = dir.join("picture.png");
         image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&path).unwrap();
-        let import = |path: &Path| import_into(path, Some("Picture in the bin"), || Some(images.clone())).unwrap();
+        let import =
+            |path: &Path| bring_into(path, Some("Picture in the bin"), || Some(images.clone())).unwrap().keep();
         let first = import(&path);
         assert_eq!(import(&path), first);
         assert_eq!(import(&images.join(&first.file)), first);
@@ -378,6 +450,38 @@ mod tests {
         std::fs::copy(&path, &managed).unwrap();
         assert_eq!(import(&managed).file, "Media/picture.png");
         assert_eq!(std::fs::read_dir(images).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A copy that nothing came to show is deleted again; one kept, one that was there already and
+    /// the file it was made of stay. A copy cut short goes, but not one just begun.
+    #[test]
+    fn a_copy_nothing_shows_does_not_stay() {
+        let dir = std::env::temp_dir().join(format!("sp-brought-{}", sp_model::Uuid::new_v4()));
+        let images = dir.join("Images");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("picture.png");
+        image::RgbImage::from_pixel(16, 9, image::Rgb([10, 20, 30])).save(&path).unwrap();
+        let bring = || bring_into(&path, Some("Picture"), || Some(images.clone())).unwrap();
+        let copies = || std::fs::read_dir(&images).unwrap().count();
+        drop(bring());
+        assert_eq!(copies(), 0);
+        let kept = bring().keep();
+        assert_eq!(copies(), 1);
+        // The same picture again is the copy kept, which stays when this one isn't wanted.
+        drop(bring());
+        assert!(images.join(&kept.file).is_file() && path.is_file());
+        // A picture that can't be copied leaves nothing part written.
+        assert!(copy_into(&dir.join("gone.png"), &images, "b.png").is_err());
+        assert_eq!(copies(), 1);
+        let cut_short = images.join("cut.png.tmp");
+        std::fs::write(&cut_short, b"half").unwrap();
+        clear_cut_short(&images);
+        assert!(cut_short.is_file(), "it may still be written");
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(600);
+        std::fs::File::options().write(true).open(&cut_short).unwrap().set_modified(earlier).unwrap();
+        clear_cut_short(&images);
+        assert!(!cut_short.exists() && copies() == 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -389,6 +493,6 @@ mod tests {
         if let Some(found) = resolve("abc.png") {
             assert!(found.ends_with("Images/abc.png"), "{found:?}");
         }
-        assert!(import(Path::new("/nowhere/none.png")).unwrap_err().starts_with("none.png:"));
+        assert!(bring(Path::new("/nowhere/none.png"), None).unwrap_err().starts_with("none.png:"));
     }
 }

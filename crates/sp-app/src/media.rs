@@ -860,7 +860,9 @@ pub fn is_video(path: &Path) -> bool {
 
 /// How long a video is, in seconds, for its tile; `None` for a picture, or a video whose length
 /// can't be read. It reads the file, so it is for the media bin's readers, not the window.
+#[track_caller]
 pub fn video_length(path: &Path) -> Option<f64> {
+    crate::bringing::window_reads("a video's length read");
     is_video(path).then(|| sp_video::length(path)).flatten()
 }
 
@@ -1007,7 +1009,9 @@ pub fn ffmpeg_advice_kept() -> String {
 }
 
 /// Reads and decodes a picture file for the screens (no larger than [`screen_side`]); for a
-/// video, a still from it. The error is a plain sentence for the operator.
+/// video, a still from it. The error is a plain sentence for the operator. Never on the window's
+/// thread, as none of the readers below (`bringing`).
+#[track_caller]
 pub fn load_picture(path: &Path) -> Result<Picture, String> {
     read_for_screens(path, &Wanted::default()).map_err(|unread| unread.said)
 }
@@ -1032,6 +1036,7 @@ pub const SHORT_LOOK_EVERY: Duration = Duration::from_secs(10);
 
 /// Reads a picture as [`load_picture`] does, before those that aren't for the screens, while it
 /// is `wanted`.
+#[track_caller]
 pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread> {
     read_picture(path, screen_side(), true, wanted)
 }
@@ -1041,7 +1046,9 @@ pub fn read_for_screens(path: &Path, wanted: &Wanted) -> Result<Picture, Unread>
 /// (a 6000 pixel photo is never held whole), and a smaller one is never enlarged. A large one
 /// waits for its turn, `first` before those that aren't (`picture_reading::turn`). One no longer
 /// `wanted` is given up, with an error for nobody.
+#[track_caller]
 pub fn read_picture(path: &Path, max_side: u32, first: bool, wanted: &Wanted) -> Result<Picture, Unread> {
+    crate::bringing::window_reads("a picture or a video's still read");
     let bounds = Bounds { first, wanted: wanted.clone(), ..Bounds::default() };
     let name = shown_name(path);
     let ext = extension(path);
@@ -1100,6 +1107,7 @@ pub fn not_media(path: &Path) -> String {
 
 /// Whether a picture that comes with a song may go in the bin: its start says that it is one, and
 /// not too large. Quick: it is unpacked later, by the bin's readers.
+#[track_caller]
 pub fn picture_opens_here(path: &Path) -> bool {
     picture_size(path).is_ok()
 }
@@ -1133,7 +1141,9 @@ fn system_need(path: &Path, bounds: &Bounds) -> Result<u64, String> {
 /// How big a picture is on screen, in pixels, the way up the camera held it: read from the
 /// file's start, by the decoders here or, on a Mac, the system. One too large to be shown is an
 /// error, which says so.
+#[track_caller]
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
+    crate::bringing::window_reads("a picture measured");
     let name = shown_name(path);
     let bounds = Bounds::default();
     let refused = match picture_reading::size_of_file(path, &bounds) {
@@ -1155,6 +1165,7 @@ pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
 /// it when the copy is the whole picture (it was no larger), or a video's still (shown on the
 /// screens only until the video's first picture comes), so the screens can show it as it is.
 /// One asked for on the screens takes its turn `first`.
+#[track_caller]
 pub fn read_small(path: &Path, first: bool, wanted: &Wanted) -> Result<(Picture, bool), Unread> {
     let picture = read_picture(path, SMALL_SIDE, first, wanted)?;
     // A video's still is shown on the screens only until its first picture comes, so it counts

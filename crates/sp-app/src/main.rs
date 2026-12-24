@@ -20,6 +20,7 @@ mod bible_language;
 mod bible_page;
 mod bible_store;
 mod bin_pictures;
+mod bringing;
 mod bundle;
 mod camera_access;
 mod cant_open;
@@ -109,6 +110,7 @@ mod pack_keep;
 mod picture_reading;
 mod pictures;
 #[cfg(target_os = "linux")]
+mod placing;
 mod planes;
 mod pptx;
 mod private_folder;
@@ -4314,6 +4316,10 @@ struct App {
     /// The media items' pictures, by item: a small copy of each for the window, and the
     /// full-size pictures of the item on screen and a few others for the screens.
     bin_pictures: bin_pictures::BinPictures,
+    /// Files being brought into the library, and what each is for (`bringing.rs`).
+    bringing: bringing::Bringing,
+    /// The piece of that work which makes the next backdrop, while it is copied.
+    backdrop_coming: Option<u64>,
     /// The Backdrop's picture, read on a thread of its own (`backdrop.rs`).
     backdrop_reader: backdrop::Reader,
     /// The backdrop the screens' thread was last told to draw, with its Size: none while none
@@ -9145,6 +9151,18 @@ impl App {
                 log_command(&args, from.as_deref(), reply.ok);
                 send(reply);
             });
+        } else if let Some(job) = self.bringing.reply_due.take().filter(|_| reply.ok) {
+            let (args, from) = (args.to_vec(), from.map(str::to_owned));
+            if from.is_some() {
+                // A page isn't kept waiting: its next command (Next) comes after this reply.
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+                return;
+            }
+            self.bringing.hold(job, stated, move |reply: control::Reply| {
+                log_command(&args, from.as_deref(), reply.ok);
+                send(reply);
+            });
         } else if let Some(adding) = self.adding_reply_due.take() {
             let (args, from) = (args.to_vec(), from.map(str::to_owned));
             self.hold_media_add(adding, reply, stated, move |reply: control::Reply| {
@@ -9975,8 +9993,17 @@ impl App {
         let route = file_drop::route(files, target);
         // Pictures first and songs last, so that what is said about the songs stays in sight.
         let mut media_to = route.media_playlist;
-        for path in &route.media {
-            self.add_dropped_media(path, &mut media_to);
+        if self.running.as_ref().is_some_and(|running| running.home_state.editing.is_some()) {
+            for path in &route.media {
+                applog::event("editor", &format!("dropped {} on the slide", path.display()));
+            }
+            if !route.media.is_empty() {
+                self.bring_to_the_editor(route.media.clone(), None);
+            }
+        } else {
+            for path in &route.media {
+                self.add_dropped_media(path, &mut media_to);
+            }
         }
         for path in &route.bibles {
             self.install_bible(path);
@@ -10018,25 +10045,11 @@ impl App {
         }
     }
 
-    /// A picture or video dropped on the window: in the editor (a song's or a theme's), onto the
-    /// slide or the layout, as Media… puts it there; else into the media bin, and into the
-    /// playlist it was dropped on (`to`: the playlist, and the item it goes after, moved on past
-    /// it for the next).
+    /// A picture or video dropped on the window goes into the media bin, and into the playlist it
+    /// was dropped on (`to`: the playlist, and the item it goes after, moved on past it for the
+    /// next). In the editor (a song's or a theme's) it goes onto the slide or the layout instead,
+    /// as Media… puts it there ([`App::bring_to_the_editor`]).
     fn add_dropped_media(&mut self, path: &std::path::Path, to: &mut Option<(usize, Option<usize>)>) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.editing.is_some()
-        {
-            let state = &mut running.home_state;
-            match images::import(path) {
-                Ok(imported) => {
-                    applog::event("editor", &format!("dropped {} on the slide", path.display()));
-                    state.picture_to_add.push(imported);
-                }
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-            return;
-        }
         if self.add_media_file(path).is_err() {
             return;
         }
@@ -10699,9 +10712,9 @@ impl App {
     /// bin items by their place (the media playlist playing, the items picked out) along with
     /// it. True when that took media off the screens.
     fn remove_bin_item(&mut self, index: usize) -> bool {
-        let Some((id, path)) = self.show.media().get(index).map(|item| (item.id, item.path.clone())) else {
-            return false;
-        };
+        let Some(item) = self.show.media().get(index).cloned() else { return false };
+        let (id, path) = (item.id, item.path.clone());
+        self.stand_ins_of_gone_item(&item);
         // One waited for on the screens: the wait ends at the next look (`tick_asked_picture`).
         if self.asked_picture().is_some_and(|asked| asked.id == id) {
             for held in &mut self.held_adding {
@@ -11256,44 +11269,26 @@ impl App {
     /// Asks for a file to add or replace in the editor, or adds the chosen media bin item.
     fn handle_picture_request(&mut self) {
         let Some(running) = self.running.as_mut() else { return };
-        // What is chosen goes to the theme or slide open now, if it is still open then
-        // (`dialogs`).
-        if std::mem::take(&mut running.home_state.theme_picture_request) {
-            let Some(theme) = dialogs::theme_asked(running.home_state.theme_edit.as_ref()) else { return };
-            let window = dialogs::Files::new(
-                dialogs::Choose::File,
+        if let Some(id) = running.home_state.bin_picture_request.take() {
+            self.add_bin_item_to_the_editor(id);
+        }
+        // What is chosen goes to what is open now, whatever is open then (`placing`).
+        let Some(asked) = self.picture_asked_for() else { return };
+        let (title, filter, endings) = if asked.is_for_a_theme() {
+            (
                 crate::i18n::t("notices.dialog.theme_picture", "Choose a Picture for the Theme"),
+                crate::i18n::t("notices.dialog.filter.pictures", "Pictures"),
+                &media::PICTURES[..],
             )
-            .filter(crate::i18n::t("notices.dialog.filter.pictures", "Pictures"), &media::PICTURES);
-            self.ask(dialogs::For::ThemePicture { theme }, dialogs::Window::Files(window));
-            return;
-        }
-        let state = &mut running.home_state;
-        if let Some(id) = state.bin_picture_request.take()
-            && state.editing.is_some()
-            && let Some(item) = self.show.media().iter().find(|item| item.id == id)
-        {
-            let still = self.bin_pictures.small(id);
-            match images::for_the_editor(item, still, || state.media_refusal(item)) {
-                Ok(picture) => state.picture_to_add.push(picture),
-                Err(problem) => state.notices.trouble(problem),
-            }
-            running.home_window.request_redraw();
-        }
-        let draft = state.editing.as_ref().map(|editing| editing.serial);
-        let replace = state.replace_picture_request.take().filter(|(serial, _)| Some(*serial) == draft);
-        if !std::mem::take(&mut state.picture_request) && replace.is_none() {
-            return;
-        }
-        let window = dialogs::Files::new(
-            dialogs::Choose::File,
-            crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
-        )
-        .filter(crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"), &media::PICTURE_ENDINGS);
-        self.ask(
-            dialogs::For::SlidePicture { draft, replace: replace.map(|(_, object)| object) },
-            dialogs::Window::Files(window),
-        );
+        } else {
+            (
+                crate::i18n::t("notices.dialog.picture_or_video", "Choose a Picture or Video"),
+                crate::i18n::t("notices.dialog.filter.media", "Pictures and Videos"),
+                &media::PICTURE_ENDINGS[..],
+            )
+        };
+        let window = dialogs::Files::new(dialogs::Choose::File, title).filter(filter, endings);
+        self.ask(dialogs::For::Picture(asked), dialogs::Window::Files(window));
     }
 
     /// A media playlist follows a folder (or none): its files come and go with the folder's.
@@ -11488,7 +11483,7 @@ impl App {
     }
 
     /// Puts the editor's last change in its song, if it isn't there yet.
-    fn take_pending_edit(&mut self) {
+    pub(crate) fn take_pending_edit(&mut self) {
         if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
             self.apply_edit(at, slide);
         }
@@ -15022,6 +15017,38 @@ impl App {
         }
     }
 
+    /// Takes the open theme as the Theme Editor has changed it, if it has since this was last asked.
+    pub(crate) fn take_theme_edit(&mut self) {
+        let Some(edit) = self.running.as_mut().and_then(|running| running.home_state.theme_edit.as_mut()) else {
+            return;
+        };
+        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
+        if changed {
+            let theme = edit.theme.clone();
+            self.hold_theme_for_output(index);
+            // In the main theme, another template for Bible slides (one marked, or the one
+            // marked removed) points the translations at its boxes, as when one is chosen.
+            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
+            let bible_template_gone =
+                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
+            if let Some(slot) = self.themes.get_mut(index) {
+                *slot = theme;
+            }
+            if !self.themes_unsaved.contains(&index) {
+                self.themes_unsaved.push(index);
+            }
+            self.unsaved_since = Some(Instant::now());
+            self.themes_changed();
+            // The template Bible slides used was deleted: the translations are pointed at
+            // the boxes of the one that took its place, as when a template is chosen.
+            if bible_template_gone && let Some(running) = self.running.as_mut() {
+                running.home_state.bible.assign_boxes();
+            }
+            // The theme is written once the changes pause for a second, on leaving the editor,
+            // and on quitting.
+        }
+    }
+
     /// Carries out what the Theme menu, Bible Options and the Theme Editor asked for this frame.
     pub(crate) fn handle_themes(&mut self) {
         use home::ThemeRequest;
@@ -15192,34 +15219,10 @@ impl App {
         };
         // Asked to leave, or its draft gone without that (`HomeState::theme_editor_is_left`).
         let leave = running.home_state.theme_editor_is_left();
-        let Some(edit) = running.home_state.theme_edit.as_mut() else {
+        if running.home_state.theme_edit.is_none() {
             return;
-        };
-        let (changed, index) = (std::mem::take(&mut edit.changed), edit.index);
-        if changed {
-            let theme = edit.theme.clone();
-            self.hold_theme_for_output(index);
-            // In the main theme, another template for Bible slides (one marked, or the one
-            // marked removed) points the translations at its boxes, as when one is chosen.
-            let bible_id = |theme: &Theme| theme.templates.get(theme.bible_template_index()).map(|t| t.id);
-            let bible_template_gone =
-                index == self.songs_theme && self.themes.get(index).and_then(bible_id) != bible_id(&theme);
-            if let Some(slot) = self.themes.get_mut(index) {
-                *slot = theme;
-            }
-            if !self.themes_unsaved.contains(&index) {
-                self.themes_unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
-            self.themes_changed();
-            // The template Bible slides used was deleted: the translations are pointed at
-            // the boxes of the one that took its place, as when a template is chosen.
-            if bible_template_gone && let Some(running) = self.running.as_mut() {
-                running.home_state.bible.assign_boxes();
-            }
-            // The theme is written once the changes pause for a second, on leaving the editor,
-            // and on quitting.
         }
+        self.take_theme_edit();
         if leave {
             if let Some(running) = self.running.as_mut() {
                 running.home_state.leave_theme_editor();
@@ -17427,8 +17430,12 @@ impl App {
                 }
                 // Testing aid: put a picture from a file on the slide, as Picture… does.
                 if let Some(path) = std::env::var_os("SOFTPRESENTER_CAPTURE_PICTURE") {
-                    match images::import(std::path::Path::new(&path)) {
-                        Ok(picture) => running.home_state.picture_to_add.push(picture),
+                    // (Read here and now: the run draws its picture and ends.)
+                    match images::bring(std::path::Path::new(&path), None) {
+                        Ok(picture) => {
+                            let picture = picture.keep();
+                            running.home_state.change_draft(|slide| editor::put_picture(slide, &picture));
+                        }
                         Err(problem) => eprintln!("{problem}"),
                     }
                 }
@@ -17705,35 +17712,35 @@ impl App {
                     applog::event("slides", &format!("{why}: nothing added"));
                     return;
                 }
-                // Pictures are brought into the library; a video is only linked to its bin item,
-                // nothing of it read here. One that can't be added is said, and the rest go in.
-                let media = self.show.media();
-                let dropped = items.iter().filter_map(|index| media.get(*index));
-                let (slides, problems) = images::dropped_media_slides(dropped, images::import_from_bin);
                 applog::event(
                     "slides",
                     &format!(
-                        "{} from the media bin dropped {} slide {} of a song of {}: {} slides made, {} could not be",
+                        "{} from the media bin dropped {} slide {} of a song of {}",
                         items.len(),
                         if *after { "after" } else { "before" },
                         at.slide + 1,
                         song.slide_count(),
-                        slides.len(),
-                        problems.len()
                     ),
                 );
-                if !problems.is_empty()
-                    && let Some(running) = self.running.as_mut()
-                {
-                    for problem in problems {
-                        running.home_state.notices.trouble(problem);
-                    }
-                    running.home_window.request_redraw();
+                // Pictures are brought into the library first, elsewhere; then the slides go in
+                // together (`InsertSlides`). A video is only linked to its bin item: at once when
+                // there are only those.
+                let media = self.show.media();
+                let dropped: Vec<MediaItem> = items.iter().filter_map(|index| media.get(*index)).cloned().collect();
+                if !dropped.iter().all(images::stays_linked) {
+                    self.bring_dropped_slides(dropped, at, *after);
+                    return;
                 }
+                let (slides, _) = images::dropped_media_slides(dropped.into_iter().map(|item| (item, None)));
+                self.insert_media_slides(at, slides, *after);
+                return;
+            }
+            SlideRequest::InsertSlides { slides, after } => {
+                applog::event("slides", &format!("{} slides made of media bin items", slides.len()));
                 if slides.is_empty() {
                     return;
                 }
-                (song.with_slides_beside(at.slide, &slides, *after), None)
+                (song.with_slides_beside(at.slide, slides, *after), None)
             }
             SlideRequest::Group(slides, name) => (song.with_group_over(slides, name), None),
             SlideRequest::Edit(edits) => {
@@ -17754,7 +17761,7 @@ impl App {
         self.remember_for_undo(at.presentation);
         self.note_song_step();
         let inserted = match &request {
-            SlideRequest::InsertMedia { after, .. } => {
+            SlideRequest::InsertSlides { after, .. } => {
                 Some((at.slide + usize::from(*after), changed.slide_count() - song.slide_count()))
             }
             _ => None,
@@ -17827,6 +17834,17 @@ impl App {
     fn follow_edited_slide(&mut self, followed: Option<(sp_engine::SlideRef, Uuid)>, instead: usize) {
         if let (Some((at, id)), Some(running)) = (followed, self.running.as_mut()) {
             running.home_state.editor_follows_step(&self.show, at, id, instead);
+        }
+    }
+
+    /// Puts slides made of media bin items beside the one at `at`, as one step for Undo.
+    pub(crate) fn insert_media_slides(&mut self, at: sp_engine::SlideRef, slides: Vec<Slide>, after: bool) {
+        let Some(running) = self.running.as_mut() else { return };
+        // (One asked for by a click meanwhile isn't lost: it goes next.)
+        let next = running.home_state.slide_request.replace((at, home::SlideRequest::InsertSlides { slides, after }));
+        self.handle_slide_request();
+        if let Some(running) = self.running.as_mut() {
+            running.home_state.slide_request = next;
         }
     }
 
@@ -18840,6 +18858,10 @@ impl App {
             feeding.stop_and_wait();
         }
         self.media_check.quit();
+        // A picture still being copied doesn't come: said at the next start, which also clears away
+        // what is left of one cut short.
+        let lost = self.bringing.let_go();
+        self.with_state(|state| state.pictures_lost.extend(lost));
         // Whether anything is on the screens as the quit begins, before they close: a newer
         // version goes in at quit only if not.
         self.updates_at_quit_begin();
@@ -19246,6 +19268,7 @@ impl App {
         self.handle_media_request();
         self.handle_backdrop_request();
         self.handle_picture_request();
+        self.handle_prop_pictures();
         self.handle_bible_file_request();
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
@@ -19407,6 +19430,7 @@ impl App {
                 let (prefs, unread) = service::load_prefs();
                 self.unread.extend(unread);
                 running.home_state.apply_prefs(&prefs);
+                placing::say_what_quitting_lost(&mut running.home_state);
                 self.settle_own_songs(&mut running.home_state.own_songs);
                 // The copies of pictures that are the backdrop no longer (changed, removed, or
                 // not kept past the last quit) are deleted.
@@ -19862,6 +19886,11 @@ impl App {
             }
             AppEvent::MediaRead => {
                 self.take_media_read();
+                if self.take_brought() {
+                    // The screens and the pages hear of it now, as after a command.
+                    self.sync_screens_and_show_notices(el);
+                    self.publish_remote_after_command();
+                }
                 return;
             }
             AppEvent::SlidePictureRead(file) => {
@@ -20520,6 +20549,7 @@ impl App {
         // slide's actions, or a message that leaves by itself must not wait for it.
         self.run_actions();
         self.open_item_asked_by_a_test();
+        self.put_by_a_test();
         self.tick_advance();
         self.say_if_newer_installed();
         if let Some(running) = self.running.as_ref() {
@@ -20617,6 +20647,7 @@ impl App {
         // `room attach` replies sent once each attach has its answer.
         let rooms_at = self.tick_rooms(false);
         let adding_replies_at = self.answer_adding(false);
+        let copying_replies_at = self.tick_bringing();
         // Remote Control: what Settings asked, the state for pages (when something has happened,
         // at most twenty times a second, only while one is connected) and the slides they asked
         // to see.
@@ -20684,6 +20715,7 @@ impl App {
             (mixer_replies_at, "mixer replies"),
             (rooms_at, "room attaches"),
             (adding_replies_at, "replies about pictures being read"),
+            (copying_replies_at, "replies about pictures being copied"),
             (remote_at, "Remote Control"),
             (room_at, "the room's waiting screen"),
             (streamdeck_at, "a Stream Deck's keys"),
@@ -21572,6 +21604,25 @@ fn main() -> ExitCode {
             }
         })
     };
+    // So does a file brought into the library. What copies cut short left there goes first.
+    let bringing = {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        let mut bringing = bringing::Bringing::new(move || {
+            if let Ok(proxy) = proxy.lock() {
+                let _ = proxy.send_event(AppEvent::MediaRead);
+            }
+        });
+        if !options.list_displays
+            && let Some(images) = images::folder()
+        {
+            let clear = move || {
+                images::clear_cut_short(&images);
+                Ok(())
+            };
+            bringing.start(Vec::new(), clear, |_, _, _| {});
+        }
+        bringing
+    };
     start_steps::mark("picture readers started");
     let voxlive = {
         let proxy = std::sync::Mutex::new(waker.clone());
@@ -21681,6 +21732,8 @@ fn main() -> ExitCode {
         decks_by_command: std::collections::HashSet::new(),
         deck_drops: file_drop::DeckDrops::default(),
         bin_pictures,
+        bringing,
+        backdrop_coming: None,
         backdrop_reader,
         backdrop_sent: None,
         room_screen: room_screen::Kept::default(),
@@ -21844,6 +21897,7 @@ fn main() -> ExitCode {
         app.gear.start();
     }
     app.start_outside_look();
+    bringing::this_is_the_windows_thread();
     #[cfg(target_os = "linux")]
     if let Some((own_loop, ..)) = on_planes {
         own_loop.run(&mut app);
@@ -23379,11 +23433,18 @@ mod tests {
         }
         // The picture as the library would keep it; the video is never read.
         let kept = |item: &MediaItem| {
-            assert!(!media::is_video(&item.path), "{} is read", item.name);
             let name = item.name.clone();
-            Ok(images::Imported { file: name.clone(), name: name.clone(), file_name: Some(name), width: 16, height: 9 })
+            let kept = images::Imported {
+                file: name.clone(),
+                name: name.clone(),
+                file_name: Some(name),
+                width: 16,
+                height: 9,
+            };
+            (!images::stays_linked(item)).then(|| Ok(images::Brought::from(kept)))
         };
-        let (added, problems) = images::dropped_media_slides(show.media(), kept);
+        let (added, problems) =
+            images::dropped_media_slides(show.media().iter().map(|item| (item.clone(), kept(item))));
         assert!(problems.is_empty());
         for count in 1..=added.len() {
             let changed = Arc::new(song.with_slides_beside(1, &added[..count], false).unwrap());

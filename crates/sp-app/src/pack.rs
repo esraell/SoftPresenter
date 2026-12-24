@@ -834,6 +834,7 @@ pub fn bring_file(file: &str, opened: &Opened, library: &Path, brought: &mut Bro
 /// Puts a picture or video from the pack in `dir`: the file there with the same contents if
 /// there is one, else a copy under a new name. Returns its name there.
 pub(crate) fn place(from: &Path, label: &str, dir: &Path, brought: &mut Brought, video: bool) -> Option<String> {
+    crate::bringing::window_reads("a song pack's file put in the library");
     if let Some(same) = same_file_in(dir, from) {
         brought.already += 1;
         return Some(same);
@@ -854,17 +855,23 @@ pub(crate) fn place(from: &Path, label: &str, dir: &Path, brought: &mut Brought,
     Some(name)
 }
 
-/// The name of a file directly in `dir` with the same contents as `file`, if there is one.
+/// The name of a file directly in `dir` with the same contents as `file`, if there is one. (Not
+/// a copy that nothing shows yet, which may be deleted again.)
+#[track_caller]
 pub(crate) fn same_file_in(dir: &Path, file: &Path) -> Option<String> {
+    crate::bringing::window_reads("a file looked for in the library by its contents");
     let size = std::fs::metadata(file).ok()?.len();
     std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
         let meta = entry.metadata().ok()?;
-        (meta.is_file() && meta.len() == size && same_contents(&entry.path(), file))
-            .then(|| entry.file_name().to_string_lossy().into_owned())
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let kept = meta.is_file() && meta.len() == size && !crate::images::is_not_kept_yet(&name);
+        (kept && same_contents(&entry.path(), file)).then_some(name)
     })
 }
 
+#[track_caller]
 pub(crate) fn same_contents(a: &Path, b: &Path) -> bool {
+    crate::bringing::window_reads("two files compared");
     let (Ok(a), Ok(b)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
     let (mut a, mut b) = (std::io::BufReader::new(a), std::io::BufReader::new(b));
     let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);

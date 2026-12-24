@@ -858,6 +858,7 @@ fn document_text(path: &Path) -> Result<String, String> {
     use std::time::{Duration, Instant};
     // A full path, so a file name starting with "-" can't be taken for an option.
     let full = path.canonicalize().map_err(|e| e.to_string())?;
+    crate::bringing::window_reads("a document's words read by another program");
     let mut child = Command::new("/usr/bin/textutil")
         .args(["-convert", "txt", "-encoding", "UTF-8", "-stdout"])
         .arg(&full)

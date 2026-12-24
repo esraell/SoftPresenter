@@ -1114,16 +1114,7 @@ fn redo_objects(state: &mut HomeState, of: &ObjectsOf, back: bool) -> bool {
             if state.props[at].slide != **from {
                 return false;
             }
-            state.props[at].slide = (**to).clone();
-            state.props_changed = true;
-            let open_there = state
-                .editing
-                .as_ref()
-                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-            if open_there && let Some(open) = state.editing.take() {
-                state.editing = crate::studio::prop_draft(state, at).map(|draft| draft.going_on(&open));
-            }
-            true
+            state.redesign_prop(at, (**to).clone(), false).is_some()
         }
         ObjectsOf::StageLayout { layout, was, now } => {
             let (from, to) = if back { (now, was) } else { (was, now) };
@@ -1317,21 +1308,22 @@ impl HomeState {
     /// Gives a prop what it shows now (`slide`), to be saved; the Edit view, open on it, shows
     /// it as it now is, with what is typed there going on. With `on_screen`, a prop on the screens shows it at once, keeping its
     /// time there (as a slide on screen does a change made from the command line); otherwise it
-    /// shows there once it is shown again, as the window's own changes do.
-    pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) {
-        let Some(prop) = self.props.get_mut(at) else { return };
-        prop.slide = slide;
+    /// shows there once it is shown again, as the window's own changes do. What it showed before;
+    /// `None` when there is no such prop.
+    pub fn redesign_prop(&mut self, at: usize, slide: sp_model::Slide, on_screen: bool) -> Option<sp_model::Slide> {
+        let prop = self.props.get_mut(at)?;
+        let was = std::mem::replace(&mut prop.slide, slide);
         self.props_changed = true;
         if on_screen && let Some((live, _)) = self.props_live.iter_mut().find(|(live, _)| live.id == prop.id) {
             live.slide = prop.slide.clone();
         }
-        let open_there = self
-            .editing
-            .as_ref()
-            .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at);
-        if open_there && let Some(open) = self.editing.take() {
+        let open_there = |draft: &mut crate::editor::EditDraft| {
+            draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at
+        };
+        if let Some(open) = self.editing.take_if(open_there) {
             self.editing = crate::studio::prop_draft(self, at).map(|draft| draft.going_on(&open));
         }
+        Some(was)
     }
 
     /// Deletes a prop, by its place; it comes off the screens if it is showing, and the Edit

@@ -127,7 +127,7 @@ impl crate::App {
             (Place::Template { theme, template }, After::Template(now)) => {
                 let theme_id = self.themes.get(theme)?.id;
                 let was = std::mem::replace(self.themes[theme].templates.get_mut(template)?, (*now).clone());
-                self.with_state(|state| state.removed.push(template_step(theme_id, was, *now)));
+                self.with_state(|state| state.removed.push(template_step(theme_id, None, was, *now)));
                 let live = self.show.live().is_some();
                 // As the Theme Editor's changes: kept off a slide on screen until the next.
                 self.versions_saved(&[theme], None);
@@ -149,25 +149,16 @@ const TEMPLATE_ON_SCREEN: &str = "A slide is on screen: the screens show the cha
 
 /// A prop's objects as changed, put in its place; an editor open on it shows them. Whether it is
 /// on screen, or `None` when it is gone.
-fn put_prop(state: &mut HomeState, at: usize, now: Slide) -> Option<bool> {
-    let prop = state.props.get_mut(at)?;
-    let (id, name, was) = (prop.id, prop.name.clone(), std::mem::replace(&mut prop.slide, now.clone()));
-    state.props_changed = true;
-    let open_there = state
-        .editing
-        .as_ref()
-        .filter(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == at)
-        .cloned();
-    if let Some(open) = open_there {
-        state.editing = crate::studio::prop_draft(state, at).map(|draft| draft.going_on(&open));
-    }
+pub(crate) fn put_prop(state: &mut HomeState, at: usize, now: Slide) -> Option<bool> {
+    let was = state.redesign_prop(at, now.clone(), false)?;
+    let (id, name) = (state.props[at].id, state.props[at].name.clone());
     let of = Box::new(ObjectsOf::Prop { prop: id, was: Box::new(was), now: Box::new(now) });
     state.removed.push(Removed::Objects { name, of });
     Some(state.props_live.iter().any(|(shown, _)| shown.id == id))
 }
 
 /// A stage layout's objects as changed, put in its place (`stage_editor::put`).
-fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
+pub(crate) fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
     let Some(was) = state.stage_layouts.get(at).cloned() else { return };
     let name = was.name.clone();
     let of = ObjectsOf::StageLayout { layout: was.id, was: Box::new(was), now: Box::new(now.clone()) };
@@ -176,9 +167,9 @@ fn put_stage(state: &mut HomeState, at: usize, now: ThemeTemplate) {
 }
 
 /// The step Undo takes back a template's change by.
-fn template_step(theme: Uuid, was: ThemeTemplate, now: ThemeTemplate) -> Removed {
+pub(crate) fn template_step(theme: Uuid, set: Option<Uuid>, was: ThemeTemplate, now: ThemeTemplate) -> Removed {
     let name = now.name.clone();
-    let of = ObjectsOf::Template { theme, set: None, was: Box::new(was), now: Box::new(now) };
+    let of = ObjectsOf::Template { theme, set, was: Box::new(was), now: Box::new(now) };
     Removed::Objects { name, of: Box::new(of) }
 }
 

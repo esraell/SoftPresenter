@@ -1062,6 +1062,12 @@ fn adds_media(args: &[String]) -> bool {
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("add"))
 }
 
+/// `backdrop set` and `prop new`: their reply waits until the picture has been copied.
+fn copies_a_picture(args: &[String]) -> bool {
+    let word = |at: usize| args.get(at).map(|word| word.to_lowercase());
+    matches!((word(0).as_deref(), word(1).as_deref()), (Some("backdrop"), Some("set")) | (Some("prop"), Some("new")))
+}
+
 fn shows_media(args: &[String]) -> bool {
     args.first().is_some_and(|word| word.eq_ignore_ascii_case("media"))
         && args.get(1).is_some_and(|word| word.eq_ignore_ascii_case("show"))
@@ -1211,7 +1217,11 @@ fn answer(stream: UnixStream, deliver: &Deliver, waiting: &WaitingReplies) {
                 }
                 // With room, a thread waits for the result. Audio also has an immediate reply
                 // when there is no room to wait.
-                _ if waits_for_audio(&request.args) || shows_media(&request.args) || adds_media(&request.args) => {
+                _ if waits_for_audio(&request.args)
+                    || shows_media(&request.args)
+                    || adds_media(&request.args)
+                    || copies_a_picture(&request.args) =>
+                {
                     let audio = waits_for_audio(&request.args);
                     let (count, limit) =
                         if audio { (&waiting.audio, MOST_WAITING_FOR_AUDIO) } else { (&waiting.media, MOST_WAITING) };
@@ -3559,6 +3569,7 @@ impl crate::App {
         self.output_test_due = None;
         self.adding_reply_due = None;
         forget_noted();
+        self.bringing.reply_due = None;
         let word = args.first().map(|w| w.to_lowercase()).unwrap_or_default();
         // A row carried out by plan and apply goes to `App::perform`, whoever sent it, once the
         // order it was read in is checked below, before any arm here (`commands::perform`).

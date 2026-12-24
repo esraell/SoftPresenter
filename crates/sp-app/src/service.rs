@@ -1238,6 +1238,9 @@ pub struct Prefs {
     /// and in one whose backdrop was removed, which then says nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<crate::backdrop::Backdrop>,
+    /// The pictures still being copied when the app quit, by name: said at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures_lost: Vec<String>,
 }
 
 /// When a song's copyright line is shown.
@@ -1316,6 +1319,7 @@ impl Default for Prefs {
             recent_fonts: Vec::new(),
             own_songs: Vec::new(),
             backdrop: None,
+            pictures_lost: Vec::new(),
         }
     }
 }

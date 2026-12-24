@@ -360,27 +360,12 @@ impl crate::App {
         let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
         let was = state.props.get(index).ok_or("That prop is gone.")?.name.clone();
         let mut said = prop_settled(state, index, name, clears);
-        let prop = &mut state.props[index];
-        let id = prop.id;
+        let id = state.props[index].id;
         if let Some(picture) = picture {
-            // A picture chosen is one step for Undo, as the tab's Picture is.
-            let was_slide = std::mem::replace(&mut prop.slide, sp_model::Slide::new(vec![picture.object()]));
-            let (name, now) = (prop.name.clone(), prop.slide.clone());
-            state.removed.push(crate::removed::Removed::PropDesign {
-                prop: id,
-                name,
-                was: Box::new(was_slide),
-                now: Box::new(now),
-            });
+            // As the tab's Picture; one still being copied for it comes too late.
+            state.picture_choices.remove(&id);
+            crate::placing::put_picture_as_prop(state, index, &picture);
             said.push("shows the picture".to_owned());
-            // The editor open on it opens it again as it now is.
-            let open_there = state
-                .editing
-                .as_ref()
-                .is_some_and(|draft| draft.at.presentation == crate::props::PROP_SLOT && draft.at.slide == index);
-            if open_there {
-                state.editing = crate::studio::prop_draft(state, index);
-            }
         }
         Ok(prop_set_reply(state, id, &was, &said))
     }
@@ -406,26 +391,46 @@ impl crate::App {
         if name.trim().is_empty() {
             return Err(PROP_NEW_USAGE.to_owned());
         }
-        let mut prop = crate::props::Prop::new(name.trim().to_owned());
-        let said = match &picture {
-            Some(path) => {
-                if !crate::media::is_media(path) || crate::media::is_video(path) {
-                    return Err(format!("{} isn't a picture.", path.display()));
-                }
-                let imported = crate::images::import(path)?;
-                let object = imported.object();
-                prop.slide = sp_model::Slide::new(vec![object]);
-                "a picture"
-            }
-            None => "its name in words",
-        };
-        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
-        if let Some(taken) = prop_name_taken(state, name.trim()) {
-            return Err(taken);
+        let prop = crate::props::Prop::new(name.trim().to_owned());
+        let Some(path) = picture else { return self.add_new_prop(prop, "its name in words") };
+        if !crate::media::is_media(&path) || crate::media::is_video(&path) {
+            return Err(format!("{} isn't a picture.", path.display()));
         }
+        self.no_prop_called(&prop.name)?;
+        // Copied into the library while the window goes on: the prop is made once it is there, and
+        // the reply waits for it.
+        let file = crate::images::source_file_name(&path).into_iter().collect();
+        let job = self.bringing.start(
+            file,
+            move || crate::images::bring(&path, None),
+            move |app, job, brought| {
+                let made = brought.and_then(|brought| {
+                    app.no_prop_called(&prop.name)?;
+                    let slide = sp_model::Slide::new(vec![brought.keep().object()]);
+                    app.add_new_prop(crate::props::Prop { slide, ..prop }, "a picture")
+                });
+                if let Some(running) = app.running.as_ref() {
+                    running.home_window.request_redraw();
+                }
+                app.answer_brought(job, made);
+            },
+        );
+        self.bringing.reply_due = Some(job);
+        Ok(crate::bringing::being_copied())
+    }
+
+    fn no_prop_called(&self, name: &str) -> Result<(), String> {
+        let state = &self.running.as_ref().ok_or("The app isn't ready.")?.home_state;
+        prop_name_taken(state, name).map_or(Ok(()), Err)
+    }
+
+    fn add_new_prop(&mut self, prop: crate::props::Prop, showing: &str) -> Result<Reply, String> {
+        self.no_prop_called(&prop.name)?;
+        let state = &mut self.running.as_mut().ok_or("The app isn't ready.")?.home_state;
+        let said = prop_made(&prop.name, showing);
         state.props.push(prop);
         state.props_changed = true;
-        Ok(Reply::done(prop_made(name.trim(), said)))
+        Ok(Reply::done(said))
     }
 
     /// One step of a macro, as words: the slide-action vocabulary.

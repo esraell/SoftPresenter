@@ -23414,6 +23414,254 @@ fn song_report_counts_live_playlist_items_and_reprises_only() {
     copy.quit().assert_clean(&run);
 }
 
+/// A prop's picture and the backdrop's are copied while the window goes on: Clear is carried out
+/// at once meanwhile, the command's reply comes when the picture is there, and one that can't be
+/// read leaves nothing behind.
+#[test]
+fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
+    let name = "a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window";
+    let Some(run) = Run::new(name) else { return };
+    let (red, broken) = (run.file("Red.png"), run.file("Broken.png"));
+    write_png(&red, [220, 20, 20]);
+    std::fs::write(&broken, "nothing a picture starts with").expect("the broken picture");
+    let (red, broken) = (red.to_string_lossy(), broken.to_string_lossy());
+    // Testing aid: SOFTPRESENTER_SLOW_FILES makes each file read, measured or copied this slow.
+    const SLOW: Duration = Duration::from_millis(2500);
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "2500")]);
+    let usual = copy.ok(&["clear", "all"]).took;
+    let held_up = (usual * 10).clamp(Duration::from_millis(1000), SLOW / 2);
+    // The reply to `words`, with Clear asked for again and again until it has come.
+    let meanwhile = |words: &[&str]| {
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| run.sp(words));
+            let (mut clears, mut longest) = (0, Duration::ZERO);
+            while !asked.is_finished() {
+                longest = longest.max(copy.ok(&["clear", "all"]).took);
+                clears += 1;
+            }
+            assert!(clears > 1 && longest < held_up, "{words:?}: {clears} clears, the slowest in {longest:?}");
+            asked.join().expect("its reply")
+        })
+    };
+    let pictures = || std::fs::read_dir(run.data.join("Images")).map_or(0, Iterator::count);
+
+    let made = meanwhile(&["prop", "new", "Logo", &red]);
+    assert!(made.ok && made.text == "Made the prop Logo, showing a picture.", "{}", made.text);
+    assert!(made.took >= SLOW, "the reply comes when it is done: {:?}", made.took);
+    assert!(copy.ok(&["props"]).text.contains("Logo"));
+    assert_eq!(pictures(), 1);
+    let refused = meanwhile(&["prop", "new", "Other", &broken]);
+    assert!(!refused.ok && refused.text.contains("Broken.png"), "{}", refused.text);
+    assert!(!copy.ok(&["props"]).text.contains("Other"));
+    assert_eq!(pictures(), 1, "nothing of the broken one is kept");
+
+    let set = meanwhile(&["backdrop", "set", &red, "--fit"]);
+    assert!(set.ok && set.text.starts_with("Red is the backdrop"), "{}", set.text);
+    assert_eq!((&set.data["backdrop"]["name"], &set.data["backdrop"]["size"]), (&"Red".into(), &"fit".into()));
+    let refused = meanwhile(&["backdrop", "set", &broken]);
+    assert!(!refused.ok && refused.text.contains("Broken.png"), "{}", refused.text);
+    assert_eq!(copy.status()["backdrop"]["name"], "Red", "the one there was stays");
+    let log = run.log();
+    assert!(!log.contains("file work on the window's thread"), "{log}");
+    copy.quit().assert_clean(&run);
+}
+
+/// A copy whose files are slow, and a hand in its editors (SOFTPRESENTER_PUT_WHEN).
+struct SlowFiles<'a> {
+    copy: Copy<'a>,
+    asked: PathBuf,
+}
+
+/// How much slower each file read, measured or copied is in [`SlowFiles`].
+const SLOW_FILE: Duration = Duration::from_millis(1500);
+
+impl<'a> SlowFiles<'a> {
+    fn start(run: &'a Run) -> SlowFiles<'a> {
+        let asked = run.file("Put this");
+        let copy =
+            run.start(&[("SOFTPRESENTER_SLOW_FILES", "1500"), ("SOFTPRESENTER_PUT_WHEN", &asked.to_string_lossy())]);
+        SlowFiles { copy, asked }
+    }
+
+    /// Does this in the editors.
+    fn hand(&self, words: &[&str]) {
+        std::fs::write(&self.asked, words.join("\t")).expect("what to put");
+        self.copy.wait_for(&words.join(" "), Duration::from_secs(20), |_| !self.asked.exists());
+    }
+
+    /// The pictures on a slide, prop or template, by their names, the lowest first.
+    fn pictures(&self, of: &[&str]) -> Vec<String> {
+        let listed = self.copy.ok(&[&["object", "list"], of].concat()).data;
+        let objects = listed["objects"].as_array().cloned().unwrap_or_default();
+        let pictures = objects.iter().filter(|object| object["kind"] == "media");
+        pictures.map(|object| object["name"].as_str().unwrap_or_default().to_owned()).collect()
+    }
+
+    /// Waits until `there` holds, asking for Clear all the while: none may wait for a file.
+    fn until(&self, what: &str, there: impl Fn() -> bool) {
+        let began = Instant::now();
+        let mut longest = Duration::ZERO;
+        while !there() {
+            let run = self.copy.run;
+            assert!(began.elapsed() < Duration::from_secs(60), "{what}: it never came{}", run.context());
+            longest = longest.max(self.copy.ok(&["clear", "all"]).took);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(longest < SLOW_FILE, "{what}: a Clear waited {longest:?}");
+    }
+
+    fn quit(self) {
+        let run = self.copy.run;
+        let log = run.log();
+        assert!(!log.contains("file work on the window's thread"), "{log}");
+        self.copy.quit().assert_clean(run);
+    }
+}
+
+/// Every way of putting a picture somewhere in the editors: it goes where it was asked for,
+/// though something else is open by the time its file is there, as one step for Undo, in the
+/// drop's order, and of two chosen for one thing the last counts. The window goes on meanwhile.
+#[test]
+fn a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes() {
+    let name = "a_picture_goes_where_it_was_asked_for_whatever_is_open_when_it_comes";
+    let Some(run) = Run::new(name) else { return };
+    let files: Vec<String> = [("Red.png", [220, 20, 20]), ("Blue.png", [20, 20, 220]), ("Green.png", [20, 200, 20])]
+        .into_iter()
+        .map(|(name, colour)| {
+            write_png(&run.file(name), colour);
+            run.file(name).to_string_lossy().into_owned()
+        })
+        .collect();
+    let [red, blue, green] = [files[0].as_str(), files[1].as_str(), files[2].as_str()];
+    let slow = SlowFiles::start(&run);
+    let copy = &slow.copy;
+    copy.ok(&["song", "new", "Alpha", "--words", "Alpha one\n\nAlpha two\n\nAlpha three"]);
+    copy.ok(&["song", "new", "Beta", "--words", "Beta one"]);
+    copy.ok(&["media", "add", red, blue, green]);
+    copy.ok(&["prop", "new", "Logo"]);
+    copy.ok(&["prop", "new", "Banner"]);
+    copy.ok(&["theme", "duplicate", "Built-in", "as", "Evening"]);
+    let item = |stem: &str| -> String {
+        let listed = copy.ok(&["media"]).data;
+        let items = listed["items"].as_array().or_else(|| listed.as_array()).cloned().unwrap_or_default();
+        let mut names = items.iter().filter_map(|item| item["name"].as_str().map(str::to_owned));
+        names.find(|name| name.starts_with(stem)).unwrap_or_else(|| panic!("no {stem} in {listed}"))
+    };
+    let (one, two, three) = (["slide", "Alpha", "1"], ["slide", "Alpha", "2"], ["slide", "Alpha", "3"]);
+
+    // Two dropped on a slide, and the next slide opened: both on the first, a step each.
+    slow.hand(&["slide", "Alpha", "1"]);
+    slow.hand(&["drop", red, blue]);
+    slow.hand(&["slide", "Alpha", "2"]);
+    slow.until("dropped", || slow.pictures(&one).len() == 2);
+    assert_eq!(slow.pictures(&one), ["Red", "Blue"]);
+    assert!(slow.pictures(&two).is_empty());
+    copy.ok(&["undo"]);
+    assert_eq!(slow.pictures(&one), ["Red"]);
+
+    // From the media bin, and the editor closed.
+    slow.hand(&["add", &item("Green")]);
+    slow.hand(&["close"]);
+    slow.until("from the media bin", || !slow.pictures(&two).is_empty());
+    assert_eq!(slow.pictures(&two), ["Green"]);
+
+    // Chosen from a file window, and another song opened.
+    slow.hand(&["slide", "Alpha", "3"]);
+    slow.hand(&["choose", blue]);
+    slow.hand(&["slide", "Beta", "1"]);
+    slow.until("chosen", || !slow.pictures(&three).is_empty());
+    assert!(slow.pictures(&["slide", "Beta", "1"]).is_empty());
+
+    // Two for one box: the last, and one step takes it back.
+    let shows = |of: &[&str]| copy.ok(&[&["object", "info"], of, &["Green"]].concat()).text;
+    slow.hand(&["slide", "Alpha", "2"]);
+    slow.hand(&["into", red]);
+    slow.hand(&["into", blue]);
+    slow.hand(&["close"]);
+    slow.until("into a box", || shows(&two).contains("media Blue.png"));
+    copy.ok(&["undo"]);
+    assert!(shows(&two).contains("media Green.png"), "{}", shows(&two));
+
+    // Dropped on a prop, and another opened; and on a theme's template, and its editor closed.
+    slow.hand(&["prop", "Logo"]);
+    slow.hand(&["drop", green]);
+    slow.hand(&["prop", "Banner"]);
+    slow.until("on a prop", || !slow.pictures(&["prop", "Logo"]).is_empty());
+    assert!(slow.pictures(&["prop", "Banner"]).is_empty());
+    slow.hand(&["close"]);
+    let template = ["template", "Evening", "One language"];
+    slow.hand(&["theme", "Evening"]);
+    slow.hand(&["drop", red]);
+    slow.hand(&["close"]);
+    let templates = || {
+        let listed = copy.ok(&["object", "list", "template", "Evening", "One language"]);
+        listed.text.contains("(media)")
+    };
+    slow.until("on a template", templates);
+    copy.ok(&["undo"]);
+    assert!(slow.pictures(&template).is_empty(), "one step for undo");
+
+    // Behind a theme, whose editor is closed meanwhile.
+    let kept_behind = || {
+        let themes = std::fs::read_dir(run.data.join("Themes")).into_iter().flatten().flatten();
+        themes.filter_map(|file| std::fs::read_to_string(file.path()).ok()).any(|theme| theme.contains("Red.png"))
+    };
+    slow.hand(&["theme", "Evening"]);
+    slow.hand(&["behind", red]);
+    slow.hand(&["close"]);
+    slow.until("behind a theme", kept_behind);
+
+    // The Props tab's Picture, twice: the last; the prop opened meanwhile goes on with it.
+    slow.hand(&["show", "Banner", &item("Red")]);
+    slow.hand(&["show", "Banner", &item("Blue")]);
+    slow.hand(&["prop", "Banner"]);
+    slow.until("a prop's Picture", || !slow.pictures(&["prop", "Banner"]).is_empty());
+    assert_eq!(slow.pictures(&["prop", "Banner"]), ["Blue"]);
+    slow.hand(&["choose", green]);
+    slow.until("beside it", || slow.pictures(&["prop", "Banner"]).len() == 2);
+    slow.hand(&["close"]);
+
+    // Dragged from the media bin into a song: a slide of its own.
+    slow.hand(&["drag", &item("Green"), "Beta", "1"]);
+    slow.until("dragged", || copy.sp(&["object", "list", "slide", "Beta", "2"]).ok);
+    assert_eq!(slow.pictures(&["slide", "Beta", "2"]), ["Green"]);
+    slow.quit();
+}
+
+/// What a picture was for is gone when its file is there: nothing is added, that is said once,
+/// and no copy is left. Quitting in mid-copy is said at the next start.
+#[test]
+fn a_picture_whose_place_is_gone_leaves_no_copy_and_quitting_in_mid_copy_is_said() {
+    let name = "a_picture_whose_place_is_gone_leaves_no_copy_and_quitting_in_mid_copy_is_said";
+    let Some(run) = Run::new(name) else { return };
+    let (red, blue) = (run.file("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let (red, blue) = (red.to_string_lossy(), blue.to_string_lossy());
+    let slow = SlowFiles::start(&run);
+    let copies = || std::fs::read_dir(run.data.join("Images")).map_or(0, Iterator::count);
+    let said = |copy: &Copy<'_>, words: &str| copy.ok(&["notices"]).data.to_string().contains(words);
+    slow.copy.ok(&["prop", "new", "Logo"]);
+    slow.hand(&["prop", "Logo"]);
+    slow.hand(&["drop", &red, &blue]);
+    slow.copy.ok(&["prop", "delete", "Logo", "--yes"]);
+    slow.until("the notice", || said(&slow.copy, "what it was for is gone"));
+    assert!(said(&slow.copy, "Red.png, Blue.png"), "{}", slow.copy.ok(&["notices"]).text);
+    slow.until("the copy cleared away", || copies() == 0);
+
+    slow.copy.ok(&["prop", "new", "Banner"]);
+    slow.hand(&["prop", "Banner"]);
+    slow.hand(&["drop", &blue]);
+    slow.quit();
+    let copy = run.start(&[]);
+    assert!(said(&copy, "Blue.png"), "{}{}", copy.ok(&["notices"]).text, run.context());
+    assert_eq!(copies(), 0);
+    copy.quit().assert_clean(&run);
+    let copy = run.start(&[]);
+    assert!(!said(&copy, "Blue.png"), "said once");
+    copy.quit().assert_clean(&run);
+}
+
 /// The Backdrop: one picture that stands where the audience screens would be black. Set with
 /// `sp backdrop set` from the media bin or from a file, it is named by `status` while nothing
 /// is on screen, media goes over it and Clear All comes back to it (the first screen's picture
