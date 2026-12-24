@@ -199,6 +199,6 @@ mod tests {
     /// The box's player as the app opens it gives planes, and keeps a see-through video's alpha.
     #[test]
     fn slide_box_video_lends_planes_and_keeps_alpha_rows() {
-        crate::tests::assert_box_video_formats("slide-box", |path, with_ffmpeg| open_box(path, with_ffmpeg, 0.0));
+        crate::tests::assert_box_video_formats("slide-box", |path| open_box(path, 0.0));
     }
 }

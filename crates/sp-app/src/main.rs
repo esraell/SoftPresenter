@@ -20758,7 +20758,7 @@ mod tests {
 
     pub(super) fn assert_box_video_formats(
         name: &str,
-        open: impl Fn(&std::path::Path, bool) -> Result<sp_video::Player, String>,
+        open: impl Fn(&std::path::Path) -> Result<sp_video::Player, String>,
     ) {
         use sp_video::{Chroma, Lending, PixelOrder};
         use std::time::{Duration, Instant};
@@ -20790,8 +20790,12 @@ mod tests {
                 eprintln!("{name}: skipped because FFmpeg could not make the {format} fixture: {why}");
                 break;
             }
-            for with_ffmpeg in [false, true] {
-                let player = open(&path, with_ffmpeg).expect("opens box video");
+            // As it is opened, and once FFmpeg has gone on with it.
+            for goes_on in [false, true] {
+                let mut player = open(&path).expect("opens box video");
+                if goes_on {
+                    player.go_on_with_ffmpeg().expect("FFmpeg goes on with it");
+                }
                 let frames = player.frames();
                 let began = Instant::now();
                 loop {
@@ -20810,7 +20814,7 @@ mod tests {
                                 assert!(!rows.opaque);
                                 assert!((1..255).contains(&rows.bytes[3]), "the alpha channel was kept");
                             }
-                            _ => panic!("unexpected frame layout for {name}, {format}, FFmpeg fallback {with_ffmpeg}"),
+                            _ => panic!("unexpected frame layout for {name}, {format}, gone on with: {goes_on}"),
                         })
                         .is_some()
                     {

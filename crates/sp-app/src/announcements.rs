@@ -1084,13 +1084,9 @@ mod tests {
 
     #[test]
     fn announcement_video_lends_planes_and_keeps_alpha_rows() {
-        crate::tests::assert_box_video_formats("announcements", |path, with_ffmpeg| {
+        crate::tests::assert_box_video_formats("announcements", |path| {
             let item = MediaItem::new("Notices".to_owned(), path.to_owned());
-            let mut player = announcement_video_player(&item, true, 0.0)?;
-            if with_ffmpeg {
-                player.go_on_with_ffmpeg()?;
-            }
-            Ok(player)
+            announcement_video_player(&item, true, 0.0)
         });
     }
 
