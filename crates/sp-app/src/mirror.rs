@@ -1550,6 +1550,7 @@ mod tests {
     fn sp_mirror_says_airplay() {
         let mirror = Mirror {
             saved: Saved::default(),
+            saver: None,
             quiet: true,
             shared: Arc::default(),
             helper: None,
