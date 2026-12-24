@@ -90,7 +90,7 @@
   "quickhelp.language.menu": "El idioma de los textos del propio SoftPresenter: botones, menús y mensajes.",
   "quickhelp.language.pick": "Los textos del propio SoftPresenter en este idioma.",
   "quickhelp.left.add_to_playlist": "Añadir a esta lista una presentación, un pasaje de la Biblia, un encabezado, un hueco o elementos multimedia.",
-  "quickhelp.left.filter": "Escribe para ver solo los elementos cuyo nombre contiene estas letras.",
+  "quickhelp.left.filter": "Escribe un número o palabras del título o de la letra, en cualquier orden. En una lista solo se busca en los títulos.",
   "quickhelp.left.item": "Abrir este elemento. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
   "quickhelp.left.song": "Abrir esta presentación. Sus diapositivas aparecen en el centro; en pantalla no cambia nada.",
   "quickhelp.left.unreadable": "El archivo de esta presentación no se puede leer. Sigue en la lista para que no se pierda, y su archivo nunca se sobrescribe.",

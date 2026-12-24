@@ -751,7 +751,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  every word typed, in any order, in a song's title and its words, over the end of a line too, and so
+  do the pickers of one song (A Presentation, Fill from the Library, Real song), with a line of its words;
+  the filter lists those found by their titles first, then those found by their words, whose line shows
+  with the pointer on them. In a playlist the filter looks at the items' titles only. **A number typed finds that hymn first**
   (only digits, with a "." or ")" after them allowed): a song's number is the one its title
   starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
   space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
@@ -1820,9 +1824,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The window** is three round panels on a dark window: the left column, the middle, and a
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a
-  find box (press `/`, or Command-F: it finds songs by title and then each slide whose words
-  have what is typed, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), a slide picked being brought into view and
-  ringed in ink for a moment, a Bible passage when a reference is typed (named and quoted in the language it was
+  find box (press `/`, or Command-F: it finds songs that have every word typed, in any order and
+  over a line's end, each song once: by title first, with its first line under it, then by its words,
+  with the line found, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), its slide being brought into view and
+  ringed in ink for a moment once picked, a Bible passage when a reference is typed (named and quoted in the language it was
   typed in), songs of the song catalog's songbooks after the library's in a development build
   (see the song catalog), and verses that hold the words, from the Bibles in use written in the words'
   alphabet, each saying which Bible it is from ("Bible · KJV"); each result has a small mark at its left, so songs and the Bible read apart at a glance: a note in the libraries' lilac for songs, with its tag in lilac too, and an open book in ink for the Bible, with its tag dim so its title reads first (slides the app makes, Bible passages and live captions, have an ink dot too; only the playlist's blue and the libraries' lilac mark a kind by colour); Return opens what is picked without putting anything on the screens,

@@ -94,7 +94,6 @@
   "left.song.delete_from_library": "Eliminar de la biblioteca…",
   "left.song_picker.search": "Buscar en la biblioteca",
   "left.song_picker.in_playlist": "En esta lista",
-  "left.song_picker.none": "Nada tiene eso en su título.",
   "left.song.no_slide_on": "Esa presentación no tiene ninguna diapositiva activada",
   "left.item.song": "Presentación",
   "left.item.announce.hint": "Pasa sola por encima de las diapositivas, en bucle, hasta que se quite",

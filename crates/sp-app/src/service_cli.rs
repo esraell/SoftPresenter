@@ -549,8 +549,10 @@ impl crate::App {
         Ok(Reply::with(lines.join("\n"), data))
     }
 
-    /// `search WORDS`: songs whose title or words have them, as Command-F finds them (folded the
-    /// same way: case, ё and е, accents and punctuation make no difference).
+    /// `search WORDS`: songs whose title, or one box of words, has them together as typed, in the
+    /// library's order. Folded as the window's searches fold (case, ё and е, accents and
+    /// punctuation make no difference), but not the find box's search (`song_search`), which
+    /// takes the words in any order and puts the best match first.
     pub(crate) fn ctl_search(&self, typed: &str) -> Result<Reply, String> {
         let wanted = typed.trim().to_lowercase();
         if wanted.is_empty() {

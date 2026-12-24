@@ -92,7 +92,6 @@
   "left.song.delete_from_library": "Aus der Bibliothek löschen…",
   "left.song_picker.search": "Bibliothek durchsuchen",
   "left.song_picker.in_playlist": "In diesem Ablauf",
-  "left.song_picker.none": "Nichts hat das im Titel.",
   "left.song.no_slide_on": "Diese Präsentation hat keine aktive Folie",
   "left.item.song": "Präsentation",
   "left.item.announce.hint": "Läuft von selbst in Schleife über den Folien, bis die Ankündigungen ausgeblendet werden",
