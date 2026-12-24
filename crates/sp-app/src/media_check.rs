@@ -916,6 +916,13 @@ impl Worker {
                 line.push_front(job);
                 return;
             }
+            // Another FFmpeg came in meanwhile, and the app has told of it already: this refusal is the older
+            // one's, and the new one is asked at once.
+            Err(_) if (self.tools.ffmpeg)() != ffmpeg => {
+                let line = if job.library { &mut self.library } else { &mut self.new };
+                line.push_front(job);
+                return;
+            }
             // Nothing the file is to blame for: it is tried once more later, and then let be until the
             // next start, with nothing wrong said of it.
             // Written to meanwhile, which may be why.
@@ -1326,6 +1333,13 @@ impl Checks {
         }
     }
 
+    /// The videos asked about that are said not to play on this computer.
+    fn refused(&self, files: &crate::file_facts::FileFacts) -> Vec<PathBuf> {
+        let mut refused: Vec<PathBuf> = self.asked.iter().filter(|path| files.cant(path).is_some()).cloned().collect();
+        refused.sort();
+        refused
+    }
+
     /// Someone tried to show a video whose answer isn't there yet, or can be another by now
     /// ([`crate::file_facts::FileFacts::to_look_at`]): it is looked at now, whatever plays.
     pub fn now(&self, path: &Path) {
@@ -1632,6 +1646,16 @@ impl crate::App {
             self.media_check.now(path);
         }
         failed
+    }
+
+    /// Another FFmpeg is on this computer: the videos said not to play here are looked at again, one after
+    /// the other, as new ones are (not while a video plays). Each keeps its mark until its answer is there.
+    pub(crate) fn look_at_refused_videos_again(&mut self) {
+        let Some(running) = self.running.as_ref() else { return };
+        let refused = self.media_check.refused(&running.home_state.files);
+        if !refused.is_empty() {
+            self.media_check.ask(Ask::New(refused));
+        }
     }
 
     /// Someone asked for a file that is refused: whatever was wrong with it, it is looked at again, as
@@ -3003,5 +3027,39 @@ mod tests {
         assert!(matches!(found.first(), Some(Found::Video { marks, .. }) if marks.cant.is_none()), "{found:?}");
         run.end();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The window asks again once, as the new one comes in; a refusal the older one gives after that would
+    /// stay until the next start.
+    #[test]
+    fn a_refusal_by_an_ffmpeg_replaced_meanwhile_isnt_told() {
+        let dir = folder("ffmpeg-meanwhile");
+        let video = old_file(&dir, "video.mp4");
+        let newer = Arc::new(AtomicBool::new(false));
+        let (with, by) = (Arc::clone(&newer), Arc::clone(&newer));
+        // The new one comes in while the older one looks at the video.
+        let mut tools =
+            tools(move |_, _| if with.swap(true, Ordering::SeqCst) { plays() } else { cant(no_decoder()) }, 9.0);
+        tools.ffmpeg = Arc::new(move || if by.load(Ordering::SeqCst) { "two" } else { "one" }.to_owned());
+        let run = Run::new(tools, None);
+        run.new_file(&video);
+        let found = run.all(QUIET);
+        assert!(told(&found).is_empty(), "{found:?}");
+        assert!(last_marks(&found).cant.is_none(), "{found:?}");
+        run.end();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Only the videos asked about that can't play are looked at again with another FFmpeg.
+    #[test]
+    fn the_videos_looked_at_again_with_another_ffmpeg_are_the_refused_ones() {
+        let mut files = crate::file_facts::FileFacts::default();
+        let paths = ["plays.mp4", "refused.mp4", "of-no-song-any-more.mp4"].map(PathBuf::from);
+        let av1 = Marks { cant: Some(Cant::NoDecoder("AV1".to_owned())), ..Marks::default() };
+        files.checked(&paths[0], Marks::default());
+        files.checked(&paths[1], av1.clone());
+        files.checked(&paths[2], av1);
+        let checks = Checks { asked: paths[..2].iter().cloned().collect(), ..Checks::default() };
+        assert_eq!(checks.refused(&files), [paths[1].clone()]);
     }
 }

@@ -233,6 +233,9 @@ pub struct Status {
     /// FFmpeg was missing as the last fetch began, so videos couldn't play: only then is the
     /// operator told of it (one made while another FFmpeg plays videos is said in the log only).
     pub needed: bool,
+    /// How many times in this run another FFmpeg than the one before was put in the folder, however
+    /// it came: what the one before couldn't play may play with it.
+    pub put_in: u64,
 }
 
 impl Status {
@@ -247,7 +250,7 @@ impl Status {
     }
 }
 
-static STATUS: Mutex<Status> = Mutex::new(Status { phase: Phase::Idle, begun: 0, ended: 0, needed: false });
+static STATUS: Mutex<Status> = Mutex::new(Status { phase: Phase::Idle, begun: 0, ended: 0, needed: false, put_in: 0 });
 
 /// Held for the whole of a look, a copy or a fetch, so only one works on the folder at a time.
 static WORK: Mutex<()> = Mutex::new(());
@@ -288,7 +291,7 @@ fn mark_ended(result: &Result<(), String>) {
     status.ended += 1;
 }
 
-/// Called on the work's thread when a fetch begins and when it ends.
+/// Called on the work's thread when a fetch begins, when it ends, and when another FFmpeg was put in.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 /// Starts the work on a thread of its own: at start ([`Why::Start`]), the folder is checked and,
@@ -305,10 +308,7 @@ fn begin(plan: &Plan, why: Why, wake: Wake) -> bool {
     let woken = wake.clone();
     let spawned = std::thread::Builder::new().name("install FFmpeg".to_owned()).spawn(move || {
         if run(&plan, why, marked, &woken) == Some(How::Waits) {
-            let say = |line: &str| crate::applog::event("video", line);
-            if place_waiting(&plan, &say, || std::thread::sleep(AGAIN_AFTER)) {
-                installed(&plan, How::FetchedBefore);
-            }
+            place_later(&plan, &woken, || std::thread::sleep(AGAIN_AFTER));
         }
     });
     if let Err(error) = spawned {
@@ -354,6 +354,7 @@ fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) -> Option<How> {
         Ok(Some(how)) => installed(plan, *how),
         _ => {}
     }
+    let put_in = matches!(&result, Ok(Some(How::Copied | How::Fetched | How::FetchedBefore)));
     let how = result.as_ref().ok().copied().flatten();
     match sp_video::ffmpeg_program() {
         Some(used) => say(&format!("FFmpeg used: {}", used.display())),
@@ -361,6 +362,8 @@ fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) -> Option<How> {
     }
     if began {
         mark_ended(&result.map(|_| ()));
+    }
+    if began || put_in {
         wake();
     }
     how
@@ -369,7 +372,20 @@ fn run(plan: &Plan, why: Why, marked: bool, wake: &Wake) -> Option<How> {
 /// The folder holds the app's own FFmpeg, checked: the lookup runs it first from now on.
 fn installed(plan: &Plan, how: How) {
     sp_video::set_fetched_ffmpeg_checked(true);
+    if how != How::Already {
+        lock().put_in += 1;
+    }
     crate::applog::event("video", &format!("FFmpeg installed at {} ({})", plan.folder().display(), how.words()));
+}
+
+/// The FFmpeg that waits goes in its place once the older one is free ([`place_waiting`]), and the
+/// window is told: what the older one couldn't play is looked at again.
+fn place_later(plan: &Plan, wake: &Wake, pause: impl FnMut()) {
+    let say = |line: &str| crate::applog::event("video", line);
+    if place_waiting(plan, &say, pause) {
+        installed(plan, How::FetchedBefore);
+        wake();
+    }
 }
 
 /// Tries again, after each `pause`, to put the FFmpeg that waits in its place, until it is there
@@ -797,6 +813,7 @@ fn retried(mut rename: impl FnMut() -> std::io::Result<()>) -> std::io::Result<(
 pub struct Told {
     begun: u64,
     ended: u64,
+    put_in: u64,
     waiting: Vec<PathBuf>,
 }
 
@@ -875,11 +892,16 @@ impl crate::App {
         )
     }
 
-    /// A fetch began or ended: said in the notices, when FFmpeg was missing. Once FFmpeg is
+    /// Another FFmpeg is in place: the videos the one before couldn't play are looked at again. A fetch
+    /// began or ended: said in the notices, when FFmpeg was missing. Once FFmpeg is
     /// ready, the videos the operator added meanwhile go in the media bin, and a video on screen
     /// that couldn't play starts.
     pub(crate) fn tick_ffmpeg_fetch(&mut self) {
         let now = status();
+        if self.running.is_some() && now.put_in > self.ffmpeg_fetch.put_in {
+            self.ffmpeg_fetch.put_in = now.put_in;
+            self.look_at_refused_videos_again();
+        }
         let Some(running) = self.running.as_mut() else { return };
         let told = &mut self.ffmpeg_fetch;
         if now.begun > told.begun {
@@ -1347,6 +1369,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// However another FFmpeg comes in, the window hears of it, or a video the older one couldn't play
+    /// stays marked until the next start. (It counts in the run's own status, which other tests may move:
+    /// so only that it grew is looked at.)
+    #[test]
+    fn the_window_hears_of_another_ffmpeg_copied_in_or_put_in_later() {
+        let root = temp("window-hears");
+        let (base, beside) = (root.join("Local/SoftPresenter"), root.join("Desktop folder"));
+        let zip = good_zip();
+        let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&woken);
+        let wake: Wake = Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let wakes = || woken.swap(0, std::sync::atomic::Ordering::SeqCst);
+        // Copied from the package at a start.
+        package(&beside, FFMPEG);
+        older(&base.join("ffmpeg"));
+        let plan = Plan { beside: Some(beside), ..plan_for(&nobody(), &zip, &base) };
+        let before = status().put_in;
+        assert_eq!(run(&plan, Why::Start, false, &wake), Some(How::Copied));
+        assert!(status().put_in > before);
+        assert_eq!(wakes(), 1);
+        // There already at the next: nothing to tell.
+        assert_eq!(run(&plan, Why::Start, false, &wake), Some(How::Already));
+        assert_eq!(wakes(), 0);
+        // One that waited goes in later.
+        std::fs::rename(base.join("ffmpeg"), base.join("ffmpeg.next")).unwrap();
+        older(&base.join("ffmpeg"));
+        let before = status().put_in;
+        IN_USE.set(true);
+        place_later(&plan, &wake, || IN_USE.set(false));
+        assert!(status().put_in > before);
+        assert_eq!(wakes(), 1);
+        sp_video::set_fetched_ffmpeg_checked(false);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn one_an_earlier_version_left_waiting_never_goes_in() {
         let root = temp("left-waiting");
@@ -1484,7 +1543,7 @@ mod tests {
 
     #[test]
     fn a_fetch_waits_for_none_under_way_and_after_a_failure_only_for_an_added_video() {
-        let at = |phase: Phase| Status { phase, begun: 1, ended: 1, needed: true };
+        let at = |phase: Phase| Status { phase, begun: 1, ended: 1, needed: true, put_in: 0 };
         for why in [Why::Start, Why::Added, Why::Played] {
             assert!(at(Phase::Idle).may_begin(why));
             assert!(at(Phase::Ready).may_begin(why));
