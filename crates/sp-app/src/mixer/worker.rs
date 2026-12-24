@@ -526,7 +526,7 @@ pub(super) fn run(target: Target, mut mixer: Box<dyn Mixer>, timing: Timing, wir
                     trace,
                     opened,
                     known: HashSet::new(),
-                    silent: HashSet::new(),
+                    silent: HashMap::new(),
                     given_up: HashMap::new(),
                     recalled: opened,
                 };
@@ -613,7 +613,9 @@ struct Session<'a> {
     known: HashSet<Param>,
     /// The mutes it didn't answer for as this connection was read. It may never do so (the second of
     /// a stereo-linked pair), so what it says of one may be a hand on it even while a get is open.
-    silent: HashSet<Param>,
+    /// Each with what it last said of it, if no step or scene came since: a hand always changes that,
+    /// so the same again while a get is open is an answer, and the mute is taken out.
+    silent: HashMap<Param, Option<u16>>,
     /// When the gets were sent that weren't answered in time, and whose answers may still come,
     /// oldest first ([`Timing::late`]).
     given_up: HashMap<Param, VecDeque<Instant>>,
@@ -787,6 +789,9 @@ impl Session<'_> {
                     Some(Input::Bytes { epoch, bytes }) if epoch == self.epoch => {
                         for reading in self.take_in(&bytes) {
                             let Reading::Value { param: said, raw, value } = reading else { continue };
+                            if let Some(last) = self.silent.get_mut(&said) {
+                                *last = Some(raw);
+                            }
                             if said == param && !got {
                                 got = true;
                                 read.insert(said);
@@ -812,7 +817,7 @@ impl Session<'_> {
             } else {
                 self.given_up.entry(param).or_default().push_back(sent);
                 if matches!(param, Param::Mute(_)) {
-                    self.silent.insert(param);
+                    self.silent.insert(param, None);
                 }
             }
             if !self.timing.pace.is_zero() {
@@ -984,7 +989,7 @@ impl Session<'_> {
                             again = self.everything_after_a_scene(now);
                             settles = now + self.settling_time();
                             settled.clear();
-                            not_before_a_scene(&mut asked, &mut pending);
+                            not_before_a_scene(&mut asked, &mut pending, &mut self.silent);
                             self.say(Heard::SceneSent);
                         }
                         let Some((param, wanted)) = job.check else { continue };
@@ -995,6 +1000,9 @@ impl Session<'_> {
                             // What the desk has instead of it is asked for.
                             again.push_front((now, param));
                             continue;
+                        }
+                        if let Some(last) = self.silent.get_mut(&param) {
+                            *last = None;
                         }
                         // A get already sent for this value may be answered from before the step.
                         for ask in asked.get_mut(&param).into_iter().flatten() {
@@ -1031,7 +1039,7 @@ impl Session<'_> {
                                     again = self.everything_after_a_scene(now);
                                     settles = now + self.settling_time();
                                     settled.clear();
-                                    not_before_a_scene(&mut asked, &mut pending);
+                                    not_before_a_scene(&mut asked, &mut pending, &mut self.silent);
                                     self.say(Heard::Scene(number));
                                     continue;
                                 }
@@ -1044,13 +1052,17 @@ impl Session<'_> {
                                 // It answers one of the two, and the other's may still come.
                                 self.given_up.entry(param).or_default().push_back(ask.at);
                             }
+                            let last = self.silent.get_mut(&param).and_then(|last| last.replace(raw));
+                            if ask.is_some() && last == Some(raw) {
+                                self.silent.remove(&param);
+                            }
                             let mut not_taken = false;
                             let by = match ask {
                                 // An answer to a get sent before a step on it: maybe from before.
                                 Some(Ask { stale: true, .. }) => continue,
                                 Some(_) => {
                                     // Not known to answer for it: an answer, or a hand on it.
-                                    let silent = self.silent.contains(&param);
+                                    let silent = self.silent.contains_key(&param);
                                     if let Some(step) = pending.get_mut(&param) {
                                         if close(param, raw, step.wanted) {
                                             pending.remove(&param);
@@ -1124,8 +1136,16 @@ impl Session<'_> {
 }
 
 /// A scene was recalled: answers to the gets sent before it are passed over, and the steps sent
-/// before it aren't read back, as the scene may have changed what they set.
-fn not_before_a_scene(asked: &mut HashMap<Param, VecDeque<Ask>>, pending: &mut HashMap<Param, Pending>) {
+/// before it aren't read back, as the scene may have changed what they set, and what was last said
+/// of the `silent` mutes too.
+fn not_before_a_scene(
+    asked: &mut HashMap<Param, VecDeque<Ask>>,
+    pending: &mut HashMap<Param, Pending>,
+    silent: &mut HashMap<Param, Option<u16>>,
+) {
+    for last in silent.values_mut() {
+        *last = None;
+    }
     for ask in asked.values_mut().flatten() {
         ask.stale = true;
     }
