@@ -373,7 +373,6 @@
   "control.plan.screen.identify_off": "Quitar de cada pantalla su nombre.",
   "control.plan.screen.add_stage": "Añadir la pantalla del escenario {screen}.",
   "control.plan.screen.add_audience": "Añadir la pantalla del público {screen}.",
-  "control.plan.screen.add_stream": "Añadir la pantalla {screen} para la retransmisión, enviada por NDI. Las demás pantallas quedan como están.",
   "control.plan.screen.goes_nowhere": "No sale a ningún sitio hasta que se le diga adónde.",
   "control.plan.screen.goes_out": "Queda asignada a la salida indicada.",
   "control.plan.screen.waits": "El monitor indicado no está conectado ahora, así que la pantalla lo espera.",

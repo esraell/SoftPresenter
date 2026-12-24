@@ -2031,9 +2031,15 @@ fn quit_while_saves_stand_still(name: &'static str, with_a_song: bool) {
 #[test]
 fn the_docks_quit_waits_until_saves_that_stand_still_are_done() {
     let Some(run) = Run::new("the_docks_quit_waits_until_saves_that_stand_still_are_done") else { return };
+    let began = Instant::now();
+    // (Each of the three changes is answered after the 5 seconds a reply waits for its save.)
     let mut copy =
-        run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer"), ("SOFTPRESENTER_TERMINATE_AFTER", "10")]);
+        run.start(&[("SOFTPRESENTER_STANDS_STILL", "outputs,sources,mixer"), ("SOFTPRESENTER_TERMINATE_AFTER", "30")]);
     change_what_stands_still(&run, &copy);
+    // Asked to go while a reply waits for its save, the app sends it before it waits itself.
+    std::thread::sleep(Duration::from_millis(27_500).saturating_sub(began.elapsed()));
+    let late = copy.ok(&["mixer", "name", "2", "Choir"]);
+    assert_eq!(late.data["applied"], true, "the reply says it isn't saved{}", run.context());
     wait_until(&run, "macOS asked to terminate it", Duration::from_secs(30), || {
         run.log().contains("asking macOS to terminate the app")
     });
@@ -2045,7 +2051,7 @@ fn the_docks_quit_waits_until_saves_that_stand_still_are_done() {
     }
     std::fs::write(run.data.join("answers"), "").expect("the folder answers");
     copy.ended_within(Duration::from_secs(30)).assert_clean(&run);
-    for (name, words) in [("outputs", "127.0.0.1"), ("sources", "feed.json"), ("mixer", "Pastor")] {
+    for (name, words) in [("outputs", "127.0.0.1"), ("sources", "feed.json"), ("mixer", "Pastor"), ("mixer", "Choir")] {
         let text = std::fs::read_to_string(run.data.join(format!("{name}.json"))).expect("the file");
         assert!(text.contains(words), "{text}{}", run.context());
     }
@@ -24464,7 +24470,8 @@ fn a_phone_never_shows_another_psalm_than_the_one_it_looked_up() {
     // What can't be, said in the page's language, and in English to `sp`.
     let said = phone(&["bible", "text", "John 99:1"])["text"].as_str().unwrap_or_default().to_owned();
     assert!(said.contains("21") && !said.contains("chapters"), "in German: {said}");
-    copy.refused(&["bible", "text", "John 99:1"], "John has 21 chapters");
+    // The book is named as the one Bible in use names it, whichever language it was typed in.
+    copy.refused(&["bible", "text", "John 99:1"], "От Иоанна has 21 chapters.");
     // Without its mark, or without --show, it is no command.
     copy.refused(&["bible", "John 3:16", "--show", "--expect"], "--expect MARK");
     copy.refused(&["bible", "John 3:16", "--expect", &mark], "--expect MARK");
@@ -27744,8 +27751,13 @@ fn an_import_is_not_taken_back_while_a_song_pack_comes_in() {
     assert!(reply.ok, "{}{}", reply.text, run.context());
     assert!(words("Star 0000").contains("in the morning"), "it stayed{}", run.context());
     assert!(words("Listed import").contains("kept for Sunday"), "so did it{}", run.context());
+    // The newest import is the pack, the one before it Find's.
     copy.ok(&["songs", "find", "--undo"]);
+    assert!(lamps.iter().all(|title| words(title).contains("at church")), "as they were{}", run.context());
+    assert!(words("Star 0000").contains("in the morning"), "only the pack went{}", run.context());
+    copy.ok(&["songs", "find", "--undo", "2"]);
     copy.refused(&["song", "text", "Star 0000"], "");
+    assert!(words("Listed import").contains("kept for Sunday"), "it stays{}", run.context());
     copy.quit().assert_clean(&run);
 }
 
@@ -27824,7 +27836,11 @@ fn a_pack_whose_copying_panics_is_said_and_holds_nothing_up() {
     assert!(words("Lamp 0000").contains("at church"), "nothing of it came{}", run.context());
     copy.ok(&["song", "import", &packs[1], "--replace"]);
     assert!(words("Lamp 0000").contains("in the morning"), "the next came in{}", run.context());
+    // The newest import is the pack that came in, the one before it Find's: the one that didn't is none.
     copy.ok(&["songs", "find", "--undo"]);
+    assert!(words("Lamp 0000").contains("at church"), "as it was{}", run.context());
+    assert!(words("Star 0000").contains("in the morning"), "only the pack went{}", run.context());
+    copy.ok(&["songs", "find", "--undo", "2"]);
     copy.refused(&["song", "text", "Star 0000"], "");
     let quitted = copy.quit();
     assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());

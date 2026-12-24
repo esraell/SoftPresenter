@@ -63,9 +63,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
     the boxes in other rooms. A test picture on one screen is named with that screen. A screen
     switched off while another in the room shows is only named. The first audience screen in the list
-    is the room's own (the app's own screen for the stream only when there is no other): switched
-    off it is always something to look at, and so is any display while only an NDI stream goes out.
-    A screen that uses a part of its display is only named too, unless the part doesn't fit there;
+    is the room's own: switched off it is always something to look at, and so is any display while
+    only an NDI stream goes out. A screen that uses a part of its display is only named too, unless
+    the part doesn't fit there;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
     SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
     is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned
@@ -3912,25 +3912,6 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   themselves: one not opened yet (normally the slide thumbnails have opened it already) is
   opened meanwhile and the slide drawn again once it is there, within a few thousandths of a
   second; until then its words are drawn in fonts already opened, or left out.
-- **A screen for the stream, in one step.** Settings › Screens has a card for it beside Add a
-  screen (`sp screen add stream` does the same). It adds an audience screen called Stream, last
-  in the list, sent over NDI, see-through (straight), with its own theme, Over the camera: the
-  words low on the picture, each line on a dark band; a song in both its languages, a verse in
-  its first translation only, with its reference. Adding it, as any screen, has every screen
-  drawn again: a fade under way at that moment ends at its last picture. It shows
-  the slides, props and messages, not the media layer, announcements or VoxLive's captions, and
-  sends no sound. The other screens and the main theme are left as they are. A PDF page or a full picture on a slide does cover
-  the camera. The window the card opens gives the steps for OBS or another program with the
-  name the screen is sent under, and says how it stands (added, being received, all audience
-  screens off; after two minutes with nothing receiving it, it asks about the network and the
-  firewall). On a low window its middle scrolls, and Done stays in sight. Without NDI it opens
-  Install NDI's own window first, and adds the screen once NDI
-  is here. **Show a Test Line** puts "The words stand here" on that one NDI picture, for 30
-  seconds or until Take It Away, Clear All (from anywhere) or the window is closed. It takes the show's place there, so
-  anyone watching the stream sees it, as the window says beside the key while something receives
-  the screen, and no other screen or preview does. Opened again, the
-  window is for the last such screen, with Add Another. The theme is changed in Edit › Themes
-  like any other; the question that deletes it says that the stream uses it.
 - **See-through screens, for a church that streams.** An audience screen's Background can be
   Solid (as usual) or See-through: clear wherever nothing is drawn, for lower thirds over a
   camera, which a video switcher or streaming app lays the words over (the hint over the choice
@@ -5048,7 +5029,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `song arrangements SONG`, `song arrangement SONG use NAME|none`, `set NAME GROUP…`, `delete
   NAME`.
 - Screens and settings from the command line: `screen add audience|stage NAME [on display
-  NAME|window|ndi NAME|automatic]`, `screen add stream [NAME]`, `screen set SCREEN key=value…` (name, output, kind, layers,
+  NAME|window|ndi NAME|automatic]`, `screen set SCREEN key=value…` (name, output, kind, layers,
   colour, edges, theme, stage layout, background solid or see-through, alpha, key of another
   screen), `screen delete SCREEN --yes`; `settings` and `settings set
   key=value…` (transitions, the copyright line and CCLI licence, Continuous, the

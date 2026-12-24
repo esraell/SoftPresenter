@@ -572,7 +572,6 @@ mod tests {
         "object.build",
         "screen.add",
         "screen.add-ndi",
-        "screen.add-stream",
         "screen.set",
         "screen.set-ndi",
         "screen.voxlive",

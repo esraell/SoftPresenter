@@ -1046,7 +1046,7 @@ Refused before they reach the app, with words saying so (read as the app would r
   --json` lists it with `"kind": "ndi"`, `source`, `scaling`, `quality` and `sound`);
 - **a web page on a slide** (`slide web … URL`): a page runs its own scripts in the computer's
   web view, on the screens, so it is put up at the computer; `slide web SONG N off` is open;
-- **NDI**: `screen add … on ndi NAME`, `screen add stream`, `screen set … output=ndi:…`, and `screen set … on=on` for
+- **NDI**: `screen add … on ndi NAME`, `screen set … output=ndi:…`, and `screen set … on=on` for
   an NDI screen switched off (NDI sends to anyone on the network who asks, with no password);
   switching one off, or one already on, is open; `ndi` (`ndi status`) is the computer's only;
 - `song reload` without a song (reads every song again), and `status --wait`;
