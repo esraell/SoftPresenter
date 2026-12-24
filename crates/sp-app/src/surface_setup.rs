@@ -503,7 +503,7 @@ pub(crate) fn operator_present_mode(offered: &[wgpu::PresentMode]) -> wgpu::Pres
 }
 
 /// This is the app for Intel Macs.
-const INTEL_MAC: bool = cfg!(all(target_os = "macos", target_arch = "x86_64"));
+pub(crate) const INTEL_MAC: bool = cfg!(all(target_os = "macos", target_arch = "x86_64"));
 
 fn operator_present_mode_on(unsynced: bool, wayland: bool, offered: &[wgpu::PresentMode]) -> wgpu::PresentMode {
     if unsynced && offered.contains(&wgpu::PresentMode::Immediate) {

@@ -83,7 +83,7 @@ impl Pace {
         if self.known.is_none_or(|(_, asked)| now.saturating_duration_since(asked) >= REFRESH_ASKED_EVERY) {
             // A display that says nothing usable (0, on one that isn't real) is one that
             // doesn't say. From 20 Hz, so that a paced window is never passed over (`ASKED_WAIT`).
-            let said = (self.refresh)().filter(|refresh| (20_001..=1_000_000).contains(refresh));
+            let said = (self.refresh)().map(whole_rate).filter(|refresh| (20_001..=1_000_000).contains(refresh));
             // While it doesn't say (the window is shown on no display now), what it said last holds.
             self.known = said.or(before).map(|refresh| (refresh, now));
         }
@@ -97,10 +97,25 @@ impl Pace {
 
 /// Whether a screen's window set up with `mode` has its pictures paced here (see
 /// [`NextPicture::new`]): one whose surface never waits for its display, on any system, and
-/// every one on a Mac (`mac`). `asked` is the testing aid SOFTPRESENTER_SCREEN_PACE: 0 leaves a
-/// Mac's to the system, as it was, to compare the two on one computer with no new build.
-pub(super) fn paced_here(mode: wgpu::PresentMode, mac: bool, asked: Option<&str>) -> bool {
-    mode == wgpu::PresentMode::Mailbox || (mac && asked.is_none_or(|asked| asked.trim() != "0"))
+/// every one on an Intel Mac (`intel_mac`). `asked` is the testing aid SOFTPRESENTER_SCREEN_PACE:
+/// 0 leaves an Intel Mac's to the system, as it was, and 1 paces them on any computer, to compare
+/// the two on one with no new build.
+pub(super) fn paced_here(mode: wgpu::PresentMode, intel_mac: bool, asked: Option<&str>) -> bool {
+    mode == wgpu::PresentMode::Mailbox || asked.map_or(intel_mac, |asked| asked.trim() != "0")
+}
+
+/// The refresh to pace a window to, for one the window system tells (both in thousandths of a
+/// hertz). For a display whose mode doesn't say its rate, a Mac's comes with what follows the
+/// point cut off: 59 for 59.94, and for 59.99 too. Paced to that, a window would lose a picture
+/// a second of a video at the display's own rate. So one short of a rate displays have counts as
+/// that rate: 0.1 % too fast at most, where the display itself still paces the window.
+fn whole_rate(told: u32) -> u32 {
+    let next = told.saturating_add(1000);
+    if [24_000, 30_000, 48_000, 50_000, 60_000, 100_000, 120_000, 144_000, 240_000].contains(&next) {
+        next
+    } else {
+        told
+    }
 }
 
 /// For a window whose pictures are paced here (see [`NextPicture::new`]): how long to wait now
@@ -374,17 +389,49 @@ mod tests {
     }
 
     #[test]
-    fn a_macs_screens_are_paced_here_and_others_only_where_nothing_else_paces_them() {
+    fn an_intel_macs_screens_are_paced_here_and_others_only_where_nothing_else_paces_them() {
         use wgpu::PresentMode::{Fifo, Mailbox};
-        // A Mac's surface is asked to wait for its display, and gives pictures faster all the same.
-        assert!(paced_here(Fifo, true, None), "a Mac's");
-        // Windows and Linux under X11: the system's own wait paces them.
+        // An Intel Mac's surface is asked to wait for its display, and gives pictures faster all the same.
+        assert!(paced_here(Fifo, true, None), "an Intel Mac's");
+        // An Apple silicon Mac, Windows, and Linux under X11: the system's own wait paces them.
         assert!(!paced_here(Fifo, false, None), "one that waits for its display");
         assert!(paced_here(Mailbox, false, None), "a Wayland desktop's");
-        // The testing aid turns a Mac's off, and no other.
+        // The testing aid turns an Intel Mac's off, and any computer's on.
         assert!(!paced_here(Fifo, true, Some("0")));
-        assert!(paced_here(Fifo, true, Some("1")));
+        assert!(paced_here(Fifo, false, Some("1")));
         assert!(paced_here(Mailbox, false, Some("0")));
+    }
+
+    #[test]
+    fn a_window_is_never_paced_slower_than_its_display_refreshes() {
+        // What the window system tells, and what the display really does, in thousandths of a
+        // hertz. Those told in whole hertz are a Mac's whose display's mode says 0.
+        for (told, real) in [
+            (Some(0), 60_000),
+            (None, 60_000),
+            (Some(60_000), 60_000),
+            (Some(59_940), 59_940),
+            (Some(59_000), 59_940),
+            (Some(59_000), 59_998),
+            (Some(50_000), 50_000),
+            (Some(49_000), 49_990),
+            (Some(29_970), 29_970),
+            (Some(29_000), 29_970),
+            (Some(23_976), 23_976),
+            (Some(23_000), 23_976),
+            (Some(24_000), 24_000),
+        ] {
+            let began = Instant::now();
+            let (mut pace, mut now, mut pictures) = (Pace::new(move || told), began, 0_u32);
+            // A minute of pictures asked for the moment the one before was given.
+            while now < began + Duration::from_secs(60) {
+                now += pace.next(now).0;
+                pictures += 1;
+            }
+            let shown = real * 60 / 1000;
+            assert!(pictures >= shown, "told {told:?}: {pictures} pictures a minute, where {shown} are shown");
+            assert!(pictures <= shown + shown / 900 + 2, "told {told:?}: {pictures} pictures a minute for {shown}");
+        }
     }
 
     #[test]
