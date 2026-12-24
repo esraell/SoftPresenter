@@ -634,6 +634,19 @@
       { line(M.pl([other().id]), 'Delete Playlist').f(); const v = REMOTE.version; change({ playlists: pls().map(p => p.number === 3 ? { ...p, items: 5, rev: 'f2' } : p) }); s = await sent(() => click(button('Delete'))); ok('added to by somebody else while it was asked, it is counted on as it was, so the app refuses', s.length === 1 && s[0].expect.version === v); change({ playlists: pls() }); }
       change({ playlists: pls([{ front: false, items: 0, name: 'Sunday morning', number: 4, rev: 'e1', order_rev: rev }]) });
       line(M.pl([DOC.playlists[3].id]), 'Delete Playlist').f(); s = await sent(() => click(button('Delete'))); ok('two of one name: the number, with the order it was read in', words(s) === `playlist delete 4 --rev ${rev}`); change({ playlists: pls() });
+      // two whose names are the same to the letter (a rename at the computer allows it)
+      { const twin = (number, items, order_rev = rev) => ({ front: false, items, name: 'Friday', number, rev: `t${items}`, order_rev }), rev2 = '00bb00bb00bb00bb', base = pls().slice(0, 2), two = (a, b, r) => change({ playlists: [...base.map(p => ({ ...p, order_rev: r || rev })), twin(3, a, r), twin(4, b, r)] }), ids = () => DOC.playlists.slice(2).map(p => p.id);
+        two(2, 9); const [a, b] = ids(); ok('two playlists of one name are two on the page', a !== b);
+        line(M.pl([b]), 'Delete Playlist').f(); const says = q('#sheet .ui-sb').textContent; s = await sent(() => click(button('Delete')));
+        ok('Delete on the second deletes the second', words(s) === `playlist delete 4 --rev ${rev}`); ok('and the question said which of the two it is', /number 4 in the list; items in it: 9\./.test(says));
+        line(M.pl([b]), 'Rename').f(); s = await sent(() => type('Youth')); ok('Rename renames the second', words(s) === `playlist rename 4 to Youth --rev ${rev}`);
+        s = await sent(() => line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub.filter(i => i.t && i.t.startsWith('Friday'))[1].f()); ok('and a song goes into the second, whose line has its place in the list', line(M.song([HARB().song, frontPl().id, HK()]), 'Add to Playlist').sub.filter(i => i.t && i.t.startsWith('Friday')).map(i => i.t).join() === 'Friday · 3,Friday · 4' && words(s) === `playlist add ${P.items[1].id} to 4 --rev ${rev}`);
+        // the two change places while a menu is open, and while the question is
+        const menu = M.pl([b]); two(9, 2, rev2); s = await sent(() => line(menu, 'Delete Playlist').f()); ok('a menu opened before the order changed deletes neither, and says so', !s.length && !state.sheet && /changed since/.test(hint()));
+        s = await sent(() => { line(menu, 'Rename').f(); type('Youth'); }); ok('and what it renames is refused: the number goes with the order it was counted in', words(s) === `playlist rename 4 to Youth --rev ${rev}`); if (state.sheet) closeSheet();
+        two(2, 9); line(M.pl([ids()[1]]), 'Delete Playlist').f(); two(9, 2, rev2); s = await sent(() => click(button('Delete'))); ok('nor does a question opened before it', words(s) === `playlist delete 4 --rev ${rev}` && s[0].expect.version < REMOTE.version);
+        two(2, 9); const gone = ids()[1]; change({ playlists: [...base.map(p => ({ ...p, order_rev: rev2 })), twin(3, 2, rev2)] }); s = await sent(() => songsInto(gone, [HARB().song])); ok('one of the two deleted meanwhile: the other never gets its song', words(s) === `playlist add ${P.items[1].id} to 4 --rev ${rev}`);
+        change({ playlists: pls() }); }
       // somebody else changed it
       const moved = 'That changed since this page last showed it. Look again, then try.'; answer = { ok: false, code: 'changed', text: moved, data: { moved: ['playlist'] } };
       s = await sent(() => line(M.item([key(3)]), 'Move Up').f()); ok('moved by somebody else meanwhile, the app’s words say so and the page stays as the app has it', hint() === moved && made() === page0); answer = null;

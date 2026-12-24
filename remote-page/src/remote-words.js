@@ -721,7 +721,8 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Lieder, Bibliotheken und Einstellungen werden vorerst am Computer geändert. Den Gottesdienst fahren und Abläufe zusammenstellen kannst du von hier aus.",
-   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf."
+   "It is open now, so another playlist opens in its place.": "Er ist gerade geöffnet; an seiner Stelle öffnet sich ein anderer Ablauf.",
+   "That changed since this page last showed it. Look again, then try.": "Das hat sich geändert, seit diese Seite es zuletzt gezeigt hat. Sieh noch einmal nach und versuche es erneut."
   },
   "patterns": [
    {
@@ -938,6 +939,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "{1} Einträge nach unten",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Ein anderer Ablauf heißt genauso. Dieser ist Nummer {1} in der Liste; Einträge darin: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -1670,7 +1676,8 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Por ahora, las canciones, las bibliotecas y los ajustes se cambian en el ordenador. Llevar la presentación y ordenar las listas sí se puede desde aquí.",
-   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar."
+   "It is open now, so another playlist opens in its place.": "Ahora está abierta, así que se abre otra lista en su lugar.",
+   "That changed since this page last showed it. Look again, then try.": "Eso ha cambiado desde la última vez que se mostró en esta página. Vuelve a mirar e inténtalo de nuevo."
   },
   "patterns": [
    {
@@ -1887,6 +1894,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Bajar los {1}",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Otra lista se llama igual. Esta es la número {1}; elementos que contiene: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -2619,7 +2631,8 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Песни, библиотеки и настройки пока меняются за компьютером. Вести показ и составлять списки можно отсюда.",
-   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список."
+   "It is open now, so another playlist opens in its place.": "Сейчас он открыт, поэтому вместо него откроется другой список.",
+   "That changed since this page last showed it. Look again, then try.": "С тех пор, как страница показала эти данные, они изменились. Посмотрите ещё раз и попробуйте снова."
   },
   "patterns": [
    {
@@ -2836,6 +2849,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Переместить вниз ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Есть ещё один список с таким названием. Этот — номер {1} по порядку; пунктов в нём: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {
@@ -3568,7 +3586,8 @@ const REMOTE_WORDS = {
     "else": "Sunday Evening"
    },
    "Changing songs, libraries and settings is done at the computer for now. Running the show and arranging playlists work from here.": "Пісні, бібліотеки й налаштування поки що змінюють за компʼютером. Керувати служінням і складати списки можна звідси.",
-   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список."
+   "It is open now, so another playlist opens in its place.": "Зараз він відкритий, тому замість нього відкриється інший список.",
+   "That changed since this page last showed it. Look again, then try.": "Відтоді, як сторінка востаннє це показала, сталися зміни. Подивіться ще раз і спробуйте знову."
   },
   "patterns": [
    {
@@ -3785,6 +3804,11 @@ const REMOTE_WORDS = {
     "re": "^Move (\\d+) Down$",
     "to": "Перемістити нижче ({1})",
     "key": "left.item.move_down_many"
+   },
+   {
+    "re": "^Another playlist has the same name\\. This one is number (\\d+) in the list; items in it: (\\d+)\\.$",
+    "to": "Є ще один список із такою назвою. Цей — номер {1} за порядком; пунктів у ньому: {2}.",
+    "key": "page.playlist.which_of_two"
    }
   ],
   "keys": {

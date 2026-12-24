@@ -143,6 +143,9 @@ A.newLibrary = () => ask('New library', 'Name', '', v => mutate(() => { const l 
 /* ───────── what is done to the playlists ───────── */
 // Each change to a playlist is one of these, wherever it comes from: a menu, a drag, a key or the phone's page. Here they change the
 // sample; on a page that runs the app remote.js sends the app its command in place of each.
+const CHANGED_SINCE = 'That changed since this page last showed it. Look again, then try.';      // the app's own sentence for it
+// Two playlists can have one name (a rename at the computer allows it): then it takes the place in the list to say which is meant.
+const sameName = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase(), hasTwin = p => DOC.playlists.some(x => x !== p && sameName(x.name, p.name));
 const itemOf = it => ({ id: newId('it'), ...it });
 const afterOpen = (p = playlist()) => { const items = p.items, at = items.findIndex(i => i.id === state.openItem); return at < 0 ? items.length : at + 1; };      // right after the open item, else at the end
 function playlistNew(name) { mutate(() => { const p = { id: newId('pl'), name, items: [] }; DOC.playlists.push(p); state.src = { type: 'pl', id: p.id }; state.srcMenu = false; state.openItem = null; }); }
@@ -337,7 +340,7 @@ function songLook(s) { return [
 // to add it to the playlist its already in"); from a library, every playlist is offered.
 M.song = ([id, inPl, itemId]) => { const s = songById(id), pk = itemId && itemSel().includes(itemId) ? itemSel().map(x => (itemById(x) || {}).song).filter(Boolean) : [id]; return [
   DOC.playlists.every(p => p.id === inPl) ? { t: 'Add to New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, pk), newName({ placeholder: 'Sunday Evening' })) } :
-  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
+  { t: 'Add to Playlist', sub: [...DOC.playlists.filter(p => p.id !== inPl).map(p => ({ t: p.name + (hasTwin(p) ? ` · ${DOC.playlists.indexOf(p) + 1}` : '') + (p.items.some(x => x.song === id) ? ' · in it already' : ''), app: 'change', f: () => songsInto(p.id, pk) })), { sep: true },
     { t: 'New Playlist…', app: 'change', f: () => ask('New playlist', 'Name', '', v => playlistNewWith(v, [id]), newName({ placeholder: 'Sunday Evening' })) }] },
   { t: 'Libraries', sub: DOC.libraries.map(l => ({ t: l.name, on: l.songs.includes(id), f: () => mutate(() => { l.songs.includes(id) ? l.songs.splice(l.songs.indexOf(id), 1) : l.songs.push(id); }) })) },
   { sep: true },
