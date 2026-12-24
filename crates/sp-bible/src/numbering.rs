@@ -177,6 +177,9 @@ const AGAINST_BOTH: &[Pair] = &[
     pair("PSA", ((90, 1), 17), ((89, 2), 17), 1, Way::Both),
     // The Synodal has a verse more here, from the Greek: see [`stands_alone`].
     pair("PRO", ((13, 14), 25), ((13, 15), 26), 12, Way::Both),
+    // "Now to him that is of power to stablish you": after chapter 14 in the Synodal, but at the
+    // end of the letter in this Ukrainian Bible numbered as it.
+    pair("ROM", ((16, 25), 27), ((16, 25), 27), 3, Way::Both).between(Between::Text("ukronpu", &[])),
     // The basket let down from the window: one verse with 11:32 in the Synodal, but not in this
     // Ukrainian Bible numbered as it.
     pair("2CO", ((11, 33), 33), ((11, 33), 33), 1, Way::Both).between(Between::Text("ukronpu", &[])),
@@ -627,6 +630,16 @@ mod tests {
             assert_eq!(convert(at("EST", 1, verse), &syn, &kulish), at("EST", 1, verse));
         }
         assert_eq!(convert(at("2CO", 11, 33), &kjv, &ukrainian), at("2CO", 11, 33));
+        // It has the last verses of Romans at the end of the letter, as English Bibles have them.
+        let mut ukrainian = of_one_chapter(Numbering::Synodal, "ROM", 16, 27);
+        ukrainian.info.id = "ukronpu".to_owned();
+        for verse in 24..=27 {
+            assert_eq!(convert(at("ROM", 16, verse), &kjv, &ukrainian), at("ROM", 16, verse));
+            assert_eq!(convert(at("ROM", 16, verse), &ukrainian, &kjv), at("ROM", 16, verse));
+        }
+        for verse in 25..=27 {
+            assert_eq!(convert(at("ROM", 16, verse), &kjv, &syn), at("ROM", 14, verse - 1));
+        }
         assert_eq!(convert(at("2CO", 11, 33), &kjv, &syn), at("2CO", 11, 32));
     }
 

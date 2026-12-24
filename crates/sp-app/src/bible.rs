@@ -2749,6 +2749,39 @@ mod tests {
         }
     }
 
+    /// The new Ukrainian translation is numbered as the Synodal, but has the end of Romans where
+    /// English Bibles have it.
+    #[test]
+    fn romans_16_is_whole_where_a_bible_numbered_as_the_synodal_has_its_end_there() {
+        use sp_bible::Numbering::{English, Synodal};
+        let mut shelf = Shelf::shipped();
+        let kjv = shelf.get(shelf.position("kjv").unwrap()).unwrap();
+        let info = sp_bible::Info {
+            id: "ukronpu".to_owned(),
+            language: "uk".to_owned(),
+            numbering: Synodal,
+            ..kjv.info.clone()
+        };
+        let lines: Vec<String> = (14..=16)
+            .zip([23, 33, 27])
+            .flat_map(|(chapter, last)| (1..=last).map(move |verse| format!("ROM {chapter}:{verse} Words for a test.")))
+            .collect();
+        let ukrainian = Bible::from_verse_lines(info, &lines.join("\n"), str::to_owned);
+        let both = [&ukrainian, kjv.as_ref()];
+        for (typed, start, end) in [
+            ("Romans 16", (16, 1), (16, 27)),
+            ("Romans 16:25-27", (16, 25), (16, 27)),
+            ("Romans 14", (14, 1), (14, 23)),
+        ] {
+            let typed = parse_reference_in(typed, "en").unwrap();
+            for (from, to) in [(English, Synodal), (Synodal, English)] {
+                let range = renumber(typed, from, to, &both);
+                assert_eq!((range.start.chapter, range.start.verse), start, "{typed:?}");
+                assert_eq!((range.end.chapter, range.end.verse), end, "{typed:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_typed_verse_is_held_in_its_chapter_before_renumbering() {
         use sp_bible::Numbering::English;
