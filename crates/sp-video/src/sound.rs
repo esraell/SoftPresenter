@@ -1586,7 +1586,8 @@ pub(crate) mod tests {
     /// refuse to open, and what each has played.
     #[derive(Default)]
     struct Outputs {
-        /// The longest its outputs weren't played for, between two goes of [`Fake::play_on`].
+        /// The longest its outputs weren't played for between two goes of [`Fake::play_on`], the
+        /// computer being busy: how long the sound took to be read isn't in it.
         longest_wait: Duration,
         default: Option<u32>,
         refuse: Vec<u32>,
@@ -1728,9 +1729,9 @@ pub(crate) mod tests {
         pub(crate) fn play_on(&self, stop: &AtomicBool) {
             let mut before = Instant::now();
             while !stop.load(Ordering::Relaxed) {
+                let waited = before.elapsed();
                 let mut outputs = self.outputs();
-                let now = Instant::now();
-                outputs.longest_wait = outputs.longest_wait.max(now - std::mem::replace(&mut before, now));
+                outputs.longest_wait = outputs.longest_wait.max(waited);
                 let mut heard = Vec::new();
                 for open in outputs.open.iter_mut().filter(|open| !open.dead) {
                     let due = (open.at.elapsed().as_secs_f64() * f64::from(open.form.rate)) as u64;
@@ -1743,6 +1744,7 @@ pub(crate) mod tests {
                 }
                 outputs.heard.extend(heard);
                 drop(outputs);
+                before = Instant::now();
                 std::thread::sleep(Duration::from_millis(5));
             }
         }

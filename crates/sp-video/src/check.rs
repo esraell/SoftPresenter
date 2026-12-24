@@ -207,7 +207,8 @@ mod tests {
         dir
     }
 
-    /// Makes a file with FFmpeg; `false`, said, where there is none, or none with the encoder.
+    /// Makes a file with FFmpeg; `false`, said, where there is none, or it can't: the app's own has
+    /// neither the pictures made up here nor the encoders.
     fn made(what: &str, file: &Path, args: &[&str]) -> bool {
         let Some(ffmpeg) = crate::ffmpeg_program() else {
             crate::skipped(&format!("FFmpeg isn't on this computer: {what} wasn't checked"));
@@ -217,7 +218,7 @@ mod tests {
         command.args(["-v", "error", "-y"]).args(args).arg(file).stdin(std::process::Stdio::null());
         let made = command.output().expect("FFmpeg runs");
         let said = String::from_utf8_lossy(&made.stderr);
-        if said.contains("Unknown encoder") {
+        if said.contains("Unknown encoder") || said.contains("Unknown input format") {
             crate::skipped_in_part(&format!("this computer's FFmpeg can't make {}: {what}", file.display()));
             return false;
         }

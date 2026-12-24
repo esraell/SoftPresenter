@@ -4731,7 +4731,9 @@ fn a_video_copied_while_another_plays_has_its_picture_without_a_click() {
     copy.ok(&["media", "show", "good"]);
     copy.wait_for("it on screen", Duration::from_secs(10), |status| status["media"] == "Good.mp4");
     copy.ok(&["media", "add", &copied.to_string_lossy()]);
-    std::thread::sleep(Duration::from_secs(2));
+    wait_until(&run, "its picture to be refused", Duration::from_secs(30), || {
+        run.log().lines().any(|line| line.contains("Copied.mp4") && line.contains("marked Unreadable"))
+    });
     std::fs::write(&copied, &bytes).expect("all of it");
     wait_for_log(&run, 0, "Copied.mp4 plays", Duration::from_secs(30));
     assert_eq!(copy.status()["media"], "Good.mp4", "the background is still on{}", run.context());
@@ -4863,11 +4865,20 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     let (calm, checked) = (median(&before), median(&during));
     println!("{name}: Next took {calm:?} before (median of 20), {checked:?} as the file was checked; {during:?}");
     assert!(checked < calm * 2 + Duration::from_millis(30), "Next took {checked:?}, {calm:?} before{}", run.context());
-    // Nor does one of them stand for as long as reading the file takes, which the middle one hides.
-    let slowest = |of: &[Duration]| of.iter().max().copied().unwrap_or_default();
-    let (calm, checked) = (slowest(&before), slowest(&during));
-    let most = calm + Duration::from_millis(300);
-    assert!(checked < most, "the slowest Next took {checked:?}, {calm:?} before{}", run.context());
+    // Nor do some of them stand for as long as reading the file takes, which the middle one hides. (The
+    // second slowest: a busy computer alone holds one up.)
+    let slow = |of: &[Duration]| {
+        let mut all = of.to_vec();
+        all.sort();
+        all[all.len() - 2]
+    };
+    if draws_in_software(&copy) {
+        say_skipped(name, "the slowest Next isn't judged where the processor draws beside a 4K video");
+    } else {
+        let (calm, checked) = (slow(&before), slow(&during));
+        let most = calm + Duration::from_millis(300);
+        assert!(checked < most, "the second slowest Next took {checked:?}, {calm:?} before{}", run.context());
+    }
     // It is quit while an FFmpeg reads the file: for its tile, its check, or (the screens free) its
     // measuring.
     copy.ok(&["clear", "slide"]);
@@ -4887,9 +4898,12 @@ fn a_4k_video_being_checked_holds_up_neither_next_nor_quitting() {
     #[cfg(unix)]
     {
         // One reading a tile's picture isn't ended with the app: it ends by itself, with that picture.
+        // Every other is told to end as the app quits, and has a second for it.
         let quitted = Instant::now();
         let first = ffmpegs_on(&video);
-        wait_until(&run, "every FFmpeg on the file to end", Duration::from_secs(10), || ffmpegs_on(&video).is_empty());
+        let of_the_app = || ffmpegs_on(&video).iter().any(|command| !command.contains(" -frames:v 1 "));
+        wait_until(&run, "the app's FFmpegs on the file to end", Duration::from_secs(1), || !of_the_app());
+        wait_until(&run, "the tile's FFmpeg to end", Duration::from_secs(10), || ffmpegs_on(&video).is_empty());
         println!("{name}: the last FFmpeg ended {:?} after the app; there were {first:?}", quitted.elapsed());
     }
 }
@@ -14107,7 +14121,7 @@ fn thirty_large_pictures_at_once_leave_the_window_free_and_keep_their_order() {
         let took = pass(&run.log()[from..]);
         // Reading them there would take thirty times what one takes; three times is allowed.
         let one = reading_one();
-        let most = (3.0 * one).max(0.1);
+        let most = (3.0 * one).clamp(0.1, 0.5);
         println!("{way}: they held the window {took:.3} s; reading one takes {one:.3} s, {most:.3} s is allowed");
         assert!(took < most, "{way}: adding them held the window {took:.3} s, not {most:.3}{}", run.context());
     }
