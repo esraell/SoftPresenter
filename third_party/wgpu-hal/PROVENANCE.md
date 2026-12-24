@@ -26,7 +26,8 @@ here.
 ## What was changed
 
 Marked `SoftPresenter:` in the source: in the Metal layer (`src/metal`), for the reason above,
-and in the OpenGL layer (`src/gles`), under its own heading below. Removed from the published
+and in the OpenGL layer (`src/gles`) and the Vulkan layer (`src/vulkan`), each under its own
+heading below. Removed from the published
 crate: `Cargo.lock`, `Cargo.toml.orig` and `.cargo-ok`. One file of the published
 crate has Windows line endings (`src/vulkan/descriptor.rs`); git keeps it with Unix ones, as the
 repository's settings say, and it is otherwise unchanged.
@@ -108,7 +109,35 @@ the changes add none.
   end-to-end tests of a slow OpenGL driver use it (`crates/sp-app/tests/e2e.rs`). It goes with
   this copy.
 
+## The Vulkan layer
+
+- **`src/vulkan/swapchain/native.rs`, a late picture is not a lost device:** on Windows this
+  layer takes a window's next picture first and then waits for the fence that says the picture
+  is ready. When that wait ran out (wgpu-core gives it a second), the published crate called it
+  an unexpected error, after which wgpu-core counts the whole graphics device as lost: one
+  picture over a second late, behind long work on the GPU, ended all drawing in every window.
+  Now the asking ends with a timeout. The picture stays taken, its fence and semaphore pending,
+  and the next asking waits for that same one: taking another would hand Vulkan a fence and a
+  semaphore still in use, which it forbids. It is wgpu's issue 9029
+  (<https://github.com/gfx-rs/wgpu/issues/9029>), mended in its pull request 11000
+  (<https://github.com/gfx-rs/wgpu/pull/11000>, merged on 6 December 2026, in no release on
+  23 December: 31.0.1 is older).
+- **One difference from that pull request:** as a window's surface is set up again or let go,
+  wgpu waits for such a fence for ever. That may be the window's own thread, and the fence comes
+  from the window system, so here it is waited for a second at most. If it still hasn't come, the
+  fence and its semaphore are left undestroyed, as they may still be in use, and the log's
+  `warn` level says so.
+- The waits that end too late in the DirectX 12 and Metal layers were never taken for a lost
+  device, and are as published.
+
+The change adds no `unsafe` block, and one call (the wait for the fence as the surface is let
+go) in the block that destroyed the fence.
+
 ## Checked
+
+The mapping of the wait's results has a test, `a_late_picture_is_not_a_lost_device`
+(`cargo test -p wgpu-hal --lib --features vulkan a_late_picture`, from the workspace; the
+workspace's own test run leaves it out).
 
 On the Mac mini of 2014 (Intel Iris 5100, macOS 11.6, build 20G165): the device is made, every compute
 pipeline the app builds is accepted (wgpu's own, Vello's last stage with a workgroup of 64,
@@ -141,6 +170,7 @@ on an Intel HD Graphics 5500 itself.
 
 As for `third_party/naga`: when wgpu takes a fix for issue 5827, drop both copies, but only
 once the wgpu taken waits at least as long for the OpenGL context on Windows (`wgl.rs`) and
-can tell of a long wait; or with these changes carried over to it. The testing aid goes with
+can tell of a long wait, and has pull request 11000 (Vulkan, above); or with these changes
+carried over to it. The testing aid goes with
 the copy, and with it the end-to-end tests that use it; the app's call to
 `tell_long_context_waits` goes too, or is moved to what wgpu gives instead.

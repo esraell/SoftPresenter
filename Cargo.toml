@@ -79,7 +79,8 @@ smithay-clipboard = { path = "third_party/smithay-clipboard" }
 # naga 30.0.2 and wgpu-hal 30.0.2 (the shader translator and the layer over each system's graphics
 # of the graphics library), so that Intel's graphics on a Mac are sent compute shaders their
 # compiler takes, and so that on Windows a thread drawing through OpenGL waits for a slow driver
-# instead of taking the wait for a deadlock: third_party/naga/PROVENANCE.md and
+# instead of taking the wait for a deadlock, and a window's picture that comes over a second late
+# through Vulkan is not taken for a lost graphics device: third_party/naga/PROVENANCE.md and
 # third_party/wgpu-hal/PROVENANCE.md say why.
 naga = { path = "third_party/naga" }
 wgpu-hal = { path = "third_party/wgpu-hal" }

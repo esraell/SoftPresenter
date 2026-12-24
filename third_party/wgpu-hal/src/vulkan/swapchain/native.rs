@@ -294,6 +294,7 @@ impl Surface for NativeSurface {
             device: Arc::clone(&device.shared),
             images,
             fence,
+            acquired: None,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
@@ -319,6 +320,10 @@ pub(crate) struct NativeSwapchain {
     images: Vec<vk::Image>,
     /// Fence used to wait on the acquired image.
     fence: Option<vk::Fence>,
+    /// SoftPresenter: an image acquired whose `fence` had not come when the wait for it ran
+    /// out: its index, and whether it was suboptimal. The next acquire waits for it on, and
+    /// takes no other.
+    acquired: Option<(u32, bool)>,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission
@@ -391,12 +396,38 @@ impl Swapchain for NativeSwapchain {
             };
         };
 
+        // SoftPresenter: the acquire semaphore of an image whose fence never came, if any.
+        let mut still_in_use = None;
         if let Some(fence) = self.fence {
-            unsafe { device.shared.raw.destroy_fence(fence, None) }
+            unsafe {
+                // SoftPresenter: one still to come for an acquired image is waited for as an
+                // acquire waits, a second at most: this may be the thread the window itself needs.
+                // The fence and the semaphore handed over with it must not be destroyed while they
+                // are in use, so if it doesn't come both are left for as long as the device lives.
+                // (With a device that was lost the wait ends in an error, and both may go.)
+                if self.acquired.take().is_some()
+                    && matches!(
+                        fence_came(device.shared.raw.wait_for_fences(
+                            &[fence],
+                            true,
+                            1_000_000_000
+                        )),
+                        Ok(false)
+                    )
+                {
+                    log::warn!("An acquired image's fence did not come: it is left undestroyed");
+                    still_in_use = Some(self.next_acquire_index);
+                } else {
+                    device.shared.raw.destroy_fence(fence, None);
+                }
+            }
         }
 
         // We cannot take this by value, as the function returns `self`.
-        for semaphore in self.acquire_semaphores.drain(..) {
+        for (index, semaphore) in self.acquire_semaphores.drain(..).enumerate() {
+            if still_in_use == Some(index) {
+                continue;
+            }
             let arc_removed = Arc::into_inner(semaphore).expect(
                 "Trying to destroy a SwapchainAcquireSemaphore that is still in use by a SurfaceTexture",
             );
@@ -444,67 +475,78 @@ impl Swapchain for NativeSwapchain {
             .try_lock()
             .expect("Failed to lock a SwapchainSemaphores.");
 
-        // Wait for all commands writing to the previously acquired image to
-        // complete.
-        //
-        // Almost all the steps in the usual acquire-draw-present flow are
-        // asynchronous: they get something started on the presentation engine
-        // or the GPU, but on the CPU, control returns immediately. Without some
-        // sort of intervention, the CPU could crank out frames much faster than
-        // the presentation engine can display them.
-        //
-        // This is the intervention: if any submissions drew on this image, and
-        // thus waited for `locked_swapchain_semaphores.acquire`, wait for all
-        // of them to finish, thus ensuring that it's okay to pass `acquire` to
-        // `vkAcquireNextImageKHR` again.
-        let completed = self.device.wait_for_fence(
-            fence,
-            acquire_semaphore_guard.previously_used_submission_index,
-            timeout_ns,
-        )?;
-        if !completed {
-            return Err(crate::SurfaceError::Timeout);
-        }
-
-        let acquire_fence = self.fence.unwrap_or_else(vk::Fence::null);
-
-        // will block if no image is available
-        let (index, suboptimal) = match unsafe {
-            profiling::scope!("vkAcquireNextImageKHR");
-            self.functor.acquire_next_image(
-                self.raw,
+        // SoftPresenter: an image acquired before, whose fence was still to come, is waited for
+        // below, and no other is acquired.
+        let (index, suboptimal) = if let Some(acquired) = self.acquired {
+            acquired
+        } else {
+            // Wait for all commands writing to the previously acquired image to
+            // complete.
+            //
+            // Almost all the steps in the usual acquire-draw-present flow are
+            // asynchronous: they get something started on the presentation engine
+            // or the GPU, but on the CPU, control returns immediately. Without some
+            // sort of intervention, the CPU could crank out frames much faster than
+            // the presentation engine can display them.
+            //
+            // This is the intervention: if any submissions drew on this image, and
+            // thus waited for `locked_swapchain_semaphores.acquire`, wait for all
+            // of them to finish, thus ensuring that it's okay to pass `acquire` to
+            // `vkAcquireNextImageKHR` again.
+            let completed = self.device.wait_for_fence(
+                fence,
+                acquire_semaphore_guard.previously_used_submission_index,
                 timeout_ns,
-                acquire_semaphore_guard.acquire,
-                acquire_fence,
-            )
-        } {
-            // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
-            // See the comment in `Queue::present`.
-            #[cfg(target_os = "android")]
-            Ok((index, _)) => (index, false),
-            #[cfg(not(target_os = "android"))]
-            Ok(pair) => pair,
-            Err(error) => {
-                return match error {
-                    vk::Result::TIMEOUT => Err(crate::SurfaceError::Timeout),
-                    vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR => {
-                        Err(crate::SurfaceError::Outdated)
-                    }
-                    vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
-                };
+            )?;
+            if !completed {
+                return Err(crate::SurfaceError::Timeout);
+            }
+
+            let acquire_fence = self.fence.unwrap_or_else(vk::Fence::null);
+
+            // will block if no image is available
+            match unsafe {
+                profiling::scope!("vkAcquireNextImageKHR");
+                self.functor.acquire_next_image(
+                    self.raw,
+                    timeout_ns,
+                    acquire_semaphore_guard.acquire,
+                    acquire_fence,
+                )
+            } {
+                // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
+                // See the comment in `Queue::present`.
+                #[cfg(target_os = "android")]
+                Ok((index, _)) => (index, false),
+                #[cfg(not(target_os = "android"))]
+                Ok(pair) => pair,
+                Err(error) => {
+                    return match error {
+                        vk::Result::TIMEOUT => Err(crate::SurfaceError::Timeout),
+                        vk::Result::NOT_READY | vk::Result::ERROR_OUT_OF_DATE_KHR => {
+                            Err(crate::SurfaceError::Outdated)
+                        }
+                        vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
+                        // We don't use VK_EXT_full_screen_exclusive
+                        // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+                        other => Err(map_host_device_oom_and_lost_err(other).into()),
+                    };
+                }
             }
         };
 
         if let Some(fence) = self.fence {
             unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
-                self.device
-                    .raw
-                    .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                let waited = self.device.raw.wait_for_fences(&[fence], true, timeout_ns);
+                // SoftPresenter: the image is ours and not ready yet. The published crate
+                // takes this for a fault of the device, which wgpu-core then counts as lost,
+                // with everything drawn with it, for one picture that came late.
+                if !fence_came(waited)? {
+                    self.acquired = Some((index, suboptimal));
+                    return Err(crate::SurfaceError::Timeout);
+                }
+                self.acquired = None;
 
                 self.device
                     .raw
@@ -677,6 +719,16 @@ impl NativeSwapchain {
     /// Get the set of present semaphores that should be used with the given image index.
     fn get_present_semaphores(&self, index: u32) -> Arc<Mutex<SwapchainPresentSemaphores>> {
         self.present_semaphores[index as usize].clone()
+    }
+}
+
+/// SoftPresenter: whether the fence of an acquired image came in the time given. A wait that ran
+/// out is an answer, not a fault of the device.
+fn fence_came(waited: ash::prelude::VkResult<()>) -> Result<bool, crate::DeviceError> {
+    match waited {
+        Ok(()) => Ok(true),
+        Err(vk::Result::TIMEOUT) => Ok(false),
+        Err(other) => Err(map_host_device_oom_and_lost_err(other)),
     }
 }
 
@@ -933,5 +985,22 @@ impl<'a> SwapchainSubmissionSemaphoreGuard for NativeSwapchainSubmissionSemaphor
         self.present_semaphores_guard
             .get_submit_signal_semaphore(device)
             .map(SemaphoreType::Binary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SoftPresenter: wgpu-core counts the device as lost at any error of the device, so a wait
+    /// that ran out must not be one.
+    #[test]
+    fn a_late_picture_is_not_a_lost_device() {
+        use crate::DeviceError::{Lost, OutOfMemory};
+        assert_eq!(fence_came(Ok(())), Ok(true));
+        assert_eq!(fence_came(Err(vk::Result::TIMEOUT)), Ok(false));
+        assert_eq!(fence_came(Err(vk::Result::ERROR_DEVICE_LOST)), Err(Lost));
+        let full = vk::Result::ERROR_OUT_OF_DEVICE_MEMORY;
+        assert_eq!(fence_came(Err(full)), Err(OutOfMemory));
     }
 }

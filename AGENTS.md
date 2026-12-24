@@ -350,8 +350,11 @@ process, and nextest gives each test a process of its own). One test alone:
   that Intel's graphics on a Mac are sent compute shaders their compiler takes, and, in
   wgpu-hal, so that a thread drawing through OpenGL on Windows waits 6 seconds for the one
   context the threads share, not 1, as a slow driver's compile needs, tells the app of
-  each wait over a second for the log, and never panics again while a panic unwinds it) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
-  into the systems' graphics), and changes made to them here add none. The owner agreed to
+  each wait over a second for the log, and never panics again while a panic unwinds it, and so
+  that a window's picture over a second late through Vulkan on Windows is asked for again instead
+  of the graphics device being taken for lost, wgpu's issue 9029, mended in its pull request 11000
+  but in no release yet) are not workspace crates either; naga has no `unsafe` code, wgpu-hal carries its own throughout (calls
+  into the systems' graphics), and changes made to them here add no `unsafe` block. The owner agreed to
   carrying them, with wgpu-hal's `unsafe` code of its own, on 2026-11-28. wgpu has the fault as
   its issue 5827, with a fix proposed in its pull request 10731, and the short wait as its issue
   5299; the copies go when wgpu releases a fix for both, and the app's call for the long waits
