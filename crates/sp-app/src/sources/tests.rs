@@ -247,6 +247,30 @@ fn the_same_answer_again_says_that_the_values_still_hold() {
     assert_eq!(run(vec![total(), renamed]), [raised()]);
 }
 
+/// A field its document no longer has is said, while the rest goes on: its value stays as it
+/// was, and "not modified" doesn't take the trouble back. A document that has it again does.
+#[test]
+fn a_field_no_longer_sent_is_said_and_the_rest_goes_on() {
+    let both = |raised: u32| {
+        http("200 OK", &[("ETag", "\"v1\"")], format!(r#"{{"raised": {raised}, "goal": 5000}}"#).as_bytes())
+    };
+    let renamed = http("200 OK", &[("ETag", "\"v2\"")], br#"{"total": 30, "goal": 6000}"#);
+    let answers = vec![both(10), renamed, http("304 Not Modified", &[], b""), both(40)];
+    let (port, _heads) = serve(answers);
+    let mut config = SourceConfig::new("fund", Kind::Fetch, &format!("http://127.0.0.1:{port}/"));
+    config.map = vec![rule("raised", "fund.raised"), rule("goal", "fund.goal")];
+    let (values, states) = all(&run_here(config, TestClock::stopping_after(4), Limits::USUAL));
+    let raised = |n: u32| ("fund.raised".to_owned(), json!(n));
+    let goal = |n: u32| ("fund.goal".to_owned(), json!(n));
+    assert_eq!(values, [vec![raised(10), goal(5000)], vec![goal(6000)], vec![raised(40), goal(5000)]]);
+    let said: Vec<_> = states.iter().map(|state| (state.phase, state.error)).collect();
+    assert_eq!(
+        said,
+        [(Phase::Connecting, None), (Phase::Live, None), (Phase::Live, Some(Trouble::Missing(1))), (Phase::Live, None)]
+    );
+    assert_eq!(Trouble::Missing(1).code(), "fields_missing");
+}
+
 /// A file nobody writes to still holds.
 #[test]
 fn an_unchanged_file_says_that_its_values_still_hold() {

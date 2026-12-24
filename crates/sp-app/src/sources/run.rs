@@ -6,6 +6,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::config::{Kind, SourceConfig};
+use super::mapping::Picked;
 use super::net;
 use super::{Paths, Phase, SourceState, Trouble, ValueSink};
 use crate::pictures::remote::LocalCheck;
@@ -147,6 +148,8 @@ pub struct Ctx {
     /// Where the values that still hold went: the last document's, or for a stream, whose events
     /// may each set a part, every one's.
     holding: Paths,
+    /// How many fields the last document didn't have.
+    missing: usize,
     /// When they were last said to hold.
     said_good: Option<Instant>,
 }
@@ -169,6 +172,7 @@ impl Ctx {
             sent_state: None,
             last_batch: None,
             holding: Paths::default(),
+            missing: 0,
             said_good: None,
         }
     }
@@ -207,7 +211,7 @@ impl Ctx {
     /// values. While all is well with it, those it sent still hold.
     pub fn heard(&mut self) {
         self.state.last_contact = Some(self.clock.wall());
-        if self.state.phase == Phase::Live && self.state.error.is_none() {
+        if self.state.phase == Phase::Live && matches!(self.state.error, None | Some(Trouble::Missing(_))) {
             self.still_good();
         }
     }
@@ -223,6 +227,24 @@ impl Ctx {
         self.gate.emit(|| sink.still_good(name, &self.holding, at));
     }
 
+    /// A whole document, mapped: its values, and trouble if fields weren't in it. (A stream's
+    /// messages may each carry a part, so there a field missing is no trouble.)
+    pub fn document(&mut self, picked: Picked) {
+        self.missing = picked.missing.len();
+        self.values(picked.batch);
+        self.answers();
+    }
+
+    /// The same document as the last.
+    pub fn not_modified(&mut self) {
+        self.heard();
+        self.answers();
+    }
+
+    fn answers(&mut self) {
+        self.live((self.missing > 0).then_some(Trouble::Missing(self.missing)));
+    }
+
     pub fn connecting(&mut self) {
         self.state.phase = Phase::Connecting;
         self.send_state();
@@ -232,7 +254,7 @@ impl Ctx {
     pub fn live(&mut self, trouble: Option<Trouble>) {
         self.state.phase = Phase::Live;
         self.state.error = trouble;
-        if trouble.is_none() {
+        if matches!(trouble, None | Some(Trouble::Missing(_))) {
             self.state.failures = 0;
             self.still_good();
         }

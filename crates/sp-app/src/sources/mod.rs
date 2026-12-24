@@ -154,6 +154,9 @@ pub enum Trouble {
     Idle,
     /// The file couldn't be read.
     NoFile,
+    /// It answers well, but this many of the fields its mapping takes weren't in its document.
+    /// Their values keep what they had.
+    Missing(usize),
     /// Any other network trouble.
     Network,
 }
@@ -174,6 +177,7 @@ impl Trouble {
             Trouble::Closed => "closed".to_owned(),
             Trouble::Idle => "idle".to_owned(),
             Trouble::NoFile => "no_file".to_owned(),
+            Trouble::Missing(_) => "fields_missing".to_owned(),
             Trouble::Network => "network".to_owned(),
         }
     }
@@ -206,6 +210,11 @@ impl Trouble {
             Trouble::Closed => t("sources.trouble.closed", "It closed the connection.").to_owned(),
             Trouble::Idle => t("sources.trouble.idle", "Nothing came from it for too long.").to_owned(),
             Trouble::NoFile => t("sources.trouble.no_file", "The file couldn't be read.").to_owned(),
+            Trouble::Missing(count) => tf(
+                "sources.trouble.missing",
+                "Fields not found in what it sent: {count}.",
+                &[("count", &count.to_string())],
+            ),
             Trouble::Network => t("sources.trouble.network", "The connection failed.").to_owned(),
         }
     }
