@@ -12908,6 +12908,14 @@ pub mod tests {
         };
         assert_eq!(*library_counts(&show, &mut state), [2, 0]);
         assert_eq!(state.libraries[0], hymns, "it still names them");
+        // Drawn on its row in the chooser, All Presentations' three on its own.
+        let ctx = styled();
+        let output = drawn(&ctx, vec![], |ui| chooser(ui, &show, &mut state));
+        let row = place_of(&output, "Hymns").expect("the library's row").y;
+        let number = place_of(&output, "2").expect("the number of its presentations").y;
+        assert!((number - row).abs() < CHOOSER_ROW / 2.0, "{number} beside {row}");
+        assert_eq!(place_of(&output, "4"), None, "nor those it only names");
+        output.drop_without_applying_deltas();
         // The file of one of them came, from another computer.
         show.add_presentation(song("Later"));
         state.song_keys.push("later".to_owned());
