@@ -30,7 +30,7 @@ use crate::find_songs::{Ended, Limits, MOST_DEPTH, Marks};
 use crate::i18n::{count, t, tf};
 
 /// How far the look goes, at most: it ends by itself before it is waited for no longer.
-pub const LIMITS: Limits = Limits { entries: 200_000, time: Duration::from_secs(18) };
+pub const LIMITS: Limits = Limits { entries: 200_000, time: Duration::from_secs(18), ..Limits::NORMAL };
 /// How long the look is waited for, at most.
 pub const WAIT: Duration = Duration::from_secs(20);
 /// How long a look waits for the one before it to end, at most.

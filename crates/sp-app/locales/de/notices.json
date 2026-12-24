@@ -537,7 +537,7 @@
   "notices.import.why.not_songbook": "kein SoftProjector-Liederbuch, das SoftPresenter lesen kann",
   "notices.import.why.no_songs": "enthält keine Lieder",
   "notices.import.why.none_read": ["in {n} Lieddatei ist nichts, was SoftPresenter übernehmen kann", "in {n} Lieddateien ist nichts, was SoftPresenter übernehmen kann"],
-  "notices.import.why.open_elsewhere": "in EasyWorship geöffnet oder war es beim Kopieren. Schließe zuerst EasyWorship und versuche es dann erneut",
+  "notices.import.why.open_elsewhere": "in seinem Programm geöffnet oder war es beim Kopieren. Schließe zuerst dieses Programm und versuche es dann erneut",
   "notices.import.why.other_file_missing": "die Lieder liegen in zwei Dateien, Songs.db und SongWords.db, und die andere liegt nicht daneben",
   "notices.import.open_elsewhere": "{name} ist in EasyWorship geöffnet oder war es beim Kopieren. Schließe zuerst EasyWorship und versuche es dann erneut.",
   "notices.import.no_words.missing": "dort gibt es keinen Text dazu",

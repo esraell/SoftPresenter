@@ -695,7 +695,7 @@ fn words_at(words: &TextBox, frame: SlideRect, size: [f64; 2]) -> Object {
 /// the whole slide when the document gives none; `None` for a box with no width or height,
 /// which shows nothing. Edges within half a unit of the slide's are put on them (documents
 /// write 1919.9999…), and no place is further off the slide than ten slides.
-fn frame_of(bounds: Option<[f64; 4]>, size: [f64; 2]) -> Option<SlideRect> {
+pub(crate) fn frame_of(bounds: Option<[f64; 4]>, size: [f64; 2]) -> Option<SlideRect> {
     let Some([x, y, w, h]) = bounds else { return Some(crate::WHOLE_SLIDE) };
     if !(w > 0.0 && h > 0.0) {
         return None;

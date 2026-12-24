@@ -9,11 +9,17 @@ mod chorus_after;
 mod format;
 mod html_references;
 mod import;
+mod json_project;
+mod json_show;
 mod link;
+mod marked_set;
+mod marked_song;
 mod names;
 mod pro_file;
+mod reading;
 mod reason;
 mod rtf;
+mod service_database;
 mod softprojector;
 mod song_database;
 mod song_text;
@@ -35,7 +41,11 @@ pub use import::{
     MOST_LINES, SongTextMode, decode_text, import_song_text, section_name, share_out, without_chords,
     year_and_publisher,
 };
+pub use json_project::{begins_as_json_project, read_json_project};
+pub use json_show::{begins_as_json_show, read_json_show};
 pub use link::{ClockFormat, ClockHours, FillLink, TextLink, TimerFormat, ValueLinks};
+pub use marked_set::read_marked_set;
+pub use marked_song::{begins_as_marked_song, read_marked_song};
 pub use names::{address_path, repair_garbled, zip_entry_name};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
@@ -45,11 +55,16 @@ pub use pro_file::{
     ProPlaylists, ProShows, ProSongKnown, ProSongsMatched, match_pro_songs, read_pro_document, read_pro_file,
     read_pro_playlists,
 };
+pub use reading::{PartNames, decode_unicode, decode_xml};
 #[cfg(any(test, feature = "test-documents"))]
 #[doc(hidden)]
 pub use reason::one_of_each as reasons_one_of_each;
 pub use reason::{Damage, Reason};
 pub use rtf::rtf_to_text;
+#[cfg(any(test, feature = "test-documents"))]
+#[doc(hidden)]
+pub use service_database::example as service_database_example;
+pub use service_database::read_service_database;
 pub use softprojector::{
     SongbookProblem, SongbookRead, SongbookSong, from_softprojector, read_songbook, read_songbook_whole,
 };
