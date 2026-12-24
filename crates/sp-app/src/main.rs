@@ -10391,6 +10391,9 @@ impl App {
         if !turned_away.is_empty() {
             self.turn_away_from_playlists(&turned_away);
         }
+        // A media playlist whose picture was refused starts again once every item here has been dealt
+        // with: it could otherwise come upon another that was refused too, and put it up without a picture.
+        let mut start_again = None;
         for arrived in arrived {
             // A file new to the bin from a followed folder goes in once it has been read; one
             // that can't be read is noted, and tried again only once it changes.
@@ -10490,9 +10493,7 @@ impl App {
                                 running.home_state.notices.trouble(problem.clone());
                             }
                             refresh |= self.delete_from_bin(vec![index]);
-                            if let Some(playlist) = playing {
-                                self.play_again_without_it(playlist);
-                            }
+                            start_again = playing.or(start_again);
                         }
                         // (Told once the tile and the file have gone, so both are gone when it looks.)
                         self.upload_read(id, never_read.then_some(problem.as_str()));
@@ -10529,12 +10530,13 @@ impl App {
                         if live == Some(id) {
                             self.apply(vec![Command::Clear(sp_engine::Layer::Media)]);
                         }
-                        if let Some(playlist) = playing {
-                            self.play_again_without_it(playlist);
-                        }
+                        start_again = playing.or(start_again);
                     }
                 }
             }
+        }
+        if let Some(playlist) = start_again {
+            self.play_again_without_it(playlist);
         }
         if let Some((started, count)) = self.bin_started
             && !self.bin_pictures.any_coming()

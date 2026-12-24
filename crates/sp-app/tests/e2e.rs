@@ -18487,6 +18487,33 @@ fn next_goes_on_past_an_open_picture_there_is_no_memory_for_and_it_comes_once_th
     copy.quit().assert_clean(&run);
 }
 
+/// Pictures of a media playlist refused together (their drive is away as the app starts) are gone past: what
+/// was up stays up until the first that can be shown is.
+#[test]
+fn a_media_playlist_goes_past_pictures_refused_together() {
+    let Some(run) = Run::new("a_media_playlist_goes_past_pictures_refused_together") else { return };
+    let gone = ["Gone 1.png", "Gone 2.png", "Gone 3.png"];
+    let copy = with_pictures_in_the_bin(&run, &["Blue.png", gone[0], gone[1], gone[2], "Green.png"], &[]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", gone[0], gone[1], gone[2], "Green.png", "to", "Loop"]);
+    copy.quit().assert_clean(&run);
+    for name in gone {
+        std::fs::remove_file(run.file(name)).expect("the picture is there");
+    }
+    // As many readers as there are of them, each held as long, so they are refused at about the same time.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_PICTURES", "4000:Gone")]);
+    copy.ok(&["media", "show", "Blue.png"]);
+    std::thread::scope(|scope| {
+        scope.spawn(|| run.sp(&["media-playlist", "play", "Loop"]));
+        copy.wait_for("the first that is there", Duration::from_secs(30), |status| {
+            let media = &status["media"];
+            assert!(media == "Blue.png" || media == "Green.png", "{media} is up{}", run.context());
+            media == "Green.png"
+        });
+    });
+    copy.quit().assert_clean(&run);
+}
+
 /// A media playlist whose pictures all don't answer goes from one to the next, says so once of each, and
 /// leaves the screens as they are.
 #[test]
