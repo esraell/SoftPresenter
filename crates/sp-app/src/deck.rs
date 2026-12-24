@@ -6,6 +6,7 @@
 //! own: the operator's window and keys go on working meanwhile, even mid-service.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -267,8 +268,9 @@ pub enum Fill {
 
 /// Lays out the presentation for a deck, on the calling thread, quickly: its slides are there
 /// and each picture's file has its name, but a PDF's pages or a folder's pictures are made
-/// afterwards by [`fill`]. A presentation file read directly is whole at once.
-pub fn lay_out(source: &Source) -> Result<Laid, String> {
+/// afterwards by [`fill`]. A presentation file read directly is whole at once; that reading ends,
+/// with nothing made, once `stop` is set.
+pub fn lay_out(source: &Source, stop: &AtomicBool) -> Result<Laid, String> {
     let (title, pictures) = match source {
         Source::Pictures { title, files } => (title.clone(), files.clone()),
         Source::File(path) if path.is_dir() => {
@@ -278,7 +280,7 @@ pub fn lay_out(source: &Source) -> Result<Laid, String> {
             })?;
             (title, pictures)
         }
-        Source::Presentation { path, mode: ImportAs::Slides } => return lay_out_pptx(path),
+        Source::Presentation { path, mode: ImportAs::Slides } => return lay_out_pptx(path, stop),
         Source::Presentation { path, mode: ImportAs::Pictures } => return lay_out_by_program(path),
         Source::File(path) => {
             let title = path.file_stem().map_or_else(|| "Slides".to_owned(), |s| s.to_string_lossy().into_owned());
@@ -481,7 +483,6 @@ fn fill_copies(files: &[(PathBuf, Uuid, String)], folder: &Path, each: &(dyn Fn(
     std::thread::scope(|scope| {
         for _ in 0..threads().min(files.len().max(1)) {
             scope.spawn(|| {
-                use std::sync::atomic::Ordering::Relaxed;
                 loop {
                     let at = next.fetch_add(1, Relaxed);
                     let Some((from, slide, file)) = files.get(at) else { return };
@@ -506,13 +507,13 @@ fn fill_copies(files: &[(PathBuf, Uuid, String)], folder: &Path, each: &(dyn Fn(
 /// it returns). Each page or picture is saved in the Images folder, so the deck keeps working
 /// when the file is moved or deleted.
 pub fn make(source: &Source) -> Result<Finished, String> {
-    let (finished, pending) = lay_out(source)?.split();
+    let (finished, pending) = lay_out(source, &AtomicBool::new(false))?.split();
     fill(pending, source.key(), &source.name(), &|_| {});
     Ok(finished)
 }
 
 /// A `.pptx` read directly into slides.
-fn lay_out_pptx(path: &Path) -> Result<Laid, String> {
+fn lay_out_pptx(path: &Path, stop: &AtomicBool) -> Result<Laid, String> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let title = path.file_stem().map_or_else(|| "Slides".to_owned(), |s| s.to_string_lossy().into_owned());
     let unreadable = |e: std::io::Error| {
@@ -536,8 +537,16 @@ fn lay_out_pptx(path: &Path) -> Result<Laid, String> {
     std::fs::create_dir_all(&folder).map_err(|e| {
         tf("notices.images.no_folder", "Could not make the Images folder: {error}", &[("error", &e.to_string())])
     })?;
-    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| keep_picture(&folder, bytes, ending, crop);
-    let read = crate::pptx::read(&bytes, &name, MOST_SLIDES, &mut save)?;
+    let mut kept = Vec::new();
+    let mut save = |bytes: &[u8], ending: &str, crop: Option<[f32; 4]>| {
+        keep_picture(&folder, bytes, ending, crop).inspect(|(file, _, _)| kept.push(folder.join(file)))
+    };
+    let read = crate::pptx::read(&bytes, &name, MOST_SLIDES, &mut save, &|| stop.load(Relaxed)).inspect_err(|_| {
+        // The pictures kept for a presentation that isn't coming in after all.
+        for picture in &kept {
+            let _ = std::fs::remove_file(picture);
+        }
+    })?;
     let mut slides = read.slides;
     mark_to_check(&mut slides, &read.check);
     let said = Some(came_in_note(&title, slides.len(), &read.check));
@@ -760,13 +769,15 @@ pub struct Decks {
     fills_tx: Sender<Fill>,
     fills_rx: Receiver<Fill>,
     busy: Vec<PathBuf>,
+    /// Tells the presentation files being read to stop ([`Decks::stop_reading`]).
+    stop: Arc<AtomicBool>,
 }
 
 impl Default for Decks {
     fn default() -> Self {
         let (tx, rx) = channel();
         let (fills_tx, fills_rx) = channel();
-        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new() }
+        Decks { tx, rx, fills_tx, fills_rx, busy: Vec::new(), stop: Arc::default() }
     }
 }
 
@@ -796,7 +807,7 @@ impl Decks {
             return false;
         }
         self.busy.push(path.clone());
-        let (tx, fills) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()));
+        let (tx, fills, stop) = (self.tx.clone(), Mutex::new(self.fills_tx.clone()), Arc::clone(&self.stop));
         let work = {
             let path = path.clone();
             move || {
@@ -804,7 +815,7 @@ impl Decks {
                 let mut hand_over =
                     HandOver { tx, path: path.clone(), name: source.name(), wake: wake.clone(), handed: false };
                 crate::file_import::pretend_import_panic(&source.name());
-                match lay_out(&source) {
+                match lay_out(&source, &stop) {
                     Ok(laid) => {
                         let (mut finished, pending) = laid.split();
                         finished.presentation.theme = theme;
@@ -829,6 +840,12 @@ impl Decks {
             self.busy.retain(|busy| *busy != path);
         }
         started
+    }
+
+    /// The app quits: the presentation files still being read end there, and nothing comes of them.
+    /// (Pictures still being drawn for a deck that is there already go on; see [`Decks::resume`].)
+    pub fn stop_reading(&mut self) {
+        std::mem::take(&mut self.stop).store(true, Relaxed);
     }
 
     /// Takes up the decks an earlier run left with pictures still to be drawn (it was quit before
@@ -1130,7 +1147,7 @@ mod tests {
         for n in 1..=12_u32 {
             std::fs::write(from.join(format!("Slide{n}.png")), rgb_png(10 + n, 6)).unwrap();
         }
-        let laid = lay_out(&Source::File(from)).unwrap();
+        let laid = lay_out(&Source::File(from), &AtomicBool::new(false)).unwrap();
         let slides: Vec<_> = laid.presentation.slides().map(|(_, slide)| slide.clone()).collect();
         assert_eq!(slides.len(), 12);
         let Pending::Copies { files } = &laid.pending else { panic!("pictures wait to be copied") };

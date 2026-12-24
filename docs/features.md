@@ -574,7 +574,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     in the slide's saved data, so the tag survives a restart until the slide is marked. The
     file is read with limits: bounded sizes and numbers of parts, overlapping parts refused, no
     document types or entities, bounded nesting, and a picture over 32 MB or 64 million pixels
-    left out. It takes a few milliseconds for a text deck, a fraction of a second with pictures.
+    left out. A deck that holds far more than any presentation is refused whole, with a notice. It takes a few milliseconds for a text deck, a fraction of a second with pictures.
   - **As Pictures** turns the file into a PDF with an app on the Mac that opens it (up to three
     are tried, best first, by the kind of file), so its slides look exactly as that app draws
     them. The app is started without a window and without coming to the front where it allows

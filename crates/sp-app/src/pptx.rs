@@ -8,7 +8,8 @@
 //! and entry counts, overlapping entries refused, a name used only as a key), XML parts are
 //! refused when they declare a document type (so no entity is expanded and nothing is fetched),
 //! nest too deeply, carry too many attributes or declare too many namespaces, and a picture over [`LARGEST_PICTURE`] is
-//! left out.
+//! left out. What the whole deck holds is counted as it is read ([`Counts`]), and a deck with more
+//! than any presentation ([`MOST`]) is refused whole: no slide is left out unsaid.
 //!
 //! A text box takes the look most of its letters have, and words whose run differs (bold,
 //! italic, underline, strike, size, colour or Latin typeface) keep their own look as spans.
@@ -17,12 +18,12 @@
 //! carries for it, when it carries one (as a fallback beside the object, or a video's poster),
 //! and otherwise left out; either way the slide is marked to check.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::i18n::{t, tf};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 use sp_model::bounded_zip::{ZipLimits, ZipRefusal};
 use sp_model::{
     Align, Caps, Gradient, GradientKind, ImageFit, ListStyle, Object, ObjectKind, Rgba, Scaling, Shape, Slide,
@@ -47,6 +48,94 @@ const MOST_NAMESPACES_IN_SCOPE: usize = 64;
 const MOST_NAMESPACES: usize = 4096;
 /// Shapes inside shapes (groups) are followed this deep.
 const MOST_GROUP_DEPTH: usize = 8;
+/// The longest name of a typeface taken, in bytes (Windows allows 31 letters), and of a shape, in
+/// letters: every run and every slide that uses one keeps a copy.
+const LONGEST_FONT: usize = 256;
+const LONGEST_NAME: usize = 256;
+/// The longest path of a part, in bytes: a zip holds no longer name.
+const LONGEST_PATH: usize = 65_535;
+/// The most levels a list style is looked through for: it has ten at most, and an extension.
+const MOST_LEVELS: usize = 100;
+
+/// Amounts counted over a whole deck, each slide's anew also when a slide is in the list twice.
+#[derive(Clone, Copy, Debug, Default)]
+struct Amounts {
+    /// The XML nodes of the parts read, and their attributes.
+    nodes: usize,
+    /// Those of the parts kept until the deck is read: layouts, masters and themes.
+    kept: usize,
+    /// The nodes of layouts, masters and list styles looked at again for each shape or slide that
+    /// takes something from them.
+    again: usize,
+    /// Shapes, pictures, lines and groups, those of layouts and masters on each slide showing them.
+    shapes: usize,
+    /// Runs of letters, each with its look.
+    runs: usize,
+    /// The bytes of the words and notes.
+    text: usize,
+    /// Pictures cut to the part a slide shows, and their size in thousands of pixels: each is a
+    /// file of its own.
+    cut: usize,
+    cut_size: usize,
+}
+
+/// The most a deck may hold, far past any presentation. 500 slides (more than are read) with 60
+/// shapes of five runs and a table of 20 by 20 on every one, and 12 layouts of 30 placeholders,
+/// come to some 12 million nodes with their attributes, 100,000 of them kept, 15 million looked at
+/// again, 35,000 shapes and 150,000 runs.
+const MOST: Amounts = Amounts {
+    nodes: 100_000_000,
+    kept: 3_000_000,
+    again: 200_000_000,
+    shapes: 200_000,
+    runs: 1_000_000,
+    text: 64 * 1024 * 1024,
+    cut: 5_000,
+    cut_size: 10_000_000,
+};
+
+/// Why a deck stops being read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Halt {
+    TooMuch,
+    Stopped,
+}
+
+/// What the deck being read has held so far, and whether its reading goes on. Once it doesn't,
+/// everything that reads returns early, and [`read`] says why.
+struct Counts<'a> {
+    now: Cell<Amounts>,
+    most: Amounts,
+    /// True once the reading is to stop.
+    stop: &'a dyn Fn() -> bool,
+    halted: Cell<Option<Halt>>,
+}
+
+impl<'a> Counts<'a> {
+    fn new(most: Amounts, stop: &'a dyn Fn() -> bool) -> Counts<'a> {
+        Counts { now: Cell::default(), most, stop, halted: Cell::new(None) }
+    }
+
+    fn goes_on(&self) -> bool {
+        if self.halted.get().is_none() && (self.stop)() {
+            self.halted.set(Some(Halt::Stopped));
+        }
+        self.halted.get().is_none()
+    }
+
+    /// Counts `more` of one amount. False when the reading is to end, for that or anything before.
+    fn add(&self, amount: fn(&mut Amounts) -> &mut usize, more: usize) -> bool {
+        let (mut now, mut most) = (self.now.get(), self.most);
+        let count = amount(&mut now);
+        *count = count.saturating_add(more);
+        let over = *count > *amount(&mut most);
+        self.now.set(now);
+        if over && self.halted.get().is_none() {
+            self.halted.set(Some(Halt::TooMuch));
+        }
+        self.goes_on()
+    }
+}
 
 const LIMITS: ZipLimits =
     ZipLimits { file: LARGEST_FILE, entry: 64 * 1024 * 1024, unpacked: 512 * 1024 * 1024, entries: 20_000 };
@@ -97,7 +186,11 @@ fn refusal(name: &str, why: ZipRefusal) -> String {
     }
 }
 
-fn open_package(bytes: &[u8], name: &str) -> Result<Package, String> {
+fn stopped(name: &str) -> String {
+    tf("notices.import.stopped", "Stopped: nothing came in from {name}.", &[("name", name)])
+}
+
+fn open_package(bytes: &[u8], name: &str, stop: &dyn Fn() -> bool) -> Result<Package, String> {
     if bytes.len() as u64 > LIMITS.file {
         return Err(tf(
             "notices.pptx.too_large",
@@ -110,7 +203,11 @@ fn open_package(bytes: &[u8], name: &str) -> Result<Package, String> {
     }
     let mut package = Package { xml: HashMap::new(), media: HashMap::new() };
     let mut too_big = false;
-    sp_model::bounded_zip::for_each_entry(bytes, &LIMITS, wanted, |entry, read, _| {
+    let opened = sp_model::bounded_zip::for_each_entry(bytes, &LIMITS, wanted, |entry, read, _| {
+        if stop() {
+            // Any refusal ends it; that it was stopped is said below.
+            return Err(ZipRefusal::Damaged);
+        }
         let lower = entry.to_ascii_lowercase();
         if lower.ends_with(".xml") || lower.ends_with(".rels") {
             if read.len() > LARGEST_PART {
@@ -123,8 +220,11 @@ fn open_package(bytes: &[u8], name: &str) -> Result<Package, String> {
             package.media.insert(entry, if read.len() > LARGEST_PICTURE { Vec::new() } else { read });
         }
         Ok(())
-    })
-    .map_err(|why| refusal(name, why))?;
+    });
+    if stop() {
+        return Err(stopped(name));
+    }
+    opened.map_err(|why| refusal(name, why))?;
     if too_big {
         return Err(tf(
             "notices.pptx.part_too_large",
@@ -168,6 +268,11 @@ fn flag(node: Node, name: &str) -> Option<bool> {
 
 fn r_attr<'a>(node: Node<'a, '_>, name: &str) -> Option<&'a str> {
     node.attributes().find(|a| a.name() == name && a.namespace() == Some(R_NS)).map(|a| a.value())
+}
+
+/// How much a part holds: its nodes and their attributes.
+fn held(document: &Document) -> usize {
+    document.descendants().map(|node| 1 + node.attributes().len()).sum()
 }
 
 /// Refuses documents that nest too deeply or carry too many attributes on an element.
@@ -362,6 +467,11 @@ impl Colours<'_> {
     }
 }
 
+/// A typeface's name, unless it is longer than any.
+fn font_in(latin: Node) -> Option<&str> {
+    latin.attribute("typeface").filter(|name| name.len() <= LONGEST_FONT)
+}
+
 fn read_theme(document: &Document) -> Theme {
     let mut theme = Theme::default();
     for node in document.descendants() {
@@ -375,9 +485,9 @@ fn read_theme(document: &Document) -> Theme {
                 }
             }
         } else if is(node, "majorFont") {
-            theme.major = child(node, "latin").and_then(|l| l.attribute("typeface")).unwrap_or("").to_owned();
+            theme.major = child(node, "latin").and_then(font_in).unwrap_or("").to_owned();
         } else if is(node, "minorFont") {
-            theme.minor = child(node, "latin").and_then(|l| l.attribute("typeface")).unwrap_or("").to_owned();
+            theme.minor = child(node, "latin").and_then(font_in).unwrap_or("").to_owned();
         }
     }
     theme
@@ -511,7 +621,7 @@ impl Level {
             match element.tag_name().name() {
                 "solidFill" => self.colour = colours.inside(element).or(self.colour),
                 "latin" => {
-                    self.font = match element.attribute("typeface") {
+                    self.font = match font_in(element) {
                         Some("+mj-lt") => Some(theme.major.clone()),
                         Some("+mn-lt") => Some(theme.minor.clone()),
                         Some(name) if !name.is_empty() => Some(name.to_owned()),
@@ -530,7 +640,7 @@ fn level_from(containers: &[Node], level: usize, colours: &Colours, theme: &Them
     let mut found = Level::default();
     let name = format!("lvl{}pPr", level + 1);
     for container in containers {
-        if let Some(at) = child(*container, &name) {
+        if let Some(at) = container.children().take(MOST_LEVELS).find(|node| is(*node, &name)) {
             found.overlay_paragraph(at, colours, theme);
         }
     }
@@ -541,18 +651,62 @@ fn level_from(containers: &[Node], level: usize, colours: &Colours, theme: &Them
 
 struct Reader<'p> {
     package: &'p Package,
-    docs: RefCell<HashMap<String, Option<Doc<'p>>>>,
-    /// Pictures already kept, by part name (and crop), so one used on every slide is kept once.
-    kept: RefCell<HashMap<String, Option<Kept>>>,
+    counts: &'p Counts<'p>,
+    /// Parts that can't be read, so that one many slides name is tried once.
+    unread: RefCell<HashSet<String>>,
+    /// The themes' parts, and the layouts and masters: read once and kept, as many slides use
+    /// each. A slide's own parts are let go with the slide.
+    themes: RefCell<HashMap<String, Option<Doc<'p>>>>,
+    bases: RefCell<HashMap<String, Option<Rc<Base<'p>>>>>,
+    /// Pictures already kept, by part name and crop, so one used on every slide is kept once.
+    pictures: RefCell<HashMap<String, HashMap<Option<[u32; 4]>, Option<Kept>>>>,
 }
 
 impl<'p> Reader<'p> {
+    fn new(package: &'p Package, counts: &'p Counts<'p>) -> Reader<'p> {
+        Reader {
+            package,
+            counts,
+            unread: RefCell::default(),
+            themes: RefCell::default(),
+            bases: RefCell::default(),
+            pictures: RefCell::default(),
+        }
+    }
+
+    /// A part, read and counted; not kept.
     fn doc(&self, path: &str) -> Option<Doc<'p>> {
-        if let Some(found) = self.docs.borrow().get(path) {
+        let text = self.package.xml.get(path)?;
+        if !self.counts.goes_on() || self.unread.borrow().contains(path) {
+            return None;
+        }
+        let Some(document) = parse(text) else {
+            self.unread.borrow_mut().insert(path.to_owned());
+            return None;
+        };
+        self.counts.add(|now| &mut now.nodes, held(&document)).then(|| Rc::new(document))
+    }
+
+    /// The same, for a part that is kept.
+    fn doc_to_keep(&self, path: &str) -> Option<Doc<'p>> {
+        self.doc(path).filter(|document| self.counts.add(|now| &mut now.kept, held(document)))
+    }
+
+    fn theme(&self, path: &str) -> Option<Doc<'p>> {
+        if let Some(found) = self.themes.borrow().get(path) {
             return found.clone();
         }
-        let made = self.package.xml.get(path).and_then(|text| parse(text)).map(Rc::new);
-        self.docs.borrow_mut().insert(path.to_owned(), made.clone());
+        let made = self.doc_to_keep(path);
+        self.themes.borrow_mut().insert(path.to_owned(), made.clone());
+        made
+    }
+
+    fn base(&self, path: &str, is_master: bool) -> Option<Rc<Base<'p>>> {
+        if let Some(found) = self.bases.borrow().get(path) {
+            return found.clone();
+        }
+        let made = self.doc_to_keep(path).map(|document| Rc::new(Base::of(document, self.rels(path), is_master)));
+        self.bases.borrow_mut().insert(path.to_owned(), made.clone());
         made
     }
 
@@ -567,7 +721,7 @@ impl<'p> Reader<'p> {
             }
             let (Some(id), Some(target)) = (rel.attribute("Id"), rel.attribute("Target")) else { continue };
             let kind = rel.attribute("Type").and_then(|t| t.rsplit('/').next()).unwrap_or("").to_owned();
-            if let Some(path) = resolve(folder_of(part), target) {
+            if let Some(path) = resolve(folder_of(part), target).filter(|path| path.len() <= LONGEST_PATH) {
                 rels.insert(id.to_owned(), (kind, path));
             }
         }
@@ -650,7 +804,9 @@ fn name_of(shape: Node) -> String {
         .find_map(|c| child(c, "cNvPr"))
         .and_then(|n| n.attribute("name"))
         .unwrap_or("")
-        .to_owned()
+        .chars()
+        .take(LONGEST_NAME)
+        .collect()
 }
 
 fn hidden(shape: Node) -> bool {
@@ -663,7 +819,15 @@ struct PlaceholderKey {
     idx: Option<String>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many shapes were asked which placeholder they are, for the tests that count work.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
 fn placeholder_of(shape: Node) -> Option<PlaceholderKey> {
+    #[cfg(test)]
+    ASKED.with(|asked| asked.set(asked.get() + 1));
     let properties = shape.children().filter(Node::is_element).find_map(|c| child(c, "nvPr"))?;
     let ph = child(properties, "ph")?;
     Some(PlaceholderKey {
@@ -676,28 +840,91 @@ fn is_title(kind: &str) -> bool {
     matches!(kind, "title" | "ctrTitle")
 }
 
-/// The shape in a layout's or master's shape tree that a slide's placeholder stands in for.
-fn find_placeholder<'a, 'b>(tree: Node<'a, 'b>, key: &PlaceholderKey, master: bool) -> Option<Node<'a, 'b>> {
-    let shapes: Vec<(Node<'a, 'b>, PlaceholderKey)> =
-        tree.children().filter_map(|s| Some((s, placeholder_of(s)?))).collect();
-    if master {
-        // A master has a title, a body and the footers.
-        let want = if is_title(&key.kind) {
-            "title"
-        } else if matches!(key.kind.as_str(), "dt" | "ftr" | "sldNum") {
-            key.kind.as_str()
-        } else {
-            "body"
-        };
-        return shapes.iter().find(|(_, o)| o.kind == want || (want == "title" && is_title(&o.kind))).map(|(s, _)| *s);
+/// The placeholders of a layout's or a master's shape tree, each found by what a slide's
+/// placeholder asks for. Of several alike, the first in the tree. (A title and a centred title
+/// are one kind.)
+#[derive(Default)]
+struct Placeholders {
+    by_idx: HashMap<String, NodeId>,
+    by_kind_and_idx: HashMap<(String, Option<String>), NodeId>,
+    by_kind: HashMap<String, NodeId>,
+}
+
+fn one_title(kind: &str) -> &str {
+    if is_title(kind) { "title" } else { kind }
+}
+
+impl Placeholders {
+    fn add(&mut self, shape: NodeId, key: PlaceholderKey) {
+        let kind = one_title(&key.kind).to_owned();
+        if let Some(idx) = &key.idx {
+            self.by_idx.entry(idx.clone()).or_insert(shape);
+        }
+        self.by_kind_and_idx.entry((kind.clone(), key.idx)).or_insert(shape);
+        self.by_kind.entry(kind).or_insert(shape);
     }
-    let same_kind = |o: &PlaceholderKey| o.kind == key.kind || (is_title(&key.kind) && is_title(&o.kind));
-    shapes
-        .iter()
-        .find(|(_, o)| key.idx.is_some() && key.idx == o.idx && key.idx.as_deref() != Some("0"))
-        .or_else(|| shapes.iter().find(|(_, o)| same_kind(o) && o.idx == key.idx))
-        .or_else(|| shapes.iter().find(|(_, o)| same_kind(o)))
-        .map(|(s, _)| *s)
+
+    /// The layout's shape a slide's placeholder stands in for.
+    fn in_layout(&self, key: &PlaceholderKey) -> Option<NodeId> {
+        let kind = one_title(&key.kind);
+        key.idx
+            .as_ref()
+            .filter(|idx| *idx != "0")
+            .and_then(|idx| self.by_idx.get(idx))
+            .or_else(|| self.by_kind_and_idx.get(&(kind.to_owned(), key.idx.clone())))
+            .or_else(|| self.by_kind.get(kind))
+            .copied()
+    }
+
+    /// The master's: it has a title, a body and the footers.
+    fn in_master(&self, key: &PlaceholderKey) -> Option<NodeId> {
+        let kind = match one_title(&key.kind) {
+            kind @ ("title" | "dt" | "ftr" | "sldNum") => kind,
+            _ => "body",
+        };
+        self.by_kind.get(kind).copied()
+    }
+}
+
+/// A layout or a master, with what its slides take from it looked up once.
+struct Base<'p> {
+    document: Doc<'p>,
+    rels: Rels,
+    /// Its shapes that are no placeholders, which every slide of it shows.
+    shapes: Vec<NodeId>,
+    placeholders: Placeholders,
+    background: Option<NodeId>,
+    /// A master's text styles.
+    styles: Option<NodeId>,
+    map: Option<HashMap<String, String>>,
+    /// Whether the master's shapes show on it.
+    shows_master: bool,
+}
+
+impl<'p> Base<'p> {
+    fn of(document: Doc<'p>, rels: Rels, is_master: bool) -> Base<'p> {
+        let (mut shapes, mut placeholders) = (Vec::new(), Placeholders::default());
+        for shape in tree_of(&document).into_iter().flat_map(|tree| tree.children()).filter(Node::is_element) {
+            match placeholder_of(shape) {
+                Some(key) => placeholders.add(shape.id(), key),
+                None => shapes.push(shape.id()),
+            }
+        }
+        let first = |name: &str| document.descendants().find(|n| is(*n, name)).map(|n| n.id());
+        let (background, styles) = (first("bg"), first("txStyles"));
+        let map = colour_map(&document, !is_master);
+        let shows_master = shows_master(&document);
+        Base { document, rels, shapes, placeholders, background, styles, map, shows_master }
+    }
+
+    fn node(&self, id: Option<NodeId>) -> Option<Node<'_, 'p>> {
+        self.document.get_node(id?)
+    }
+}
+
+/// Whether the shapes of what is under a slide or a layout show on it.
+fn shows_master(document: &Document) -> bool {
+    flag(document.root_element(), "showMasterSp").unwrap_or(true)
 }
 
 fn tree_of<'a, 'b>(document: &'a Document<'b>) -> Option<Node<'a, 'b>> {
@@ -711,8 +938,8 @@ struct Parts<'x, 'p> {
     /// its kind of text.
     default_style: Option<Node<'x, 'p>>,
     master_styles: Option<Node<'x, 'p>>,
-    layout_tree: Option<Node<'x, 'p>>,
-    master_tree: Option<Node<'x, 'p>>,
+    layout: Option<&'x Base<'p>>,
+    master: Option<&'x Base<'p>>,
 }
 
 fn base_object(name: &str, frame: SlideRect) -> Object {
@@ -809,18 +1036,25 @@ impl<'a, 'p> SlideCx<'a, 'p> {
 
     /// Keeps a picture from the package, once however many slides show it.
     fn picture(&mut self, path: &str, crop: Option<[f32; 4]>) -> Option<Kept> {
-        let key = format!("{path}|{crop:?}");
-        if let Some(found) = self.reader.kept.borrow().get(&key) {
+        let bytes = self.reader.package.media.get(path)?;
+        let part = crop.map(|crop| crop.map(f32::to_bits));
+        if let Some(found) = self.reader.pictures.borrow().get(path).and_then(|kept| kept.get(&part)) {
             return found.clone();
         }
-        let saved = match self.reader.package.media.get(path) {
-            Some(bytes) if !bytes.is_empty() => {
-                let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
-                (self.save)(bytes, &ending, crop).ok()
-            }
-            _ => None,
+        let counts = self.reader.counts;
+        if crop.is_some() && !counts.add(|now| &mut now.cut, 1) {
+            return None;
+        }
+        let saved = if bytes.is_empty() {
+            None
+        } else {
+            let ending = path.rsplit('.').next().unwrap_or("png").to_ascii_lowercase();
+            (self.save)(bytes, &ending, crop).ok()
         };
-        self.reader.kept.borrow_mut().insert(key, saved.clone());
+        if let (Some(_), Some((_, width, height))) = (crop, &saved) {
+            counts.add(|now| &mut now.cut_size, *width as usize * *height as usize / 1_000);
+        }
+        self.reader.pictures.borrow_mut().entry(path.to_owned()).or_default().insert(part, saved.clone());
         saved
     }
 
@@ -858,9 +1092,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 
     /// The slide's background: its own, else its layout's, else its master's, else white.
-    fn add_background(&mut self, sources: &[(&Document, &Rels)]) {
-        for (document, rels) in sources {
-            let Some(bg) = document.descendants().find(|n| is(*n, "bg")) else { continue };
+    fn add_background(&mut self, sources: &[(Option<Node>, &Rels)]) {
+        for (bg, rels) in sources {
+            let Some(bg) = *bg else { continue };
             let fill = if let Some(properties) = child(bg, "bgPr") {
                 read_fill(properties, &self.colours())
             } else if let Some(reference) = child(bg, "bgRef") {
@@ -881,7 +1115,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let idx = num(reference, "idx")? as usize;
         let placeholder = self.colours().inside(reference);
         let colours = Colours { theme: self.theme, map: &self.map, placeholder };
-        let theme = self.reader.doc(&self.theme.path)?;
+        let theme = self.reader.theme(&self.theme.path)?;
         let list = theme.descendants().find(|n| is(*n, "bgFillStyleLst"))?;
         let style = list.children().filter(Node::is_element).nth(idx.checked_sub(1001)?)?;
         read_fill_element(style, &colours).or_else(|| placeholder.map(Fill::Solid))
@@ -923,11 +1157,32 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             return;
         }
         for shape in tree.children().filter(Node::is_element) {
+            if !self.reader.counts.goes_on() {
+                return;
+            }
             self.one_shape(shape, parts, place, is_slide, depth);
         }
     }
 
+    /// The layout's and the master's shapes for a slide's placeholder, as far as they have one.
+    fn inherited<'x, 'y>(
+        &self,
+        parts: &Parts<'x, 'y>,
+        key: &PlaceholderKey,
+        from_master: bool,
+    ) -> impl Iterator<Item = Node<'x, 'y>> + use<'x, 'y> {
+        let layout = parts.layout.and_then(|base| base.node(base.placeholders.in_layout(key)));
+        let master = parts.master.filter(|_| from_master).and_then(|base| base.node(base.placeholders.in_master(key)));
+        for shape in [layout, master].into_iter().flatten() {
+            self.reader.counts.add(|now| &mut now.again, shape.descendants().len());
+        }
+        layout.into_iter().chain(master)
+    }
+
     fn one_shape(&mut self, shape: Node, parts: &Parts, place: Place, is_slide: bool, depth: usize) {
+        if !self.reader.counts.add(|now| &mut now.shapes, 1) {
+            return;
+        }
         match shape.tag_name().name() {
             "sp" if !hidden(shape) => self.sp(shape, parts, place, is_slide),
             "pic" if !hidden(shape) => self.pic(shape, parts, place, is_slide),
@@ -999,7 +1254,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let key = placeholder_of(shape);
         let mut chain = vec![shape];
         if is_slide && let Some(key) = &key {
-            chain.extend(parts.layout_tree.and_then(|t| find_placeholder(t, key, false)));
+            chain.extend(self.inherited(parts, key, false));
         }
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
         let rect = self.geometry.rect(place.apply(boxed));
@@ -1066,8 +1321,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         if let Some(key) = &key
             && is_slide
         {
-            chain.extend(parts.layout_tree.and_then(|t| find_placeholder(t, key, false)));
-            chain.extend(parts.master_tree.and_then(|t| find_placeholder(t, key, true)));
+            chain.extend(self.inherited(parts, key, true));
         }
         let Some(boxed) = chain.iter().find_map(|n| xfrm_of(*n).and_then(box_of)) else { return };
         let frame = self.geometry.rect(place.apply(boxed));
@@ -1146,6 +1400,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let body = child(chain[0], "txBody")?;
         // The weakest style first: the deck's, the master's for this kind of text, then the
         // master's, layout's and shape's own list styles.
+        let counts = self.reader.counts;
+        let styles = [parts.default_style, parts.master_styles.filter(|_| key.is_some())];
+        counts.add(|now| &mut now.again, styles.iter().flatten().map(|node| node.descendants().len()).sum());
         let mut containers: Vec<Node> = Vec::new();
         containers.extend(parts.default_style);
         if let Some(key) = key
@@ -1172,7 +1429,10 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             .and_then(|r| colours.inside(r));
 
         let mut lines: Vec<String> = Vec::new();
+        let mut levels: [Option<Level>; 9] = Default::default();
+        // Each look, with how many letters have it, and where each is in that list.
         let mut kinds: Vec<(Level, usize)> = Vec::new();
+        let mut kind_at: HashMap<LookKey, usize> = HashMap::new();
         let mut first: Option<Level> = None;
         // Each run with letters in it: where it starts in the words (counting characters, line
         // breaks included), how long it is, and its look.
@@ -1183,7 +1443,7 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         for paragraph in children(body, "p") {
             let properties = child(paragraph, "pPr");
             let at = properties.and_then(|p| num(p, "lvl")).unwrap_or(0.0).clamp(0.0, 8.0) as usize;
-            let mut level = level_from(&containers, at, &colours, theme);
+            let mut level = levels[at].get_or_insert_with(|| level_from(&containers, at, &colours, theme)).clone();
             if font_ref.is_some() {
                 level.colour = font_ref;
             }
@@ -1195,6 +1455,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
             for element in paragraph.children().filter(Node::is_element) {
                 match element.tag_name().name() {
                     "r" | "fld" => {
+                        if !counts.add(|now| &mut now.runs, 1) {
+                            return None;
+                        }
                         let field = element.tag_name().name() == "fld";
                         if field
                             && element
@@ -1212,7 +1475,8 @@ impl<'a, 'p> SlideCx<'a, 'p> {
                         let long = text.chars().count();
                         if letters > 0 {
                             runs.push((pos, long, run.clone()));
-                            match kinds.iter_mut().find(|(k, _)| k.same_look(&run)) {
+                            let at = *kind_at.entry(run.look_key()).or_insert(kinds.len());
+                            match kinds.get_mut(at) {
                                 Some((_, n)) => *n += letters,
                                 None => kinds.push((run, letters)),
                             }
@@ -1256,6 +1520,9 @@ impl<'a, 'p> SlideCx<'a, 'p> {
         let start = lines.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
         let skipped: usize = lines[..start].iter().map(|l| l.chars().count() + 1).sum();
         let words = lines[start..].join("\n");
+        if !counts.add(|now| &mut now.text, words.len()) {
+            return None;
+        }
         let dominant = kinds.iter().max_by_key(|(_, n)| *n).map(|(k, _)| k.clone()).unwrap_or_else(|| first.clone());
 
         // The box: insets, anchor and fitting, from the shape or what it inherits.
@@ -1357,20 +1624,20 @@ impl<'a, 'p> SlideCx<'a, 'p> {
     }
 }
 
+/// What tells one run's look from another's: size, bold, italic, underline, strike, colour,
+/// typeface and capitals.
+type LookKey = (Option<u64>, [Option<bool>; 4], Option<[u8; 4]>, Option<String>, Option<bool>);
+
 impl Level {
-    /// Whether two runs look the same.
-    fn same_look(&self, other: &Level) -> bool {
-        (self.size, self.bold, self.italic, self.underline, self.strike, self.colour, &self.font, self.caps)
-            == (
-                other.size,
-                other.bold,
-                other.italic,
-                other.underline,
-                other.strike,
-                other.colour,
-                &other.font,
-                other.caps,
-            )
+    fn look_key(&self) -> LookKey {
+        (
+            // (Adding nothing makes a zero with a minus the plain one, which is as large.)
+            self.size.map(|size| (size + 0.0).to_bits()),
+            [self.bold, self.italic, self.underline, self.strike],
+            self.colour.map(|c| [c.r, c.g, c.b, c.a]),
+            self.font.clone(),
+            self.caps.map(|caps| caps == Caps::AllCaps),
+        )
     }
 }
 
@@ -1386,25 +1653,45 @@ fn notes_of(reader: &Reader, rels: &Rels) -> Option<String> {
         .collect();
     let text = lines.join("\n");
     let text = text.trim();
+    reader.counts.add(|now| &mut now.text, text.len());
     (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// The colour mapping a master says (`clrMap`) or a layout or slide overrides.
-fn colour_map(document: Option<&Document>, over: bool) -> Option<HashMap<String, String>> {
-    let document = document?;
+fn colour_map(document: &Document, over: bool) -> Option<HashMap<String, String>> {
     let name = if over { "overrideClrMapping" } else { "clrMap" };
     let element = document.descendants().find(|n| is(*n, name))?;
     Some(element.attributes().map(|a| (a.name().to_owned(), a.value().to_owned())).collect())
 }
 
 /// Reads a `.pptx` into slides. `save` keeps a picture and says the name it was kept under
-/// and its size; `most` is the most slides read.
-pub fn read(bytes: &[u8], name: &str, most: usize, save: &mut Save<'_>) -> Result<Read, String> {
-    let package = open_package(bytes, name)?;
-    let reader = Reader { package: &package, docs: RefCell::new(HashMap::new()), kept: RefCell::new(HashMap::new()) };
-    let presentation = reader.doc("ppt/presentation.xml").ok_or_else(|| {
-        tf("notices.pptx.unreadable", "{name} isn't a .pptx SoftPresenter can read.", &[("name", name)])
-    })?;
+/// and its size; `most` is the most slides read. Once `stop` is true the reading ends, between
+/// slides or within one, and nothing comes in; so does that of a deck with more in it than any.
+pub fn read(
+    bytes: &[u8],
+    name: &str,
+    most: usize,
+    save: &mut Save<'_>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Read, String> {
+    read_within(bytes, name, most, save, &Counts::new(MOST, stop))
+}
+
+fn read_within(bytes: &[u8], name: &str, most: usize, save: &mut Save<'_>, counts: &Counts) -> Result<Read, String> {
+    let package = open_package(bytes, name, counts.stop)?;
+    let read = read_slides(&Reader::new(&package, counts), most, save);
+    match counts.halted.get() {
+        Some(Halt::Stopped) => Err(stopped(name)),
+        Some(Halt::TooMuch) => Err(refusal(name, ZipRefusal::UnpacksTooMuch)),
+        None => read.ok_or_else(|| {
+            tf("notices.pptx.unreadable", "{name} isn't a .pptx SoftPresenter can read.", &[("name", name)])
+        }),
+    }
+}
+
+/// The slides, as far as the reading goes on; `None` when the file's list of them can't be read.
+fn read_slides(reader: &Reader, most: usize, save: &mut Save<'_>) -> Option<Read> {
+    let presentation = reader.doc("ppt/presentation.xml")?;
     let presentation_rels = reader.rels("ppt/presentation.xml");
     let size = presentation.descendants().find(|n| is(*n, "sldSz"));
     let (cx, cy) = size
@@ -1415,28 +1702,30 @@ pub fn read(bytes: &[u8], name: &str, most: usize, save: &mut Save<'_>) -> Resul
     let default_style = presentation.descendants().find(|n| is(*n, "defaultTextStyle"));
     let mut result = Read::default();
     let list = presentation.descendants().find(|n| is(*n, "sldIdLst"));
-    let slide_paths: Vec<String> = list
+    let slide_paths: Vec<&str> = list
         .map(|l| {
             children(l, "sldId")
-                .filter_map(|s| presentation_rels.get(r_attr(s, "id")?).map(|(_, p)| p.clone()))
+                .filter_map(|s| presentation_rels.get(r_attr(s, "id")?).map(|(_, p)| p.as_str()))
+                .take(most)
                 .collect()
         })
         .unwrap_or_default();
     let mut themes: HashMap<String, Rc<Theme>> = HashMap::new();
-    for (at, path) in slide_paths.iter().take(most).enumerate() {
+    for (at, path) in slide_paths.into_iter().enumerate() {
+        if !reader.counts.goes_on() {
+            break;
+        }
         let number = at + 1;
         let slide_rels = reader.rels(path);
-        let layout_path = related(&slide_rels, "slideLayout");
-        let layout_doc = layout_path.as_deref().and_then(|p| reader.doc(p));
-        let layout_rels = layout_path.as_deref().map(|p| reader.rels(p)).unwrap_or_default();
-        let master_path = related(&layout_rels, "slideMaster");
-        let master_doc = master_path.as_deref().and_then(|p| reader.doc(p));
-        let master_rels = master_path.as_deref().map(|p| reader.rels(p)).unwrap_or_default();
-        let theme_path = related(&master_rels, "theme").unwrap_or_default();
+        let layout = related(&slide_rels, "slideLayout").and_then(|p| reader.base(&p, false));
+        let layout = layout.as_deref();
+        let master = layout.and_then(|l| related(&l.rels, "slideMaster")).and_then(|p| reader.base(&p, true));
+        let master = master.as_deref();
+        let theme_path = master.and_then(|m| related(&m.rels, "theme")).unwrap_or_default();
         let theme = themes
             .entry(theme_path.clone())
             .or_insert_with(|| {
-                let mut theme = reader.doc(&theme_path).map(|d| read_theme(&d)).unwrap_or_default();
+                let mut theme = reader.theme(&theme_path).map(|d| read_theme(&d)).unwrap_or_default();
                 theme.path = theme_path.clone();
                 Rc::new(theme)
             })
@@ -1447,62 +1736,47 @@ pub fn read(bytes: &[u8], name: &str, most: usize, save: &mut Save<'_>) -> Resul
             result.check.push((number, vec![t("notices.pptx.slide_unread", "the slide couldn't be read").to_owned()]));
             continue;
         };
-        let mut map = colour_map(master_doc.as_deref(), false).unwrap_or_default();
-        for over in [colour_map(layout_doc.as_deref(), true), colour_map(Some(&slide_doc), true)].into_iter().flatten()
-        {
+        let mut map = master.and_then(|m| m.map.clone()).unwrap_or_default();
+        for over in [layout.and_then(|l| l.map.clone()), colour_map(&slide_doc, true)].into_iter().flatten() {
             map.extend(over);
         }
-        let mut cx = SlideCx {
-            reader: &reader,
-            geometry,
-            save: &mut *save,
-            theme: &theme,
-            map,
-            objects: Vec::new(),
-            flags: Vec::new(),
-        };
+        let mut cx =
+            SlideCx { reader, geometry, save: &mut *save, theme: &theme, map, objects: Vec::new(), flags: Vec::new() };
 
-        let mut backgrounds: Vec<(&Document, &Rels)> = vec![(&slide_doc, &slide_rels)];
-        if let Some(d) = layout_doc.as_deref() {
-            backgrounds.push((d, &layout_rels));
-        }
-        if let Some(d) = master_doc.as_deref() {
-            backgrounds.push((d, &master_rels));
+        let mut backgrounds = vec![(slide_doc.descendants().find(|n| is(*n, "bg")), &slide_rels)];
+        for base in [layout, master].into_iter().flatten() {
+            backgrounds.push((base.node(base.background), &base.rels));
         }
         cx.add_background(&backgrounds);
 
-        let master_tree = master_doc.as_deref().and_then(tree_of);
-        let layout_tree = layout_doc.as_deref().and_then(tree_of);
-        let master_styles = master_doc.as_deref().and_then(|d| d.descendants().find(|n| is(*n, "txStyles")));
-        let shows = |d: Option<&Document>| d.and_then(|d| flag(d.root_element(), "showMasterSp")).unwrap_or(true);
-        let slide_shows = shows(Some(&slide_doc));
-        let layout_shows = shows(layout_doc.as_deref());
+        let master_styles = master.and_then(|m| m.node(m.styles));
+        let slide_shows = shows_master(&slide_doc);
+        let layout_shows = layout.is_none_or(|l| l.shows_master);
         // Pictures and shapes of the master and layout sit behind the slide's own.
-        for (tree, rels, shown) in
-            [(master_tree, &master_rels, slide_shows && layout_shows), (layout_tree, &layout_rels, slide_shows)]
-        {
-            let Some(tree) = tree.filter(|_| shown) else { continue };
-            let parts = Parts { rels, default_style, master_styles, layout_tree: None, master_tree: None };
-            for shape in tree.children().filter(Node::is_element) {
-                if placeholder_of(shape).is_none() {
-                    cx.one_shape(shape, &parts, IDENTITY, false, 0);
+        for (base, shown) in [(master, slide_shows && layout_shows), (layout, slide_shows)] {
+            let Some(base) = base.filter(|_| shown) else { continue };
+            let parts = Parts { rels: &base.rels, default_style, master_styles, layout: None, master: None };
+            for shape in base.shapes.iter().filter_map(|id| base.node(Some(*id))) {
+                if !reader.counts.add(|now| &mut now.again, shape.descendants().len()) {
+                    break;
                 }
+                cx.one_shape(shape, &parts, IDENTITY, false, 0);
             }
         }
-        let parts = Parts { rels: &slide_rels, default_style, master_styles, layout_tree, master_tree };
+        let parts = Parts { rels: &slide_rels, default_style, master_styles, layout, master };
         if let Some(tree) = tree_of(&slide_doc) {
             cx.shapes(tree, &parts, IDENTITY, true, 0);
         }
         let flags = std::mem::take(&mut cx.flags);
         let mut slide = Slide::new(std::mem::take(&mut cx.objects));
         slide.enabled = flag(slide_doc.root_element(), "show") != Some(false);
-        slide.notes = notes_of(&reader, &slide_rels);
+        slide.notes = notes_of(reader, &slide_rels);
         result.slides.push(slide);
         if !flags.is_empty() {
             result.check.push((number, flags));
         }
     }
-    Ok(result)
+    Some(result)
 }
 
 #[cfg(test)]
@@ -1651,6 +1925,11 @@ mod tests {
         zipped(&parts)
     }
 
+    /// Nothing stops the reading.
+    fn on() -> bool {
+        false
+    }
+
     fn numbered_saver() -> impl FnMut(&[u8], &str, Option<[f32; 4]>) -> Result<Kept, String> {
         let mut count = 0;
         move |_, ending, _| {
@@ -1747,7 +2026,7 @@ mod tests {
 
     #[test]
     fn a_placeholder_takes_its_place_and_look_from_the_layout_and_master_and_theme() {
-        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert_eq!(read.slides.len(), 5);
         let first = &read.slides[0];
         // A white background (theme colour through the master's background style), then the title,
@@ -1784,7 +2063,7 @@ mod tests {
 
     #[test]
     fn a_picture_background_a_text_box_and_a_shape_come_in() {
-        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
         let second = &read.slides[1];
         let kinds: Vec<&str> = second
             .objects
@@ -1824,7 +2103,7 @@ mod tests {
 
     #[test]
     fn a_chart_is_drawn_from_its_fallback_picture_or_left_out_and_named() {
-        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
         let third = &read.slides[2];
         assert_eq!(third.objects.len(), 2, "the white background and the chart's picture: {:?}", third.objects);
         assert!(matches!(third.objects[1].kind, ObjectKind::Image { .. }));
@@ -1840,7 +2119,7 @@ mod tests {
 
     #[test]
     fn a_slide_to_check_keeps_its_reason_in_its_saved_data_until_it_is_marked() {
-        let mut read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver()).unwrap();
+        let mut read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
         crate::deck::mark_to_check(&mut read.slides, &read.check);
         let checked: Vec<usize> =
             read.slides.iter().enumerate().filter(|(_, s)| s.check.is_some()).map(|(at, _)| at + 1).collect();
@@ -1868,7 +2147,7 @@ mod tests {
 
     #[test]
     fn hidden_slides_come_in_disabled_and_notes_come_into_the_slide() {
-        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&sample(), "Sample.pptx", 300, &mut numbered_saver(), &on).unwrap();
         let enabled: Vec<bool> = read.slides.iter().map(|s| s.enabled).collect();
         assert_eq!(enabled, [true, true, true, false, true]);
         assert_eq!(read.slides[4].notes.as_deref(), Some("Remember to pray.\nThen the offering."));
@@ -1882,7 +2161,7 @@ mod tests {
             kept.push(ending.to_owned());
             Ok((format!("only.{ending}"), 2, 2))
         };
-        let _ = read(&sample(), "Sample.pptx", 300, &mut save).unwrap();
+        let _ = read(&sample(), "Sample.pptx", 300, &mut save, &on).unwrap();
         assert_eq!(kept.len(), 1, "slides 2 and 3 show the same picture");
     }
 
@@ -1940,7 +2219,7 @@ mod tests {
         let mut parts = unzip_all(&bytes);
         parts.push(("ppt/slides/slide1.xml".to_owned(), hostile.as_bytes().to_vec()));
         bytes = zipped(&parts);
-        let read = read(&bytes, "Hostile.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&bytes, "Hostile.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert!(read.slides[0].objects.is_empty());
         assert!(read.check.iter().any(|(n, why)| *n == 1 && why.join("; ").contains("couldn't be read")));
     }
@@ -1952,7 +2231,7 @@ mod tests {
             let attrs: String = (0..count - 4).map(|n| format!(" a{n}=\"1\"")).collect();
             let shape = text_shape("Title", "<p:ph type=\"title\"/>", "", "<a:p><a:r><a:t>Welcome</a:t></a:r></a:p>");
             let bytes = frame(&[(String::new(), slide(&attrs, "", &shape), vec![])], vec![]);
-            read(&bytes, "Slide.pptx", 300, &mut numbered_saver()).unwrap()
+            read(&bytes, "Slide.pptx", 300, &mut numbered_saver(), &on).unwrap()
         };
         let accepted = read_slide(64);
         assert!(accepted.check.is_empty());
@@ -1991,14 +2270,14 @@ mod tests {
         parts.push(("ppt/slides/bomb.xml".to_owned(), vec![b' '; 70 * 1024 * 1024]));
         let bomb = zipped(&parts);
         assert!(bomb.len() < 200 * 1024, "{} bytes", bomb.len());
-        let refused = read(&bomb, "Bomb.pptx", 300, &mut numbered_saver()).unwrap_err();
+        let refused = read(&bomb, "Bomb.pptx", 300, &mut numbered_saver(), &on).unwrap_err();
         assert!(refused.contains("unpacks to more than any presentation"), "{refused}");
 
         let honest = zipped(&[
             ("ppt/presentation.xml".to_owned(), b"<p/>".to_vec()),
             ("ppt/slides/a.xml".to_owned(), b"<p/>".to_vec()),
         ]);
-        assert!(read(&honest, "Honest.pptx", 300, &mut numbered_saver()).is_ok());
+        assert!(read(&honest, "Honest.pptx", 300, &mut numbered_saver(), &on).is_ok());
         let mut overlapping = honest;
         let u16_at = |bytes: &[u8], at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
         let u32_at = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
@@ -2011,14 +2290,18 @@ mod tests {
             + u16_at(&overlapping, first + 32);
         let offset = overlapping[first + 42..first + 46].to_vec();
         overlapping[second + 42..second + 46].copy_from_slice(&offset);
-        let refused = read(&overlapping, "Overlap.pptx", 300, &mut numbered_saver()).unwrap_err();
+        let refused = read(&overlapping, "Overlap.pptx", 300, &mut numbered_saver(), &on).unwrap_err();
         assert!(refused.contains("overlap"), "{refused}");
         assert!(
-            read(b"not a zip at all", "Text.pptx", 300, &mut numbered_saver()).unwrap_err().contains("isn't a .pptx")
+            read(b"not a zip at all", "Text.pptx", 300, &mut numbered_saver(), &on)
+                .unwrap_err()
+                .contains("isn't a .pptx")
         );
         let no_presentation = zipped(&[("hello.txt".to_owned(), b"hi".to_vec())]);
         assert!(
-            read(&no_presentation, "Other.pptx", 300, &mut numbered_saver()).unwrap_err().contains("no presentation")
+            read(&no_presentation, "Other.pptx", 300, &mut numbered_saver(), &on)
+                .unwrap_err()
+                .contains("no presentation")
         );
     }
 
@@ -2027,7 +2310,7 @@ mod tests {
         let mut parts = unzip_all(&sample());
         parts.retain(|(name, _)| name != "ppt/media/image1.png");
         parts.push(("ppt/media/image1.png".to_owned(), vec![0; LARGEST_PICTURE + 1]));
-        let read = read(&zipped(&parts), "Huge.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&zipped(&parts), "Huge.pptx", 300, &mut numbered_saver(), &on).unwrap();
         assert!(read.slides[1].objects.iter().all(|o| !matches!(o.kind, ObjectKind::Image { .. })));
         let why = &read.check.iter().find(|(n, _)| *n == 2).unwrap().1.join("; ");
         assert!(why.contains("background picture"), "{why}");
@@ -2062,10 +2345,211 @@ mod tests {
             .collect();
         let bytes = frame(&slides, vec![]);
         let started = std::time::Instant::now();
-        let read = read(&bytes, "Forty.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&bytes, "Forty.pptx", 300, &mut numbered_saver(), &on).unwrap();
         eprintln!("40 slides read in {} ms", started.elapsed().as_millis());
         assert_eq!(read.slides.len(), 40);
         assert!(read.check.is_empty());
+    }
+
+    /// `deck` with its part `name` as `body` instead.
+    fn with_part(deck: &[u8], name: &str, body: &str) -> Vec<u8> {
+        let mut parts = unzip_all(deck);
+        parts.iter_mut().find(|(at, _)| at == name).unwrap().1 = body.as_bytes().to_vec();
+        zipped(&parts)
+    }
+
+    fn one_slide(shapes: &str) -> Vec<u8> {
+        frame(&[(String::new(), slide("", "", shapes), vec![])], vec![])
+    }
+
+    /// Reads a deck within limits of its own, and says what it held.
+    fn read_counted(deck: &[u8], most: Amounts, stop: &dyn Fn() -> bool) -> (Result<Read, String>, Amounts) {
+        let counts = Counts::new(most, stop);
+        let read = read_within(deck, "Deck.pptx", 300, &mut numbered_saver(), &counts);
+        (read, counts.now.get())
+    }
+
+    const TOO_MUCH: &str = "Deck.pptx unpacks to more than any presentation, so it wasn't read.";
+
+    #[test]
+    fn a_slide_listed_300_times_is_counted_each_time_and_its_layout_is_kept_once() {
+        let shape = text_shape("T", "<p:ph type=\"title\"/>", "", "<a:p><a:r><a:t>Grace</a:t></a:r></a:p>");
+        let once = one_slide(&shape);
+        let ids: String = (0..300).map(|n| format!("<p:sldId id=\"{}\" r:id=\"rId2\"/>", 256 + n)).collect();
+        let many = with_part(
+            &once,
+            "ppt/presentation.xml",
+            &format!(
+                "<p:presentation {NS}><p:sldIdLst>{ids}</p:sldIdLst><p:sldSz cx=\"9144000\" cy=\"5143500\"/></p:presentation>"
+            ),
+        );
+        let (one, held_once) = read_counted(&once, MOST, &on);
+        assert_eq!(one.unwrap().slides.len(), 1);
+        let (all, held) = read_counted(&many, MOST, &on);
+        let all = all.unwrap();
+        assert_eq!(all.slides.len(), 300);
+        assert!(all.slides.iter().all(|slide| text_of(&slide.objects[1]).0 == "Grace"));
+        assert_eq!((held.shapes, held.runs), (300 * held_once.shapes, 300));
+        assert_eq!(held.kept, held_once.kept, "the layout, the master and the theme are read once");
+        assert!(held.nodes > 300 * 10, "each slide is read, and counted, anew: {held:?}");
+        // The same deck where fewer shapes are allowed: refused whole, not cut short.
+        let (refused, _) = read_counted(&many, Amounts { shapes: held.shapes - 1, ..MOST }, &on);
+        assert_eq!(refused.unwrap_err(), TOO_MUCH);
+    }
+
+    #[test]
+    fn a_deck_at_a_limit_comes_in_and_one_past_it_is_refused_whole() {
+        let (read, held) = read_counted(&sample(), MOST, &on);
+        assert_eq!(read.unwrap().slides.len(), 5);
+        let (read, _) = read_counted(&sample(), held, &on);
+        assert_eq!(read.unwrap().slides.len(), 5, "as much as is allowed: {held:?}");
+        let amounts: [(&str, fn(&mut Amounts) -> &mut usize); 6] = [
+            ("nodes", |now| &mut now.nodes),
+            ("kept", |now| &mut now.kept),
+            ("again", |now| &mut now.again),
+            ("shapes", |now| &mut now.shapes),
+            ("runs", |now| &mut now.runs),
+            ("text", |now| &mut now.text),
+        ];
+        for (name, amount) in amounts {
+            let mut most = held;
+            *amount(&mut most) -= 1;
+            assert_eq!(read_counted(&sample(), most, &on).0.unwrap_err(), TOO_MUCH, "one too many: {name}");
+        }
+    }
+
+    #[test]
+    fn pictures_cut_in_many_ways_are_counted() {
+        let pictures: String = (1..=4)
+            .map(|n| {
+                format!(
+                    "<p:pic><p:nvPicPr><p:cNvPr id=\"6\" name=\"P\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill>\
+                     <a:blip r:embed=\"rId2\"/><a:srcRect l=\"{}\"/></p:blipFill><p:spPr>{}</p:spPr></p:pic>",
+                    (n % 3 + 1) * 1000,
+                    xfrm(0, 0, 100, 100)
+                )
+            })
+            .collect();
+        let links = vec![("rId2", "image", "../media/image1.png")];
+        let deck = frame(
+            &[(String::new(), slide("", "", &pictures), links)],
+            vec![("ppt/media/image1.png".to_owned(), picture_bytes())],
+        );
+        let (read, held) = read_counted(&deck, MOST, &on);
+        assert_eq!(read.unwrap().slides[0].objects.len(), 5);
+        assert_eq!(held.cut, 3, "one cut twice the same way is kept once");
+        assert_eq!(read_counted(&deck, Amounts { cut: 2, ..MOST }, &on).0.unwrap_err(), TOO_MUCH);
+    }
+
+    #[test]
+    fn a_placeholder_finds_the_same_shape_as_by_looking_through_them_in_order() {
+        let kinds = ["title", "ctrTitle", "body", "obj", "pic", "dt", "ftr", "sldNum"];
+        let ids = [None, Some("0"), Some("1"), Some("2"), Some("13")];
+        let written = |kind: &str, idx: Option<&str>| {
+            // (A placeholder of no kind said is an "obj".)
+            let kind = if kind == "obj" { String::new() } else { format!(" type=\"{kind}\"") };
+            let idx = idx.map_or_else(String::new, |idx| format!(" idx=\"{idx}\""));
+            text_shape("P", &format!("<p:ph{kind}{idx}/>"), "", "")
+        };
+        // Trees with a different part of the kinds and numbers each, several alike among them.
+        for step in 1..=11_usize {
+            let shapes: String = (0..24_usize)
+                .map(|n| written(kinds[(n * step + step / 3) % kinds.len()], ids[(n * step / 2 + n) % ids.len()]))
+                .collect();
+            let xml = slide("", "", &shapes);
+            let document = Rc::new(parse(&xml).unwrap());
+            let base = Base::of(document.clone(), Rels::new(), false);
+            let all: Vec<(NodeId, PlaceholderKey)> = tree_of(&document)
+                .unwrap()
+                .children()
+                .filter_map(|shape| Some((shape.id(), placeholder_of(shape)?)))
+                .collect();
+            for kind in kinds {
+                for idx in ids {
+                    let key = PlaceholderKey { kind: kind.to_owned(), idx: idx.map(str::to_owned) };
+                    let first = |fits: &dyn Fn(&PlaceholderKey) -> bool| {
+                        all.iter().find(|(_, other)| fits(other)).map(|(id, _)| *id)
+                    };
+                    let same_kind =
+                        |other: &PlaceholderKey| other.kind == key.kind || is_title(&key.kind) && is_title(&other.kind);
+                    let layout = first(&|other| key.idx.is_some() && key.idx == other.idx && idx != Some("0"))
+                        .or_else(|| first(&|other| same_kind(other) && other.idx == key.idx))
+                        .or_else(|| first(&same_kind));
+                    assert_eq!(base.placeholders.in_layout(&key), layout, "{kind} {idx:?}, step {step}");
+                    let master = match kind {
+                        "title" | "ctrTitle" => first(&|other| is_title(&other.kind)),
+                        "dt" | "ftr" | "sldNum" => first(&|other| other.kind == kind),
+                        _ => first(&|other| other.kind == "body"),
+                    };
+                    assert_eq!(base.placeholders.in_master(&key), master, "{kind} {idx:?}, step {step}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn thousands_of_placeholders_are_each_looked_at_a_few_times_only() {
+        const MANY: usize = 3_000;
+        let ph = |n: usize| format!("<p:ph type=\"body\" idx=\"{}\"/>", n + 10);
+        let laid: String =
+            (0..MANY).map(|n| text_shape("L", &ph(n), &xfrm(n as i64 * 100, 0, 5000, 5000), "")).collect();
+        let shown: String = (0..MANY)
+            .rev()
+            .map(|n| text_shape("S", &ph(n), "", &format!("<a:p><a:r><a:t>{n}</a:t></a:r></a:p>")))
+            .collect();
+        let layout = slide("", "", &laid).replace("p:sld ", "p:sldLayout ").replace("</p:sld>", "</p:sldLayout>");
+        let deck = with_part(&one_slide(&shown), "ppt/slideLayouts/slideLayout1.xml", &layout);
+        ASKED.with(|asked| asked.set(0));
+        let (read, held) = read_counted(&deck, MOST, &on);
+        let slides = read.unwrap().slides;
+        let objects = &slides[0].objects[1..];
+        assert_eq!(objects.len(), MANY);
+        for object in objects {
+            let place: f64 = text_of(object).0.parse::<f64>().unwrap() * 100.0 * 1920.0 / 9144000.0;
+            assert!((f64::from(object.frame.unwrap().x) - place).abs() < 0.01, "each in its own place");
+        }
+        let asked = ASKED.with(Cell::get);
+        assert!(asked < 3 * MANY, "each placeholder is looked at once in the layout and once on the slide: {asked}");
+        assert!(held.again < 100 * MANY, "{held:?}");
+    }
+
+    #[test]
+    fn the_look_most_letters_have_is_found_among_thousands() {
+        let run = |size: usize, text: &str| format!("<a:r><a:rPr sz=\"{size}\"/><a:t>{text}</a:t></a:r>");
+        let size_of = |runs: &str| {
+            let deck = one_slide(&text_shape("T", "", &xfrm(0, 0, 900, 900), &format!("<a:p>{runs}</a:p>")));
+            let read = read(&deck, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
+            let size = text_of(&read.slides[0].objects[1]).1.size.unwrap();
+            (f64::from(size) / (12700.0 * 1920.0 / 9144000.0) * 100.0).round() as usize
+        };
+        // Alike in number: the look that comes last. Else the one with most letters, wherever.
+        assert_eq!(size_of(&format!("{}{}", run(2000, "ab"), run(3000, "cd"))), 3000);
+        assert_eq!(size_of(&format!("{}{}{}", run(2000, "ab"), run(3000, "cd"), run(2000, "e"))), 2000);
+        let many: String = (0..5_000).map(|n| run(1000 + n, "a")).collect();
+        assert_eq!(size_of(&format!("{many}{}", run(1234, "b"))), 1234);
+    }
+
+    #[test]
+    fn stopping_ends_the_reading_within_a_slide_and_nothing_comes_in() {
+        let shapes = text_shape("T", "", &xfrm(0, 0, 900, 900), "<a:p><a:r><a:t>a</a:t></a:r></a:p>").repeat(1_000);
+        let deck = one_slide(&shapes);
+        let asked = Cell::new(0);
+        let (read, whole) = read_counted(&deck, MOST, &|| {
+            asked.set(asked.get() + 1);
+            false
+        });
+        assert!(read.is_ok());
+        let half = asked.get() / 2;
+        asked.set(0);
+        let (stopped, held) = read_counted(&deck, MOST, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() > half
+        });
+        assert_eq!(stopped.unwrap_err(), "Stopped: nothing came in from Deck.pptx.");
+        assert_eq!(asked.get(), half + 1, "it ends the first time it is told to");
+        assert!(held.shapes > 0 && held.shapes < whole.shapes, "in the middle of the slide: {held:?}");
+        // Told to stop before it began.
+        assert!(read_counted(&deck, MOST, &|| true).0.is_err());
     }
 
     /// Testing aid: `SP_TEST_PPTX=<file>` prints what a deck comes to, slide by slide.
@@ -2075,7 +2559,7 @@ mod tests {
         let Some(file) = std::env::var_os("SP_TEST_PPTX") else { return };
         let bytes = std::fs::read(file).unwrap();
         let started = std::time::Instant::now();
-        let read = read(&bytes, "Deck.pptx", 300, &mut numbered_saver()).unwrap();
+        let read = read(&bytes, "Deck.pptx", 300, &mut numbered_saver(), &on).unwrap();
         eprintln!("{} slides in {} ms", read.slides.len(), started.elapsed().as_millis());
         for (at, slide) in read.slides.iter().enumerate() {
             let parts: Vec<String> = slide
