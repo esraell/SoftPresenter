@@ -209,13 +209,24 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   library's `Safety copies`, on a thread of its own, once every change is saved. Pictures, videos
   and Bibles aren't copied, only what refers to them; the library's daily tidy keeps the pictures
   and videos a copy refers to. The last three made before updates are kept, an older one deleted
-  only once the new one is whole. Nor are the AI assistants' permissions or Remote Control's
-  password and devices copied, so putting a copy back never gives anyone access again.
+  only once the new one is whole, and never the one made before a version that has used the
+  library since because the same update is made again. No other size limit is set: a copy needs
+  the free space its files take and 50 MB more.
+  - **Putting a copy back never allows anything again.** Only the songs, themes, playlists,
+    libraries, lists (media, audio, messages, timers, macros, props, live values), stage layouts,
+    screens, the Bible page and the small choices go back. What phones, paired programs, AI
+    assistants, rooms, Stream Decks and AirPlay may do, the sound desk's and the video switcher's
+    connections and automations, outputs to other programs, the sources of live values, Canva
+    Sync and TimelyChurch's connection stay as they are now, and so does the daily check for
+    newer versions when it is off. What was removed since stays removed; the question before, and
+    the notice after, say that it must be connected and allowed again. A settings file a later
+    version adds stays too, until it is named among those that go back.
   - It is made by Update and Restart, by Update When I Quit as the app quits, and at the first
     start of a version that came another way (the system's updates, an installer, by hand).
     Never while anything is on the screens; what goes on them meanwhile stops it, and nothing
     restarts.
-  - **When it can't be made** (a full disk, no rights to write, more than two minutes) the
+  - **When it can't be made** (a full disk, no rights to write, more than two minutes; half a minute
+    at a first start, which waits for it) the
     Updates row says why and that nothing was changed, with Try Again and, under it, Update
     Anyway. An update that was to go in at quit waits, and the next start says so. At a first
     start it is only said: the new version is in already.
@@ -224,8 +235,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - **Settings › About › Safety copies, See the Copies…** lists them, each with Put Back…, which
     says what goes back and what stays before it does anything. SoftPresenter closes, copies
     everything as it is now, puts the copy back and opens again; that copy of the work done since
-    is in the list, and is never deleted by the app. If anything fails, or the power goes, the
-    library is put back as it was, or the work is finished at the next start. TimelyChurch's
+    is in the list, and is never deleted by the app. A damaged copy isn't listed. Everything is
+    written and flushed before the first file is replaced, so a full disk changes nothing; a file
+    changed meanwhile by another computer is left as it is. If anything fails, or the power goes,
+    the library is put back as it was, or the work is finished at the next start. TimelyChurch's
     lists go back only for the church connected now.
   - **Settings › About › Go back to the last version, Go Back…** says which version, what stays
     and what doesn't, then puts the version before in (no older than 1.0.1). The songs and

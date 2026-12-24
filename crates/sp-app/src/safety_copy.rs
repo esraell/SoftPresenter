@@ -15,29 +15,40 @@
 //! **When.** Before Update and Restart and Update When I Quit put a newer version in (`app.rs`),
 //! and at the first start of a newer version that came some other way (the system's updates, an
 //! installer, a disk image: [`at_start`]). The last [`KEEP`] made before updates are kept; an older
-//! one goes only once a new one is whole. Copies of the work done since ([`Why::PutBack`],
-//! [`Why::GoingBack`]) are never deleted by the app.
+//! one goes only once a new one is whole ([`prune`]). Copies of the work done since
+//! ([`Why::PutBack`], [`Why::GoingBack`]) are never deleted by the app.
 //!
 //! **Putting one back** ([`put_back`]) first copies the library as it is, then writes each file of
 //! the copy that differs, and takes away the songs, themes and settings that came since (they are
-//! in the copy just made). It is done with the app closed over the library: as it ends
-//! (`leave.rs`). A note says it is under way, so one a power cut stopped is finished at the next
-//! start, and one that fails is undone from the copy just made.
+//! in the copy just made). Every file is written beside the one it replaces and flushed before the
+//! first is replaced, so a full disk changes nothing; and a file that is in neither copy (changed
+//! meanwhile by another computer, say) is left as it is. It is done with the app closed over the
+//! library: as it ends (`leave.rs`). A note says it is under way, so one a power cut stopped is
+//! finished at the next start, and one that fails is undone from the copy just made.
+//!
+//! **Nothing is allowed again by it.** A copy must not give back what was taken away since: a
+//! phone or a program let in, what an assistant may do, a room, the sound desk's or the video
+//! switcher's connection and automations, an output or a source that was removed. So only the
+//! files named in [`WORK`], the songs and the themes are ever written back ([`goes_back`]); every
+//! other settings file, one a later version adds too, stays as it is now, or stays gone. Two files
+//! have both work and such a choice in them, and keep today's choice ([`wanted`]). What stays is
+//! still in the copy (but for [`NOT_COPIED`]), for a person to take out by hand. Remote Control's
+//! folder and the rooms' are never in it.
 //!
 //! **Settings a version before didn't know** ([`bring_back`]). A version gone back to leaves out of
 //! its files what it doesn't know. The copy made before going back has it all, and the first
 //! start of that newer version (or a later one) puts back what is missing, leaving everything
-//! changed meanwhile as it is.
+//! changed meanwhile as it is; of the files that go back only, so nothing is allowed again here
+//! either.
 //!
-//! Never copied: Remote Control's password and devices, the rooms, what AI assistants may do (an
-//! old copy must not give back a permission taken away), the update keys' record, and what the
-//! app makes again by itself. A copy holds what the settings files hold and has their protection:
-//! only this user may read it on a Mac and Linux.
+//! A copy holds what the settings files hold and has their protection: only this user may read it
+//! on a Mac and Linux.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -74,17 +85,42 @@ pub const KEEP: usize = 3;
 const FORMAT: u32 = 1;
 /// The room left free on the disk beside a copy.
 const LEAVE_FREE: u64 = 50 * 1024 * 1024;
+/// The empty file in a copy's folder that says its newer version has used the library since: the
+/// copy is no longer of an update being tried, and another try never takes its place.
+const WENT_IN: &str = "went-in";
 /// The longest a start waits for a copy.
-const START_WAITS: Duration = Duration::from_secs(90);
+const START_WAITS: Duration = Duration::from_secs(30);
 
-/// The settings files in the library's folder that no copy holds (see the module's notes).
-const NOT_COPIED: [&str; 3] = ["ai-assistants.json", "song-ids-index.json", "ndi-check.json"];
+/// The settings files in the library's folder that no copy holds: what assistants may do, a test
+/// copy's stand-in for the store of secrets, and what the app makes again by itself.
+const NOT_COPIED: [&str; 4] =
+    ["ai-assistants.json", "canva-test-sign-in.json", "song-ids-index.json", "ndi-check.json"];
 /// The one file at the library's top, not JSON, that is copied.
 const THEMES_IN_USE: &str = "themes-in-use.txt";
+/// The files at the library's top that a copy puts back: the work, and how things look. None says
+/// who or what may do something, or connects to anything; a file that does never goes here.
+const WORK: [&str; 15] = [
+    "audio.json",
+    "bible-history.json",
+    "bible-page.json",
+    "libraries.json",
+    "live-values.json",
+    "macros.json",
+    "media.json",
+    "messages.json",
+    PREFERENCES,
+    "props.json",
+    "screens.json",
+    "services.json",
+    "stage-layouts.json",
+    THEMES_IN_USE,
+    "timers.json",
+];
+/// The small choices, one of which lets the app ask for newer versions by itself: off now, it
+/// stays off ([`with_checks_off`]).
+const PREFERENCES: &str = "preferences.json";
 /// TimelyChurch's note of what came from it: only its lists go back ([`with_lists_of`]).
 const TIMELYCHURCH: &str = "TimelyChurch/settings.json";
-/// Canva Sync's list: put back only where there is none.
-const CANVA: &str = "canva-sync.json";
 
 /// Why a copy was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +235,10 @@ pub enum Step {
     Record,
     /// The copy gets its name.
     Name,
+    /// The numbered file, written beside the one it replaces, takes its place.
+    Swap(usize),
+    /// Putting a copy back failed, and is about to be undone.
+    Undo,
 }
 
 /// Asked before each step: an error is taken as the disk's (or as the call to stop).
@@ -241,9 +281,16 @@ fn is_covered(name: &str) -> bool {
     }
 }
 
-/// Every file of `library` a copy holds, in the order of their names.
+/// Whether a copy's file of this name is written back; every other stays as it is now.
+fn goes_back(name: &str) -> bool {
+    name == TIMELYCHURCH || name.starts_with("Songs/") || name.starts_with("Themes/") || WORK.contains(&name)
+}
+
+/// Every file of `library` a copy holds, in the order of their names. Fails when the library isn't
+/// there at all (its drive is unplugged): never an empty copy in its place.
 fn covered(library: &Path) -> io::Result<Vec<Item>> {
     let mut found = Vec::new();
+    std::fs::read_dir(library)?;
     for (folder, start) in [("", ""), ("Songs", "Songs/"), ("Themes", "Themes/"), ("TimelyChurch", "TimelyChurch/")] {
         let entries = match std::fs::read_dir(library.join(folder)) {
             Ok(entries) => entries,
@@ -460,27 +507,38 @@ pub fn list(library: &Path) -> Vec<Copy> {
 }
 
 /// Deletes the copies made before updates beyond the last [`KEEP`], `new` just made among them;
-/// and first one made within a day for the same update (tried again), which `new` stands for.
+/// and first one made within a day for the same update (tried again), which `new` stands for,
+/// unless the newer version has used the library since: then only the older copy may have the work
+/// as it was before that version. Nothing goes for a copy without a song, nor one being put back.
 fn prune(library: &Path, new: &Copy) {
     const SAME_TRY: i64 = 24 * 60 * 60;
     let before_updates: Vec<Copy> = list(library).into_iter().filter(|copy| copy.record.why == Why::Update).collect();
     // The one just made must be there and whole, or nothing goes.
-    if new.record.why != Why::Update || !before_updates.contains(new) {
+    if new.record.why != Why::Update || new.record.songs == 0 || !before_updates.contains(new) {
         return;
     }
+    let folder = library.join(FOLDER);
+    let under = under_way(library).and_then(Result::ok);
+    let needed = |copy: &Copy| under.as_ref().is_some_and(|under| [&under.copy, &under.before].contains(&&copy.name));
     let same_try = |copy: &Copy| {
         let (old, new) = (&copy.record, &new.record);
-        old.from == new.from && old.to == new.to && (0..SAME_TRY).contains(&(new.made - old.made))
+        old.from == new.from
+            && old.to == new.to
+            && (0..SAME_TRY).contains(&(new.made - old.made))
+            && !folder.join(&copy.name).join(WENT_IN).exists()
     };
     let (tries, rest): (Vec<Copy>, Vec<Copy>) =
         before_updates.into_iter().partition(|copy| copy != new && same_try(copy));
     let others = rest.into_iter().filter(|copy| copy != new).skip(KEEP - 1);
-    for copy in tries.into_iter().chain(others) {
-        let folder = library.join(FOLDER).join(&copy.name);
+    for copy in tries.into_iter().chain(others).filter(|copy| !needed(copy)) {
+        let folder = folder.join(&copy.name);
         // The record first: what is left of one deleted half-way is never offered.
         let gone = std::fs::remove_file(folder.join(RECORD))
             .and_then(|()| std::fs::remove_file(folder.join(ZIP)))
-            .and_then(|()| std::fs::remove_dir(&folder));
+            .and_then(|()| match std::fs::remove_file(folder.join(WENT_IN)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => std::fs::remove_dir(&folder),
+            });
         crate::applog::event(
             "safety copy",
             &match gone {
@@ -495,15 +553,19 @@ fn prune(library: &Path, new: &Copy) {
 // Reading one
 
 /// A file in a copy: its bytes and, on a Mac and Linux, who may read it.
+#[derive(Clone)]
 struct Held {
     bytes: Vec<u8>,
     #[cfg_attr(not(unix), allow(dead_code))]
     mode: Option<u32>,
 }
 
+/// A copy's files, by name.
+type Files = BTreeMap<String, Held>;
+
 /// Everything in a copy, by name, once its SHA-256 is the one `copy.json` says and every name in
 /// it is one a copy holds. [`Problem::Damaged`] otherwise.
-fn read(library: &Path, copy: &Copy) -> Made<BTreeMap<String, Held>> {
+fn read(library: &Path, copy: &Copy) -> Made<Files> {
     let zip = library.join(FOLDER).join(&copy.name).join(ZIP);
     let damaged = |detail: String| Failed { why: Problem::Damaged, detail };
     let got = sha256_of(&zip).map_err(|e| Failed::at("the copy could not be read", &e))?;
@@ -530,13 +592,28 @@ fn read(library: &Path, copy: &Copy) -> Made<BTreeMap<String, Held>> {
     Ok(held)
 }
 
-/// The names of the files in a copy.
-fn names(library: &Path, copy: &Copy) -> Made<HashSet<String>> {
-    let damaged = |e: zip::result::ZipError| Failed { why: Problem::Damaged, detail: e.to_string() };
-    let file = std::fs::File::open(library.join(FOLDER).join(&copy.name).join(ZIP))
-        .map_err(|e| Failed::at("the copy could not be read", &e))?;
-    let archive = zip::ZipArchive::new(io::BufReader::new(file)).map_err(damaged)?;
-    archive.file_names().map(|name| name.map(std::borrow::Cow::into_owned).map_err(damaged)).collect()
+/// The copies that are as they were made, by their SHA-256: the ones to offer. A damaged one is
+/// said in the log. Each is read whole only when it is new or changed since the last time.
+pub fn list_checked(library: &Path) -> Vec<Copy> {
+    type Seen = (PathBuf, u64, Option<std::time::SystemTime>);
+    static CHECKED: Mutex<Vec<(Seen, bool)>> = Mutex::new(Vec::new());
+    let whole = |copy: &Copy| {
+        let zip = library.join(FOLDER).join(&copy.name).join(ZIP);
+        let Ok(meta) = std::fs::metadata(&zip) else { return false };
+        let seen = (zip, meta.len(), meta.modified().ok());
+        let known = |checked: &Vec<(Seen, bool)>| checked.iter().find(|(one, _)| *one == seen).map(|(_, whole)| *whole);
+        if let Some(whole) = known(&CHECKED.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return whole;
+        }
+        let whole = sha256_of(&seen.0).is_ok_and(|got| got == copy.record.sha256);
+        if !whole {
+            let said = format!("\u{201c}{}\u{201d} is not as it was made: it isn't offered", copy.name);
+            crate::applog::problem("safety copy", &said);
+        }
+        CHECKED.lock().unwrap_or_else(PoisonError::into_inner).push((seen, whole));
+        whole
+    };
+    list(library).into_iter().filter(whole).collect()
 }
 
 /// Each file in the zip of a copy at `zip`, for the library's tidy: what a copy refers to stays.
@@ -566,6 +643,18 @@ pub fn is_a_zip(library: &Path, path: &Path) -> bool {
 struct Under {
     copy: String,
     before: String,
+    /// It failed, and the library is being made what `before` has again.
+    #[serde(default)]
+    undo: bool,
+}
+
+/// What is noted to be under way; an error for a note that can't be read.
+fn under_way(library: &Path) -> Option<Made<Under>> {
+    let bytes = std::fs::read(library.join(FOLDER).join(PUTTING_BACK)).ok()?;
+    Some(
+        serde_json::from_slice(&bytes)
+            .map_err(|e| Failed { why: Problem::Damaged, detail: format!("the note is damaged: {e}") }),
+    )
 }
 
 /// How putting a copy back went.
@@ -573,9 +662,15 @@ struct Under {
 pub struct Back {
     /// The copy of the library as it was.
     pub before: Copy,
-    /// Files written, and taken away.
+    pub changed: Changed,
+}
+
+/// The files written and taken away, and those left as they are because no copy has them so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
     pub written: usize,
     pub removed: usize,
+    pub left: usize,
 }
 
 fn find(library: &Path, name: &str) -> Made<Copy> {
@@ -585,9 +680,37 @@ fn find(library: &Path, name: &str) -> Made<Copy> {
     })
 }
 
+/// What putting `copy` back makes the library's files, which are `today`'s now: the work as the
+/// copy has it, and nothing allowed that isn't today. What isn't named stays as it is.
+fn wanted(copy: &Files, today: &Files) -> Files {
+    let mut wanted: Files = copy
+        .iter()
+        .filter(|(name, _)| goes_back(name) && *name != TIMELYCHURCH)
+        .map(|(name, held)| (name.clone(), held.clone()))
+        .collect();
+    if let (Some(then), Some(now)) = (wanted.get_mut(PREFERENCES), today.get(PREFERENCES))
+        && let Some(bytes) = with_checks_off(&now.bytes, &then.bytes)
+    {
+        then.bytes = bytes;
+    }
+    // Connected or not, and to which church, as it is now.
+    if let Some(now) = today.get(TIMELYCHURCH) {
+        let lists = copy.get(TIMELYCHURCH).and_then(|then| with_lists_of(&now.bytes, &then.bytes));
+        let bytes = lists.unwrap_or_else(|| now.bytes.clone());
+        wanted.insert(TIMELYCHURCH.to_owned(), Held { bytes, mode: now.mode });
+    }
+    wanted
+}
+
+/// The files of a copy that putting one back changes, as they are in it: what an undo goes by.
+fn as_it_was(before: &Files) -> Files {
+    before.iter().filter(|(name, _)| goes_back(name)).map(|(name, held)| (name.clone(), held.clone())).collect()
+}
+
 /// Puts the copy `name` back: checks it, copies the library as it is, then makes the songs,
-/// themes and settings what the copy holds. `version`: the one running. With nothing of the app
-/// using the library. On a failure the library is put back as it was, from the copy just made.
+/// themes and settings what the copy holds ([`wanted`]). `version`: the one running. With nothing
+/// of the app using the library. On a failure the library is put back as it was, from the copy just
+/// made.
 pub fn put_back(library: &Path, name: &str, version: &str, now: i64, gate: &Gate) -> Made<Back> {
     let copy = find(library, name)?;
     let held = read(library, &copy)?;
@@ -597,32 +720,33 @@ pub fn put_back(library: &Path, name: &str, version: &str, now: i64, gate: &Gate
         Step::File(_) => Ok(()),
         step => gate(step),
     })?;
+    // Read back whole before anything it is to vouch for is changed.
+    let today = read(library, &before)?;
+    let (then, today) = (wanted(&held, &today), as_it_was(&today));
     let note = library.join(FOLDER).join(PUTTING_BACK);
-    let under = Under { copy: copy.name.clone(), before: before.name.clone() };
-    let text = serde_json::to_vec(&under).unwrap_or_default();
-    crate::whole_file::replace_note(&note, &text).map_err(|e| Failed::at("the note could not be written", &e))?;
-    let done = names(library, &before).and_then(|safe| write_back(library, &held, &safe, gate));
-    match done {
-        Ok((written, removed)) => {
+    let say = |undo: bool| {
+        let under = Under { copy: copy.name.clone(), before: before.name.clone(), undo };
+        crate::whole_file::replace_note(&note, &serde_json::to_vec(&under).unwrap_or_default())
+    };
+    say(false).map_err(|e| Failed::at("the note could not be written", &e))?;
+    let failed = match write_back(library, &then, &today, gate) {
+        Ok(changed) => {
             let _ = std::fs::remove_file(&note);
-            Ok(Back { before, written, removed })
+            return Ok(Back { before, changed });
         }
-        Err(failed) => {
-            // As it was. If even that can't be done, the note stays, and the next start tries.
-            let safe = held.keys().cloned().collect();
-            let undone = read(library, &before).and_then(|held| write_back(library, &held, &safe, &|_| Ok(())));
-            match undone {
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&note);
-                    Err(failed)
-                }
-                Err(undo) => {
-                    let swapped = Under { copy: before.name.clone(), before: copy.name.clone() };
-                    let _ = crate::whole_file::replace_note(&note, &serde_json::to_vec(&swapped).unwrap_or_default());
-                    Err(Failed { detail: format!("{}; and undoing it: {}", failed.detail, undo.detail), ..failed })
-                }
-            }
+        Err(failed) => failed,
+    };
+    // As it was. If even that can't be done, the note stays, and the next start tries.
+    let _ = say(true);
+    let undone = gate(Step::Undo)
+        .map_err(|e| Failed::at("undoing it", &e))
+        .and_then(|()| write_back(library, &today, &then, &|_| Ok(())));
+    match undone {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&note);
+            Err(failed)
         }
+        Err(undo) => Err(Failed { detail: format!("{}; and undoing it: {}", failed.detail, undo.detail), ..failed }),
     }
 }
 
@@ -632,102 +756,142 @@ fn note_put_back(library: &Path, went: Result<(i64, i64), Problem>) {
     let _ = crate::whole_file::replace_note(&library.join(FOLDER).join(PUT_BACK), &text);
 }
 
-/// At a start: finishes what a power cut stopped. `None` when nothing was under way. What can't be
-/// finished is left noted, for the next start.
-fn finish_putting_back(library: &Path) -> Option<Made<()>> {
-    let note = library.join(FOLDER).join(PUTTING_BACK);
-    let bytes = std::fs::read(&note).ok()?;
-    let done = serde_json::from_slice::<Under>(&bytes)
-        .map_err(|e| Failed { why: Problem::Damaged, detail: format!("the note is damaged: {e}") })
-        .and_then(|under| {
-            let safe = names(library, &find(library, &under.before)?)?;
-            let held = read(library, &find(library, &under.copy)?)?;
-            write_back(library, &held, &safe, &|_| Ok(()))
-        });
-    // A note that names no whole copy can never be finished: nothing was half-written by it.
+/// At a start: finishes what a power cut stopped, or the undoing of what failed (`true`). `None`
+/// when nothing was under way. What can't be finished is left noted, for the next start.
+fn finish_putting_back(library: &Path) -> Option<Made<bool>> {
+    let done = under_way(library)?.and_then(|under| {
+        let today = read(library, &find(library, &under.before)?)?;
+        let held = read(library, &find(library, &under.copy)?)?;
+        let (then, today) = (wanted(&held, &today), as_it_was(&today));
+        let (to, from) = if under.undo { (&today, &then) } else { (&then, &today) };
+        write_back(library, to, from, &|_| Ok(())).map(|_| under.undo)
+    });
+    // A note whose copies aren't whole any more can never be finished.
     if done.as_ref().map_or_else(|failed| failed.why == Problem::Damaged, |_| true) {
-        let _ = std::fs::remove_file(&note);
+        let _ = std::fs::remove_file(library.join(FOLDER).join(PUTTING_BACK));
     }
-    Some(done.map(|_| ()))
+    Some(done)
 }
 
-/// Makes the library's songs, themes and settings what `held` has: each file that differs is
-/// written whole under another name and renamed, all flushed, and those `held` hasn't are taken
-/// away, but only where another copy has them (`safe`, its names): a file that came meanwhile
-/// (from a synced folder, say) stays. Doing it again after a stop does what is left. How many were
-/// written and taken away.
-fn write_back(
-    library: &Path,
-    held: &BTreeMap<String, Held>,
-    safe: &HashSet<String>,
-    gate: &Gate,
-) -> Made<(usize, usize)> {
-    let mut written: Vec<PathBuf> = Vec::new();
-    for (at, (name, file)) in held.iter().enumerate() {
-        gate(Step::File(at)).map_err(|e| Failed::at(name, &e))?;
-        let path = library.join(name);
+/// Makes the library's files, which are `from`'s, what `to` has: those that differ are written,
+/// and those `to` hasn't are taken away. Only what another copy has is ever replaced or taken
+/// away: a file that is neither `from`'s nor `to`'s (changed meanwhile, from a synced folder, say)
+/// stays. Doing it again after a stop does what is left.
+fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Changed> {
+    let mut changed = Changed::default();
+    let mut writes = Vec::new();
+    let read_now = |path: &Path, name: &str| match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Failed::at(name, &e)),
+    };
+    let left = |name: &str| {
+        crate::applog::event("safety copy", &format!("{name} was changed meanwhile: it stays as it is"));
+    };
+    for (name, file) in to {
         // Where it is a link, the file it leads to, as every save does.
+        let path = library.join(name);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        let now = std::fs::read(&path).ok();
-        let bytes = match (name.as_str(), &now) {
-            (CANVA, Some(_)) => continue,
-            (TIMELYCHURCH, Some(now)) => with_lists_of(now, &file.bytes).unwrap_or_else(|| now.clone()),
-            (TIMELYCHURCH, None) => continue,
-            _ => file.bytes.clone(),
-        };
-        if now.as_deref() == Some(&bytes) {
+        let now = read_now(&path, name)?;
+        if now.as_ref() == Some(&file.bytes) {
             continue;
         }
-        write_one(&path, &bytes, file.mode).map_err(|e| Failed::at(name, &e))?;
-        written.push(path);
+        if now.is_some() && now.as_ref() != from.get(name).map(|file| &file.bytes) {
+            left(name);
+            changed.left += 1;
+            continue;
+        }
+        writes.push(Write { name, path, bytes: &file.bytes, mode: file.mode });
     }
-    let mut removed = 0;
-    for item in covered(library).map_err(|e| Failed::at("the library could not be listed", &e))? {
-        if held.contains_key(&item.name)
-            || !safe.contains(&item.name)
-            || [CANVA, TIMELYCHURCH].contains(&item.name.as_str())
-        {
-            continue;
+    write_all(library, &writes, gate)?;
+    changed.written = writes.len();
+    for (name, file) in from.iter().filter(|(name, _)| !to.contains_key(*name)) {
+        let path = library.join(name);
+        match read_now(&path, name)? {
+            None => {}
+            Some(now) if now == file.bytes => {
+                std::fs::remove_file(&path).map_err(|e| Failed::at(name, &e))?;
+                changed.removed += 1;
+            }
+            Some(_) => {
+                left(name);
+                changed.left += 1;
+            }
         }
-        std::fs::remove_file(&item.path).map_err(|e| Failed::at(&item.name, &e))?;
-        removed += 1;
     }
     // What is kept of these files elsewhere is made again.
     for made_again in ["song-ids-index.json", "TimelyChurch/services.json"] {
         let _ = std::fs::remove_file(library.join(made_again));
     }
-    flush_all(&written)?;
-    for folder in ["", "Songs", "Themes", "TimelyChurch"] {
-        crate::whole_file::flush_folder(&library.join(folder));
-    }
-    Ok((written.len(), removed))
+    flush_folders(library);
+    Ok(changed)
 }
 
-/// Writes a file whole under another name beside it, then renames it over; flushed later
-/// ([`flush_all`]), with the rest.
-fn write_one(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
-    if let Some(folder) = path.parent() {
+/// A file to be written in the library.
+struct Write<'a> {
+    name: &'a str,
+    path: PathBuf,
+    bytes: &'a [u8],
+    #[cfg_attr(not(unix), allow(dead_code))]
+    mode: Option<u32>,
+}
+
+/// Writes each file whole beside the one it replaces and flushes them all, and only then puts them
+/// in place, one after another: a full disk is met before anything is replaced, and a power cut
+/// leaves each file as it was or as it is to be.
+fn write_all(library: &Path, writes: &[Write], gate: &Gate) -> Made<()> {
+    let parts: Vec<PathBuf> = writes
+        .iter()
+        .map(|write| {
+            let mut part = write.path.as_os_str().to_owned();
+            part.push(".part");
+            PathBuf::from(part)
+        })
+        .collect();
+    let done = (|| {
+        for (at, (write, part)) in writes.iter().zip(&parts).enumerate() {
+            gate(Step::File(at)).and_then(|()| write_part(part, write)).map_err(|e| Failed::at(write.name, &e))?;
+        }
+        flush_all(&parts)?;
+        for (at, (write, part)) in writes.iter().zip(&parts).enumerate() {
+            gate(Step::Swap(at))
+                .and_then(|()| crate::whole_file::rename_into_place(part, &write.path))
+                .map_err(|e| Failed::at(write.name, &e))?;
+        }
+        Ok(())
+    })();
+    if done.is_err() {
+        for part in &parts {
+            let _ = std::fs::remove_file(part);
+        }
+    }
+    flush_folders(library);
+    done
+}
+
+fn write_part(part: &Path, write: &Write) -> io::Result<()> {
+    if let Some(folder) = part.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let mut part = path.as_os_str().to_owned();
-    part.push(".part");
-    let part = PathBuf::from(part);
-    let _ = std::fs::remove_file(&part);
+    match std::fs::remove_file(part) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(mode.unwrap_or(0o644));
+        options.mode(write.mode.unwrap_or(0o644));
     }
-    #[cfg(not(unix))]
-    let _ = mode;
-    let done =
-        options.open(&part).and_then(|mut file| file.write_all(bytes)).and_then(|()| std::fs::rename(&part, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&part);
+    options.open(part)?.write_all(write.bytes)
+}
+
+/// Flushes the folders a copy's files are in.
+fn flush_folders(library: &Path) {
+    for folder in ["", "Songs", "Themes", "TimelyChurch"] {
+        crate::whole_file::flush_folder(&library.join(folder));
     }
-    done
 }
 
 /// Flushes the files written, several at once: each waits for the disk.
@@ -749,6 +913,7 @@ fn with_lists_of(now: &[u8], copied: &[u8]) -> Option<Vec<u8>> {
     if now.get("church_id") != copied.get("church_id") {
         return None;
     }
+    let was = now.clone();
     let fields = now.as_object_mut()?;
     for list in ["songs", "services", "let_go"] {
         match copied.get(list) {
@@ -756,7 +921,23 @@ fn with_lists_of(now: &[u8], copied: &[u8]) -> Option<Vec<u8>> {
             None => fields.remove(list),
         };
     }
+    if now == was {
+        return None;
+    }
     serde_json::to_vec_pretty(&now).ok()
+}
+
+/// The small choices of a copy with the daily check for newer versions off, when it is off `now`
+/// and wasn't in the copy (a file that doesn't say has it on). `None` where nothing is to change.
+fn with_checks_off(now: &[u8], copied: &[u8]) -> Option<Vec<u8>> {
+    const CHECKS: &str = "updates_daily";
+    let off = |value: &Value| value.get(CHECKS) == Some(&Value::Bool(false));
+    let (now, mut copied): (Value, Value) = (serde_json::from_slice(now).ok()?, serde_json::from_slice(copied).ok()?);
+    if !off(&now) || off(&copied) {
+        return None;
+    }
+    copied.as_object_mut()?.insert(CHECKS.to_owned(), Value::Bool(false));
+    serde_json::to_vec_pretty(&copied).ok()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -770,44 +951,70 @@ struct WentBack {
     to: String,
 }
 
+/// What is noted of going back, the last time last: gone back twice (1.3 to 1.2, then to 1.1), each
+/// copy has what the version after it leaves out.
+fn went_back(library: &Path) -> Vec<WentBack> {
+    std::fs::read(library.join(FOLDER).join(WENT_BACK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn note_went_back(library: &Path, went: &[WentBack]) -> io::Result<()> {
+    let note = library.join(FOLDER).join(WENT_BACK);
+    if went.is_empty() {
+        return std::fs::remove_file(&note);
+    }
+    crate::whole_file::replace_note(&note, &serde_json::to_vec(went)?)
+}
+
 /// Notes in the library that `copy` holds what the version gone back to leaves out.
 pub fn note_going_back(library: &Path, copy: &Copy) -> Made<()> {
-    let note = WentBack { copy: copy.name.clone(), from: copy.record.from.clone(), to: copy.record.to.clone() };
-    let text = serde_json::to_vec(&note).unwrap_or_default();
-    crate::whole_file::replace_note(&library.join(FOLDER).join(WENT_BACK), &text)
-        .map_err(|e| Failed::at("the note could not be written", &e))
+    let mut went = went_back(library);
+    went.push(WentBack { copy: copy.name.clone(), from: copy.record.from.clone(), to: copy.record.to.clone() });
+    note_went_back(library, &went).map_err(|e| Failed::at("the note could not be written", &e))
 }
 
 /// At the first start of the version gone back from, or a later one: puts back what the older
 /// version left out of the files it saved. `None` when this library wasn't gone back with (or
 /// `this` is older still); else how many files got something back.
 fn bring_back(library: &Path, this: &Version) -> Option<Made<usize>> {
-    let note = library.join(FOLDER).join(WENT_BACK);
-    let went: WentBack = serde_json::from_slice(&std::fs::read(&note).ok()?).ok()?;
-    if Version::parse(&went.from).is_none_or(|from| *this < from) {
+    let (mine, mut left): (Vec<WentBack>, Vec<WentBack>) =
+        went_back(library).into_iter().partition(|went| Version::parse(&went.from).is_some_and(|from| *this >= from));
+    if mine.is_empty() {
         return None;
     }
-    let done = bring_back_from(library, &went);
-    if done.as_ref().map_or_else(|failed| failed.why == Problem::Damaged, |_| true) {
-        let _ = std::fs::remove_file(&note);
+    let (mut files, mut failure) = (0, None);
+    // The last first: what it brings back is what the one before it goes by.
+    for went in mine.into_iter().rev() {
+        match bring_back_from(library, &went) {
+            Ok(changed) => files += changed,
+            Err(failed) => {
+                if failed.why != Problem::Damaged {
+                    left.push(went);
+                }
+                failure = Some(failed);
+            }
+        }
     }
-    Some(done)
+    if let Err(e) = note_went_back(library, &left) {
+        crate::applog::event("safety copy", &format!("the note of going back couldn't be changed: {e}"));
+    }
+    Some(failure.map_or(Ok(files), Err))
 }
 
 fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
     let full = read(library, &find(library, &went.copy)?)?;
     // What the older version is known to know: whatever was in its own files, as each copy made
     // before it was updated has them.
-    let its_own: Vec<BTreeMap<String, Held>> = list(library)
+    let its_own: Vec<Files> = list(library)
         .into_iter()
         .filter(|copy| copy.record.why == Why::Update && copy.record.from == went.to)
         .filter_map(|copy| read(library, &copy).ok())
         .collect();
     let mut changed = Vec::new();
-    for (name, file) in &full {
-        if [CANVA, TIMELYCHURCH].contains(&name.as_str()) {
-            continue;
-        }
+    // Never a file that allows something, nor TimelyChurch's: they are as they were left.
+    for (name, file) in full.iter().filter(|(name, _)| goes_back(name) && *name != TIMELYCHURCH) {
         let path = library.join(name);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
         let Ok(now) = std::fs::read(&path) else { continue };
@@ -829,11 +1036,14 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
             continue;
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&value) else { continue };
-        write_one(&path, &bytes, file.mode).map_err(|e| Failed::at(name, &e))?;
-        changed.push(path);
+        changed.push((name, path, bytes, file.mode));
     }
-    flush_all(&changed)?;
-    Ok(changed.len())
+    let writes: Vec<Write> = changed
+        .iter()
+        .map(|(name, path, bytes, mode)| Write { name, path: path.clone(), bytes, mode: *mode })
+        .collect();
+    write_all(library, &writes, &|_| Ok(()))?;
+    Ok(writes.len())
 }
 
 /// Every field named in `value`, by the fields it is in (a list's items as one).
@@ -931,7 +1141,9 @@ pub fn at_start(library: &Path, this: &str, last: Option<&str>, now: i64, gate: 
     }
     match finish_putting_back(library) {
         None => {}
-        Some(Ok(())) => {
+        // (That it couldn't be put back was said already, by the note above.)
+        Some(Ok(true)) => log.push("putting a copy back had failed: the library is as it was again".to_owned()),
+        Some(Ok(false)) => {
             log.push("a copy half put back was finished".to_owned());
             said.push(Said::Finished);
         }
@@ -958,6 +1170,9 @@ pub fn at_start(library: &Path, this: &str, last: Option<&str>, now: i64, gate: 
             }
         }
     }
+    if last != Some(this) {
+        note_went_in(library, this);
+    }
     match bring_back(library, &version) {
         None => {}
         Some(Ok(0)) => log.push("the version gone back to had left nothing out".to_owned()),
@@ -973,15 +1188,24 @@ pub fn at_start(library: &Path, this: &str, last: Option<&str>, now: i64, gate: 
     (said, log)
 }
 
+/// Marks the copies made before `this` version went in: from now on it uses the library.
+fn note_went_in(library: &Path, this: &str) {
+    for copy in list(library).into_iter().filter(|copy| copy.record.why == Why::Update && copy.record.to == this) {
+        let _ = std::fs::write(library.join(FOLDER).join(&copy.name).join(WENT_IN), "");
+    }
+}
+
 /// Whether the copy for this update was made just before it went in (Update and Restart, or at
-/// quit): the same versions, within the hour, or with nothing changed since.
+/// quit): the same versions, within the hour and not gone in with before, or with nothing changed
+/// since.
 fn copied_for(library: &Path, from: &str, to: &str, now: i64) -> bool {
     let newest = list(library).into_iter().find(|copy| copy.record.why == Why::Update);
     newest.is_some_and(|copy| {
         let r = &copy.record;
         r.from == from
             && r.to == to
-            && ((0..60 * 60).contains(&(now - r.made))
+            && (((0..60 * 60).contains(&(now - r.made))
+                && !library.join(FOLDER).join(&copy.name).join(WENT_IN).exists())
                 || covered(library).is_ok_and(|items| state_of(&items) == r.state))
     })
 }

@@ -34,8 +34,8 @@ pub fn leave(leaving: &Leaving) -> bool {
             Ok(back) => crate::applog::event(
                 "safety copy",
                 &format!(
-                    "\u{201c}{name}\u{201d} was put back: {} files written, {} taken away; the library as it was is in \u{201c}{}\u{201d}",
-                    back.written, back.removed, back.before.name
+                    "\u{201c}{name}\u{201d} was put back: {} files written, {} taken away, {} left as they are; the library as it was is in \u{201c}{}\u{201d}",
+                    back.changed.written, back.changed.removed, back.changed.left, back.before.name
                 ),
             ),
             Err(failed) => {

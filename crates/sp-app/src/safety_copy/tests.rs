@@ -20,7 +20,7 @@ fn library(name: &str) -> PathBuf {
         ("Songs/Amazing Grace.sppres", "{\"id\":\"b\"}"),
         ("Themes/Main theme.sptheme", "{\"id\":\"t\"}"),
         ("preferences.json", "{\"language\":\"ru\",\"screens\":[{\"id\":1,\"name\":\"Hall\"}]}"),
-        ("playlists.json", "[{\"id\":\"p\",\"items\":[\"a\",\"b\"]}]"),
+        ("services.json", "[{\"id\":\"p\",\"items\":[\"a\",\"b\"]}]"),
         ("themes-in-use.txt", "t\n"),
         ("ai-assistants.json", "{\"secret\":true}"),
         ("Media/picture.jpg", "a picture"),
@@ -85,16 +85,15 @@ fn a_copy_holds_the_work_and_nothing_else() {
     let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
     assert!(copy.name.ends_with("before 1.2.0"), "{}", copy.name);
     assert_eq!((copy.record.songs, copy.record.files), (2, 6));
-    let mut held: Vec<String> = names(&library, &copy).unwrap().into_iter().collect();
-    held.sort();
+    let held: Vec<String> = read(&library, &copy).unwrap().into_keys().collect();
     assert_eq!(
         held,
         [
             "Songs/Amazing Grace.sppres",
             "Songs/\u{411}\u{43b}\u{430}\u{433}\u{43e}\u{434}\u{430}\u{442}\u{44c} 1.sppres",
             "Themes/Main theme.sptheme",
-            "playlists.json",
             "preferences.json",
+            "services.json",
             "themes-in-use.txt",
         ],
         "no picture, no remote devices, no assistants' permissions"
@@ -114,7 +113,7 @@ fn the_last_three_before_updates_are_kept() {
             .into_iter()
             .enumerate()
     {
-        put(&library, "playlists.json", &format!("[{at}]"));
+        put(&library, "services.json", &format!("[{at}]"));
         make(&library, &update(from, to, NOW + at as i64 * 7 * DAY), &free).unwrap();
     }
     let kept: Vec<String> = list(&library).into_iter().map(|copy| copy.record.to).collect();
@@ -124,7 +123,7 @@ fn the_last_three_before_updates_are_kept() {
     let oldest = list(&library).pop().unwrap();
     let back = put_back(&library, &oldest.name, "1.5.0", NOW + 40 * DAY, &free).unwrap();
     for (at, to) in ["1.6.0", "1.7.0", "1.8.0", "1.9.0"].into_iter().enumerate() {
-        put(&library, "playlists.json", &format!("[1{at}]"));
+        put(&library, "services.json", &format!("[1{at}]"));
         make(&library, &update("1.5.0", to, NOW + (50 + at as i64) * DAY), &free).unwrap();
     }
     assert!(list(&library).contains(&back.before));
@@ -136,7 +135,7 @@ fn an_update_tried_again_takes_one_place_only() {
     let library = library("again");
     let first = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
     assert_eq!(make(&library, &update("1.1.0", "1.2.0", NOW + 60), &free).unwrap(), first, "nothing changed");
-    put(&library, "playlists.json", "[\"changed\"]");
+    put(&library, "services.json", "[\"changed\"]");
     let second = make(&library, &update("1.1.0", "1.2.0", NOW + 120), &free).unwrap();
     assert_eq!(list(&library), [second]);
 }
@@ -145,7 +144,7 @@ fn an_update_tried_again_takes_one_place_only() {
 fn a_full_disk_says_so_and_changes_nothing() {
     let library = library("full");
     make(&library, &update("1.0.1", "1.1.0", NOW), &free).unwrap();
-    put(&library, "playlists.json", "[\"new\"]");
+    put(&library, "services.json", "[\"new\"]");
     let (before, copies) = (whole(&library), in_folder(&library));
     for full_at in [Step::Folder, Step::File(0), Step::File(4), Step::Record, Step::Name] {
         let gate = |step| if step == full_at { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
@@ -227,7 +226,7 @@ fn a_damaged_copy_is_refused_and_the_library_stays() {
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;
     std::fs::write(&zip, bytes).unwrap();
-    put(&library, "playlists.json", "[\"since\"]");
+    put(&library, "services.json", "[\"since\"]");
     let before = whole(&library);
     assert_eq!(put_back(&library, &copy.name, "1.2.0", NOW + 1, &free).unwrap_err().why, Problem::Damaged);
     assert_eq!(whole(&library), before);
@@ -294,7 +293,7 @@ fn putting_back_keeps_what_was_done_since_as_a_copy() {
     let mut expected = was.clone();
     expected.insert("Media/new picture.jpg".to_owned(), b"new".to_vec());
     assert_eq!(whole(&library), expected, "songs and settings as then, pictures as now");
-    assert_eq!((back.written, back.removed), (3, 1));
+    assert_eq!(back.changed, Changed { written: 3, removed: 1, left: 0 });
     assert_eq!(back.before.record.why, Why::PutBack);
 
     // And the other way: nothing of what was done since is lost.
@@ -310,10 +309,10 @@ fn putting_back_that_fails_leaves_the_library_as_it_was() {
     put(&library, "Songs/New.sppres", "{\"new\":1}");
     put(&library, "preferences.json", "{\"changed\":1}");
     let since = whole(&library);
-    for at in 0..6 {
-        let gate = move |step| if step == Step::File(at) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+    for full_at in [Step::File(0), Step::File(1), Step::Swap(0), Step::Swap(1)] {
+        let gate = move |step| if step == full_at { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
         assert_eq!(put_back(&library, &copy.name, "1.2.0", NOW + DAY, &gate).unwrap_err().why, Problem::Full);
-        assert_eq!(whole(&library), since, "stopped at file {at}");
+        assert_eq!(whole(&library), since, "stopped at {full_at:?}, and nothing half-written is left");
         assert!(!library.join(FOLDER).join(PUTTING_BACK).exists());
     }
     // Without the copy of what was done since, nothing is put back.
@@ -327,29 +326,316 @@ fn putting_back_that_fails_leaves_the_library_as_it_was() {
 /// The power goes while a copy is put back: the next start finishes it.
 #[test]
 fn a_power_cut_while_putting_back_is_finished_at_the_next_start() {
-    let library = library("power");
-    let was = whole(&library);
+    for (at, cut_at) in [Step::File(1), Step::Swap(0), Step::Swap(1)].into_iter().enumerate() {
+        let library = library(&format!("power{at}"));
+        let was = whole(&library);
+        let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+        put(&library, "Songs/Amazing Grace.sppres", "{\"changed\":1}");
+        put(&library, "Songs/New.sppres", "{\"new\":1}");
+        put(&library, "preferences.json", "{\"changed\":1}");
+        let since = whole(&library);
+        let reached = Cell::new(false);
+        let cut = |step| {
+            if step == cut_at {
+                reached.set(true);
+                panic!("the power goes");
+            }
+            Ok(())
+        };
+        let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &cut);
+        }));
+        assert!(gone.is_err() && reached.get());
+        assert!(library.join(FOLDER).join(PUTTING_BACK).exists());
+        // Each file is the one it was or the one it is to be, never a part of one.
+        for (name, bytes) in whole(&library).iter().filter(|(name, _)| !name.ends_with(".part")) {
+            assert!(was.get(name) == Some(bytes) || since.get(name) == Some(bytes), "{name}");
+        }
+        let (said, _) = at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free);
+        assert_eq!(said, [Said::Finished]);
+        assert_eq!(whole(&library), was);
+        assert_eq!(at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free).0, [], "said once");
+    }
+}
+
+/// The disk stays full, so not even the undoing can be done: the next start does it.
+#[test]
+fn an_undoing_that_fails_too_is_done_at_the_next_start() {
+    let library = library("undo later");
+    put(&library, "atem.json", r#"{"address":"10.0.0.9","allowed":["cut"]}"#);
+    put(&library, TIMELYCHURCH, r#"{"church_id":7,"connected":true,"songs":["old"]}"#);
+    let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    std::fs::remove_file(library.join("atem.json")).unwrap();
+    put(&library, "Songs/Amazing Grace.sppres", "{\"changed\":1}");
+    put(&library, "Songs/New.sppres", "{\"new\":1}");
+    put(&library, "preferences.json", "{\"updates_daily\":false}");
+    put(&library, TIMELYCHURCH, r#"{"church_id":7,"connected":false,"songs":["new"]}"#);
+    put(&library, "Songs/\u{411}\u{43b}\u{430}\u{433}\u{43e}\u{434}\u{430}\u{442}\u{44c} 1.sppres", "{\"c\":1}");
+    let since = whole(&library);
+    // Four files differ: three are replaced when the disk fills.
+    let full = |step| match step {
+        Step::Swap(3) | Step::Undo => Err(io::ErrorKind::StorageFull.into()),
+        _ => Ok(()),
+    };
+    assert_eq!(put_back(&library, &copy.name, "1.2.0", NOW + DAY, &full).unwrap_err().why, Problem::Full);
+    assert_ne!(whole(&library), since, "half put back");
+    let (said, log) = at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free);
+    assert_eq!(said, [], "{log:?}");
+    assert_eq!(whole(&library), since, "to the byte, and nothing allowed again");
+    assert!(!library.join(FOLDER).join(PUTTING_BACK).exists());
+}
+
+/// What says who or what may do something, or connects to something, as it was when the copy was
+/// made; each was taken away or made stricter since.
+const ALLOWED_THEN: [(&str, &str); 12] = [
+    ("mixer.json", r#"{"address":"10.0.0.5","allow":{"mutes":true},"follow":[{"camera":1}]}"#),
+    (
+        "mixer-on-0a1b.json",
+        r#"{"connect":true,"automations":true,"settings":{"address":"10.0.0.5","allow":{"mutes":true}}}"#,
+    ),
+    ("mixer-on-another.json", r#"{"connect":true,"automations":true,"settings":{"address":"10.0.0.6"}}"#),
+    ("atem.json", r#"{"address":"10.0.0.9","allowed":{"cut":true}}"#),
+    ("atem-on-0a1b.json", r#"{"connect":true,"settings":{"address":"10.0.0.9","allowed":{"cut":true}}}"#),
+    ("outputs.json", r#"[{"id":"webhook-1","kind":"webhook","target":"https://example.com/key"}]"#),
+    ("outputs-on-0a1b.json", r#"{"on":["webhook-1"]}"#),
+    ("sources.json", r#"[{"name":"giving","kind":"fetch","url":"https://example.com/x"}]"#),
+    ("sources-on-0a1b.json", r#"{"on":["giving"]}"#),
+    ("deck.json", r#"{"role":"control","on":["CL1"]}"#),
+    ("mirror.json", r#"{"on":true,"ask":false}"#),
+    ("a-later-versions-doors.json", r#"{"open":true}"#),
+];
+
+/// Putting a copy back, undoing that, finishing it and bringing back what an older version left out
+/// never give a permission or a connection back: not one removed, nor one made stricter.
+#[test]
+fn nothing_taken_away_since_is_allowed_again() {
+    for gone in [true, false] {
+        let library = library(&format!("allowed {gone}"));
+        for (name, then) in ALLOWED_THEN {
+            put(&library, name, then);
+        }
+        put(&library, "canva-sync.json", r#"{"design":"x"}"#);
+        put(&library, TIMELYCHURCH, r#"{"church_id":7,"connected":true,"scopes":["all"]}"#);
+        let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+        let old = read(&library, &copy).unwrap();
+        assert!(!old.contains_key("ai-assistants.json") && !old.contains_key("remote/devices.json"));
+
+        let taken_away: Vec<&str> =
+            ALLOWED_THEN.iter().map(|(name, _)| *name).chain(["canva-sync.json", TIMELYCHURCH]).collect();
+        for name in &taken_away {
+            if gone {
+                std::fs::remove_file(library.join(name)).unwrap();
+            } else {
+                put(&library, name, r#"{"church_id":7,"off":true}"#);
+            }
+        }
+        std::fs::remove_file(library.join("ai-assistants.json")).unwrap();
+        std::fs::remove_file(library.join("remote/devices.json")).unwrap();
+        put(&library, "preferences.json", r#"{"language":"de","updates_daily":false}"#);
+        put(&library, "a-new-door.json", "{}");
+        let now = whole(&library);
+        let same = |when: &str| {
+            let got = whole(&library);
+            for name in taken_away.iter().chain(&["ai-assistants.json", "remote/devices.json", "a-new-door.json"]) {
+                assert_eq!(got.get(*name), now.get(*name), "{name}, {when}");
+            }
+            let prefs: Value = serde_json::from_slice(&got["preferences.json"]).unwrap();
+            assert_eq!(prefs["updates_daily"], false, "{when}");
+        };
+
+        // Undone, then cut off and finished, then done.
+        let fails = |step| if step == Step::Swap(0) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+        put_back(&library, &copy.name, "1.2.0", NOW + DAY, &fails).unwrap_err();
+        same("undone");
+        let cut = |step| if step == Step::Swap(0) { panic!("the power goes") } else { Ok(()) };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &cut);
+        }))
+        .unwrap_err();
+        assert_eq!(at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free).0, [Said::Finished]);
+        same("finished");
+        let prefs: Value = serde_json::from_str(&text(&library, "preferences.json")).unwrap();
+        assert_eq!(prefs["language"], "ru", "the other choices are the copy's");
+        put(&library, "preferences.json", r#"{"language":"de","updates_daily":false}"#);
+        put_back(&library, &copy.name, "1.2.0", NOW + 2 * DAY, &free).unwrap();
+        same("put back");
+
+        // The other way round: brought back at the newer version's first start, with a switch the
+        // older one didn't know.
+        for (name, _) in ALLOWED_THEN {
+            put(&library, name, r#"{"a_newer_switch":true}"#);
+        }
+        let ask = Ask { why: Why::GoingBack, from: "1.2.0", to: "1.1.0", now: NOW + 3 * DAY };
+        let going = make(&library, &ask, &free).unwrap();
+        note_going_back(&library, &going).unwrap();
+        for (name, _) in ALLOWED_THEN {
+            if now.contains_key(name) {
+                put(&library, name, "{\"off\":true}")
+            } else {
+                std::fs::remove_file(library.join(name)).unwrap()
+            }
+        }
+        let before = whole(&library);
+        at_start(&library, "1.2.0", Some("1.1.0"), NOW + 4 * DAY, &free);
+        let after = whole(&library);
+        for (name, _) in ALLOWED_THEN {
+            assert_eq!(after.get(name), before.get(name), "{name}, brought back");
+        }
+    }
+}
+
+/// Every settings file the app reads whole is either work, which goes back, or stays as it is. A
+/// new one doesn't compile here until it is said which.
+#[test]
+fn every_settings_file_goes_back_or_stays_on_purpose() {
+    use crate::whole_file::What;
+    let said = |what: What| match what {
+        What::Screens => ("screens.json", true),
+        What::Settings => ("preferences.json", true),
+        What::MediaList => ("media.json", true),
+        What::Audio => ("audio.json", true),
+        What::Macros => ("macros.json", true),
+        What::Timers => ("timers.json", true),
+        What::LiveValues => ("live-values.json", true),
+        What::Playlists => ("services.json", true),
+        What::Libraries => ("libraries.json", true),
+        What::Messages => ("messages.json", true),
+        What::Props => ("props.json", true),
+        What::StageLayouts => ("stage-layouts.json", true),
+        What::BiblePage => ("bible-page.json", true),
+        What::BibleHistory => ("bible-history.json", true),
+        What::Mixer => (crate::mixer::store::FILE, false),
+        What::Atem => (crate::atem::FILE, false),
+        What::Sources => ("sources.json", false),
+        What::Outputs => (crate::outputs::config::FILE_NAME, false),
+    };
+    use What::*;
+    for what in [
+        Screens,
+        Settings,
+        MediaList,
+        Audio,
+        Macros,
+        Timers,
+        LiveValues,
+        Playlists,
+        Libraries,
+        Messages,
+        Props,
+        StageLayouts,
+        BiblePage,
+        BibleHistory,
+        Mixer,
+        Atem,
+        Sources,
+        Outputs,
+    ] {
+        let (name, back) = said(what);
+        assert!(is_covered(name), "{name}");
+        assert_eq!(goes_back(name), back, "{name}");
+    }
+    for name in ["mirror.json", "deck.json", "canva-sync.json", "ai-assistants.json", "anything-new.json"] {
+        assert!(!goes_back(name), "{name}");
+    }
+}
+
+/// The update spoiled the library, the person went back, and it goes in again the same day: the
+/// copy from before it first went in is the only one with the work whole, and stays.
+#[test]
+fn the_copy_from_before_a_version_that_was_used_is_never_replaced() {
+    let library = library("spoiled");
+    let good = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    at_start(&library, "1.2.0", Some("1.1.0"), NOW + 60, &free);
+    assert_eq!(list(&library), std::slice::from_ref(&good), "the start needs no other");
+    put(&library, "services.json", "[\"spoiled\"]");
+    // Gone back to 1.1.0, and 1.2.0 comes again within the hour, by hand and then by the updater.
+    at_start(&library, "1.2.0", Some("1.1.0"), NOW + 600, &free);
+    assert_eq!(list(&library).len(), 2, "the work done since is copied too");
+    put(&library, "services.json", "[\"spoiled more\"]");
+    make(&library, &update("1.1.0", "1.2.0", NOW + 1200), &free).unwrap();
+    assert!(list(&library).contains(&good));
+}
+
+/// A library whose songs are gone never takes a copy that has them away.
+#[test]
+fn a_copy_without_songs_deletes_none() {
+    let library = library("no songs");
+    for (at, to) in ["1.1.0", "1.2.0", "1.3.0"].into_iter().enumerate() {
+        put(&library, "services.json", &format!("[{at}]"));
+        make(&library, &update("1.0.1", to, NOW + at as i64 * 7 * DAY), &free).unwrap();
+    }
+    std::fs::remove_dir_all(library.join("Songs")).unwrap();
+    make(&library, &update("1.3.0", "1.4.0", NOW + 30 * DAY), &free).unwrap();
+    assert_eq!(list(&library).len(), 4);
+}
+
+/// The library's drive is unplugged: said, and no empty copy or folder is made in its place.
+#[test]
+fn a_library_that_isnt_there_is_never_copied() {
+    let library = library("unplugged");
+    std::fs::remove_dir_all(&library).unwrap();
+    assert!(make(&library, &update("1.1.0", "1.2.0", NOW), &free).is_err());
+    assert!(!library.exists());
+}
+
+/// A song another computer saves in the synced library after the copy of it was made: no copy has
+/// it, so it stays.
+#[test]
+fn a_file_changed_meanwhile_stays_as_it_is() {
+    let library = library("meanwhile");
     let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
     put(&library, "Songs/Amazing Grace.sppres", "{\"changed\":1}");
     put(&library, "Songs/New.sppres", "{\"new\":1}");
-    put(&library, "preferences.json", "{\"changed\":1}");
-    let reached = Cell::new(false);
-    let cut = |step| {
-        if step == Step::File(1) {
-            reached.set(true);
-            panic!("the power goes");
+    put(&library, "services.json", "[]");
+    let gate = |step| {
+        if step == Step::Name {
+            put(&library, "Songs/Amazing Grace.sppres", "{\"changed\":2}");
+            put(&library, "Songs/New.sppres", "{\"new\":2}");
         }
         Ok(())
     };
-    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &cut);
-    }));
-    assert!(gone.is_err() && reached.get());
-    assert!(library.join(FOLDER).join(PUTTING_BACK).exists());
-    let (said, _) = at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free);
-    assert_eq!(said, [Said::Finished]);
-    assert_eq!(whole(&library), was);
-    assert_eq!(at_start(&library, "1.2.0", Some("1.2.0"), NOW + DAY, &free).0, [], "said once");
+    let back = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &gate).unwrap();
+    assert_eq!(back.changed, Changed { written: 1, removed: 0, left: 2 });
+    assert_eq!(text(&library, "Songs/Amazing Grace.sppres"), "{\"changed\":2}");
+    assert_eq!(text(&library, "Songs/New.sppres"), "{\"new\":2}");
+}
+
+#[test]
+fn a_damaged_copy_isnt_listed() {
+    let library = library("not listed");
+    let first = make(&library, &update("1.0.1", "1.1.0", NOW), &free).unwrap();
+    put(&library, "services.json", "[]");
+    let second = make(&library, &update("1.1.0", "1.2.0", NOW + 7 * DAY), &free).unwrap();
+    assert_eq!(list_checked(&library).len(), 2);
+    let zip = library.join(FOLDER).join(&second.name).join(ZIP);
+    let mut bytes = std::fs::read(&zip).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    std::fs::remove_file(&zip).unwrap();
+    std::fs::write(&zip, bytes).unwrap();
+    std::fs::File::options().write(true).open(&zip).unwrap().set_modified(UNIX_EPOCH + START_WAITS).unwrap();
+    assert_eq!(list_checked(&library), [first]);
+}
+
+/// Gone back twice, 1.3 to 1.2 and then to 1.1: each newer version finds its own settings again.
+#[test]
+fn going_back_twice_loses_no_settings() {
+    let library = library("twice");
+    put(&library, "preferences.json", r#"{"language":"ru","two":2,"three":3}"#);
+    let back = |from, to, now| {
+        let copy = make(&library, &Ask { why: Why::GoingBack, from, to, now }, &free).unwrap();
+        note_going_back(&library, &copy).unwrap();
+    };
+    back("1.3.0", "1.2.0", NOW);
+    put(&library, "preferences.json", r#"{"language":"ru","two":2}"#);
+    back("1.2.0", "1.1.0", NOW + DAY);
+    put(&library, "preferences.json", r#"{"language":"de"}"#);
+    let prefs = || serde_json::from_str::<Value>(&text(&library, "preferences.json")).unwrap();
+    assert_eq!(at_start(&library, "1.2.0", Some("1.1.0"), NOW + 2 * DAY, &free).0, [Said::BroughtBack]);
+    assert_eq!(prefs(), serde_json::json!({"language": "de", "two": 2}));
+    assert_eq!(at_start(&library, "1.3.0", Some("1.2.0"), NOW + 3 * DAY, &free).0, [Said::BroughtBack]);
+    assert_eq!(prefs(), serde_json::json!({"language": "de", "two": 2, "three": 3}));
+    assert!(!library.join(FOLDER).join(WENT_BACK).exists());
 }
 
 #[test]
@@ -362,14 +648,14 @@ fn a_newer_version_copies_the_library_before_it_reads_it() {
     assert_eq!((copies[0].record.from.as_str(), copies[0].record.to.as_str()), ("1.1.0", "1.2.0"));
     assert_eq!(version_before(&library, "1.2.0").as_deref(), Some("1.1.0"));
     // The same version again, an older one, or none known: nothing to copy.
-    put(&library, "playlists.json", "[]");
+    put(&library, "services.json", "[]");
     for last in [Some("1.2.0"), Some("1.3.0"), None, Some("rubbish")] {
         at_start(&library, "1.2.0", last, NOW + DAY, &free);
         assert_eq!(list(&library), copies, "{last:?}");
     }
     // The one made as the update went in is enough, though the quit saved something after.
     make(&library, &update("1.2.0", "1.3.0", NOW + 2 * DAY), &free).unwrap();
-    put(&library, "playlists.json", "[1]");
+    put(&library, "services.json", "[1]");
     at_start(&library, "1.3.0", Some("1.2.0"), NOW + 2 * DAY + 60, &free);
     assert_eq!(list(&library).len(), 2);
     // A start is never stopped by it, and says it.
@@ -473,7 +759,7 @@ fn a_big_library() {
     }
     let began = Instant::now();
     let back = put_back(&library, &copy.name, "1.2.0", NOW + 120, &free).unwrap();
-    eprintln!("put back, {} files changed since: {:.2} s", back.written, began.elapsed().as_secs_f64());
-    assert_eq!(back.written, 5_000);
+    eprintln!("put back, {} files changed since: {:.2} s", back.changed.written, began.elapsed().as_secs_f64());
+    assert_eq!(back.changed.written, 5_000);
     std::fs::remove_dir_all(&library).unwrap();
 }

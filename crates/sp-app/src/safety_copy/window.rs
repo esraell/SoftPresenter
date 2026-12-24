@@ -305,6 +305,7 @@ fn go_back(
                             "What you did since is not lost: everything as it is now is copied first and kept in Safety copies. The earlier version may not have that list; update again to use it.",
                         )
                         .to_owned(),
+                        app::stays_words().to_owned(),
                     ],
                 ),
             }

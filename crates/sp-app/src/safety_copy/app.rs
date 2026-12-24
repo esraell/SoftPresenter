@@ -159,7 +159,7 @@ fn read() -> Info {
             let kept = folder.is_some_and(|folder| previous::is_kept(&folder, &before));
             way_back(&before, fetch::on(), fetch::itself().err(), kept).map(|way| (before, way))
         });
-    Info { copies: super::list(&library), before, kept: kept_bytes }
+    Info { copies: super::list_checked(&library), before, kept: kept_bytes }
 }
 
 /// How `version` is gone back to in a copy that can replace itself (`on`), or can't for the
@@ -186,6 +186,8 @@ pub struct Shown {
     pub info: Arc<Info>,
     pub doing: Doing,
     pub up: OnScreen,
+    /// The notices of a copy put back, and of one made as the app quits, are said.
+    pub said: bool,
 }
 
 /// What is on the screens, as the window over About goes by it.
@@ -195,8 +197,9 @@ pub fn on_screen() -> OnScreen {
 
 /// Testing aid: SOFTPRESENTER_SAFETY_SHOW=<state> shows made-up copies in a test copy (one with
 /// `SOFTPRESENTER_DATA`) only, for pictures: `some` (three copies, and 1.1.0 before this version),
-/// `live` (a song on the screens), `none`, `downloading`, `copying`, `not-copied`, `failed`, `system` (Linux's command) and `page`
-/// (a copy that can't replace itself). The keys then do nothing.
+/// `live` (a song on the screens), `none`, `downloading`, `copying`, `not-copied`, `failed`,
+/// `system` (Linux's command), `page` (a copy that can't replace itself), and `said` (the notices
+/// after a copy was put back, and while one is made at quit). The keys then do nothing.
 pub fn window_shown() -> Option<&'static Shown> {
     static SHOWN: std::sync::OnceLock<Option<Shown>> = std::sync::OnceLock::new();
     SHOWN.get_or_init(|| made_up(&crate::testing_aids::var("SOFTPRESENTER_SAFETY_SHOW")?)).as_ref()
@@ -204,7 +207,7 @@ pub fn window_shown() -> Option<&'static Shown> {
 
 pub(super) fn made_up(word: &str) -> Option<Shown> {
     let doing = match word {
-        "some" | "live" | "none" | "system" | "page" => Doing::Nothing,
+        "some" | "live" | "none" | "system" | "page" | "said" => Doing::Nothing,
         "downloading" => Doing::Downloading { done: 41_000_000, total: 105_000_000 },
         "copying" => Doing::Copying,
         "not-copied" => Doing::NotCopied(Problem::Full),
@@ -250,7 +253,7 @@ pub(super) fn made_up(word: &str) -> Option<Shown> {
     };
     let info = if word == "none" { Info::default() } else { Info { copies, before: Some((before, way)), kept } };
     let up = if word == "live" { OnScreen::NOTHING.with(crate::on_screen::Up::Song) } else { OnScreen::NOTHING };
-    Some(Shown { info: Arc::new(info), doing, up })
+    Some(Shown { info: Arc::new(info), doing, up, said: word == "said" })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -314,6 +317,8 @@ pub struct Safety {
     pub leaving: Option<Leaving>,
     /// What the start did has been said.
     said: bool,
+    /// That the app closes once the copy is made has been said.
+    quit_said: bool,
 }
 
 impl Safety {
@@ -468,7 +473,12 @@ impl crate::App {
     /// screens (`live`).
     pub(crate) fn safety_tick(&mut self, el: &dyn crate::host::Host, live: bool) {
         if self.running.is_some() && !std::mem::replace(&mut self.safety.said, true) {
-            let said = std::mem::take(&mut *lock(&AT_START));
+            let mut said = std::mem::take(&mut *lock(&AT_START));
+            if let Some(shown) = window_shown().filter(|shown| shown.said) {
+                let made = |at: usize| shown.info.copies.get(at).map_or(0, |copy| copy.record.made);
+                said.push(Said::PutBack { made: made(2), before: made(0) });
+                self.say_copying_before_quit(VERSION);
+            }
             self.safety_said(said);
         }
         if let Some(wish) = self.running.as_mut().and_then(|running| running.home_state.safety.wish.take()) {
@@ -639,7 +649,14 @@ impl crate::App {
                 // The thread stops by itself in time; a disk that never answers must not keep
                 // the app from ending.
                 None if since.elapsed() > COPY_WITHIN + Duration::from_secs(10) => Problem::TooLong,
-                None => return false,
+                None => {
+                    // Said once, after a moment, as the saving before a quit is.
+                    if since.elapsed() >= Duration::from_secs(1) && !std::mem::replace(&mut self.safety.quit_said, true)
+                    {
+                        self.say_copying_before_quit(&version);
+                    }
+                    return false;
+                }
             },
             AtQuit::Made | AtQuit::Not => return true,
         };
@@ -649,6 +666,16 @@ impl crate::App {
             let _ = std::fs::write(folder.join(WAITED), serde_json::to_vec(&failed).unwrap_or_default());
         }
         true
+    }
+
+    fn say_copying_before_quit(&mut self, version: &str) {
+        let Some(running) = self.running.as_mut() else { return };
+        running.home_state.notices.info(tf(
+            "safety.said.quitting",
+            "Copying your songs and settings before version {version} goes in\u{2026} SoftPresenter closes as soon as they are copied.",
+            &[("version", version)],
+        ));
+        running.home_window.request_redraw();
     }
 
     /// Once the window is open: what the start did with the copies ([`super::at_start`]), and an
@@ -806,12 +833,21 @@ pub fn put_back_words(copy: &Copy, form: &crate::clock::TimeForm) -> Vec<String>
             "What you did since is not lost: everything as it is now is copied first, and that copy is in this list.",
         )
         .to_owned(),
+        stays_words().to_owned(),
         t(
             "safety.put_back.media",
             "Pictures, videos and Bibles stay as they are. SoftPresenter closes and opens again.",
         )
         .to_owned(),
     ]
+}
+
+/// That a copy gives nobody and nothing a permission or a connection back.
+pub fn stays_words() -> &'static str {
+    t(
+        "safety.put_back.allowed",
+        "Phones, paired programs, AI assistants, rooms, Stream Decks, AirPlay, the sound desk, the video switcher and other connections stay as they are now: any you removed since must be connected and allowed again.",
+    )
 }
 
 /// What going back to `version` does, said before it is done.
@@ -839,11 +875,14 @@ fn words_of(said: &Said, form: &crate::clock::TimeForm) -> String {
             "SoftPresenter {version} is here, but your songs and settings couldn\u{2019}t be copied first ({why}). They work as before; there is just no copy to go back to.",
             &[("version", to), ("why", why.words())],
         ),
-        Said::PutBack { made, before } => tf(
-            "safety.said.put_back",
-            "The songs and settings of {when} are back. Everything as it was before is kept in Settings \u{203a} About \u{203a} Safety copies ({before}).",
-            &[("when", &when_words(*made, form)), ("before", &when_words(*before, form))],
-        ),
+        Said::PutBack { made, before } => {
+            let back = tf(
+                "safety.said.put_back",
+                "The songs and settings of {when} are back. Everything as it was before is kept in Settings \u{203a} About \u{203a} Safety copies ({before}).",
+                &[("when", &when_words(*made, form)), ("before", &when_words(*before, form))],
+            );
+            format!("{back} {}", stays_words())
+        }
         Said::NotPutBack(why) => tf(
             "safety.said.not_put_back",
             "The copy couldn\u{2019}t be put back: {why}. Your songs and settings are as they were.",
