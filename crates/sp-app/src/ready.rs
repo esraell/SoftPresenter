@@ -4,7 +4,12 @@
 //! - **It changes nothing on the screens.** No picture, sound or test pattern is shown or played,
 //!   no video is opened to play, no camera or web page is opened, and nothing is written to the
 //!   sound desk or the switcher: what the app already knows of them is read.
-//! - **It is honest.** What couldn't be checked is said ([`Unchecked`]), also beside "All good".
+//! - **It is honest, by one rule** ([`Report::verdict`]). Each [`Area`] is good only with something
+//!   that was seen of it, else wrong with what to do ([`Fault`]), else not checked with why
+//!   ([`Unchecked`]); one that nothing was said of is not checked. "All good" is said only when
+//!   every area is good.
+//! - **It is of a moment.** The report has its time, and is taken back when the screens, the sound,
+//!   the playlist or anything else it stands on changes ([`Basis`]).
 //! - **Off the window's thread.** The app's own state is taken in at once ([`gather`]); the files,
 //!   the disk, the sound and the words are looked at on a thread of its own, which rests as long
 //!   as it works while something is on the screens, stops when told to, and has a time limit: a
@@ -21,10 +26,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use sp_capture::Access;
 use sp_model::{Presentation, Theme, Uuid};
 
 use crate::control::Reply;
-use crate::i18n::{Language, english_of, t, tn, with_language};
+use crate::i18n::{Language, english_of, t, tf, tn, with_language};
 pub use sound::Sound;
 pub use words::{Fault, Level, Unchecked};
 
@@ -32,22 +38,47 @@ pub use words::{Fault, Level, Unchecked};
 /// less than a command waits for its answer.
 const LIMIT: Duration = Duration::from_secs(8);
 const LIMIT_WHILE_LIVE: Duration = Duration::from_secs(12);
+/// How long it rests at most after one step.
+const LONGEST_REST: Duration = Duration::from_secs(1);
 /// Under this much room on the disk, it is almost full; under the second, getting there.
 const ALMOST_FULL: u64 = 1 << 30;
 const GETTING_FULL: u64 = 5 << 30;
 /// Up to this many faults of one kind are each a line of the window's list; more are one line.
 const EACH_SAID: usize = 2;
 
-/// What the check covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Area {
-    Playlist,
-    Screens,
-    Sound,
-    Files,
-    Words,
-    Saving,
-    Notices,
+/// Lists the areas once, so that none can be left out of [`Area::ALL`], which "All good" goes by.
+macro_rules! areas {
+    ($($area:ident),*) => {
+        /// What the check covers.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Area {
+            $($area),*
+        }
+
+        impl Area {
+            pub const ALL: &'static [Area] = &[$(Area::$area),*];
+        }
+    };
+}
+
+areas!(Playlist, Screens, Sound, Files, Words, Saving, Notices);
+
+/// What a check says of an area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Good,
+    Wrong,
+    NotChecked,
+}
+
+impl Verdict {
+    fn word(self) -> &'static str {
+        match self {
+            Verdict::Good => "good",
+            Verdict::Wrong => "wrong",
+            Verdict::NotChecked => "not_checked",
+        }
+    }
 }
 
 impl Area {
@@ -84,6 +115,10 @@ pub enum Goto {
     Settings(crate::home::Pane),
     Audio,
     Notices,
+    /// The computer's own settings of who may use the camera.
+    CameraSettings,
+    /// The computer asks the person about the camera, now.
+    AskForCamera,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,10 +135,15 @@ pub struct Report {
     pub items: usize,
     /// The worst first.
     pub findings: Vec<Finding>,
-    /// What was looked at, in words.
+    /// What was seen, in words: an area is good only with one of these.
     pub checked: Vec<(Area, String)>,
+    /// What was found not checked; [`Report::not_checked`] has the areas nothing was said of too.
     pub unchecked: Vec<Unchecked>,
+    /// When what it stands on was taken in.
+    pub at: Option<jiff::ZonedDateTime>,
     pub took: Duration,
+    /// How the sound output was, to see when it changes.
+    pub sound: Option<Sound>,
 }
 
 /// One line of the window's list: a fault, or several of one kind in one.
@@ -117,6 +157,32 @@ pub struct Line {
 impl Report {
     fn sort(&mut self) {
         self.findings.sort_by_key(|finding| finding.fault.level());
+    }
+
+    /// What the check says of an area: the one place where anything is called good.
+    pub fn verdict(&self, area: Area) -> Verdict {
+        if self.findings.iter().any(|finding| finding.fault.area() == area) {
+            Verdict::Wrong
+        } else if self.unchecked.iter().any(|unchecked| unchecked.area() == area) {
+            Verdict::NotChecked
+        } else if self.checked.iter().any(|(seen, _)| *seen == area) {
+            Verdict::Good
+        } else {
+            Verdict::NotChecked
+        }
+    }
+
+    pub fn all_good(&self) -> bool {
+        Area::ALL.iter().all(|area| self.verdict(*area) == Verdict::Good)
+    }
+
+    /// Everything that wasn't checked, with the areas nothing was said of.
+    pub fn not_checked(&self) -> Vec<Unchecked> {
+        let said = |area: &Area| {
+            self.verdict(*area) != Verdict::NotChecked || self.unchecked.iter().any(|one| one.area() == *area)
+        };
+        let silent = Area::ALL.iter().filter(|area| !said(area)).map(|area| Unchecked::NotLooked { area: *area });
+        self.unchecked.iter().cloned().chain(silent).collect()
     }
 
     /// The findings as the window lists them.
@@ -137,25 +203,24 @@ impl Report {
         lines
     }
 
-    /// The first line: never "All good" alone when something couldn't be checked.
+    /// The first line: "All good" only when every area is good.
     pub fn headline(&self) -> String {
         let fix = self.findings.iter().filter(|finding| finding.fault.level() == Level::Fix).count() as u64;
         let found = self.findings.len() as u64;
-        let unchecked = self.unchecked.len() as u64;
         if fix > 0 {
             tn("ready.head.fix", fix, "{n} thing to fix", "{n} things to fix", &[])
         } else if found > 0 {
             tn("ready.head.look", found, "{n} thing to look at", "{n} things to look at", &[])
-        } else if unchecked > 0 {
+        } else if self.all_good() {
+            t("ready.head.good", "All good").to_owned()
+        } else {
             tn(
-                "ready.head.good_but",
-                unchecked,
-                "All good, {n} thing couldn't be checked",
-                "All good, {n} things couldn't be checked",
+                "ready.head.nothing_wrong",
+                self.not_checked().len() as u64,
+                "Nothing wrong found, but {n} thing couldn't be checked",
+                "Nothing wrong found, but {n} things couldn't be checked",
                 &[],
             )
-        } else {
-            t("ready.head.good", "All good").to_owned()
         }
     }
 
@@ -177,12 +242,14 @@ impl Report {
         for finding in &self.findings {
             text.push_str(&format!("\n- {}", finding.fault.text()));
         }
-        if !self.unchecked.is_empty() {
+        let not_checked = self.not_checked();
+        if !not_checked.is_empty() {
             text.push_str(&format!("\n{}:", unchecked_heading()));
-            for unchecked in &self.unchecked {
+            for unchecked in &not_checked {
                 text.push_str(&format!("\n- {}", unchecked.text()));
             }
         }
+        text.push_str(&format!("\n{}", look_yourself()));
         text
     }
 
@@ -213,13 +280,20 @@ impl Report {
             .iter()
             .map(|(area, text)| serde_json::json!({"code": area.code(), "text": say(text.clone())}))
             .collect();
-        let unchecked: Vec<_> =
-            self.unchecked.iter().map(|one| serde_json::json!({"code": one.code(), "text": say(one.text())})).collect();
+        let unchecked: Vec<_> = self
+            .not_checked()
+            .iter()
+            .map(|one| serde_json::json!({"code": one.code(), "text": say(one.text())}))
+            .collect();
+        let areas: serde_json::Map<_, _> =
+            Area::ALL.iter().map(|area| (area.code().to_owned(), self.verdict(*area).word().into())).collect();
         serde_json::json!({
             "playlist": self.playlist,
             "items": self.items,
-            "all_good": self.findings.is_empty(),
-            "all_checked": self.unchecked.is_empty(),
+            "all_good": self.all_good(),
+            "all_checked": unchecked.is_empty(),
+            "areas": areas,
+            "checked_at": self.at.as_ref().map(crate::when::rfc3339_seconds),
             "findings": findings,
             "checked": checked,
             "not_checked": unchecked,
@@ -230,6 +304,11 @@ impl Report {
 
 pub fn unchecked_heading() -> &'static str {
     t("ready.unchecked", "Couldn't be checked")
+}
+
+/// What no check can say, whatever it found: a display may be switched off or on another input.
+pub fn look_yourself() -> &'static str {
+    t("ready.look_yourself", "Look at the screens and listen to the sound yourself: this check can't.")
 }
 
 /// What the app knew of a file before it was looked at.
@@ -245,8 +324,6 @@ pub enum Known {
 
 /// Whether this computer plays a video, as the check at import found ([`gather::plays`]), with
 /// the whole line to say of one that doesn't.
-// `Yes` and `Poorly` are made in tests alone until the check of videos as they are added is joined to this.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Plays {
     /// Not looked at (yet): never taken for good.
@@ -266,7 +343,7 @@ pub enum FileKind {
 }
 
 /// A file the playlist uses.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileUse {
     pub path: PathBuf,
     pub name: String,
@@ -287,16 +364,26 @@ pub enum FileState {
 pub enum Deck {
     Song(Arc<Presentation>),
     Passage(Box<crate::bible::PassageToMake>),
+    /// What a slide starts over the slides.
+    Prop(Box<sp_model::Slide>),
+    Message {
+        words: String,
+        look: crate::messages::Look,
+    },
 }
 
 /// Slides whose words are to be measured.
 pub struct DeckUse {
-    pub item: usize,
+    pub goto: Goto,
+    /// The playlist's own item, so that a finding goes to its slide; not what a slide starts.
+    pub own: bool,
     pub name: String,
     pub deck: Deck,
     pub theme: Arc<Theme>,
     /// The theme version it is shown in.
     pub version: Option<Uuid>,
+    /// The audience screen whose own theme this is; `None` for the look the others have.
+    pub screen: Option<String>,
 }
 
 /// What the check begins with: the app's state, taken in on the window's thread.
@@ -306,9 +393,82 @@ pub struct Facts {
     pub report: Report,
     pub files: Vec<FileUse>,
     pub decks: Vec<DeckUse>,
+    /// The layouts of the stage screens, each with a screen it is on.
+    pub stages: Vec<(String, sp_model::ThemeTemplate)>,
     pub timers: Vec<crate::timers::Timer>,
+    /// The fonts on this computer; none while their list is still being read.
+    pub fonts: Arc<Vec<String>>,
+    /// The first camera or capture card the playlist shows, and where.
+    pub camera: Option<(String, Goto)>,
+    /// What the window last heard of the cameras' permission.
+    pub access: Access,
     /// Something is on the screens: the check rests half the time.
     pub live: bool,
+}
+
+impl Facts {
+    fn basis(&self) -> Basis {
+        let slides = |deck: &DeckUse| match &deck.deck {
+            Deck::Song(song) => Slides::Song(song.clone()),
+            Deck::Passage(passage) => Slides::Passage(passage.saved.clone(), passage.missing.clone()),
+            Deck::Prop(slide) => Slides::Prop(slide.clone()),
+            Deck::Message { words, look } => Slides::Message(words.clone(), *look),
+        };
+        let decks = self.decks.iter().map(|deck| (slides(deck), deck.theme.clone(), deck.version));
+        Basis {
+            report: self.report.clone(),
+            files: self.files.clone(),
+            decks: decks.collect(),
+            stages: self.stages.clone(),
+            fonts: self.fonts.clone(),
+            access: self.access,
+        }
+    }
+}
+
+/// What a report stands on in the app's own state. When it is another now, the report is taken
+/// back: a screen's cable was pulled, the playlist or a song in it changed, a camera was allowed.
+pub struct Basis {
+    report: Report,
+    files: Vec<FileUse>,
+    decks: Vec<(Slides, Arc<Theme>, Option<Uuid>)>,
+    stages: Vec<(String, sp_model::ThemeTemplate)>,
+    fonts: Arc<Vec<String>>,
+    access: Access,
+}
+
+enum Slides {
+    Song(Arc<Presentation>),
+    Passage(crate::service::SavedPassage, Vec<String>),
+    Prop(Box<sp_model::Slide>),
+    Message(String, crate::messages::Look),
+}
+
+impl PartialEq for Slides {
+    fn eq(&self, other: &Slides) -> bool {
+        match (self, other) {
+            (Slides::Song(one), Slides::Song(other)) => Arc::ptr_eq(one, other) || one == other,
+            (Slides::Passage(one, missing), Slides::Passage(other, lacks)) => one == other && missing == lacks,
+            (Slides::Prop(one), Slides::Prop(other)) => one == other,
+            (Slides::Message(one, look), Slides::Message(other, looks)) => one == other && look == looks,
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq for Basis {
+    fn eq(&self, other: &Basis) -> bool {
+        let same = |one: &(Slides, Arc<Theme>, Option<Uuid>), other: &(Slides, Arc<Theme>, Option<Uuid>)| {
+            (Arc::ptr_eq(&one.1, &other.1) || one.1 == other.1) && one.0 == other.0 && one.2 == other.2
+        };
+        self.report == other.report
+            && self.files == other.files
+            && self.access == other.access
+            && self.stages == other.stages
+            && (Arc::ptr_eq(&self.fonts, &other.fonts) || self.fonts == other.fonts)
+            && self.decks.len() == other.decks.len()
+            && self.decks.iter().zip(&other.decks).all(|(one, other)| same(one, other))
+    }
 }
 
 /// What the thread asks of the computer: the real thing, or a test's.
@@ -319,6 +479,8 @@ pub struct Tools {
     pub free: Box<dyn Fn() -> Option<u64> + Send>,
     pub save: Box<dyn Fn() -> Result<(), String> + Send>,
     pub fonts: Box<dyn Fn() -> sp_render::Fonts + Send>,
+    /// Whether the app may use the cameras: read, never asked of the person.
+    pub camera: Box<dyn Fn() -> Access + Send>,
 }
 
 impl Tools {
@@ -329,6 +491,7 @@ impl Tools {
             free: Box::new(|| crate::pack::free_space(&crate::bible_store::data_dir()?)),
             save: Box::new(|| crate::room_in_not_saved().map_err(|error| crate::notices::write_problem(&error))),
             fonts: Box::new(sp_render::Fonts::new),
+            camera: Box::new(|| sp_capture::access(false, false)),
         }
     }
 }
@@ -364,7 +527,7 @@ impl Look {
     fn on(&mut self) -> bool {
         let worked = self.worked_since.elapsed();
         if self.live && worked >= Duration::from_millis(2) {
-            std::thread::sleep(worked.min(Duration::from_millis(100)));
+            std::thread::sleep(worked.min(LONGEST_REST));
         }
         if worked >= Duration::from_millis(2) {
             self.worked_since = Instant::now();
@@ -394,25 +557,43 @@ const ON_THE_THREAD: [Area; 4] = [Area::Saving, Area::Sound, Area::Words, Area::
 /// Looks at everything that isn't the app's own state. `drive` is held by the check that looks at
 /// the files, and stays held by one a drive keeps waiting.
 fn look(facts: Facts, tools: &Tools, shared: &Shared, stop: &Arc<AtomicBool>, drive: &AtomicBool) {
-    let Facts { files, decks, timers, live, .. } = facts;
-    let mut look = Look { shared: shared.clone(), stop: stop.clone(), live, worked_since: Instant::now() };
+    let mut look = Look { shared: shared.clone(), stop: stop.clone(), live: facts.live, worked_since: Instant::now() };
     look_at_saving(&look, tools);
     if !look.on() {
         return;
     }
     look_at_sound(&look, tools);
-    if !look.on() || !look_at_words(&mut look, tools, decks, &timers) {
+    if !look.on() {
         return;
     }
-    if drive.swap(true, Ordering::AcqRel) {
-        if !files.is_empty() {
-            look.unchecked(Unchecked::FilesWaiting);
-        }
+    let Facts { files, camera, .. } = &facts;
+    look_at_camera(&look, tools, camera.as_ref());
+    if !look.on() || !look_at_words(&mut look, tools, &facts) {
+        return;
+    }
+    if files.is_empty() {
+        look_at_files(&mut look, tools, files);
+    } else if drive.swap(true, Ordering::AcqRel) {
+        look.unchecked(Unchecked::FilesWaiting);
         look.did(Area::Files, None);
-        return;
+    } else {
+        look_at_files(&mut look, tools, files);
+        drive.store(false, Ordering::Release);
     }
-    look_at_files(&mut look, tools, &files);
-    drive.store(false, Ordering::Release);
+}
+
+/// What the system says of the cameras' permission, when the playlist shows a camera.
+fn look_at_camera(look: &Look, tools: &Tools, camera: Option<&(String, Goto)>) {
+    let Some((name, goto)) = camera else { return };
+    let name = name.clone();
+    match (tools.camera)() {
+        Access::Allowed => {}
+        Access::Refused => look.found(Fault::CameraRefused { name }, Some(Goto::CameraSettings)),
+        Access::Restricted => look.found(Fault::CameraRestricted { name }, Some(*goto)),
+        Access::NotAsked => look.found(Fault::CameraNotAsked { name }, Some(Goto::AskForCamera)),
+        Access::Asking => look.unchecked(Unchecked::CameraAsking),
+        Access::Unknown => look.unchecked(Unchecked::Camera),
+    }
 }
 
 fn look_at_saving(look: &Look, tools: &Tools) {
@@ -425,97 +606,185 @@ fn look_at_saving(look: &Look, tools: &Tools) {
             Some(free) if free < GETTING_FULL => {
                 look.found(Fault::DiskLow { free: crate::pack::size_words(free) }, None);
             }
-            _ => {}
+            Some(_) => {}
+            None => look.unchecked(Unchecked::Room),
         },
     }
     look.did(Area::Saving, Some(t("ready.checked.saving", "Saving, and room on the disk").to_owned()));
 }
 
 fn look_at_sound(look: &Look, tools: &Tools) {
-    let said = |output: &Option<String>| match output {
-        Some(output) => crate::i18n::tf(
+    let sound = (tools.sound)();
+    lock(&look.shared).report.sound = Some(sound.clone());
+    let seen = match sound {
+        Sound::On { output: Some(output) } => Some(tf(
             "ready.checked.sound_named",
-            "The sound, out of {name}",
-            &[("name", &crate::i18n::quoted(output))],
-        ),
-        None => t("ready.checked.sound", "The sound output").to_owned(),
-    };
-    let words = match (tools.sound)() {
-        Sound::On { output } => Some(said(&output)),
+            "The sound goes to {name} and is turned up",
+            &[("name", &crate::i18n::quoted(&output))],
+        )),
+        Sound::On { output: None } => Some(t("ready.checked.sound", "The sound output is turned up").to_owned()),
         Sound::None => {
             look.found(Fault::NoSound, None);
-            Some(said(&None))
+            None
         }
         Sound::Muted { output } => {
-            let words = said(&output);
             look.found(Fault::SoundMuted { output }, None);
-            Some(words)
+            None
         }
         Sound::Down { output } => {
-            let words = said(&output);
             look.found(Fault::SoundDown { output }, None);
-            Some(words)
+            None
+        }
+        Sound::Low { output, percent } => {
+            look.found(Fault::SoundLow { output, percent }, None);
+            None
+        }
+        Sound::Untold { output } => {
+            look.unchecked(Unchecked::SoundUntold { output });
+            None
         }
         Sound::Unknown(why) => {
             look.unchecked(Unchecked::Sound { why });
             None
         }
     };
-    look.did(Area::Sound, words);
+    look.did(Area::Sound, seen);
 }
 
-/// Measures the words of every slide that is shown, in the look its tile has. False when stopped.
-fn look_at_words(look: &mut Look, tools: &Tools, decks: Vec<DeckUse>, timers: &[crate::timers::Timer]) -> bool {
+/// The slides of a deck, made if they have to be; `None` when that failed, which is said.
+fn slides_of(
+    look: &Look,
+    deck: &DeckUse,
+    bibles: &mut HashMap<String, Result<Arc<sp_bible::Bible>, String>>,
+) -> Option<Arc<Presentation>> {
+    let layer = |slide: sp_model::Slide| {
+        let mut one = sp_model::parse_song_text(&deck.name, "Verse 1\n-");
+        one.groups.truncate(1);
+        one.groups.iter_mut().for_each(|group| group.slides = vec![slide.clone()]);
+        Some(Arc::new(one))
+    };
+    match &deck.deck {
+        Deck::Song(song) => Some(song.clone()),
+        Deck::Prop(slide) => layer((**slide).clone()),
+        Deck::Message { words, look } => layer(crate::messages::slide(words, *look)),
+        Deck::Passage(passage) => {
+            // Said once, by the look the most screens have.
+            let first = deck.screen.is_none();
+            if first && !passage.missing.is_empty() {
+                let bible = passage.missing.join(", ");
+                look.found(Fault::BibleGone { name: deck.name.clone(), bible }, Some(deck.goto));
+            }
+            match passage.make(bibles) {
+                Ok(made) => Some(Arc::new(made)),
+                Err(why) => {
+                    if first {
+                        look.found(Fault::PassageNotMade { name: deck.name.clone(), why }, Some(deck.goto));
+                    }
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Measures the words of every slide that is shown, in the look its tile has, in that of each
+/// audience screen with a theme of its own, and on the stage screens; and whether their fonts
+/// are here. False when stopped.
+fn look_at_words(look: &mut Look, tools: &Tools, facts: &Facts) -> bool {
     let mut fonts = None;
     let mut bibles = HashMap::new();
     let mut seen = HashSet::new();
-    let mut measured = 0_u64;
-    for DeckUse { item, name, deck, theme, version } in decks {
+    let mut slides_seen = HashSet::new();
+    let mut fonts_said: HashSet<String> = HashSet::new();
+    let stages: Vec<(&String, &sp_model::ThemeTemplate, Theme)> =
+        facts.stages.iter().map(|(screen, layout)| (screen, layout, crate::stage::theme_for(layout))).collect();
+    let overlay = crate::output::Overlay::default();
+    if facts.fonts.is_empty() && !facts.decks.is_empty() {
+        look.unchecked(Unchecked::Fonts);
+    }
+    for deck in &facts.decks {
         if !look.on() {
             return false;
         }
-        let deck = match deck {
-            // The same song twice in a playlist, in the same look, is measured once.
-            Deck::Song(song) if !seen.insert((song.id, theme.id, version)) => continue,
-            Deck::Song(song) => song,
-            Deck::Passage(passage) => {
-                if !passage.missing.is_empty() {
-                    let bible = passage.missing.join(", ");
-                    look.found(Fault::BibleGone { name: name.clone(), bible }, Some(Goto::Item(item, None)));
-                }
-                match passage.make(&mut bibles) {
-                    Ok(made) => Arc::new(made),
-                    Err(why) => {
-                        look.found(Fault::PassageNotMade { name, why }, Some(Goto::Item(item, None)));
-                        continue;
-                    }
+        let DeckUse { goto, own, name, theme, version, screen, .. } = deck;
+        // The same song twice in a playlist, in the same look, is measured once.
+        if let Deck::Song(song) = &deck.deck
+            && !seen.insert((song.id, theme.id, *version))
+        {
+            continue;
+        }
+        let Some(made) = slides_of(look, deck, &mut bibles) else { continue };
+        if !facts.fonts.is_empty() {
+            for font in sp_model::missing_fonts(&sp_model::fonts_used(&made, theme), &facts.fonts) {
+                if fonts_said.insert(font.to_lowercase()) {
+                    look.found(Fault::FontMissing { name: name.clone(), font }, Some(*goto));
                 }
             }
-        };
-        let mut order = deck.order();
+        }
+        let mut order = made.order();
         order.sort_unstable();
         order.dedup();
+        let shown: Vec<(usize, &sp_model::Slide)> = order
+            .into_iter()
+            .filter_map(|at| Some((at, made.slide(at)?.1)))
+            .filter(|(_, slide)| slide.enabled)
+            .collect();
+        // The stage shows the slides as they are, whatever the audience's theme; a prop and a
+        // message aren't on it.
+        let on_stage = screen.is_none() && matches!(deck.deck, Deck::Song(_) | Deck::Passage(_));
         let mut long = Vec::new();
-        for at in order {
-            let Some((_, slide)) = deck.slide(at).filter(|(_, slide)| slide.enabled) else { continue };
+        let mut long_on_stage: Vec<Vec<usize>> = vec![Vec::new(); stages.len()];
+        for (nth, (at, slide)) in shown.iter().enumerate() {
             if !look.on() {
                 return false;
             }
-            let slide = crate::links::at_rest(slide, timers);
-            let shown = version.and_then(|version| theme.slide_in_version(&slide, version));
+            let slide = crate::links::at_rest(slide, &facts.timers);
             let fonts = fonts.get_or_insert_with(&tools.fonts);
-            measured += 1;
-            if sp_render::words_overflow(fonts, shown.as_ref().unwrap_or(&slide), &theme) {
-                long.push(at);
+            let versioned = version.and_then(|version| theme.slide_in_version(&slide, version));
+            slides_seen.insert((made.id, *at));
+            if sp_render::words_overflow(fonts, versioned.as_ref().unwrap_or(&slide), theme) {
+                long.push(*at);
+            }
+            if on_stage {
+                let next = shown.get(nth + 1).map(|(_, next)| *next);
+                let about = crate::stage::About { title: Some(made.title.clone()), group: None };
+                for ((_, layout, theme), long) in stages.iter().zip(&mut long_on_stage) {
+                    let stage = crate::stage::slide(Some(&slide), next, &overlay, &about, layout);
+                    if sp_render::words_overflow(fonts, &stage, theme) {
+                        long.push(*at);
+                    }
+                }
             }
         }
-        if let Some(first) = long.first().copied() {
-            let slides = long.iter().map(|at| at + 1).collect();
-            look.found(Fault::WordsTooLong { name, slides }, Some(Goto::Item(item, Some(first))));
+        let go = |first: usize| {
+            Some(if let (true, Goto::Item(item, _)) = (own, goto) { Goto::Item(*item, Some(first)) } else { *goto })
+        };
+        let numbered = |long: &[usize]| long.iter().map(|at| at + 1).collect::<Vec<_>>();
+        let on = |screen: &String, long: &[usize]| Fault::WordsTooLongOn {
+            name: name.clone(),
+            screen: screen.clone(),
+            slides: numbered(long),
+        };
+        if let Some(first) = long.first() {
+            let fault = match screen {
+                Some(screen) => on(screen, &long),
+                None => Fault::WordsTooLong { name: name.clone(), slides: numbered(&long) },
+            };
+            look.found(fault, go(*first));
+        }
+        for ((screen, ..), long) in stages.iter().zip(&long_on_stage) {
+            if let Some(first) = long.first() {
+                look.found(on(screen, long), go(*first));
+            }
         }
     }
-    let words = tn("ready.checked.words", measured, "The words on {n} slide", "The words on {n} slides", &[]);
-    look.did(Area::Words, (measured > 0).then_some(words));
+    let measured = slides_seen.len() as u64;
+    let words = if measured == 0 {
+        t("ready.checked.no_words", "No slides with words").to_owned()
+    } else {
+        tn("ready.checked.words", measured, "The words on {n} slide", "The words on {n} slides", &[])
+    };
+    look.did(Area::Words, Some(words));
     true
 }
 
@@ -534,6 +803,7 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         let fault = match ((tools.file)(&file.path, file.kind), &file.known) {
             (FileState::Missing, _) => Some(Fault::FileMissing { name }),
             (FileState::InCloud, _) => Some(Fault::FileInCloud { name }),
+            (FileState::Broken, _) if file.kind == FileKind::Sound => Some(Fault::SoundCantPlay { name }),
             (FileState::Broken, _) | (FileState::Good, Known::Unreadable) => Some(Fault::FileBroken { name }),
             (FileState::Good, Known::Video(Plays::No(said))) => Some(Fault::VideoCantPlay { name, said: said.clone() }),
             (FileState::Good, Known::Video(Plays::Poorly(said))) => Some(Fault::VideoPoor { name, said: said.clone() }),
@@ -552,13 +822,16 @@ fn look_at_files(look: &mut Look, tools: &Tools, files: &[FileUse]) {
         look.unchecked(Unchecked::Videos { count: unknown });
     }
     let n = seen.len() as u64;
-    let words =
-        tn("ready.checked.files", n, "{n} picture, video or sound file", "{n} picture, video and sound files", &[]);
-    look.did(Area::Files, (n > 0).then_some(words));
+    let words = if n == 0 {
+        t("ready.checked.no_files", "No picture, video or sound files").to_owned()
+    } else {
+        tn("ready.checked.files", n, "{n} picture, video or sound file", "{n} picture, video and sound files", &[])
+    };
+    look.did(Area::Files, Some(words));
 }
 
-/// Whether a file is there and can be opened: its record, its first and last bytes, and of a
-/// picture its head. A file only in the cloud is never opened, which would fetch it.
+/// Whether a file is there and can be used: its record, its first and last bytes, of a picture
+/// its head (one whose end says nothing is read whole), and of a sound its first piece, decoded. A file only in the cloud is never opened, which would fetch it.
 fn look_at_file(path: &Path, kind: FileKind) -> FileState {
     use std::io::{Read, Seek, SeekFrom};
     let meta = match std::fs::metadata(path) {
@@ -582,8 +855,11 @@ fn look_at_file(path: &Path, kind: FileKind) -> FileState {
         Ok(last)
     };
     let Ok(last) = ends() else { return FileState::Broken };
-    if kind != FileKind::Picture {
-        return FileState::Good;
+    match kind {
+        FileKind::Picture => {}
+        FileKind::Video => return FileState::Good,
+        FileKind::Sound if crate::audio::sounds(path) => return FileState::Good,
+        FileKind::Sound => return FileState::Broken,
     }
     // The end of a picture cut short (a copy that stopped) isn't there: then it is read whole, as
     // some programs leave the end out of a good one.
@@ -593,11 +869,11 @@ fn look_at_file(path: &Path, kind: FileKind) -> FileState {
         "png" => holds(b"IEND"),
         "jpg" | "jpeg" => holds(&[0xff, 0xd9]),
         "webp" | "bmp" | "gif" => true,
-        // Read by the system, and by the media bin when the app started.
-        _ => return FileState::Good,
+        // HEIC, TIFF and the like: read whole too.
+        _ => false,
     };
     let opens =
-        if whole { crate::media::picture_size(path).is_ok() } else { crate::media::load_picture_at(path, 64).is_ok() };
+        crate::media::picture_size(path).is_ok() && (whole || crate::media::read_picture(path, 64, false).is_ok());
     if opens { FileState::Good } else { FileState::Broken }
 }
 
@@ -619,18 +895,46 @@ struct Running {
 /// How many checks may wait for the one running.
 const MOST_WAITING: usize = 8;
 
+/// The playlist to check: its place, and its name, by which it is found if the playlists were
+/// put in another order while the check waited.
+struct Place {
+    at: usize,
+    name: String,
+}
+
+/// How often what a report in the window stands on is compared with what is so now, and how
+/// often the computer is asked about its sound for that.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const LISTEN_AGAIN: Duration = Duration::from_secs(3);
+
+/// The report the window shows, watched until something it stands on changes.
+struct Watch {
+    at: Place,
+    basis: Basis,
+    sound: Option<Sound>,
+    /// How the sound is now, as a thread of its own heard.
+    heard: Arc<Mutex<Option<Sound>>>,
+    listening: Arc<AtomicBool>,
+    next: Instant,
+    listen: Instant,
+}
+
 /// The checks asked for: one at a time.
 #[derive(Default)]
 pub struct Checks {
+    /// What the check running for the window began with; then the report it shows.
+    basis: Option<(Place, Basis)>,
+    watch: Option<Watch>,
     running: Option<Running>,
     /// Those that wait for the one running, the window's first.
-    waiting: VecDeque<(Facts, Asker)>,
+    waiting: VecDeque<(Place, Asker)>,
     /// Held while the files are looked at, by a check that a drive may keep waiting for ever.
     drive: Arc<AtomicBool>,
 }
 
 impl Checks {
-    fn begin(&mut self, facts: Facts, tools: Tools, asker: Asker, wake: impl FnOnce() + Send + 'static) {
+    fn begin(&mut self, mut facts: Facts, tools: Tools, asker: Asker, wake: impl FnOnce() + Send + 'static) {
+        facts.report.at = Some(crate::when::now());
         let stop = Arc::new(AtomicBool::new(false));
         let shared: Shared = Arc::new(Mutex::new(Progress {
             report: facts.report.clone(),
@@ -685,6 +989,7 @@ impl Checks {
 
     /// The window no longer waits: its check stops. One a command asked for goes on.
     fn stop_window(&mut self) {
+        (self.basis, self.watch) = (None, None);
         self.waiting.retain(|(_, asker)| !matches!(asker, Asker::Window));
         if let Some(running) = self.running.take_if(|running| matches!(running.asker, Asker::Window)) {
             running.stop.store(true, Ordering::Relaxed);
@@ -719,28 +1024,91 @@ impl crate::App {
             send(Reply::refused(crate::commands::codes::Code::Busy, busy).retry_after(Duration::from_secs(2)));
             return;
         }
-        match self.ready_facts(list) {
-            Some(facts) => self.ready_checks.waiting.push_back((facts, Asker::Command(Box::new(send), page))),
-            None => send(
-                Reply::refused(crate::commands::codes::Code::NotReady, "The app isn't ready.")
-                    .retry_after(Duration::from_secs(1)),
-            ),
+        match self.ready_place(list) {
+            Some(place) => self.ready_checks.waiting.push_back((place, Asker::Command(Box::new(send), page))),
+            None => send(not_ready()),
         }
         self.next_ready();
     }
 
-    /// Begins the next check that waits, when none runs.
+    fn ready_place(&self, at: usize) -> Option<Place> {
+        let name = self.running.as_ref()?.home_state.services.list.get(at)?.name.clone();
+        Some(Place { at, name })
+    }
+
+    /// Everything the check of a playlist begins with, as it is now.
+    fn ready_facts_of(&self, place: &Place) -> Option<Facts> {
+        let list = &self.running.as_ref()?.home_state.services.list;
+        let there = list.get(place.at).is_some_and(|playlist| playlist.name == place.name);
+        let at = if there { place.at } else { list.iter().position(|playlist| playlist.name == place.name)? };
+        self.ready_facts(at)
+    }
+
+    /// Begins the next check that waits, when none runs: with everything as it is now, not as it
+    /// was when it was asked for.
     fn next_ready(&mut self) {
-        if self.ready_checks.running.is_some() {
-            return;
-        }
-        let Some((facts, asker)) = self.ready_checks.waiting.pop_front() else { return };
-        let waker = self.waker.clone();
-        self.ready_checks.begin(facts, Tools::real(), asker, move || {
-            if let Some(waker) = waker {
-                let _ = waker.send_event(crate::AppEvent::ReadyChecked);
+        while self.ready_checks.running.is_none() {
+            let Some((place, asker)) = self.ready_checks.waiting.pop_front() else { return };
+            let Some(facts) = self.ready_facts_of(&place) else {
+                match asker {
+                    Asker::Command(send, _) => send(not_ready()),
+                    Asker::Window => {
+                        if let Some(sheet) = self.running.as_mut().and_then(|now| now.home_state.ready_sheet.as_mut()) {
+                            sheet.stopped();
+                        }
+                    }
+                }
+                continue;
+            };
+            if matches!(asker, Asker::Window) {
+                self.ready_checks.watch = None;
+                self.ready_checks.basis = Some((place, facts.basis()));
             }
-        });
+            let waker = self.waker.clone();
+            self.ready_checks.begin(facts, Tools::real(), asker, move || {
+                if let Some(waker) = waker {
+                    let _ = waker.send_event(crate::AppEvent::ReadyChecked);
+                }
+            });
+        }
+    }
+
+    /// Takes the report in the window back once something it stands on has changed: the screens,
+    /// the sound, the playlist, or anything else the app knows of. Says when to look again.
+    fn watch_ready(&mut self, now: Instant) -> Option<Instant> {
+        let mut watch = self.ready_checks.watch.take()?;
+        let heard = watch.heard.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut changed = heard.is_some_and(|heard| Some(heard) != watch.sound);
+        if now >= watch.next {
+            watch.next = now + LOOK_AGAIN;
+            changed |= self.ready_facts_of(&watch.at).is_none_or(|facts| facts.basis() != watch.basis);
+        }
+        if changed {
+            if let Some(running) = self.running.as_mut() {
+                if let Some(sheet) = running.home_state.ready_sheet.as_mut() {
+                    sheet.changed();
+                }
+                running.home_window.request_redraw();
+            }
+            return None;
+        }
+        if now >= watch.listen && !watch.listening.swap(true, Ordering::AcqRel) {
+            watch.listen = now + LISTEN_AGAIN;
+            let (heard, listening, waker) = (watch.heard.clone(), watch.listening.clone(), self.waker.clone());
+            let started = std::thread::Builder::new().name("ready sound".to_owned()).spawn(move || {
+                *heard.lock().unwrap_or_else(PoisonError::into_inner) = Some(sound::look());
+                listening.store(false, Ordering::Release);
+                if let Some(waker) = waker {
+                    let _ = waker.send_event(crate::AppEvent::ReadyChecked);
+                }
+            });
+            if started.is_err() {
+                watch.listening.store(false, Ordering::Release);
+            }
+        }
+        let next = watch.next;
+        self.ready_checks.watch = Some(watch);
+        Some(next)
     }
 
     /// Takes what the window asked, and hands over the report of a check that is done or whose
@@ -761,21 +1129,23 @@ impl crate::App {
         match asked.flatten() {
             Some(Some(crate::home::ReadyAsk::Check(list))) => {
                 self.ready_checks.stop_window();
-                if let Some(facts) = self.ready_facts(list) {
-                    self.ready_checks.waiting.push_front((facts, Asker::Window));
+                if let Some(place) = self.ready_place(list) {
+                    self.ready_checks.waiting.push_front((place, Asker::Window));
                 }
             }
+            // The person's own press; the answer changes what the report stands on.
+            Some(Some(crate::home::ReadyAsk::Camera)) => self.look_at_camera(true, false),
             Some(Some(crate::home::ReadyAsk::Stop)) => self.ready_checks.stop_window(),
             Some(None) => {}
             // The sheet was closed: nobody waits for its check.
-            None if self.ready_checks.for_window() => self.ready_checks.stop_window(),
-            None => {}
+            None => self.ready_checks.stop_window(),
         }
         match self.ready_checks.take(Instant::now()) {
-            Err(Some(again)) => return Some(again),
+            // (A command's check, with the window's own report still watched.)
+            Err(Some(again)) => return self.watch_ready(Instant::now()).into_iter().chain([again]).min(),
             Err(None) => {}
             Ok((report, asker)) => {
-                let (found, unchecked) = (report.findings.len(), report.unchecked.len());
+                let (found, unchecked) = (report.findings.len(), report.not_checked().len());
                 crate::applog::event(
                     "ready",
                     &format!(
@@ -787,9 +1157,20 @@ impl crate::App {
                 match asker {
                     Asker::Command(send, page) => send(report.reply(page)),
                     Asker::Window => {
+                        if let Some((at, basis)) = self.ready_checks.basis.take() {
+                            let now = Instant::now();
+                            let (heard, listening) = Default::default();
+                            let (next, listen, sound) = (now, now + LISTEN_AGAIN, report.sound.clone());
+                            self.ready_checks.watch = Some(Watch { at, basis, sound, heard, listening, next, listen });
+                        }
                         if let Some(running) = self.running.as_mut() {
-                            if let Some(sheet) = running.home_state.ready_sheet.as_mut() {
-                                sheet.done(report);
+                            let state = &mut running.home_state;
+                            let time = report.at.as_ref().map_or_else(String::new, |at| {
+                                let [hour, minute, _] = crate::when::hms(at.time()).map(|n| n as u8);
+                                state.clock.known().time_of_day(hour, minute, 0)
+                            });
+                            if let Some(sheet) = state.ready_sheet.as_mut() {
+                                sheet.done(report, time);
                             }
                             running.home_window.request_redraw();
                         }
@@ -798,8 +1179,13 @@ impl crate::App {
             }
         }
         self.next_ready();
-        self.ready_checks.running.as_ref().map(|running| running.began + running.limit)
+        let until = self.ready_checks.running.as_ref().map(|running| running.began + running.limit);
+        self.watch_ready(Instant::now()).into_iter().chain(until).min()
     }
+}
+
+fn not_ready() -> Reply {
+    Reply::refused(crate::commands::codes::Code::NotReady, "The app isn't ready.").retry_after(Duration::from_secs(1))
 }
 
 /// How many items a playlist has, in words, for the check's own list.
@@ -812,11 +1198,23 @@ pub fn made_up(word: &str) -> Option<Report> {
     let item = |at| Some(Goto::Item(at, None));
     let named = |name: &str| name.to_owned();
     let found = |fault, goto| Finding { fault, goto };
+    let on = |screen: &str, place: &str| {
+        let (screen, place) = (crate::i18n::quoted(screen), crate::i18n::quoted(place));
+        tf("ready.seen.display", "{screen} on {place}", &[("screen", &screen), ("place", &place)])
+    };
     let checked = vec![
         (Area::Playlist, items_words(12)),
-        (Area::Screens, tn("ready.checked.screens", 3, "{n} screen", "{n} screens", &[])),
+        (Area::Screens, on("Screen 1", "EPSON PJ")),
+        (Area::Screens, on("Stage Screen 1", "LG TV")),
         (Area::Saving, t("ready.checked.saving", "Saving, and room on the disk").to_owned()),
-        (Area::Sound, t("ready.checked.sound", "The sound output").to_owned()),
+        (
+            Area::Sound,
+            tf(
+                "ready.checked.sound_named",
+                "The sound goes to {name} and is turned up",
+                &[("name", &crate::i18n::quoted("MacBook Pro Speakers"))],
+            ),
+        ),
         (Area::Words, tn("ready.checked.words", 64, "The words on {n} slide", "The words on {n} slides", &[])),
         (
             Area::Files,
@@ -830,13 +1228,14 @@ pub fn made_up(word: &str) -> Option<Report> {
             Some(Goto::Settings(crate::home::Pane::Screens)),
         ),
         found(Fault::SoundMuted { output: Some(named("MacBook Pro Speakers")) }, None),
+        found(Fault::CameraNotAsked { name: named("Camera 1") }, Some(Goto::AskForCamera)),
         found(Fault::WordsTooLong { name: named("Holy, Holy, Holy"), slides: vec![3] }, Some(Goto::Item(2, Some(2)))),
     ];
     let mut report = Report { playlist: named("Sunday"), items: 12, checked, ..Report::default() };
     match word {
         "good" => {}
         "good-but" => report.unchecked = vec![Unchecked::Videos { count: 2 }, Unchecked::WebPages { count: 1 }],
-        "few" => report.findings = few,
+        "few" | "changed" => report.findings = few,
         "many" => {
             report.findings = few;
             for at in 1..=5 {
@@ -850,7 +1249,7 @@ pub fn made_up(word: &str) -> Option<Report> {
             }
             report.findings.extend([
                 found(Fault::SongGone { name: named("Abide with Me") }, item(6)),
-                found(Fault::InputGone { name: named("Camera 1") }, item(7)),
+                found(Fault::InputGone { name: named("STREAM-PC") }, item(7)),
                 found(Fault::BibleGone { name: named("John 3:16"), bible: named("ASV") }, item(8)),
                 found(
                     Fault::VideoCantPlay { name: named("Countdown.mov"), said: gather::needs_ffmpeg("Countdown.mov") },

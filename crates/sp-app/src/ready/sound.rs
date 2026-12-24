@@ -4,8 +4,7 @@
 /// How the computer's sound output stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sound {
-    /// There is one, neither muted nor turned all the way down as far as the computer can tell
-    /// (a display over HDMI may keep its level to itself).
+    /// There is one, and it says that it isn't muted and is turned up.
     On {
         output: Option<String>,
     },
@@ -17,19 +16,34 @@ pub enum Sound {
     Down {
         output: Option<String>,
     },
+    /// Under a tenth: hardly heard.
+    Low {
+        output: Option<String>,
+        percent: u64,
+    },
+    /// There is one, which keeps its level to itself, as a display over HDMI or a sound card
+    /// with a knob of its own may.
+    Untold {
+        output: Option<String>,
+    },
     /// The computer didn't say, and why.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     Unknown(String),
 }
 
-/// What an output with this mute and level is.
+/// Under this much of its level an output, the music or the videos are hardly heard.
+pub const HARDLY: f32 = 0.1;
+
+/// What an output with this mute and level is. Only one that tells its level is known to be on.
 fn sound_of(output: Option<String>, muted: Option<bool>, level: Option<f32>) -> Sound {
-    if muted == Some(true) {
-        Sound::Muted { output }
-    } else if level.is_some_and(|level| level <= 0.0) {
-        Sound::Down { output }
-    } else {
-        Sound::On { output }
+    match level {
+        _ if muted == Some(true) => Sound::Muted { output },
+        None => Sound::Untold { output },
+        Some(level) if level <= 0.0 => Sound::Down { output },
+        Some(level) if level < HARDLY => {
+            Sound::Low { output, percent: (f64::from(level) * 100.0).round().max(1.0) as u64 }
+        }
+        Some(_) => Sound::On { output },
     }
 }
 
@@ -41,10 +55,18 @@ pub fn look() -> Sound {
     }
 }
 
+/// What Windows calls the output it sends sound to, from the sound library the music plays with.
+/// Nothing is opened.
+#[cfg(windows)]
+fn name() -> Option<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    rodio::cpal::default_host().default_output_device()?.name().ok().filter(|name| !name.trim().is_empty())
+}
+
 #[cfg(windows)]
 pub fn look() -> Sound {
     match sp_winapi::speakers() {
-        Ok(Some((muted, level))) => sound_of(None, Some(muted), Some(level)),
+        Ok(Some((muted, level))) => sound_of(name(), Some(muted), Some(level)),
         Ok(None) => Sound::None,
         Err(why) => Sound::Unknown(why),
     }
@@ -70,21 +92,34 @@ pub fn look() -> Sound {
         Ok((sink, ask(&["get-sink-mute", "@DEFAULT_SINK@"])?, ask(&["get-sink-volume", "@DEFAULT_SINK@"])?))
     });
     match said {
-        Ok((sink, mute, volume)) => sound_said(&sink, &mute, &volume),
+        Ok((sink, mute, volume)) => {
+            let sinks = ask(&["list", "sinks"]).unwrap_or_default();
+            sound_said(&sink, &mute, &volume, called(&sinks, sink.trim()))
+        }
         Err(why) => Sound::Unknown(why),
     }
 }
 
+/// What people call the output `sink`, in `pactl list sinks`.
+#[cfg(any(test, not(any(target_os = "macos", windows))))]
+fn called(sinks: &str, sink: &str) -> Option<String> {
+    let mut lines = sinks.lines().map(str::trim);
+    lines.find(|line| line.strip_prefix("Name: ") == Some(sink))?;
+    let words =
+        lines.take_while(|line| !line.starts_with("Name: ")).find_map(|line| line.strip_prefix("Description: "));
+    words.map(str::to_owned).filter(|words| !words.is_empty() && words != "(null)")
+}
+
 /// What `pactl` said of the usual output, read.
 #[cfg(any(test, not(any(target_os = "macos", windows))))]
-fn sound_said(sink: &str, mute: &str, volume: &str) -> Sound {
+fn sound_said(sink: &str, mute: &str, volume: &str, name: Option<String>) -> Sound {
     // The stand-in the sound server makes when the computer has no output.
     if matches!(sink.trim(), "" | "auto_null") {
         return Sound::None;
     }
     let level =
         volume.split_whitespace().filter_map(|word| word.strip_suffix('%')?.parse::<f32>().ok()).reduce(f32::max);
-    sound_of(None, Some(mute.trim().eq_ignore_ascii_case("mute: yes")), level)
+    sound_of(name, Some(mute.trim().eq_ignore_ascii_case("mute: yes")), level)
 }
 
 #[cfg(test)]
@@ -92,22 +127,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_muted_output_and_one_turned_down_are_told_from_one_that_sounds() {
-        assert_eq!(sound_of(None, Some(true), Some(0.5)), Sound::Muted { output: None });
-        assert_eq!(sound_of(None, Some(false), Some(0.0)), Sound::Down { output: None });
-        assert_eq!(sound_of(None, Some(false), Some(0.4)), Sound::On { output: None });
-        // A display over HDMI, which tells the computer neither.
-        assert_eq!(sound_of(None, None, None), Sound::On { output: None });
+    fn only_an_output_that_tells_its_level_is_on() {
+        let output = || Some("Speakers".to_owned());
+        let said = |muted, level| sound_of(output(), muted, level);
+        assert_eq!(said(Some(true), Some(0.5)), Sound::Muted { output: output() });
+        assert_eq!(said(Some(true), None), Sound::Muted { output: output() });
+        assert_eq!(said(Some(false), Some(0.0)), Sound::Down { output: output() });
+        assert_eq!(said(Some(false), Some(0.01)), Sound::Low { output: output(), percent: 1 });
+        assert_eq!(said(Some(false), Some(0.4)), Sound::On { output: output() });
+        assert_eq!(said(None, Some(0.4)), Sound::On { output: output() });
+        // A display over HDMI, which tells the computer nothing, or only that it isn't muted.
+        assert_eq!(said(None, None), Sound::Untold { output: output() });
+        assert_eq!(said(Some(false), None), Sound::Untold { output: output() });
     }
 
     #[test]
     fn what_the_linux_sound_server_says_is_read() {
+        let said = |sink, mute, volume| sound_said(sink, mute, volume, None);
         let loud = "Volume: front-left: 26214 /  40% / -23.88 dB,   front-right: 0 /   0% / -inf dB\n";
-        assert_eq!(sound_said("alsa_output.hdmi\n", "Mute: no\n", loud), Sound::On { output: None });
-        assert_eq!(sound_said("alsa_output.hdmi\n", "Mute: yes\n", loud), Sound::Muted { output: None });
+        assert_eq!(said("alsa_output.hdmi\n", "Mute: no\n", loud), Sound::On { output: None });
+        assert_eq!(said("alsa_output.hdmi\n", "Mute: yes\n", loud), Sound::Muted { output: None });
         let down = "Volume: front-left: 0 /   0% / -inf dB,   front-right: 0 /   0% / -inf dB\n";
-        assert_eq!(sound_said("alsa_output.hdmi\n", "Mute: no\n", down), Sound::Down { output: None });
-        assert_eq!(sound_said("auto_null\n", "Mute: no\n", loud), Sound::None);
+        assert_eq!(said("alsa_output.hdmi\n", "Mute: no\n", down), Sound::Down { output: None });
+        assert_eq!(said("auto_null\n", "Mute: no\n", loud), Sound::None);
+        let sinks =
+            "Sink #1\n\tName: other\n\tDescription: Other\nSink #2\n\tName: alsa_output.hdmi\n\tDescription: Hall TV\n";
+        assert_eq!(called(sinks, "alsa_output.hdmi").as_deref(), Some("Hall TV"));
+        assert_eq!(called(sinks, "gone"), None);
     }
 
     /// Asking changes nothing: asked twice, it says the same.

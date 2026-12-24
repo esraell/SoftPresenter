@@ -10,7 +10,22 @@ fn well() -> Tools {
         free: Box::new(|| Some(200 << 30)),
         save: Box::new(|| Ok(())),
         fonts: Box::new(sp_render::Fonts::new),
+        camera: Box::new(|| Access::Allowed),
     }
+}
+
+/// What the app's own state gives where all is well: each area it has a say in, with what it saw.
+fn seen() -> Facts {
+    let checked = [Area::Playlist, Area::Screens, Area::Notices].map(|area| (area, area.name().to_owned())).to_vec();
+    let fonts = Arc::new(vec![sp_model::DEFAULT_FONT_FAMILY.to_owned()]);
+    Facts { report: Report { checked, ..Report::default() }, fonts, ..Facts::default() }
+}
+
+/// Never "All good", in words or for a script.
+fn not_good(report: &Report, what: &str) {
+    assert!(!report.headline().contains("All good"), "{what}: {}", report.headline());
+    assert!(!report.all_good(), "{what}");
+    assert_eq!(report.data(&|text| text)["all_good"], false, "{what}");
 }
 
 /// The whole check on a thread of its own, as the app runs it, to its report.
@@ -39,7 +54,15 @@ fn song(title: &str, words: &str) -> Arc<Presentation> {
 
 fn deck(item: usize, song: &Arc<Presentation>) -> DeckUse {
     let theme = Arc::new(Theme::builtin());
-    DeckUse { item, name: song.title.clone(), deck: Deck::Song(song.clone()), theme, version: None }
+    DeckUse {
+        goto: Goto::Item(item, None),
+        own: true,
+        name: song.title.clone(),
+        deck: Deck::Song(song.clone()),
+        theme,
+        version: None,
+        screen: None,
+    }
 }
 
 fn too_long() -> String {
@@ -51,14 +74,14 @@ fn a_computer_where_all_is_well_is_all_good_and_says_what_it_looked_at() {
     let facts = Facts {
         files: vec![file("a.png", FileKind::Picture, Known::Nothing)],
         decks: vec![deck(0, &song("Short", "Verse 1\nAmazing grace"))],
-        ..Facts::default()
+        ..seen()
     };
     let report = checked(facts, well());
     assert_eq!(codes(&report), [""; 0]);
     assert_eq!(report.unchecked, []);
     assert_eq!(report.headline(), "All good");
-    let areas: Vec<Area> = report.checked.iter().map(|(area, _)| *area).collect();
-    assert_eq!(areas, ON_THE_THREAD);
+    assert!(report.all_good() && report.at.is_some());
+    assert!(Area::ALL.iter().all(|area| report.checked.iter().any(|(seen, _)| seen == area)));
 }
 
 /// Each fault of the computer is found, and only it.
@@ -72,28 +95,136 @@ fn each_fault_of_the_computer_is_found_alone() {
         ("no_sound_output", Tools { sound: Box::new(|| Sound::None), ..well() }),
         ("sound_muted", Tools { sound: Box::new(move || Sound::Muted { output: named() }), ..well() }),
         ("sound_down", Tools { sound: Box::new(|| Sound::Down { output: None }), ..well() }),
+        ("sound_low", Tools { sound: Box::new(|| Sound::Low { output: None, percent: 1 }), ..well() }),
     ];
     for (code, tools) in cases {
-        let report = checked(Facts::default(), tools);
+        let report = checked(seen(), tools);
         assert_eq!(codes(&report), [code]);
-        assert!(!report.headline().contains("All good"), "{code}: {}", report.headline());
+        not_good(&report, code);
     }
-    // A sound output that doesn't say is no fault, and never "All good" alone.
-    let report = checked(Facts::default(), Tools { sound: Box::new(|| Sound::Unknown("busy".to_owned())), ..well() });
-    assert_eq!(codes(&report), [""; 0]);
-    assert_eq!(report.headline(), "All good, 1 thing couldn't be checked");
-    assert!(!report.checked.iter().any(|(area, _)| *area == Area::Sound), "never said to be checked");
+}
+
+/// The rule itself: an area nothing was said of is not checked, whichever it is, and one with
+/// something unchecked isn't good for what else was seen of it.
+#[test]
+fn an_area_is_good_only_with_something_seen_and_nothing_left_open() {
+    for area in Area::ALL {
+        let all = || Area::ALL.iter().map(|area| (*area, area.name().to_owned()));
+        let silent = Report { checked: all().filter(|(seen, _)| seen != area).collect(), ..Report::default() };
+        assert_eq!(silent.verdict(*area), Verdict::NotChecked);
+        assert_eq!(silent.not_checked(), [Unchecked::NotLooked { area: *area }]);
+        assert_eq!(silent.headline(), "Nothing wrong found, but 1 thing couldn't be checked");
+        not_good(&silent, area.code());
+        let late = Unchecked::TooLong { area: *area };
+        let open = Report { checked: all().collect(), unchecked: vec![late.clone()], ..Report::default() };
+        assert_eq!(open.not_checked(), [late]);
+        not_good(&open, area.code());
+    }
+    not_good(&Report::default(), "nothing at all");
+}
+
+/// What the computer keeps to itself is said, and never good: a sound output with no level, no
+/// word of the sound, no word of the room on the disk, no list of the fonts, and a camera it
+/// doesn't tell of, or asks about just now.
+#[test]
+fn what_the_computer_does_not_say_is_never_good() {
+    let camera = || Some(("Camera 1".to_owned(), Goto::Item(0, None)));
+    let short = || deck(0, &song("Short", "Verse 1\nAmazing grace"));
+    let untold = Tools { sound: Box::new(|| Sound::Untold { output: Some("HDMI".to_owned()) }), ..well() };
+    let cases: Vec<(&str, Facts, Tools)> = vec![
+        ("sound_level", seen(), untold),
+        ("sound", seen(), Tools { sound: Box::new(|| Sound::Unknown("busy".to_owned())), ..well() }),
+        ("disk_room", seen(), Tools { free: Box::new(|| None), ..well() }),
+        ("fonts", Facts { fonts: Arc::default(), decks: vec![short()], ..seen() }, well()),
+        (
+            "camera_access",
+            Facts { camera: camera(), ..seen() },
+            Tools { camera: Box::new(|| Access::Unknown), ..well() },
+        ),
+        (
+            "camera_asking",
+            Facts { camera: camera(), ..seen() },
+            Tools { camera: Box::new(|| Access::Asking), ..well() },
+        ),
+    ];
+    for (code, facts, tools) in cases {
+        let report = checked(facts, tools);
+        assert_eq!(codes(&report), [""; 0], "{code}");
+        assert_eq!(report.not_checked().iter().map(Unchecked::code).collect::<Vec<_>>(), [code]);
+        assert_eq!(report.headline(), "Nothing wrong found, but 1 thing couldn't be checked");
+        not_good(&report, code);
+    }
+}
+
+/// A camera that isn't allowed, or was never asked about, is said now and not when it goes on the
+/// screens; with no camera in the playlist nobody asks.
+#[test]
+fn a_camera_not_allowed_yet_is_found_at_the_calm_moment() {
+    for (access, code, goto) in [
+        (Access::NotAsked, "camera_not_asked", Goto::AskForCamera),
+        (Access::Refused, "camera_refused", Goto::CameraSettings),
+        (Access::Restricted, "camera_restricted", Goto::Item(3, None)),
+    ] {
+        let tools = || Tools { camera: Box::new(move || access), ..well() };
+        let facts = Facts { camera: Some(("Camera 1".to_owned(), Goto::Item(3, None))), ..seen() };
+        let report = checked(facts, tools());
+        assert_eq!(codes(&report), [code]);
+        assert_eq!(report.findings[0].goto, Some(goto));
+        not_good(&report, code);
+        assert!(checked(seen(), tools()).all_good());
+    }
+}
+
+/// Words that fit on the main screen and not on the stream's lower third, or on the stage; and a
+/// font that isn't here.
+#[test]
+fn words_are_measured_on_every_screen_and_their_fonts_looked_for() {
+    let four = song(
+        "Four",
+        "Verse 1\nAmazing grace how sweet the sound\nThat saved a soul like me\nI once was lost\nBut now am found",
+    );
+    let squeezed = |theme: &mut Theme| {
+        for style in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+            (style.rect.h, style.min_size) = (60.0, 60.0);
+        }
+    };
+    let mut strip = Theme { id: Uuid::new_v4(), ..Theme::builtin() };
+    squeezed(&mut strip);
+    let on_stream = DeckUse { theme: Arc::new(strip), screen: Some("Stream".to_owned()), ..deck(0, &four) };
+    let report = checked(Facts { decks: vec![on_stream, deck(0, &four)], ..seen() }, well());
+    assert_eq!(codes(&report), ["words_dont_fit_screen"]);
+    not_good(&report, "a lower third");
+
+    let mut layout = crate::stage::builtin_layouts().remove(0);
+    let stages = |layout: &sp_model::ThemeTemplate| vec![("Stage".to_owned(), layout.clone())];
+    let report = checked(Facts { decks: vec![deck(0, &four)], stages: stages(&layout), ..seen() }, well());
+    assert_eq!(codes(&report), [""; 0], "a usual stage layout has room for a usual slide");
+    layout.objects = crate::stage::objects(&layout).into_owned();
+    for object in &mut layout.objects {
+        if let Some(frame) = &mut object.frame {
+            frame.h = 12.0;
+        }
+    }
+    let report = checked(Facts { decks: vec![deck(0, &four)], stages: stages(&layout), ..seen() }, well());
+    assert_eq!(codes(&report), ["words_dont_fit_screen"]);
+    not_good(&report, "the stage");
+
+    let fonts = Arc::new(vec!["Another".to_owned()]);
+    let report = checked(Facts { decks: vec![deck(0, &four), deck(1, &four)], fonts, ..seen() }, well());
+    assert_eq!(codes(&report), ["font_missing"], "once for each font");
+    not_good(&report, "a font that isn't here");
 }
 
 #[test]
 fn each_fault_of_a_file_is_found_and_a_video_nobody_looked_at_is_said_unchecked() {
     use FileKind::{Picture, Video};
     let said = |state: FileState, kind, known: Known| {
-        let facts = Facts { files: vec![file("a", kind, known)], ..Facts::default() };
+        let facts = Facts { files: vec![file("a", kind, known)], ..seen() };
         let report = checked(facts, Tools { file: Box::new(move |_, _| state), ..well() });
         (codes(&report), report.unchecked.iter().map(Unchecked::code).collect::<Vec<_>>())
     };
     let why = || "Convert it.".to_owned();
+    assert_eq!(said(FileState::Broken, FileKind::Sound, Known::Nothing), (vec!["sound_cant_play"], vec![]));
     assert_eq!(said(FileState::Good, Picture, Known::Nothing), (vec![], vec![]));
     assert_eq!(said(FileState::Good, Video, Known::Video(Plays::Yes)), (vec![], vec![]));
     assert_eq!(said(FileState::Good, Video, Known::Video(Plays::Unknown)), (vec![], vec!["videos"]));
@@ -111,7 +242,7 @@ fn each_fault_of_a_file_is_found_and_a_video_nobody_looked_at_is_said_unchecked(
 fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_once() {
     let long = song("Long", &too_long());
     let short = song("Short", "Verse 1\nAmazing grace");
-    let facts = Facts { decks: vec![deck(0, &short), deck(1, &long), deck(2, &long)], ..Facts::default() };
+    let facts = Facts { decks: vec![deck(0, &short), deck(1, &long), deck(2, &long)], ..seen() };
     let report = checked(facts, well());
     let [finding] = report.findings.as_slice() else { panic!("{:?}", report.findings) };
     let Fault::WordsTooLong { name, slides } = &finding.fault else { panic!("{finding:?}") };
@@ -122,7 +253,7 @@ fn words_that_dont_fit_are_found_with_their_slide_and_a_song_twice_is_measured_o
     for slide in off.groups.iter_mut().flat_map(|group| &mut group.slides) {
         slide.enabled = false;
     }
-    let report = checked(Facts { decks: vec![deck(0, &Arc::new(off))], ..Facts::default() }, well());
+    let report = checked(Facts { decks: vec![deck(0, &Arc::new(off))], ..seen() }, well());
     assert_eq!(codes(&report), [""; 0]);
 }
 
@@ -147,6 +278,18 @@ fn real_files_are_opened_and_a_bad_one_is_known() {
     assert_eq!(look_at_file(&words, FileKind::Picture), FileState::Broken);
     assert_eq!(look_at_file(&empty, FileKind::Video), FileState::Broken);
     assert_eq!(look_at_file(&video, FileKind::Video), FileState::Good);
+    // A picture whose kind the app's own decoders leave to others, and a sound file with no sound.
+    let heic = put("notes.heic", b"ftypheic and nothing after it");
+    let tiff = put("scan.tiff", b"II*\0 and nothing after it");
+    let sound = put("song.mp3", b"This is no music at all, only words.");
+    for bad in [&heic, &tiff] {
+        assert_eq!(look_at_file(bad, FileKind::Picture), FileState::Broken, "{bad:?}");
+    }
+    assert_eq!(look_at_file(&sound, FileKind::Sound), FileState::Broken);
+    let mut wav =
+        b"RIFF\x24\x10\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\0\x10\0\0".to_vec();
+    wav.resize(wav.len() + 4096, 7);
+    assert_eq!(look_at_file(&put("tone.wav", &wav), FileKind::Sound), FileState::Good);
     assert_eq!(look_at_file(&folder.join("gone.png"), FileKind::Picture), FileState::Missing);
     assert_eq!(look_at_file(&folder, FileKind::Picture), FileState::Broken, "a folder in its place");
     std::fs::remove_dir_all(&folder).unwrap();
@@ -168,14 +311,15 @@ fn a_drive_that_does_not_answer_leaves_the_files_unchecked_never_the_check_waiti
         }),
         ..well()
     };
-    let facts = || Facts { files: vec![file("a.png", FileKind::Picture, Known::Nothing)], ..Facts::default() };
+    let facts = || Facts { files: vec![file("a.png", FileKind::Picture, Known::Nothing)], ..seen() };
     checks.begin(facts(), tools, Asker::Window, || {});
     reached.recv_timeout(Duration::from_secs(60)).expect("it asks for the file");
     let Err(Some(until)) = checks.take(Instant::now()) else { panic!("not done, and not out of time") };
     let Ok((report, _)) = checks.take(until) else { panic!("out of time") };
     assert_eq!(report.unchecked, [Unchecked::FileSlow { name: "a.png".to_owned() }]);
     assert_eq!(codes(&report), [""; 0]);
-    assert!(report.headline().starts_with("All good, 1 thing"), "{}", report.headline());
+    assert_eq!(report.headline(), "Nothing wrong found, but 1 thing couldn't be checked");
+    not_good(&report, "a drive that doesn't answer");
 
     let (woke, wakes) = std::sync::mpsc::channel();
     checks.begin(facts(), well(), Asker::Window, move || woke.send(()).unwrap());
@@ -204,7 +348,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     let files = ["a", "b", "c"].map(|name| file(name, FileKind::Picture, Known::Nothing)).to_vec();
     let mut checks = Checks::default();
     let (woke, wakes) = std::sync::mpsc::channel();
-    checks.begin(Facts { files, ..Facts::default() }, tools, Asker::Window, move || woke.send(()).unwrap());
+    checks.begin(Facts { files, ..seen() }, tools, Asker::Window, move || woke.send(()).unwrap());
     reached.recv_timeout(Duration::from_secs(60)).unwrap();
     checks.stop_window();
     assert!(checks.running.is_none() && !checks.for_window());
@@ -212,7 +356,7 @@ fn stop_ends_the_windows_check_at_its_next_step_and_leaves_a_commands() {
     wakes.recv_timeout(Duration::from_secs(60)).unwrap();
     assert_eq!(looked.load(Ordering::SeqCst), 1, "the files after it weren't looked at");
 
-    checks.begin(Facts::default(), well(), Asker::Command(Box::new(|_| {}), false), || {});
+    checks.begin(seen(), well(), Asker::Command(Box::new(|_| {}), false), || {});
     checks.stop_window();
     assert!(checks.running.is_some(), "closing the window leaves a command its answer");
 }
@@ -272,7 +416,7 @@ fn a_playlist_of_200_items_takes_a_few_seconds_at_most() {
             .collect(),
         decks: (0..200).map(|at| deck(at, &song(&format!("Song {at}"), &words))).collect(),
         live,
-        ..Facts::default()
+        ..seen()
     };
     for live in [false, true] {
         let report = checked(facts(live), Tools { file: Box::new(look_at_file), ..well() });

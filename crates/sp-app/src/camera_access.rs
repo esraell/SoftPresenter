@@ -229,6 +229,11 @@ impl Help {
         self.wanted = true;
     }
 
+    /// What is known of the permission now.
+    pub(crate) fn access(&self) -> Access {
+        self.access
+    }
+
     /// Refused: a sentence, and mostly a key, stand in the window and the notices.
     pub(crate) fn blocked(&self) -> bool {
         self.access.blocked()

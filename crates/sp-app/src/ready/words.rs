@@ -1,6 +1,7 @@
 //! What the check says: each fault as one plain line with what to do, in the app's language, and
 //! a code that never changes for the command line and pages.
 
+use super::Area;
 use crate::i18n::{quoted, t, tf, tk, tn};
 
 /// How much a fault matters. The worse one first: the lines are listed in this order.
@@ -32,7 +33,22 @@ pub enum Fault {
         name: String,
         reason: &'static str,
     },
+    /// Nothing goes out for the congregation, though a screen is set up.
+    NoAudience,
+    /// A screen that shows only in a window: `automatic`, for want of a second display.
+    OnlyInWindow {
+        name: String,
+        automatic: bool,
+    },
+    /// An audience screen whose own theme was deleted.
+    ScreenThemeGone {
+        name: String,
+    },
     RoomNotConnected {
+        name: String,
+    },
+    /// The box in another room lacks files of what it is to show, or can't show a part of it.
+    RoomLacks {
         name: String,
     },
     /// Something is on the screens already: what, in the words the updater's key uses.
@@ -48,8 +64,15 @@ pub enum Fault {
     SoundDown {
         output: Option<String>,
     },
+    /// Turned down so far that it is hardly heard.
+    SoundLow {
+        output: Option<String>,
+        percent: u64,
+    },
     AppSoundOff,
-    VideoSoundOff,
+    VideoSoundOff {
+        percent: u64,
+    },
     PlaylistEmpty,
     SongGone {
         name: String,
@@ -71,6 +94,10 @@ pub enum Fault {
     },
     /// A slide of this song starts something that was deleted.
     StartsGone {
+        name: String,
+    },
+    /// This song's own theme was deleted.
+    ThemeGone {
         name: String,
     },
     BibleGone {
@@ -100,12 +127,37 @@ pub enum Fault {
         name: String,
         said: String,
     },
+    SoundCantPlay {
+        name: String,
+    },
     InputGone {
+        name: String,
+    },
+    /// The computer doesn't let the app use its cameras, which this one needs.
+    CameraRefused {
+        name: String,
+    },
+    /// Whoever manages the computer doesn't.
+    CameraRestricted {
+        name: String,
+    },
+    /// The computer will ask about the camera the first time it is used.
+    CameraNotAsked {
         name: String,
     },
     WordsTooLong {
         name: String,
         slides: Vec<usize>,
+    },
+    /// The same on one screen, which shows the words another way.
+    WordsTooLongOn {
+        name: String,
+        screen: String,
+        slides: Vec<usize>,
+    },
+    FontMissing {
+        name: String,
+        font: String,
     },
     DiskFull {
         free: String,
@@ -131,7 +183,11 @@ impl Fault {
             Fault::AudienceOff => "audience_off",
             Fault::StageOff => "stage_off",
             Fault::Screen { .. } => "screen",
+            Fault::NoAudience => "no_audience_screen",
+            Fault::OnlyInWindow { .. } => "only_in_window",
+            Fault::ScreenThemeGone { .. } => "screen_theme_gone",
             Fault::RoomNotConnected { .. } => "room_not_connected",
+            Fault::RoomLacks { .. } => "room_lacks_files",
             Fault::StillOn { .. } => "still_on_screen",
             Fault::TestPattern => "test_pattern",
             Fault::Identify => "identify",
@@ -139,7 +195,8 @@ impl Fault {
             Fault::SoundMuted { .. } => "sound_muted",
             Fault::SoundDown { .. } => "sound_down",
             Fault::AppSoundOff => "app_sound_off",
-            Fault::VideoSoundOff => "video_sound_off",
+            Fault::SoundLow { .. } => "sound_low",
+            Fault::VideoSoundOff { .. } => "video_sound_off",
             Fault::PlaylistEmpty => "playlist_empty",
             Fault::SongGone { .. } => "song_gone",
             Fault::MediaGone { .. } => "media_gone",
@@ -148,6 +205,7 @@ impl Fault {
             Fault::NothingToShow { .. } => "nothing_to_show",
             Fault::PlaceLeft { .. } => "placeholder_empty",
             Fault::StartsGone { .. } => "action_gone",
+            Fault::ThemeGone { .. } => "theme_gone",
             Fault::BibleGone { .. } => "bible_gone",
             Fault::PassageNotMade { .. } => "passage_not_made",
             Fault::FileMissing { .. } => "file_missing",
@@ -155,8 +213,14 @@ impl Fault {
             Fault::FileInCloud { .. } => "file_in_cloud",
             Fault::VideoCantPlay { .. } => "video_cant_play",
             Fault::VideoPoor { .. } => "video_poor",
+            Fault::SoundCantPlay { .. } => "sound_cant_play",
             Fault::InputGone { .. } => "input_gone",
+            Fault::CameraRefused { .. } => "camera_refused",
+            Fault::CameraRestricted { .. } => "camera_restricted",
+            Fault::CameraNotAsked { .. } => "camera_not_asked",
             Fault::WordsTooLong { .. } => "words_dont_fit",
+            Fault::WordsTooLongOn { .. } => "words_dont_fit_screen",
+            Fault::FontMissing { .. } => "font_missing",
             Fault::DiskFull { .. } => "disk_full",
             Fault::DiskLow { .. } => "disk_low",
             Fault::CantSave { .. } => "cant_save",
@@ -164,6 +228,58 @@ impl Fault {
             Fault::Notices { .. } => "notices",
             Fault::DeskOff => "sound_desk_off",
             Fault::SwitcherOff => "switcher_off",
+        }
+    }
+
+    /// What it is a fault of.
+    pub fn area(&self) -> Area {
+        match self {
+            Fault::PlaylistEmpty
+            | Fault::SongGone { .. }
+            | Fault::MediaGone { .. }
+            | Fault::ListGone { .. }
+            | Fault::ListEmpty { .. }
+            | Fault::NothingToShow { .. }
+            | Fault::PlaceLeft { .. }
+            | Fault::StartsGone { .. }
+            | Fault::ThemeGone { .. }
+            | Fault::BibleGone { .. } => Area::Playlist,
+            Fault::NoScreens
+            | Fault::NoAudience
+            | Fault::AudienceOff
+            | Fault::StageOff
+            | Fault::Screen { .. }
+            | Fault::OnlyInWindow { .. }
+            | Fault::ScreenThemeGone { .. }
+            | Fault::RoomNotConnected { .. }
+            | Fault::RoomLacks { .. }
+            | Fault::StillOn { .. }
+            | Fault::TestPattern
+            | Fault::Identify
+            | Fault::SwitcherOff => Area::Screens,
+            Fault::NoSound
+            | Fault::SoundMuted { .. }
+            | Fault::SoundDown { .. }
+            | Fault::SoundLow { .. }
+            | Fault::AppSoundOff
+            | Fault::VideoSoundOff { .. }
+            | Fault::DeskOff => Area::Sound,
+            Fault::FileMissing { .. }
+            | Fault::FileBroken { .. }
+            | Fault::FileInCloud { .. }
+            | Fault::VideoCantPlay { .. }
+            | Fault::VideoPoor { .. }
+            | Fault::SoundCantPlay { .. }
+            | Fault::InputGone { .. }
+            | Fault::CameraRefused { .. }
+            | Fault::CameraRestricted { .. }
+            | Fault::CameraNotAsked { .. } => Area::Files,
+            Fault::PassageNotMade { .. }
+            | Fault::WordsTooLong { .. }
+            | Fault::WordsTooLongOn { .. }
+            | Fault::FontMissing { .. } => Area::Words,
+            Fault::DiskFull { .. } | Fault::DiskLow { .. } | Fault::CantSave { .. } | Fault::NotSaved => Area::Saving,
+            Fault::Notices { .. } => Area::Notices,
         }
     }
 
@@ -176,7 +292,13 @@ impl Fault {
             | Fault::PlaceLeft { .. }
             | Fault::StartsGone { .. }
             | Fault::VideoPoor { .. }
+            | Fault::ScreenThemeGone { .. }
+            | Fault::RoomLacks { .. }
+            | Fault::SoundLow { .. }
+            | Fault::ThemeGone { .. }
             | Fault::WordsTooLong { .. }
+            | Fault::WordsTooLongOn { .. }
+            | Fault::FontMissing { .. }
             | Fault::DiskLow { .. }
             | Fault::Notices { .. }
             | Fault::DeskOff
@@ -197,6 +319,36 @@ impl Fault {
             }
             Fault::StageOff => t("ready.stage_off", "The stage screens are off. Turn them on in Settings.").to_owned(),
             Fault::Screen { name, reason } => screen(name, reason),
+            Fault::NoAudience => t(
+                "ready.no_audience",
+                "No screen shows the slides to the congregation. Choose in Settings where they go.",
+            )
+            .to_owned(),
+            Fault::OnlyInWindow { name, automatic: true } => named(
+                tk(
+                    "ready.no_second_display",
+                    "{name} shows only in a window here: no other display is connected. Check the projector and its cable.",
+                ),
+                name,
+            ),
+            Fault::OnlyInWindow { name, automatic: false } => named(
+                tk("ready.only_in_window", "{name} shows only in a window here. Choose its display in Settings."),
+                name,
+            ),
+            Fault::ScreenThemeGone { name } => named(
+                tk(
+                    "ready.screen_theme_gone",
+                    "The theme of {name} was deleted, so it uses the main theme. Choose another in Settings.",
+                ),
+                name,
+            ),
+            Fault::RoomLacks { name } => named(
+                tk(
+                    "ready.room_lacks",
+                    "{name}, the box in the other room, doesn't have everything yet. Wait a moment, then check again.",
+                ),
+                name,
+            ),
             Fault::RoomNotConnected { name } => named(
                 tk("ready.room_off", "{name}, the box in the other room, isn't connected. Check that it is on."),
                 name,
@@ -234,12 +386,26 @@ impl Fault {
             Fault::SoundDown { output: None } => {
                 t("ready.sound_down", "This computer's sound is turned all the way down. Turn it up.").to_owned()
             }
-            Fault::AppSoundOff => {
-                t("ready.app_sound_off", "Music is muted in SoftPresenter. Turn it up in the Audio tab.").to_owned()
-            }
-            Fault::VideoSoundOff => {
-                t("ready.video_sound_off", "Videos play with no sound: their level is at 0 in Settings.").to_owned()
-            }
+            Fault::SoundLow { output: Some(output), percent } => tf(
+                "ready.sound_low_named",
+                "This computer's sound is at only {percent}% ({name}). Turn it up.",
+                &[("percent", &percent.to_string()), ("name", &quoted(output))],
+            ),
+            Fault::SoundLow { output: None, percent } => tf(
+                "ready.sound_low",
+                "This computer's sound is at only {percent}%. Turn it up.",
+                &[("percent", &percent.to_string())],
+            ),
+            Fault::AppSoundOff => t(
+                "ready.app_sound_off",
+                "Music is muted or turned right down in SoftPresenter. Turn it up in the Audio tab.",
+            )
+            .to_owned(),
+            Fault::VideoSoundOff { percent } => tf(
+                "ready.video_sound_off",
+                "Videos play at only {percent}% of their sound. Turn their level up in Settings.",
+                &[("percent", &percent.to_string())],
+            ),
             Fault::PlaylistEmpty => {
                 t("ready.playlist_empty", "The playlist is empty. Add the songs and media for the service.").to_owned()
             }
@@ -282,6 +448,13 @@ impl Fault {
                 ),
                 name,
             ),
+            Fault::ThemeGone { name } => named(
+                tk(
+                    "ready.theme_gone",
+                    "The theme of {name} was deleted, so it is shown in the main theme. Choose another for it.",
+                ),
+                name,
+            ),
             Fault::BibleGone { name, bible } => tf(
                 "ready.bible_gone",
                 "{name} needs the Bible {bible}, which isn't on this computer. Install it, or look the passage up again.",
@@ -302,9 +475,43 @@ impl Fault {
                 name,
             ),
             Fault::VideoCantPlay { said, .. } | Fault::VideoPoor { said, .. } => said.clone(),
+            Fault::SoundCantPlay { name } => named(
+                tk(
+                    "ready.sound_cant_play",
+                    "{name} can't be played on this computer. Save it as MP3 and add it again.",
+                ),
+                name,
+            ),
             Fault::InputGone { name } => {
                 named(tk("ready.input_gone", "{name} gives no picture. Check that it is on, and its cable."), name)
             }
+            Fault::CameraRefused { name } => named(
+                tk(
+                    "ready.camera_refused",
+                    "SoftPresenter isn't allowed to use the camera {name}. Allow it in this computer's privacy settings.",
+                ),
+                name,
+            ),
+            Fault::CameraRestricted { .. } => crate::camera_access::restricted().to_owned(),
+            Fault::CameraNotAsked { name } => named(
+                tk(
+                    "ready.camera_not_asked",
+                    "The computer will ask before SoftPresenter may use the camera {name}. Let it ask now, and allow it.",
+                ),
+                name,
+            ),
+            Fault::WordsTooLongOn { name, screen, slides } => tn(
+                "ready.words_dont_fit_screen",
+                slides.len() as u64,
+                "{name}: on {screen}, the words don't fit on {n} slide. Shorten them, or split the slide.",
+                "{name}: on {screen}, the words don't fit on {n} slides. Shorten them, or split the slides.",
+                &[("name", &quoted(name)), ("screen", &quoted(screen))],
+            ),
+            Fault::FontMissing { name, font } => tf(
+                "ready.font_missing",
+                "{name} uses the font {font}, which isn't on this computer, so it looks different. Install the font.",
+                &[("name", &quoted(name)), ("font", &quoted(font))],
+            ),
             Fault::WordsTooLong { name, slides } => match slides.as_slice() {
                 [slide] => tf(
                     "ready.words_dont_fit",
@@ -447,6 +654,34 @@ impl Fault {
                 "The words don't fit in {n} items, {name} first.",
                 &[("name", &quoted(name))],
             )),
+            Fault::WordsTooLongOn { name, .. } => Some(tn(
+                "ready.many.words_dont_fit_screen",
+                n,
+                "On a screen with a look of its own, the words don't fit in {n} item: {name}.",
+                "On the screens with a look of their own, the words don't fit in {n} items, {name} first.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::ThemeGone { name } => Some(tn(
+                "ready.many.theme_gone",
+                n,
+                "The theme of {n} song was deleted: {name}. It is shown in the main theme.",
+                "The themes of {n} songs were deleted, {name} first. They are shown in the main theme.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::SoundCantPlay { name } => Some(tn(
+                "ready.many.sound_cant_play",
+                n,
+                "This computer can't play {n} sound file: {name}.",
+                "This computer can't play {n} sound files, {name} first.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::FontMissing { font, .. } => Some(tn(
+                "ready.many.font_missing",
+                n,
+                "{n} font isn't on this computer: {font}. Install it.",
+                "{n} fonts aren't on this computer, {font} first. Install them.",
+                &[("font", &quoted(font))],
+            )),
             _ => None,
         }
     }
@@ -503,6 +738,29 @@ pub enum Unchecked {
     Sound {
         why: String,
     },
+    /// The output is there and doesn't tell its level.
+    SoundUntold {
+        output: Option<String>,
+    },
+    /// Audio playlists besides the one shown, which alone is looked at.
+    OtherMusic {
+        shown: String,
+    },
+    /// How much room is left on the disk.
+    Room,
+    /// What a box in another room shows on its own display.
+    RoomDisplay {
+        name: String,
+    },
+    /// A room this computer has let go of.
+    RoomLetGo {
+        name: String,
+    },
+    /// Whether the fonts are here: the list of them isn't read yet.
+    Fonts,
+    /// The computer is asking the person about the camera now, or didn't say.
+    CameraAsking,
+    Camera,
     Videos {
         count: u64,
     },
@@ -514,12 +772,20 @@ pub enum Unchecked {
     InputNotLooked {
         name: String,
     },
+    /// It is there, and nothing takes its picture until it is shown.
+    InputPicture {
+        name: String,
+    },
     WebPages {
         count: u64,
     },
     Captions,
     TooLong {
-        area: super::Area,
+        area: Area,
+    },
+    /// Nothing at all was said of it: never taken for good.
+    NotLooked {
+        area: Area,
     },
 }
 
@@ -536,6 +802,39 @@ impl Unchecked {
             Unchecked::WebPages { .. } => "web_pages",
             Unchecked::Captions => "captions",
             Unchecked::TooLong { .. } => "too_long",
+            Unchecked::SoundUntold { .. } => "sound_level",
+            Unchecked::OtherMusic { .. } => "other_audio_playlists",
+            Unchecked::Room => "disk_room",
+            Unchecked::RoomDisplay { .. } => "room_display",
+            Unchecked::RoomLetGo { .. } => "room_let_go",
+            Unchecked::Fonts => "fonts",
+            Unchecked::CameraAsking => "camera_asking",
+            Unchecked::Camera => "camera_access",
+            Unchecked::InputPicture { .. } => "input_picture",
+            Unchecked::NotLooked { .. } => "not_looked",
+        }
+    }
+
+    /// What it leaves open.
+    pub fn area(&self) -> Area {
+        match self {
+            Unchecked::ScreenStarting { .. }
+            | Unchecked::QuietCopy { .. }
+            | Unchecked::RoomDisplay { .. }
+            | Unchecked::RoomLetGo { .. } => Area::Screens,
+            Unchecked::Sound { .. } | Unchecked::SoundUntold { .. } | Unchecked::OtherMusic { .. } => Area::Sound,
+            Unchecked::Videos { .. }
+            | Unchecked::FileSlow { .. }
+            | Unchecked::FilesWaiting
+            | Unchecked::InputNotLooked { .. }
+            | Unchecked::InputPicture { .. }
+            | Unchecked::CameraAsking
+            | Unchecked::Camera
+            | Unchecked::WebPages { .. }
+            | Unchecked::Captions => Area::Files,
+            Unchecked::Fonts => Area::Words,
+            Unchecked::Room => Area::Saving,
+            Unchecked::TooLong { area } | Unchecked::NotLooked { area } => *area,
         }
     }
 
@@ -550,6 +849,44 @@ impl Unchecked {
             }
             Unchecked::Sound { why } => {
                 tf("ready.unchecked.sound", "The sound: this computer didn't say ({why})", &[("why", why)])
+            }
+            Unchecked::SoundUntold { output: Some(output) } => named(
+                tk("ready.unchecked.sound_level_named", "Whether {name} is heard: it doesn't tell its level"),
+                output,
+            ),
+            Unchecked::SoundUntold { output: None } => {
+                t("ready.unchecked.sound_level", "Whether the sound is heard: the output doesn't tell its level")
+                    .to_owned()
+            }
+            Unchecked::OtherMusic { shown } => named(
+                tk(
+                    "ready.unchecked.other_music",
+                    "The other audio playlists: only {name}, the one shown in the Audio tab, was looked at",
+                ),
+                shown,
+            ),
+            Unchecked::Room => {
+                t("ready.unchecked.disk_room", "The room on the disk: this computer didn't say").to_owned()
+            }
+            Unchecked::RoomDisplay { name } => {
+                named(tk("ready.unchecked.room_display", "What {name}, the box in the other room, really shows"), name)
+            }
+            Unchecked::RoomLetGo { name } => named(
+                tk("ready.unchecked.room_let_go", "{name}, the box in the other room: this computer let go of it"),
+                name,
+            ),
+            Unchecked::Fonts => t("ready.unchecked.fonts", "The fonts: this computer's list isn't read yet").to_owned(),
+            Unchecked::CameraAsking => crate::camera_access::asking().to_owned(),
+            Unchecked::Camera => {
+                t("ready.unchecked.camera", "Whether SoftPresenter may use the camera: this computer doesn't say")
+                    .to_owned()
+            }
+            Unchecked::InputPicture { name } => named(
+                tk("ready.unchecked.input_picture", "{name}: it is there, but not whether it gives a picture"),
+                name,
+            ),
+            Unchecked::NotLooked { area } => {
+                tf("ready.unchecked.not_looked", "{what}: not looked at", &[("what", area.name())])
             }
             Unchecked::Videos { count } => tn(
                 "ready.unchecked.videos",

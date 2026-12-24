@@ -8,6 +8,8 @@ mod resample;
 mod ring;
 mod stream;
 
+pub use stream::sounds;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

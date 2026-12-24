@@ -360,7 +360,7 @@ fn cases() -> Vec<(String, Drawn)> {
         case(&format!("Song Report, {name}"), home(&show, &mut state));
     }
     // The window of "Ready for the service?", in each of its states.
-    for word in ["good", "good-but", "few", "many", "checking", "stopped"] {
+    for word in ["good", "good-but", "few", "many", "changed", "checking", "stopped"] {
         let mut state = HomeState { ready_sheet: crate::home::ReadySheet::made_up(word), ..HomeState::default() };
         case(&format!("Ready for the service, {word}"), home(&show, &mut state));
     }

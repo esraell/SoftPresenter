@@ -21,13 +21,20 @@ pub enum ReadyAsk {
     /// A check of the playlist at this place.
     Check(usize),
     Stop,
+    /// The computer is to ask the person about the camera now.
+    Camera,
 }
 
 #[derive(Clone, Debug)]
 enum Shown {
     Checking,
     Stopped,
-    Done(Box<Report>),
+    /// The report, the time it is of, and whether something it stands on has changed since.
+    Done {
+        report: Box<Report>,
+        time: String,
+        changed: bool,
+    },
 }
 
 pub struct ReadySheet {
@@ -77,7 +84,11 @@ impl ReadySheet {
         let shown = match word {
             "checking" => Shown::Checking,
             "stopped" => Shown::Stopped,
-            _ => Shown::Done(Box::new(crate::ready::made_up(word)?)),
+            _ => Shown::Done {
+                report: Box::new(crate::ready::made_up(word)?),
+                time: "9:52".to_owned(),
+                changed: word == "changed",
+            },
         };
         Some(ReadySheet { list: 0, name: "Sunday".to_owned(), items: Vec::new(), ask: None, shown })
     }
@@ -95,16 +106,29 @@ impl ReadySheet {
         Some(ask)
     }
 
-    pub fn done(&mut self, report: Report) {
+    pub fn done(&mut self, report: Report, time: String) {
         if matches!(self.shown, Shown::Checking) {
-            self.shown = Shown::Done(Box::new(report));
+            self.shown = Shown::Done { report: Box::new(report), time, changed: false };
         }
+    }
+
+    /// Something the report stands on is another now: its first line is taken back.
+    pub fn changed(&mut self) {
+        if let Shown::Done { changed, .. } = &mut self.shown {
+            *changed = true;
+        }
+    }
+
+    /// The check couldn't begin: its playlist has gone.
+    pub fn stopped(&mut self) {
+        self.shown = Shown::Stopped;
     }
 }
 
 /// Testing aid: `SOFTPRESENTER_READY_SHOW=<state>` opens the window as a test copy starts, with a
 /// made-up report that nothing on the computer has to be broken for: `good`, `good-but` (some
-/// things couldn't be checked), `few`, `many`, `checking` or `stopped`.
+/// things couldn't be checked), `few`, `many`, `changed` (the few, taken back), `checking` or
+/// `stopped`.
 fn shown_by_an_aid(state: &mut HomeState) {
     static OPENED: std::sync::Once = std::sync::Once::new();
     OPENED.call_once(|| {
@@ -135,7 +159,14 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
         let from = ui.cursor().min.y;
         ScrollArea::vertical().max_height(most).auto_shrink([false, true]).show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let playlist = tf("ready.playlist", "Playlist: {name}", &[("name", &sheet.name)]);
+            let playlist = match &sheet.shown {
+                Shown::Done { time, .. } if !time.is_empty() => tf(
+                    "ready.playlist_at",
+                    "Playlist: {name}. Checked at {time}",
+                    &[("name", &sheet.name), ("time", time)],
+                ),
+                _ => tf("ready.playlist", "Playlist: {name}", &[("name", &sheet.name)]),
+            };
             words(ui, &playlist, FontId::proportional(13.0), TEXT_DIM);
             ui.add_space(4.0);
             match &sheet.shown {
@@ -151,7 +182,7 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
                     let said = t("ready.stopped.said", "The check didn't finish, so it can't say if all is well.");
                     words(ui, said, FontId::proportional(13.0), TEXT_DIM);
                 }
-                Shown::Done(report) => goto = report_lines(ui, report),
+                Shown::Done { report, changed, .. } => goto = report_lines(ui, report, *changed),
             }
         });
         let used = ui.cursor().min.y - from;
@@ -177,7 +208,11 @@ pub(super) fn show(ui: &mut Ui, show: &Show, state: &mut HomeState, commands: &m
         closed |= crate::move_app::footer_key(ui, place, close, false).hint(close).clicked();
     });
     closed |= ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    if let Some(goto) = goto {
+    // The computer's own question comes over the window, which stays.
+    if goto == Some(Goto::AskForCamera) {
+        sheet.ask = Some(ReadyAsk::Camera);
+        ui.ctx().request_repaint();
+    } else if let Some(goto) = goto {
         go(ui, show, state, commands, goto);
         closed = true;
     }
@@ -193,12 +228,23 @@ fn words(ui: &mut Ui, words: &str, font: FontId, ink: Color32) {
 }
 
 /// What a check found, and the place a key was pressed for.
-fn report_lines(ui: &mut Ui, report: &Report) -> Option<Goto> {
+///
+/// One something has `changed` under says so in place of its first line, and shows only what was
+/// found, to go on putting right: nothing it saw to be good.
+fn report_lines(ui: &mut Ui, report: &Report, changed: bool) -> Option<Goto> {
     let mut goto = None;
-    words(ui, &report.headline(), semibold(24.0), TEXT);
+    if changed {
+        words(ui, t("ready.taken_back", "Something has changed. Check again."), semibold(24.0), TEXT);
+        ui.add_space(8.0);
+        let said =
+            t("ready.taken_back.said", "The screens, the sound or the playlist aren't as they were at the check.");
+        words(ui, said, FontId::proportional(13.0), TEXT_DIM);
+    } else {
+        words(ui, &report.headline(), semibold(24.0), TEXT);
+    }
     ui.add_space(10.0);
-    let go = t("ready.go", "Go to It");
-    let key_wide = kit::word_key_width(ui, &[go]);
+    let (go, ask) = (t("ready.go", "Go to It"), t("ready.ask_camera", "Ask Now"));
+    let key_wide = kit::word_key_width(ui, &[go, ask]);
     let lines = report.lines();
     for (at, line) in lines.iter().enumerate() {
         let text =
@@ -213,37 +259,51 @@ fn report_lines(ui: &mut Ui, report: &Report) -> Option<Goto> {
         if let Some(place) = line.goto {
             let key = Rect::from_center_size(pos2(row.max.x - key_wide / 2.0, row.center().y), vec2(key_wide, 26.0));
             let id = ui.scope_id().with(("go to it", at));
-            let hint = t("ready.go.hint", "Close this and go where it is put right. Nothing changes on the screens.");
-            if kit::word_key(ui, key, id, go, false, true).hint(hint).clicked() {
+            let (word, hint) = match place {
+                Goto::AskForCamera => {
+                    (ask, t("ready.ask_camera.hint", "Have the computer ask you about the camera now"))
+                }
+                _ => {
+                    (go, t("ready.go.hint", "Close this and go where it is put right. Nothing changes on the screens."))
+                }
+            };
+            if kit::word_key(ui, key, id, word, false, true).hint(hint).clicked() {
                 goto = Some(place);
             }
         }
     }
-    if !report.unchecked.is_empty() {
+    if changed {
+        return goto;
+    }
+    let unchecked = report.not_checked();
+    if !unchecked.is_empty() {
         ui.add_space(if lines.is_empty() { 0.0 } else { 10.0 });
         words(ui, crate::ready::unchecked_heading(), medium(13.0), TEXT);
         ui.add_space(3.0);
-        for unchecked in &report.unchecked {
+        for unchecked in &unchecked {
             words(ui, &format!("\u{2013} {}", unchecked.text()), FontId::proportional(13.0), TEXT_DIM);
             ui.add_space(2.0);
         }
     }
-    ui.add_space(if lines.is_empty() && report.unchecked.is_empty() { 0.0 } else { 10.0 });
+    ui.add_space(if lines.is_empty() && unchecked.is_empty() { 0.0 } else { 10.0 });
     let checked: Vec<&str> = report.checked.iter().map(|(_, words)| words.as_str()).collect();
     if lines.is_empty() {
         words(ui, t("ready.checked", "Checked"), medium(13.0), TEXT);
         ui.add_space(3.0);
         for one in checked {
-            let (row, _) = ui.allocate_exact_size(vec2(INSIDE, 20.0), Sense::hover());
-            let tick = Rect::from_center_size(pos2(row.min.x + 7.0, row.center().y), vec2(12.0, 12.0));
+            let font = FontId::proportional(13.0);
+            let text = ui.painter().layout(one.to_owned(), font, TEXT_DIM, INSIDE - 22.0);
+            let (row, _) = ui.allocate_exact_size(vec2(INSIDE, text.size().y.max(17.0) + 3.0), Sense::hover());
+            let tick = Rect::from_center_size(pos2(row.min.x + 7.0, row.min.y + 10.0), vec2(12.0, 12.0));
             crate::icons::paint(ui.painter(), Icon::Check, tick, TEXT_DIM);
-            let at = pos2(row.min.x + 22.0, row.center().y);
-            ui.painter().text(at, Align2::LEFT_CENTER, one, FontId::proportional(13.0), TEXT_DIM);
+            ui.painter().galley(pos2(row.min.x + 22.0, row.min.y + 1.0), text, TEXT_DIM);
         }
-    } else {
+    } else if !checked.is_empty() {
         let said = tf("ready.checked_all", "Checked: {list}", &[("list", &checked.join(" \u{b7} "))]);
         words(ui, &said, FontId::proportional(12.0), TEXT_FAINT);
     }
+    ui.add_space(8.0);
+    words(ui, crate::ready::look_yourself(), FontId::proportional(13.0), TEXT_DIM);
     goto
 }
 
@@ -273,6 +333,10 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
             state.live_tab = 5;
         }
         Goto::Notices => crate::notices::open_list(ui.ctx()),
+        Goto::CameraSettings => {
+            state.camera.press(crate::camera_access::Act::Settings, &mut state.clear_all_asked);
+        }
+        Goto::AskForCamera => {}
         Goto::Item(item, slide) => {
             let Some(sheet) = &state.ready_sheet else { return };
             let (list, same) =
@@ -335,15 +399,21 @@ mod tests {
     }
 
     #[test]
-    fn it_says_all_good_only_with_what_could_not_be_checked_in_the_same_line() {
+    fn all_good_is_never_said_with_something_unchecked_or_once_something_changed() {
         with_language(Language::English, || {
             let size = vec2(1100.0, 700.0);
-            let (good, _) = drawn(&mut with("good"), size, vec![]);
-            assert!(says(&good, "All good"));
+            let mut state = with("good");
+            let (good, _) = drawn(&mut state, size, vec![]);
+            assert!(says(&good, "All good") && says(&good, crate::ready::look_yourself()));
             good.drop_without_applying_deltas();
+            state.ready_sheet.as_mut().unwrap().changed();
+            let (changed, _) = drawn(&mut state, size, vec![]);
+            assert!(says(&changed, "Something has changed. Check again."));
+            assert!(!says(&changed, "All good") && !says(&changed, "Checked"), "nor what it saw to be good");
+            changed.drop_without_applying_deltas();
             let (but, _) = drawn(&mut with("good-but"), size, vec![]);
-            assert!(says(&but, "All good, 2 things couldn't be checked"));
-            assert!(!says(&but, "All good"), "never alone over a list of what wasn't checked");
+            assert!(says(&but, "Nothing wrong found, but 2 things couldn't be checked"));
+            assert!(!says(&but, "All good"));
             but.drop_without_applying_deltas();
         });
     }

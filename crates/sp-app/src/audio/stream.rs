@@ -479,6 +479,23 @@ pub fn length_of(path: &Path) -> Option<Duration> {
     })
 }
 
+/// Whether a track's sound can be decoded here, as it is to play it: its first piece is, by the
+/// app's own decoder or else by FFmpeg. Nothing is played. It reads the file and may run a
+/// program, so never on the window's thread.
+pub fn sounds(path: &Path) -> bool {
+    if native(path).is_ok_and(|mut decoder| decoder.by_ref().take(PIECE).next().is_some()) {
+        return true;
+    }
+    if sp_video::sound_info(path).is_err() {
+        return false;
+    }
+    let Ok((mut child, mut reader)) = sp_video::decode_sound(path, 0.0, 48_000) else { return false };
+    let read = reader.read(&mut Vec::new()).is_ok_and(|read| read > 0);
+    let _ = child.kill();
+    let _ = child.wait();
+    read
+}
+
 /// The app's own decoder for a file.
 fn native(path: &Path) -> Result<rodio::Decoder<std::io::BufReader<std::fs::File>>, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;

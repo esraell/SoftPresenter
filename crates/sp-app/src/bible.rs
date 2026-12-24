@@ -66,9 +66,9 @@ impl BibleReader {
     }
 
     /// The Bible, read now if it has not been. Slow the first time: not for the window's thread.
-    pub fn read(self) -> Result<Arc<Bible>, String> {
-        if let Some(bible) = self.loaded {
-            return Ok(bible);
+    pub fn read(&self) -> Result<Arc<Bible>, String> {
+        if let Some(bible) = &self.loaded {
+            return Ok(bible.clone());
         }
         match &self.kept {
             Kept::Shipped(bytes) => Bible::from_bytes(bytes).map(Arc::new),
@@ -101,21 +101,20 @@ impl PassageToMake {
     /// Its slides. A Bible read for them is kept in `read` for the next passage. Slow the first
     /// time a Bible is read: not for the window's thread.
     pub fn make(
-        self,
+        &self,
         read: &mut std::collections::HashMap<String, Result<Arc<Bible>, String>>,
     ) -> Result<Presentation, String> {
         let mut choices = Vec::new();
-        for (reader, verse, reference) in self.rows {
+        for (reader, verse, reference) in &self.rows {
             let bible = match read.get(&reader.id) {
                 Some(bible) => bible.clone(),
                 None => {
-                    let id = reader.id.clone();
                     let bible = reader.read();
-                    read.insert(id, bible.clone());
+                    read.insert(reader.id.clone(), bible.clone());
                     bible
                 }
             }?;
-            choices.push(RowChoice { bible, verse, reference });
+            choices.push(RowChoice { bible, verse: verse.clone(), reference: reference.clone() });
         }
         let in_use: Vec<&Bible> = choices.iter().map(|choice| choice.bible.as_ref()).collect();
         let Some(first) = in_use.first() else {

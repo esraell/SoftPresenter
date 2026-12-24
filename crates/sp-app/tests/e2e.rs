@@ -916,10 +916,13 @@ fn ready_names_what_is_wrong_with_a_playlist_and_changes_nothing() {
             .map(|finding| finding["code"].as_str().unwrap_or_default().to_owned())
             .collect();
         say(&format!("{args:?} in {} ms: {}", reply.data["took_ms"], reply.text.replace('\n', " | ")));
-        assert_eq!(reply.data["all_good"], all.is_empty(), "{}", reply.data);
         let good_alone = reply.text.lines().next().is_some_and(|line| line.ends_with("All good"));
         let nothing_left = all.is_empty() && reply.data["all_checked"] == true;
         assert_eq!(good_alone, nothing_left, "All good only when all of it was checked: {}", reply.text);
+        assert_eq!(reply.data["all_good"], nothing_left, "{}", reply.data);
+        let areas = reply.data["areas"].as_object().unwrap_or_else(|| panic!("areas: {}", reply.data));
+        assert_eq!(nothing_left, areas.values().all(|area| area == "good"), "{}", reply.data);
+        assert!(reply.data["checked_at"].is_string(), "{}", reply.data);
         own.filter(|code| all.iter().any(|one| one == *code)).map(|code| (*code).to_owned()).collect()
     };
     assert_eq!(faults(&["ready"]), ["playlist_empty"], "the one in front, Service, is empty");

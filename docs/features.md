@@ -54,18 +54,30 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **Ready for the service?** is a key under Add to Playlist (and in a playlist's menu, for that
   one). It checks everything the playlist needs and says **All good**, or lists what to fix, the
   worst first, each in one line with what to do and a **Go to It** key where there is a place in
-  the window for it. It checks the screens set up as outputs (their displays connected, NDI and
-  DeckLink going out, boxes in other rooms connected, the audience and stage screens on) and that
-  nothing is left on them; that the computer has a sound output that isn't muted or turned right
-  down, and SoftPresenter's own music and video levels; that every item is still in the library or
-  the media bin, and what its slides start; that each picture, video and sound file is there and
-  opens (the sounds are the Audio tab's playlist); that the words fit on every slide shown; the
-  cameras, NDI sources, sound desk and switcher, by what the app already hears from them; that it
-  can save, and room on the disk; and unread warnings. What it can't tell (a video nobody has
-  tried on this computer, a web page, live captions, a drive that doesn't answer) is listed under
-  Couldn't be checked, and then the first line never says All good alone. It changes nothing on
-  the screens and plays nothing. It takes a few seconds at most, on a thread of its own, resting
-  half the time while something is on the screens; Stop ends it. `sp ready [PLAYLIST]` gives the
+  the window for it. All good is said only when everything it names was really seen to be good;
+  with nothing wrong but something it couldn't tell, it says **Nothing wrong found** and what that
+  is. It checks:
+  - the screens: that one shows the slides to the congregation (a window on this computer isn't
+    that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, the
+    audience and stage screens on, nothing left on them, and the boxes in other rooms;
+  - the sound: that the computer has an output (named) that isn't muted or turned down, and
+    SoftPresenter's own music and video levels;
+  - the playlist: that every item is still in the library or the media bin, with its theme and its
+    Bibles, and what its slides start: songs, props, messages, media;
+  - the files: that each picture and sound file is there and can be read, what the media bin found of
+    each video, and the tracks of the audio playlist shown; and the cameras and NDI sources, by what
+    the app already hears from them. A camera the computer hasn't asked about yet is said now, with
+    **Ask Now**, so the question doesn't come during the service;
+  - the words: that they fit on every slide, in the look of each audience screen with a theme of its
+    own and on the stage screens too, and that their fonts are on this computer;
+  - that it can save, room on the disk, and unread warnings.
+
+  What it can't tell (a video not looked at yet, whether a source that is there gives a picture, a
+  web page, live captions, an output that keeps its level to itself, a drive that doesn't answer) is
+  listed under Couldn't be checked. It changes nothing on the screens and plays nothing. It takes a
+  few seconds at most, on a thread of its own, resting half the time while something is on the
+  screens; Stop ends it. The window says when it checked, and once the screens, the sound or the
+  playlist change it takes the answer back and asks to check again. `sp ready [PLAYLIST]` gives the
   same.
 - **Notices** come in one place: the NOTICES key in the top bar, between the clock and the
   Audience key, which never changes size or moves anything. It is a named key with a lamp, and
