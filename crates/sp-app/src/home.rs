@@ -3075,14 +3075,43 @@ impl HomeState {
         Err(refused)
     }
 
-    /// After the slides of the song at `song` were changed from outside the window (a command, a
-    /// page): the editor open on one of them stays on that slide, wherever it now is, with the
-    /// typing, what is picked and its undo as they were. (That slide is never gone:
-    /// `leaves_open_slide`.)
-    pub fn editor_follows_song(&mut self, show: &Show, song: usize) {
+    /// After a command changed the slides of the song at `song`, which was `was`: the slides picked
+    /// out stay the same slides (`picks_follow_song`), and the editor open on one of them stays on
+    /// it, wherever it now is, with the typing, what is picked on it and its undo as they were.
+    /// (That slide is never gone: `leaves_open_slide`.)
+    pub fn slides_follow_song(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        self.picks_follow_song(was, show, song);
         if let Some(open) = self.editing.take_if(|open| open.at.presentation == song) {
             self.editing = open.after_song_changed(show);
         }
+    }
+
+    /// The slides picked out of the song at `song`, and the one a menu or Enter acts on, kept by
+    /// place, found again by their ids in the song as it is now (`was`: as it was). One that is
+    /// gone isn't picked any more, so Delete never takes another slide in its place.
+    pub fn picks_follow_song(&mut self, was: &sp_model::Presentation, show: &Show, song: usize) {
+        let Some(now) = show.presentations().get(song) else { return };
+        let ids: Vec<sp_model::Uuid> = now.slides().map(|(_, slide)| slide.id).collect();
+        let places: Vec<Option<usize>> =
+            was.slides().map(|(_, slide)| ids.iter().position(|id| *id == slide.id)).collect();
+        if places.iter().enumerate().all(|(before, now)| *now == Some(before)) {
+            return;
+        }
+        let follow = |at: SlideRef| {
+            if at.presentation != song {
+                return Some(at);
+            }
+            places.get(at.slide).copied().flatten().map(|slide| SlideRef { slide, ..at })
+        };
+        self.picked_slides = std::mem::take(&mut self.picked_slides).into_iter().filter_map(follow).collect();
+        self.selected_slide = self.selected_slide.and_then(follow);
+        self.spotlight = self.spotlight.and_then(|(at, since)| Some((follow(at)?, since)));
+        self.picked = self.picked.take().and_then(|picked| {
+            // Its place in the order sung isn't known any more: the first there.
+            let step = picked.step.filter(|_| picked.at.presentation != song);
+            let live_then = picked.live_then.and_then(follow);
+            Some(Picked { at: follow(picked.at)?, live_then, step, ..picked })
+        });
     }
 
     /// The theme open in the Theme Editor as a command has just changed it: the editor's copy is
@@ -18172,8 +18201,9 @@ mod tests {
         let change = |show: &mut Show, state: &mut HomeState, change: &dyn Fn(&mut sp_model::Presentation)| {
             let mut song = (*show.presentations()[0]).clone();
             change(&mut song);
+            let was = show.presentations()[0].clone();
             crate::slide_cli::put_following(show, 0, song);
-            state.editor_follows_song(show, 0);
+            state.slides_follow_song(&was, show, 0);
         };
         // `slide label SONG 2 x`.
         change(&mut show, &mut state, &|song| song.groups[0].slides[1].label = Some("x".to_owned()));
@@ -18202,6 +18232,43 @@ mod tests {
         assert_eq!((draft.slide.label.as_deref(), draft.typing), (Some("End"), Some(words)));
         assert_eq!(Some(draft.undo_depth()), steps);
         assert_eq!(state.edit_steps, [EditStep::Slide], "in the undo order still");
+        // An object put on the slide meanwhile (`object add`): the typing goes on.
+        change(&mut show, &mut state, &|song| {
+            song.groups[1].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
+        });
+        let draft = state.editing.as_ref().expect("open");
+        assert_eq!((draft.slide.objects.len(), draft.typing, draft.selected), (2, Some(words), Some(words)));
+        assert_eq!(Some(draft.undo_depth()), steps);
+    }
+
+    /// Slides picked out in the list, and the one a menu or Enter acts on, are the same slides
+    /// after a command deletes or moves some: the operator's Delete never takes another slide.
+    #[test]
+    fn slides_picked_out_stay_the_same_slides_when_a_command_changes_the_song() {
+        let (mut show, _) = song_open(&[("Verse 1", 3), ("Chorus", 2)], 0);
+        let at = |presentation: usize, slide: usize| SlideRef { presentation, slide };
+        let mut state = HomeState {
+            picked_slides: vec![at(0, 1), at(0, 3), at(1, 0), at(0, 0)],
+            selected_slide: Some(at(0, 4)),
+            picked: Some(Picked { at: at(0, 2), passage: None, live_then: Some(at(0, 0)), step: Some(2) }),
+            ..HomeState::default()
+        };
+        let change = |show: &mut Show, state: &mut HomeState, after: sp_model::Presentation| {
+            let was = show.presentations()[0].clone();
+            crate::slide_cli::put_following(show, 0, after);
+            state.slides_follow_song(&was, show, 0);
+        };
+        // `slide delete SONG 1`: it isn't picked any more, and the others are one place higher.
+        let after = show.presentations()[0].without_slide(0).expect("deleted");
+        change(&mut show, &mut state, after);
+        assert_eq!(state.picked_slides, [at(0, 0), at(0, 2), at(1, 0)]);
+        assert_eq!(state.selected_slide, Some(at(0, 3)));
+        assert_eq!(state.picked, Some(Picked { at: at(0, 1), passage: None, live_then: None, step: None }));
+        // `slide move SONG 1 to 4`.
+        let (after, _) = show.presentations()[0].with_slides_moved(&[0], 3, true).expect("moved");
+        change(&mut show, &mut state, after);
+        assert_eq!(state.picked_slides, [at(0, 3), at(0, 1), at(1, 0)]);
+        assert_eq!(state.selected_slide, Some(at(0, 2)));
     }
 
     #[test]

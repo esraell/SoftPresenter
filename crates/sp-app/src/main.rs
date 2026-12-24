@@ -10338,6 +10338,7 @@ impl App {
         let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
         let had: std::collections::HashSet<Uuid> =
             current.groups.iter().flat_map(|group| group.slides.iter().map(|slide| slide.id)).collect();
+        let was = current.clone();
         let (index, song) = self.history.step(redo, current)?;
         // Slides deleted and put back by Undo (every slide there is still there, and more) are
         // picked again, where they are now; slides deleted again by Redo are let go.
@@ -10352,6 +10353,8 @@ impl App {
         self.save_unsaved();
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
+            // A move taken back leaves the same slides picked.
+            state.picks_follow_song(&was, &self.show, index);
             if !back.is_empty() {
                 state.picked_slides =
                     back.iter().map(|slide| sp_engine::SlideRef { presentation: index, slide: *slide }).collect();
