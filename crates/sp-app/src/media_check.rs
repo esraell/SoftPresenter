@@ -841,9 +841,10 @@ impl Worker {
     }
 
     /// Looks whether a picture's file is cut short. One still being copied looks the same: it counts only
-    /// once the file has stopped changing.
+    /// once the file has stopped changing. One that can't be read for now (its drive or share went, or
+    /// another program has it to itself) is looked at again, and what was said of it stays.
     fn look_at_picture(&mut self, job: Job, stamp: Stamp) {
-        let cut = crate::picture_reading::cut_short(&job.path);
+        let Ok(cut) = crate::picture_reading::cut_short(&job.path) else { return self.look_again(job, None) };
         let same = Stamp::of(&job.path) == Some(stamp);
         if cut && job.was != Some(stamp) && (!same || fresh(&job.path)) {
             return self.look_again(job, Some(stamp));
@@ -1202,7 +1203,8 @@ fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl
 impl crate::App {
     /// Every video the library names: the media bin's, and those in boxes on slides, themes,
     /// props and stage layouts. One whose file is known to be away is left out until it is back. And the
-    /// bin's pictures whose files can say that they are cut short, once they have been read or refused.
+    /// bin's pictures whose files can say that they are cut short, once they have been read or refused:
+    /// at a start all together, when the last has been, so what is wrong with them is told as one.
     fn videos_named(&mut self) -> Vec<PathBuf> {
         let Some(running) = self.running.as_ref() else { return Vec::new() };
         let state = &running.home_state;
@@ -1216,7 +1218,8 @@ impl crate::App {
                     let refused = state.media_unavailable.get(&item.id) == Some(&crate::media::Unavailable::Unreadable);
                     crate::media::says_if_cut(&item.path) && (self.bin_pictures.small(item.id).is_some() || refused)
                 };
-                item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(item.id) || picture())
+                let read = self.bin_started.is_none();
+                item.ndi.is_none() && (crate::media::is_video(&item.path) && !away(item.id) || read && picture())
             })
             .map(|item| item.path.clone())
             .collect();
@@ -1748,6 +1751,19 @@ mod tests {
         assert!(last_marks(&found).cut, "{found:?}");
         assert_eq!(last_marks(&found).cant, None, "it is shown all the same");
         assert_eq!(told(&found), [What::Cut]);
+        // Changed, and not to be read for now: that says nothing of it, and it stays marked.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let allowed = |mode| std::fs::set_permissions(&picture, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::fs::write(&picture, &whole[..whole.len() / 3]).unwrap();
+            allowed(0o000);
+            assert!(std::fs::File::open(&picture).is_err(), "this test can't run as root");
+            run.asks.send(Ask::Now(picture.clone())).expect("asked");
+            let found = run.all(QUIET);
+            assert!(found.is_empty(), "{found:?}");
+            allowed(0o644);
+        }
         std::fs::write(&picture, &whole).unwrap();
         run.asks.send(Ask::Now(picture.clone())).expect("asked");
         let found = run.all(QUIET);
