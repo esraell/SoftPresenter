@@ -11404,6 +11404,10 @@ impl Output {
 
     /// Paints or blends a picture and shows it on one screen, as `present` says.
     fn present_draw(&mut self, index: usize, draw: Draw<'_>, pace: Pace) -> Result<(), Why> {
+        // (Whether the GPU did a plain clear is asked of nobody: `Why::Cleared`.)
+        let clears = pace == Pace::Whole && self.only_clears(index, &draw);
+        let trouble = self.round.slow || self.round.failed;
+        self.targets[index].debt.drawing(clears, trouble);
         let shown = self.show_draw(index, draw, pace);
         if let Some(target) = self.targets.get_mut(index) {
             target.debt.hear(shown, pace, Instant::now());
@@ -11413,6 +11417,12 @@ impl Output {
         if matches!(shown, Err(Why::NoPicture | Why::Late)) { Ok(()) } else { shown }
     }
 
+    /// Whether a picture for the screen at `index` is nothing but a clear (`Painter::paint`).
+    fn only_clears(&self, index: usize, draw: &Draw<'_>) -> bool {
+        let on_clear = self.see_through(self.targets[index].id).is_some();
+        matches!(draw, Draw::Scene(scene) if sp_render::shows_nothing(scene, on_clear))
+    }
+
     /// `present_draw`'s work: whether the screen shows the picture now, or why it owes it.
     fn show_draw(&mut self, index: usize, draw: Draw<'_>, pace: Pace) -> Result<(), Why> {
         let target = &self.targets[index];
@@ -11420,11 +11430,12 @@ impl Output {
         // Not asked for after a picture the GPU was too slow with: it waits for the next try,
         // and nothing is said of it, since nothing went wrong with it. (A step of a fade between
         // two pictures kept in textures asks the painter for nothing, the last one neither.)
-        if self.round.slow && !matches!(draw, Draw::Blend(..)) {
-            return Err(Why::Slow);
-        }
+        // (Nor does a screen with nothing on it, which is only cleared: `Painter::paint`.)
         // A see-through screen is painted on clear, and shown solid as its alpha says.
         let see_through = self.see_through(id);
+        if self.round.slow && !matches!(draw, Draw::Blend(..)) && !self.only_clears(index, &draw) {
+            return Err(Why::Slow);
+        }
         // A screen on planes is shown a picture painted on the processor, and a fade between
         // two of them, with no texture at all, where that can be.
         #[cfg(target_os = "linux")]
@@ -14606,12 +14617,145 @@ mod tests {
         let Some((mut output, device)) = with_no_screens(test) else { return };
         output.targets = vec![screen_that_refuses(&device, "One", []), screen_that_refuses(&device, "Two", [])];
         output.round.slow = true;
+        let mut scene = vello::Scene::new();
+        let (whole, plain) = (vello::kurbo::Rect::new(0.0, 0.0, 64.0, 36.0), vello::kurbo::Affine::IDENTITY);
+        scene.fill(vello::peniko::Fill::NonZero, plain, vello::peniko::Color::WHITE, None, &whole);
         for index in 0..2 {
-            assert_eq!(output.present(index, &vello::Scene::new(), Pace::Whole), Err(Why::Slow));
+            assert_eq!(output.present(index, &scene, Pace::Whole), Err(Why::Slow));
             assert!(output.targets[index].debt.unpainted());
         }
         assert_eq!(pay(&mut output, Duration::from_secs(5)), 1, "both in one drawing");
         assert!(output.targets.iter().all(Target::up_to_date));
+    }
+
+    /// Whether anything but black is in the picture of the screen at `index`.
+    fn lit(output: &Output, index: usize) -> bool {
+        let pixels = read_pixels(&output.device, &output.queue, &output.targets[index].texture).expect("read back");
+        pixels.chunks(4).any(|pixel| pixel != [0, 0, 0, 255])
+    }
+
+    /// One screen with a slide on it, whose painter from now on fails with every picture.
+    fn failing_after_a_slide(test: &str, fade: f32) -> Option<Output> {
+        let (mut output, device) = with_no_screens(test)?;
+        output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+        output.look = sp_model::Transition { seconds: fade, ..sp_model::Transition::default() };
+        output.frame = frame_with(&slide_saying("Grace"));
+        output.draw(true);
+        assert!(lit(&output, 0) && !output.targets[0].debt.owes());
+        fails_from_now_on(&mut output, test).then_some(output)
+    }
+
+    /// Has the painter fail with every picture it asks the GPU for. False where the early stages
+    /// run on the processor: the painter has no such aid there.
+    fn fails_from_now_on(output: &mut Output, test: &str) -> bool {
+        if sp_render::early_stages_on_processor(&output.device.adapter_info()) {
+            println!("SKIPPED: {test}: the painter can't be made to fail on these graphics");
+            return false;
+        }
+        output.painter.drop_pictures(u32::MAX);
+        true
+    }
+
+    /// The renderer fails after a slide is up, and everything is cleared: the slide stayed on the
+    /// audience's screen. It is black in that very drawing, or as the fade to nothing ends.
+    #[test]
+    fn a_cleared_screen_is_black_though_the_renderer_fails() {
+        let test = "a_cleared_screen_is_black_though_the_renderer_fails";
+        for fade in [0.0, 0.05] {
+            let Some(mut output) = failing_after_a_slide(test, fade) else { return };
+            output.frame.slide = None;
+            output.draw(true);
+            fade_to_its_end(&mut output);
+            // (Another screen's picture the GPU was slow with doesn't hold it up either.)
+            output.round.slow = true;
+            assert_eq!(output.present(0, &black(64, 36), Pace::Whole), Ok(()));
+            assert!(!lit(&output, 0) && !output.targets[0].debt.owes());
+        }
+    }
+
+    /// The graphics drop the clear as they dropped the picture before it, and nobody hears of it:
+    /// the slide stayed on the screen for good. It is cleared again a moment later.
+    #[test]
+    fn a_clear_dropped_with_the_picture_before_it_is_made_again() {
+        let test = "a_clear_dropped_with_the_picture_before_it_is_made_again";
+        let Some(mut output) = failing_after_a_slide(test, 0.0) else { return };
+        output.frame = frame_with(&slide_saying("Mercy"));
+        output.draw(true);
+        assert!(output.targets[0].debt.owes(), "dropped");
+        // The clear goes to a texture that is then taken away: this one still has the slide.
+        let fresh = target_texture(&output.device, 64, 36);
+        let kept = std::mem::replace(&mut output.targets[0].texture, fresh);
+        output.frame.slide = None;
+        output.draw(true);
+        output.targets[0].texture = kept;
+        assert!(lit(&output, 0) && !output.targets[0].debt.owes());
+        let due = output.debt_due_at().expect("it is cleared again");
+        output.pay_debts(due);
+        assert!(!lit(&output, 0));
+        output.pay_debts(Instant::now() + 2 * GIVEN_UP_AGAIN_AFTER);
+        assert_eq!(output.debt_due_at(), None, "then it rests");
+    }
+
+    /// A slide owed is another thing: the last picture stays, and it is shown when it can be.
+    #[test]
+    fn a_slide_the_renderer_failed_with_is_owed_and_shown_when_it_can_be() {
+        let test = "a_slide_the_renderer_failed_with_is_owed_and_shown_when_it_can_be";
+        let Some(mut output) = failing_after_a_slide(test, 0.0) else { return };
+        let now = Instant::now();
+        output.frame = frame_with(&slide_saying("Mercy"));
+        let picture = |output: &Output| read_pixels(&output.device, &output.queue, &output.targets[0].texture);
+        let before = picture(&output).expect("read back");
+        output.draw(true);
+        assert!(output.targets[0].debt.owes() && picture(&output).expect("read back") == before);
+        // As when the renderer fails for a reason of its own.
+        output.targets[0].debt = Debt::default();
+        output.targets[0].debt.hear(Err(Why::Failed), Pace::Whole, now);
+        output.painter.drop_pictures(0);
+        output.pay_debts(now + GIVEN_UP_AGAIN_AFTER / 2);
+        assert!(output.targets[0].debt.owes(), "not before its time");
+        output.pay_debts(now + GIVEN_UP_AGAIN_AFTER);
+        assert!(!output.targets[0].debt.owes() && picture(&output).expect("read back") != before);
+    }
+
+    /// What an empty screen shows of its own is no nothing: the Backdrop, the screen's colour and
+    /// the room's waiting screen are drawn, and stay while the renderer fails.
+    #[test]
+    fn a_cleared_screen_keeps_its_backdrop_its_colour_and_the_waiting_screen() {
+        let test = "a_cleared_screen_keeps_its_backdrop_its_colour_and_the_waiting_screen";
+        for shown in 0..3 {
+            let Some((mut output, device)) = with_no_screens(test) else { return };
+            output.targets = vec![screen_that_refuses(&device, "Hall", [])];
+            output.look = sp_model::Transition { seconds: 0.0, ..sp_model::Transition::default() };
+            let id = output.targets[0].id;
+            match shown {
+                0 => {
+                    let picture = Picture::from_rgba(2, 2, vec![200; 16]).expect("a picture");
+                    output.backdrop = Some(Backdrop { picture, fit: sp_model::ImageFit::Fill });
+                }
+                1 => {
+                    let color = sp_model::Rgba { r: 0, g: 40, b: 90, a: 255 };
+                    output.looks = vec![(id, crate::screens::Look { color, ..crate::screens::Look::default() })];
+                }
+                _ => {
+                    let words = sp_render::WaitingWords {
+                        name: "Hall".to_owned(),
+                        lamp: "Off".to_owned(),
+                        state: sp_render::WaitingState::Notice { headline: "Off".to_owned(), line: "Ask.".to_owned() },
+                        last_modules: sp_render::WAITING_MODULES,
+                        corner: None,
+                    };
+                    output.waiting = Some(Arc::new(sp_render::Waiting::new(words)));
+                }
+            }
+            output.frame = Frame { slide: None, ..frame_with(&slide_saying("Grace")) };
+            output.draw(true);
+            assert!(lit(&output, 0) && !output.targets[0].debt.owes(), "{shown}");
+            if !fails_from_now_on(&mut output, test) {
+                return;
+            }
+            output.draw(true);
+            assert!(lit(&output, 0) && output.targets[0].debt.owes(), "{shown}");
+        }
     }
 
     /// A display that refuses for good while a video plays on another screen: the drawings made

@@ -67,6 +67,7 @@ You can look up a Bible passage on a phone and show it, send pictures and videos
 ### Fixed
 
 - **When the graphics chip drops out.** If its driver restarted, for example, nothing more was drawn until you started SoftPresenter again. Now it makes the graphics ready again by itself, and the window and the screens go on with what they showed. NDI keeps sending its last picture until then.
+- **Clear.** Clearing the screens now takes the last slide off a screen that goes black even when the computer's graphics are failing. Before, that slide could stay on an audience screen until something else was shown.
 - **Work from a second computer is kept.** If two computers share a library folder, one could save its playlists, media bin or settings over what the other had just saved. SoftPresenter now keeps the other version beside its own first, and a notice says where it is. The newest five copies always stay, and older ones are deleted after 30 days.
 - **Typing while a phone or a command changes something.** When a phone, `sp` or an assistant changes something else, that no longer closes the editor, or drops the objects picked and the words being typed. A command that would delete the slide, prop, stage layout or theme you have open there, or the message, timer or macro you are naming, is refused, and says why.
 - **A slide's menu stays on its slide.** If a phone or a command deleted a slide while another slide's menu was open, the menu could move to a different slide, and Delete took that one. It now stays on the slide you opened it on.

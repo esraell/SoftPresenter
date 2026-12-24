@@ -239,6 +239,10 @@ Everything is marked `SoftPresenter:` in the source. Removed from the published 
   pixels is sent to it, which is what has the resolver start at that size). The old texture
   is let go as `Renderer::rest` says (`WgpuEngine::note_destroyed`). Neither changes anything
   when it is not called.
+- **`src/lib.rs`, the last frame's pictures:** the resolver keeps a copy of each picture of the
+  last frame until it resolves another with a late-bound resource. `Renderer::forget_last_frame`
+  has it resolve one gradient, with nothing sent to the GPU, for a screen that is cleared
+  without a frame. It changes nothing when it is not called.
 - **`src/lib.rs`, wait for the GPU:** see the account of `Renderer::render_to_texture` above
   (a wait for each run, longer for a GPU that is not a Mac's or a discrete one, and
   learnt from a GPU seen to finish what a call gave up on).

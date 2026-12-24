@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
-use vello::low_level::vello_encoding::Patch;
+use vello::low_level::vello_encoding::{DrawTag, Patch};
 use vello::peniko::{Blob, Color, ImageAlphaType, ImageData};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions, Scene, wgpu};
 
@@ -1442,6 +1442,19 @@ impl Painter {
             self.forget_unused_moving_pictures(scene, false);
             return Ok(());
         }
+        // Nothing to be seen: the texture is cleared, whatever keeps the renderer from drawing.
+        let texture = target.texture();
+        if shows_nothing(scene, base_color == Color::TRANSPARENT)
+            && texture.usage().contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            && (texture.width(), texture.height()) == (w, h)
+        {
+            clear(device, queue, target, base_color == Color::TRANSPARENT);
+            // (Its copies of the last scene's pictures would keep their textures until it paints
+            // again. The GPU has its own hold on those it still draws from.)
+            self.renderer.forget_last_frame();
+            self.forget_unused_moving_pictures(scene, false);
+            return Ok(());
+        }
         self.paint_with_renderer(device, queue, scene, target, w, h, base_color)
     }
 
@@ -1776,6 +1789,39 @@ impl Painter {
     pub fn keep_scratch_at(&mut self, sizes: Option<vello::ScratchSizes>) {
         self.renderer.set_fixed_scratch(sizes);
     }
+}
+
+/// Whether a scene painted on black (or on clear) leaves it as it is: plain fills alone, each
+/// clear, or solid black on black. What a screen with nothing on it is drawn as, unless its
+/// colour is another. [`Painter::paint`] clears the texture for one, without the renderer.
+pub fn shows_nothing(scene: &Scene, on_clear: bool) -> bool {
+    const BLACK: u32 = u32::from_ne_bytes([0, 0, 0, 255]);
+    let drawn = scene.encoding();
+    // (A plain fill's one word is its colour; any other kind of drawing is ruled out by its tag.)
+    drawn.draw_data.iter().all(|colour| *colour == 0 || (*colour == BLACK && !on_clear))
+        && drawn.draw_tags.iter().all(|tag| *tag == DrawTag::COLOR)
+}
+
+/// Clears a texture to black, or to clear, by an empty pass.
+fn clear(device: &wgpu::Device, queue: &wgpu::Queue, target: &wgpu::TextureView, to_clear: bool) {
+    let colour = if to_clear { wgpu::Color::TRANSPARENT } else { wgpu::Color::BLACK };
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+    drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("sp-render clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(colour), store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    queue.submit([encoder.finish()]);
+    // (As after a fade's step: lets go of what the GPU has finished with.)
+    let _ = device.poll(wgpu::PollType::Poll);
 }
 
 /// A texture the painter can draw into, that can be shown, copied to a window or read back.
@@ -2183,6 +2229,60 @@ impl Painter {
 mod tests {
     use super::*;
     use wgpu::{AdapterInfo, Backend, DeviceType};
+
+    #[test]
+    fn only_a_scene_that_changes_nothing_shows_nothing() {
+        use vello::{kurbo::Affine, kurbo::Rect, peniko::Fill};
+        let filled = |colours: &[Color]| {
+            let mut scene = Scene::new();
+            for colour in colours {
+                scene.fill(Fill::NonZero, Affine::IDENTITY, *colour, None, &Rect::new(0.0, 0.0, 9.0, 9.0));
+            }
+            scene
+        };
+        assert!(shows_nothing(&filled(&[]), false) && shows_nothing(&filled(&[]), true));
+        assert!(shows_nothing(&filled(&[Color::BLACK, Color::BLACK, Color::TRANSPARENT]), false));
+        assert!(shows_nothing(&filled(&[Color::TRANSPARENT]), true));
+        assert!(!shows_nothing(&filled(&[Color::BLACK]), true), "black on clear is seen");
+        assert!(!shows_nothing(&filled(&[Color::BLACK, Color::from_rgb8(0, 0, 1)]), false));
+        assert!(!shows_nothing(&filled(&[Color::BLACK.with_alpha(0.5)]), true));
+        let mut cut = filled(&[Color::BLACK]);
+        cut.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &Rect::new(0.0, 0.0, 9.0, 9.0));
+        cut.pop_layer();
+        assert!(!shows_nothing(&cut, false), "anything but plain fills is the renderer's");
+    }
+
+    /// Words with nothing under them, as on a see-through screen, are something to be seen.
+    #[test]
+    fn words_alone_are_never_nothing() {
+        use sp_model::{Object, Rgba, Role, Slide, Theme};
+        let slide = Slide::new(vec![Object::text(Role::primary(), "Grace")]);
+        let mut fonts = crate::Fonts::bundled_only();
+        let white = Rgba { r: 255, g: 255, b: 255, a: 255 };
+        for fill in [white, Rgba { r: 0, g: 0, b: 0, a: 255 }] {
+            let mut theme = Theme::builtin();
+            for look in theme.templates.iter_mut().flat_map(|template| &mut template.boxes) {
+                (look.fill, look.outline_width, look.shadow) = (fill, 0.0, false);
+            }
+            let layers = crate::Layers {
+                media: None,
+                ndi_media: None,
+                media_fit: sp_model::ImageFit::Fill,
+                slide: Some(&slide),
+                overlay: None,
+                time: 0.0,
+                backdrop: None,
+                backdrop_picture: None,
+                mask: [0.0; 4],
+                announcement: None,
+                waiting: None,
+                placement: crate::Placement::default(),
+            };
+            let words = crate::build_layer_parts(&mut fonts, &layers, &theme, 1920, 1080).over;
+            assert!(!shows_nothing(&words, true), "{fill:?} on clear");
+            assert!(fill != white || !shows_nothing(&words, false), "white on black");
+        }
+    }
 
     #[test]
     fn a_processor_painted_moving_picture_stays_while_a_scene_holds_it() {
