@@ -1136,12 +1136,7 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
         _ => false,
     };
     let now = show.presentations().get(at)?;
-    let stays = if now.shares_slides(after) {
-        now.slide(live.slide).is_some_and(|(_, up)| after.slides().any(|(_, slide)| slide.id == up.id))
-    } else {
-        live.slide < after.slide_count()
-    };
-    Some(if !stays {
+    Some(if !stays(now, after, live.slide) {
         Screens::TakenOff
     } else if held {
         Screens::WhenShown
@@ -1150,11 +1145,22 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
     })
 }
 
+/// Whether the slide at `up` in `now` stays on screen once the song is `after`, as
+/// `Show::put_presentation` puts it: found by its id, or by its place in a song made anew.
+fn stays(now: &Presentation, after: &Presentation, up: usize) -> bool {
+    if now.shares_slides(after) {
+        now.slide(up).is_some_and(|(_, up)| after.slides().any(|(_, slide)| slide.id == up.id))
+    } else {
+        up < after.slide_count()
+    }
+}
+
 /// What the screens do once the song at `at` has the words of `after`, as Edit Words puts them
-/// (`put_song::Kind::Words`: its slides kept by place), while a slide of it is on screen.
+/// (`put_song::Kind::Words`), while a slide of it is on screen.
 pub(crate) fn screens_of_new_words(show: &Show, at: usize, after: &Presentation, live_edit: bool) -> Option<Screens> {
     let live = show.live().filter(|live| live.presentation == at)?;
-    Some(match (live.slide < after.slide_count(), live_edit) {
+    let now = show.presentations().get(at)?;
+    Some(match (stays(now, after, live.slide), live_edit) {
         (false, _) => Screens::TakenOff,
         (true, true) => Screens::Now,
         (true, false) => Screens::WhenShown,

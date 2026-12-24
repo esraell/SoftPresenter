@@ -3005,8 +3005,14 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   extent; Zoom (Fit, 25% to 200%, or pinch) with two-finger scrolling around a zoomed slide; and
   Grid, which shows a grid that boxes snap to.
 - **Edit Words** (Control-R, View › Edit Words, Edit Words in a song's menu, or its button beside a song's title): the song's words as text, to type
-  into; the slides are rebuilt from them and keep their looks, labels and notes, and a song
-  with a verse and a chorus sings the chorus after each verse (see Arrangements). Cancel, or
+  into; the slides are rebuilt from them. Each slide stays with its words, wherever they now
+  are, with its look, pictures, label, notes, actions, macros, hot key and timing: a verse put in
+  before it, moved or corrected takes nothing from it. A verse parted in two is two slides that
+  look the same, the first with the label, notes, actions, macros and hot key; two put together
+  are one slide with the look of the first and the notes, actions and macros of both. A slide
+  without words (a picture, a page of an imported deck) isn't in the text and is never taken
+  away by it: it stays between the same slides. A song with a verse and a chorus sings the chorus after each verse (see
+  Arrangements). Cancel, or
   Escape, closes it without keeping what was typed, and clears nothing on the screens. Done
   with nothing typed changes nothing. Words left there without Done, as another song opened,
   come back when the song's Edit Words opens again. At quit, words typed there and not finished
