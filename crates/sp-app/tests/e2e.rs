@@ -23012,16 +23012,23 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
         &["playlist", "move", "Sample song", "to", "1", "in", "Own List"],
         &["playlist", "move", "Own Hymn", "to", "1", "in", "Own List"],
     ];
+    // The main's picture back, each of its slides seen at the box, so that none comes later.
+    let main_back = || {
+        for (slide, words) in [("2", "Like the first morning"), ("1", "Morning has broken")] {
+            main.ok(&["go", "Room Hymn", slide]);
+            wait_until(&run, "the main's picture back", Duration::from_secs(45), || {
+                let room = room(&boxed);
+                room["connected"] == true && room["following"] == true && room["words"] == words
+            });
+        }
+    };
     let mut took = Vec::new();
     let mut leaves_the_picture = |who: &str, args: &[&str], done: &Value| {
         assert_eq!(done["ok"], true, "{who}: {args:?}: {done}{}", run.context());
         std::thread::sleep(Duration::from_millis(300));
         if room(&boxed)["following"] != true {
             took.push(format!("{who}: {}", args.join(" ")));
-            // The main's picture back, for the next.
-            main.ok(&["go", "Room Hymn", "2"]);
-            main.ok(&["go", "Room Hymn", "1"]);
-            wait_until(&run, "the main's picture back", Duration::from_secs(20), || room(&boxed)["following"] == true);
+            main_back();
         }
     };
     // By `sp` at the box, the main connected.
@@ -23062,12 +23069,7 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
         if room(&boxed)["following"] != true {
             by_phone.push(args.join(" "));
             main.ok(&["room", "take", &address]);
-            main.ok(&["go", "Room Hymn", "2"]);
-            main.ok(&["go", "Room Hymn", "1"]);
-            wait_until(&run, "the main's picture back", Duration::from_secs(45), || {
-                let room = room(&boxed);
-                room["connected"] == true && room["following"] == true
-            });
+            main_back();
             main.ok(&["room", "release", &address]);
             wait_until(&run, "the main let go again", Duration::from_secs(20), let_go);
         }
@@ -23076,7 +23078,8 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
 
     // A change of what the box's own show puts up is still noticed, by commands with no mark of
     // their own: the live slide deleted (the other has the very same words), the words changed
-    // under a slide on the screens, and a prop that is up deleted.
+    // under a slide on the screens with Live Edit on (off, the screens keep the words they have
+    // until the slide is shown again, so the main's picture stays), and a prop that is up deleted.
     main.ok(&["room", "take", &address]);
     let changes: [&[&str]; 3] = [
         &["slide", "delete", "Own Hymn", "1", "--yes"],
@@ -23086,13 +23089,13 @@ fn a_rename_or_a_move_at_a_room_box_leaves_the_mains_picture() {
     for args in changes {
         if args[0] == "song" {
             boxed.ok(&["go", "Own Hymn", "1"]);
+            main_back();
+            boxed.ok(&["song", "words", "Own Hymn", "[Verse 1]\nLamps are low"]);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(room(&boxed)["following"], true, "words not on the screens yet took the main's picture off");
+            boxed.ok(&["settings", "set", "live_edit=on"]);
         }
-        main.ok(&["go", "Room Hymn", "2"]);
-        main.ok(&["go", "Room Hymn", "1"]);
-        wait_until(&run, "the main's picture before the change", Duration::from_secs(45), || {
-            let room = room(&boxed);
-            room["connected"] == true && room["following"] == true && room["words"] == "Morning has broken"
-        });
+        main_back();
         boxed.ok(args);
         wait_until(&run, &format!("{args:?} on the screens"), Duration::from_secs(20), || {
             room(&boxed)["following"] == false
