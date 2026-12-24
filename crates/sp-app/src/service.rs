@@ -1250,6 +1250,10 @@ pub struct Prefs {
     /// The pictures still being copied when the app quit, by name: said at the next start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pictures_lost: Vec<String>,
+    /// The free songbooks whose songs were still coming in when the app ended, by id: Install brings
+    /// the rest of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub songbooks_part_in: Vec<String>,
 }
 
 /// When a song's copyright line is shown.
@@ -1329,6 +1333,7 @@ impl Default for Prefs {
             own_songs: Vec::new(),
             backdrop: None,
             pictures_lost: Vec::new(),
+            songbooks_part_in: Vec::new(),
         }
     }
 }
