@@ -114,13 +114,48 @@ struct KeepsUp {
     /// Looks in a row it had kept up at.
     well: u32,
     a_second: f64,
+    /// The stretches of the video the screens took pictures of since the last look: from one
+    /// picture's time to a later one's, and how many they took after the first.
+    runs: Vec<(f64, f64, u64)>,
+}
+
+/// How many pictures the file has after one time in the video, up to and with another, counting no
+/// further than the last number; `None` where nobody can say, or the pictures come steadily anyway.
+pub(crate) type PicturesBetween<'a> = &'a dyn Fn(f64, f64, u64) -> Option<u64>;
+
+/// Too few pictures were shown for the video's rate: the stretches they were taken in, to see how
+/// many the file has there.
+type TooFew = Vec<(f64, f64, u64)>;
+
+/// Whether the screens took as good as every picture the file has in these stretches (no more than
+/// [`SMOOTH`] a second being missed): a screen recording gives one only when something moves, so few
+/// is right for it. Without the file's word, the video's rate stands.
+fn took_what_there_was(runs: &[(f64, f64, u64)], pictures: PicturesBetween) -> bool {
+    let (mut due, mut taken) = (0.0, 0);
+    for &(from, to, took) in runs {
+        let smooth = SMOOTH * (to - from);
+        let Some(there) = pictures(from, to, smooth.ceil() as u64 + 1) else { return false };
+        due += smooth.min(there as f64);
+        taken += took;
+    }
+    taken > 0 && taken as f64 >= due * ENOUGH
 }
 
 impl KeepsUp {
-    fn played(&mut self, more: Duration, fps: f64) {
+    /// The screens took the picture at `at`, the one before it being at `before`.
+    fn took(&mut self, before: f64, at: f64) {
+        match self.runs.last_mut() {
+            Some((_, to, took)) if *to == before => (*to, *took) = (at, *took + 1),
+            _ => self.runs.push((before, at, 1)),
+        }
+    }
+
+    /// It has played for longer. When a look finds too few pictures shown, it gives what to ask the
+    /// file about (see [`KeepsUp::few_there`]).
+    fn played(&mut self, more: Duration, fps: f64) -> Option<TooFew> {
         self.played += more;
         if self.played < LOOK_EVERY {
-            return;
+            return None;
         }
         // Testing aid: SOFTPRESENTER_VIDEO_BEHIND=<n> takes the screens to show only n of a
         // video's pictures a second.
@@ -131,6 +166,13 @@ impl KeepsUp {
         self.behind = if behind { self.behind + 1 } else { 0 };
         self.well = if self.shown > 0 && fps > 0.0 && !behind { self.well + 1 } else { 0 };
         (self.played, self.shown) = (Duration::ZERO, 0);
+        let runs = std::mem::take(&mut self.runs);
+        (behind && said.is_none()).then_some(runs)
+    }
+
+    /// The file had no more pictures to show at the last look, which then says nothing of the computer.
+    fn few_there(&mut self) {
+        (self.behind, self.well) = (0, 0);
     }
 }
 
@@ -215,6 +257,13 @@ impl Pace {
             counts.went_round = false;
         }
         counts.keeps_up.shown += 1;
+        // The pictures of one run: as much further on in the video as the time that has passed.
+        if let Some((before, taken)) = counts.last
+            && at > before
+            && at - before < now.saturating_duration_since(taken).as_secs_f64() + 0.5
+        {
+            counts.keeps_up.took(before, at);
+        }
         let fps = counts.minute.fps;
         let minute = &mut counts.minute;
         minute.shown += 1;
@@ -264,24 +313,35 @@ impl Pace {
     }
 
     /// The player is (or isn't) playing now: the time it has played since it was last seen
-    /// playing is added. Called as it is kept going, a few times a second.
-    pub(crate) fn tick(&self, playing: bool) {
-        self.tick_now(playing, Instant::now());
+    /// playing is added. Called as it is kept going, a few times a second. `pictures` says what the
+    /// file has, asked only when too few pictures seem to have been shown.
+    pub(crate) fn tick(&self, playing: bool, pictures: PicturesBetween) {
+        self.tick_now(playing, Instant::now(), pictures);
     }
 
-    fn tick_now(&self, playing: bool, now: Instant) {
+    fn tick_now(&self, playing: bool, now: Instant, pictures: PicturesBetween) {
+        // Asked with the counts let go: the screens count their pictures in them as they draw.
+        let too_few = self.add_played(playing, now);
+        if too_few.is_some_and(|runs| took_what_there_was(&runs, pictures)) {
+            self.counts().keeps_up.few_there();
+        }
+    }
+
+    fn add_played(&self, playing: bool, now: Instant) -> Option<TooFew> {
         let mut counts = self.counts();
+        let mut too_few = None;
         counts.since.get_or_insert(now);
         if let Some(since) = counts.playing_since {
             let (played, fps) = (now.saturating_duration_since(since), counts.minute.fps);
             counts.minute.played += played;
-            counts.keeps_up.played(played, fps);
+            too_few = counts.keeps_up.played(played, fps);
         }
         counts.playing_since = playing.then_some(now);
         if !playing {
             counts.last = None;
             counts.went_round = false;
         }
+        too_few
     }
 
     /// The pictures a second the screens show of a video that has steadily fallen behind (twenty
@@ -319,11 +379,9 @@ impl Pace {
         if !now_anyway && now.saturating_duration_since(since) < Duration::from_secs(60) {
             return None;
         }
-        // The time played up to now belongs to this minute.
+        // The time played up to now belongs to this minute (next to nothing: `tick` came just before).
         if let Some(playing) = counts.playing_since {
-            let (played, fps) = (now.saturating_duration_since(playing), counts.minute.fps);
-            counts.minute.played += played;
-            counts.keeps_up.played(played, fps);
+            counts.minute.played += now.saturating_duration_since(playing);
             counts.playing_since = Some(now);
         }
         let fps = counts.minute.fps;
@@ -354,7 +412,7 @@ mod tests {
     fn a_video_that_keeps_up_shows_every_picture_once_and_none_late() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         for n in 0..300u32 {
             let due = start + Duration::from_secs_f64(f64::from(n) / 30.0);
             // Taken 5 ms after it was due, as the screens look every few milliseconds.
@@ -374,7 +432,7 @@ mod tests {
     fn screens_that_take_every_other_picture_drop_one_and_repeat_one_for_each() {
         let pace = pace(60.0);
         let start = Instant::now();
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         for n in (0..120u32).step_by(2) {
             let due = start + Duration::from_secs_f64(f64::from(n) / 60.0);
             pace.taken_now(f64::from(n) / 60.0, due, due + Duration::from_millis(2));
@@ -389,12 +447,17 @@ mod tests {
     fn a_video_falls_behind_only_when_it_does_steadily() {
         let kept_up = std::cell::Cell::new(false);
         // The pictures a second shown in each second of play.
+        // The pictures a second the file says it has, where it says so.
+        let every = std::cell::Cell::new(None);
         let look = |fps: f64, seconds: &[u32]| {
+            let there = |from: f64, to: f64, most: u64| {
+                every.get().map(|rate: f64| (((to - from) * rate).round() as u64).min(most))
+            };
             let (pace, start) = (pace(fps), Instant::now());
             let mut said = Vec::new();
             for (second, shown) in seconds.iter().enumerate() {
                 let began = start + Duration::from_secs(second as u64);
-                pace.tick_now(true, began);
+                pace.tick_now(true, began, &there);
                 for n in 0..*shown {
                     let at = second as f64 + f64::from(n) / f64::from(*shown);
                     pace.taken_now(at, start + Duration::from_secs_f64(at), start + Duration::from_secs_f64(at));
@@ -416,13 +479,25 @@ mod tests {
         kept_up.set(false);
         assert_eq!(look(30.0, &[12; 25]), [(12.0, 30.0)]);
         assert!(!kept_up.get());
+        // A screen recording that hardly moves gives two pictures a second, and all are shown: that
+        // says nothing for or against the computer. Were there thirty, it would be behind.
+        every.set(Some(2.0));
+        assert_eq!(look(30.0, &[2; 45]), [], "a picture that hardly moves");
+        assert!(!kept_up.get());
+        every.set(Some(30.0));
+        assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)));
+        // More than the eye needs aren't missed; half of the few there are is too few.
+        every.set(Some(60.0));
+        assert_eq!(look(60.0, &[21; 45]), [], "21 of the 30 a second that are smooth");
+        every.set(Some(4.0));
+        assert_eq!(look(30.0, &[2; 45]).first(), Some(&(2.0, 30.0)), "half of what there is");
     }
 
     #[test]
     fn a_decoder_that_falls_behind_makes_its_pictures_late_and_the_ones_before_repeated() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         // Every picture comes 100 ms or more after it was due, 60 ms apart: each is late, and
         // each before it stays up for a picture's time too long.
         for n in 0..10u32 {
@@ -440,13 +515,13 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         pace.taken_now(0.0, start, start);
         pace.taken_now(0.04, at(40), at(40));
         // Paused for two seconds: no time played, and the picture after it begins afresh.
-        pace.tick_now(false, at(1000));
-        pace.tick_now(false, at(2000));
-        pace.tick_now(true, at(3000));
+        pace.tick_now(false, at(1000), &|_, _, _| None);
+        pace.tick_now(false, at(2000), &|_, _, _| None);
+        pace.tick_now(true, at(3000), &|_, _, _| None);
         pace.taken_now(0.08, at(3000), at(3000));
         // Round to the start (a step back), and a seek far on: new runs.
         pace.taken_now(0.0, at(3040), at(3040));
@@ -466,7 +541,7 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         // Four pictures come together and three are replaced before the screens look.
         for _ in 0..4 {
             pace.decoded();
@@ -510,7 +585,7 @@ mod tests {
         let pace = pace(25.0);
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         pace.taken_now(3.92, start, start);
         // Started again from the start, the last picture of the pass before taken after that;
         // the next pass's first comes 360 ms after it.
@@ -534,14 +609,14 @@ mod tests {
     fn a_minute_comes_once_a_minute_and_counting_begins_again() {
         let pace = pace(30.0);
         let start = Instant::now();
-        pace.tick_now(true, start);
+        pace.tick_now(true, start, &|_, _, _| None);
         assert!(pace.take_at(false, start + Duration::from_secs(30)).is_none());
         let first = pace.take_at(false, start + Duration::from_secs(61)).expect("a minute");
         assert_eq!(first.expected, 1830);
         let second = pace.take_at(true, start + Duration::from_secs(62)).expect("it plays on");
         assert_eq!((second.played, second.expected), (Duration::from_secs(1), 30));
         // Stopped: nothing more played, so no minute.
-        pace.tick_now(false, start + Duration::from_secs(62));
+        pace.tick_now(false, start + Duration::from_secs(62), &|_, _, _| None);
         assert!(pace.take_at(true, start + Duration::from_secs(200)).is_none());
     }
 

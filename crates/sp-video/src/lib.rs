@@ -809,6 +809,17 @@ impl Engine {
         either!(self, engine => engine.coded())
     }
 
+    /// How many pictures the file has between two times (see [`pace::PicturesBetween`]): only the
+    /// system's player gives them as the file has them. FFmpeg is asked for them steadily.
+    fn pictures_between(&self, from: f64, to: f64, most: u64) -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = self {
+            return player.pictures_between(from, to, most);
+        }
+        let _ = (from, to, most);
+        None
+    }
+
     /// Its pictures a second, as the file says (0 when it doesn't, or FFmpeg hasn't said yet).
     fn fps(&self) -> f64 {
         either!(self, engine => engine.fps())
@@ -1182,11 +1193,15 @@ impl Player {
         }
     }
 
+    fn tick_pace(&self, playing: bool) {
+        self.pace.tick(playing, &|from, to, most| self.engine.pictures_between(from, to, most));
+    }
+
     /// How its pictures have reached the screens: once a minute of counting has passed, or at
     /// once with `now_anyway` (as it stops), what was counted since the last time (see
     /// [`PaceMinute`]); `None` before then, or when it hasn't played.
     pub fn take_pace(&mut self, now_anyway: bool) -> Option<PaceMinute> {
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
         self.pace.take(now_anyway)
     }
 
@@ -1258,12 +1273,12 @@ impl Player {
         }
         self.engine.play();
         self.pace.break_run();
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
     }
 
     pub fn pause(&mut self) {
         self.engine.pause();
-        self.pace.tick(false);
+        self.tick_pace(false);
     }
 
     pub fn playing(&self) -> bool {
@@ -1439,7 +1454,7 @@ impl Player {
         #[cfg(target_os = "macos")]
         self.finish_opening();
         self.tell_fps();
-        self.pace.tick(self.moving());
+        self.tick_pace(self.moving());
         if self.next.is_some()
             && let Some(wait) = self.hand_over_when_due()
         {
