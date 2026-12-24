@@ -89,7 +89,7 @@ pub fn choose(page: &mut BiblePage, choice: Choice, live: Option<usize>) -> Opti
     };
     // A search's verses listed give way to the passage.
     page.found.clear();
-    page.open_read(reference, bible.info.numbering, live);
+    page.open_read(reference, &bible, live);
     page.pending.as_ref()?;
     Some((page.passage_slides().start, show_it))
 }
@@ -106,19 +106,14 @@ fn shown_range(page: &mut BiblePage) -> Option<(Arc<Bible>, Range)> {
 fn shows_only(page: &mut BiblePage, verse: u16, reader: &Bible) -> bool {
     let Some((lead, shown)) = shown_range(page) else { return false };
     let here = VerseRef { book: page.list_book, chapter: page.list_chapter, verse };
-    let bibles = page.bibles_in_use();
-    let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-    let here = Range { start: here, end: here };
-    crate::bible::renumber(here, reader.info.numbering, lead.info.numbering, &in_use) == shown
+    crate::bible::renumber(Range { start: here, end: here }, reader, &*lead) == shown
 }
 
 /// The passage now shown, numbered as the page is read (the keypad, the lists and the page).
 fn shown_in_page(page: &mut BiblePage) -> Option<Range> {
     let (lead, range) = shown_range(page)?;
     let reader = page.page_bible_for(range.start.book)?;
-    let bibles = page.bibles_in_use();
-    let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
-    Some(crate::bible::renumber(range, lead.info.numbering, reader.info.numbering, &in_use))
+    Some(crate::bible::renumber(range, &*lead, &*reader))
 }
 
 /// The Bible view's left column, in place of the playlist: Books | History and Hide at its top,
@@ -843,23 +838,20 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
                 fixed(11.0),
                 TEXT_FAINT,
             );
-            // Named in the operator's language and its numbering, from the numbering it was kept in.
-            let numbering = entry.numbering.as_deref().and_then(sp_bible::Numbering::from_name);
-            let name = match (in_use.first(), numbering) {
-                (None, _) => entry.passage.clone(),
-                (Some(lead), numbering) => crate::bible::named_in(
-                    &entry.passage,
-                    numbering.unwrap_or(lead.info.numbering),
-                    &language,
-                    &in_use,
-                    true,
-                ),
+            // Named in the operator's language and its numbering, from what it was counted in.
+            let kept_in = entry.kept_in();
+            let name = match in_use.first() {
+                None => entry.passage.clone(),
+                Some(lead) => {
+                    let counted = kept_in.as_ref().map_or((*lead).into(), |kept_in| kept_in.among(&in_use));
+                    crate::bible::named_in(&entry.passage, counted, &language, &in_use, true)
+                }
             };
             let ink = if response.hovered() { TEXT } else { TEXT_DIM };
             let galley = one_line(ui, &name, FontId::proportional(13.5), ink, when.min.x - 8.0 - rect.min.x - 10.0);
             ui.painter().galley(pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0), galley, ink);
             if response.clicked() {
-                chosen = Some((entry.passage.clone(), numbering));
+                chosen = Some((entry.passage.clone(), kept_in));
             }
         }
         ui.add_space(10.0);
@@ -885,10 +877,10 @@ fn history(ui: &mut egui::Ui, page: &mut BiblePage, live: Option<usize>) -> Opti
         page.history.clear();
         page.history_changed = true;
     }
-    let (passage, numbering) = chosen?;
+    let (passage, kept_in) = chosen?;
     // Kept as it was on screen, in its numbering; the field says it in the operator's language.
     page.found.clear();
-    page.open_kept(passage, numbering, live);
+    page.open_kept(passage, kept_in, live);
     page.pending.is_some().then(|| page.passage_slides().start)
 }
 
@@ -1025,11 +1017,9 @@ fn lay_out(ui: &egui::Ui, page: &mut BiblePage, width: f32) {
     let mut top = 0.0;
     if let (Some((lead, range)), Ok(reader)) = (shown_range(page), page.shelf.get(bibles.0)) {
         let second = bibles.1.and_then(|at| page.shelf.get(at).ok());
-        let in_use_bibles = page.bibles_in_use();
-        let in_use: Vec<&Bible> = in_use_bibles.iter().map(|bible| bible.as_ref()).collect();
         // The chapter, numbered as the page's Bible numbers it (the first Bible's, when the
         // page's Bible lacks it).
-        let there = crate::bible::renumber(range, lead.info.numbering, reader.info.numbering, &in_use);
+        let there = crate::bible::renumber(range, &*lead, &*reader);
         let (book, number) = (there.start.book, there.start.chapter);
         let whole = Range {
             start: VerseRef { book, chapter: number, verse: 1 },
@@ -1366,10 +1356,8 @@ fn verses_named(name: &str) -> &str {
 pub fn title(page: &mut BiblePage) -> Option<(String, String)> {
     let (lead, range) = shown_range(page)?;
     // Judged and numbered as the operator's language numbers (see `bible::numbering_of`).
-    let bibles = page.bibles_in_use();
-    let in_use: Vec<&Bible> = bibles.iter().map(|bible| bible.as_ref()).collect();
     let counted = page.page_bible_for(range.start.book).unwrap_or_else(|| lead.clone());
-    let range = crate::bible::renumber(range, lead.info.numbering, counted.info.numbering, &in_use);
+    let range = crate::bible::renumber(range, &*lead, &*counted);
     let whole = range.start.verse == 1
         && range.start.book == range.end.book
         && range.end.verse >= counted.last_verse(range.end.book, range.end.chapter);

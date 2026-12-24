@@ -249,11 +249,22 @@ impl<'a> Counted<'a> {
         Counted { numbering, bible: bibles.iter().copied().find(|bible| bible.info.numbering == numbering) }
     }
 
-    /// Whether a verse has the same number in both: one way of numbering, and no chapter of either
-    /// read in another (two Bibles with such chapters may differ in them).
+    /// Its way of numbering, but for the chapters its Bible has in another.
+    pub fn numbering(self) -> Numbering {
+        self.numbering
+    }
+
+    /// The Bible verses are counted in, if there is one.
+    pub fn bible(self) -> Option<&'a Bible> {
+        self.bible
+    }
+
+    /// Whether a verse has the same number in both: the same Bible, or one way of numbering and no
+    /// chapter of either read in another (two Bibles with such chapters may differ in them).
     pub fn alike(self, other: Counted) -> bool {
+        let same = self.bible.zip(other.bible).is_some_and(|(one, other)| std::ptr::eq(one, other));
         let whole = |counted: Counted| counted.bible.is_none_or(|bible| bible.apart.is_empty());
-        self.numbering == other.numbering && whole(self) && whole(other)
+        same || self.numbering == other.numbering && whole(self) && whole(other)
     }
 
     /// The way of numbering a verse's chapter is read in.
@@ -270,6 +281,15 @@ impl<'a> Counted<'a> {
 
     fn has(self, verse: VerseRef) -> bool {
         self.bible.is_some_and(|bible| bible.verse(verse).is_some())
+    }
+
+    /// How many chapters a book has: in the Bible, or in the numbering when there is no Bible or it
+    /// lacks the book.
+    pub fn chapter_count(self, book: usize) -> u16 {
+        match self.bible.map_or(0, |bible| bible.chapter_count(book)) {
+            0 => self.numbering.chapter_count(book),
+            chapters => chapters,
+        }
     }
 
     /// The last verse of a chapter: the Bible's own, or the numbering's when there is no Bible or

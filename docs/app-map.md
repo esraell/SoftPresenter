@@ -404,7 +404,9 @@ show from here. Only the keys that clear reach the screens (`home_key_command` i
   else the first translation's), turned into the first translation's for the slides
   (`bible::renumbered`, through the versification tables `sp_bible::convert` reads); a name the
   operator reads is numbered as its language numbers (`bible::named_in`). A playlist's passage
-  and a history entry keep their numbering (`SavedPassage::numbering`, `HistoryEntry::numbering`).
+  and a history entry keep their numbering and the Bible they are counted in, which may have a few
+  chapters in another numbering (`bible::KeptIn`, read by `SavedPassage::kept_in` and
+  `HistoryEntry::kept_in`; one kept before the Bible was is read by the first numbered so).
 - What the operator reads (the reference field after a lookup, the books in the keypad and the
   lists, the page, the verses found, the find box's Bible rows) is in the language chosen with Аа
   (kept with the preferences, `bible_language`), or on Auto in the language the reference was

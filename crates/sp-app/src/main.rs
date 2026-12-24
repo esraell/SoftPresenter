@@ -6293,8 +6293,8 @@ impl App {
             // The passage asked for, as it is kept, not the chapter its slides were made from.
             let bible = &mut running.home_state.bible;
             bible.used(at.presentation, &title);
-            let (passage, numbering) = bible.passage_held(at.presentation, &title);
-            bible.note_shown(&passage, numbering, jiff::ZonedDateTime::now().datetime());
+            let (passage, kept_in) = bible.passage_held(at.presentation, &title);
+            bible.note_shown(&passage, kept_in, jiff::ZonedDateTime::now().datetime());
         }
         if self.show.live() != live_before
             && let Some((_, slide)) = self.show.live_slide()

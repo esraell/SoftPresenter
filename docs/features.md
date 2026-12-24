@@ -2770,7 +2770,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   Sunday again."), as `sp bible REFERENCE --add` does; the same verses in other translations are
   another passage. It keeps the
   passage asked for (John 3:16), never the chapter round it, named in the language it was typed
-  in with that language's numbering, which is kept beside it, so it opens as the same verses
+  in with that language's numbering, which is kept beside it with the Bible it is counted in, so
+  it opens as the same verses
   whatever the Bibles' order or the language chosen (so does the find box's Command-Return, and
   History). A passage kept before this opens in the first translation's numbering, as it did.
 
