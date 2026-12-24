@@ -25343,6 +25343,46 @@ fn a_pack_kept_beside_and_cut_short_by_a_crash_is_told_of_and_goes_on() {
     copy.quit().assert_clean(&run);
 }
 
+/// A pack cut short as it was kept beside what is here, and then brought in whole with Skip, is a
+/// pack here like any other: Keep both after that gives every one of its songs a copy.
+#[test]
+fn a_pack_cut_short_and_finished_with_skip_is_kept_beside_whole() {
+    let Some(run) = Run::new("a_pack_cut_short_and_finished_with_skip_is_kept_beside_whole") else { return };
+    let folder = songs_in(&run, "Lamp", 6);
+    let copy = run.start(&[]);
+    copy.ok(&["song", "import", &folder]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    // The first of its songs aren't here as it comes.
+    let new = ["Lamp 0004", "Lamp 0005"];
+    let lamps = ["Lamp 0004", "Lamp 0005", "Lamp 0000", "Lamp 0001", "Lamp 0002", "Lamp 0003"];
+    let mut export = vec!["song", "export"];
+    export.extend(lamps);
+    export.extend(["--to", &pack]);
+    copy.ok(&export);
+    for title in new {
+        copy.ok(&["song", "delete", title, "--yes"]);
+    }
+    copy.quit().assert_clean(&run);
+
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "1500")]);
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--keep-both"]));
+        wait_for(&run, "the new songs are in", &|| new.iter().all(|title| titles_like(&copy, title) == 1));
+        copy.quit().assert_clean(&run);
+        let _ = import.join();
+    });
+    let copy = run.start(&[]);
+    let came = titles_like(&copy, "Lamp");
+    assert!((6..10).contains(&came), "cut short: {came}{}", run.context());
+    copy.ok(&["song", "import", &pack, "--skip"]);
+    assert_eq!(titles_like(&copy, "Lamp"), came, "all are here{}", run.context());
+    copy.ok(&["song", "import", &pack, "--keep-both"]);
+    for title in lamps {
+        assert_eq!(titles_like(&copy, title), 2, "{title}{}", run.context());
+    }
+    copy.quit().assert_clean(&run);
+}
+
 /// A song and a theme deleted, and brought back by a pack under the ids they had, are saved like any
 /// new ones: no question of their files, and they are there at the next start. So is the copy Keep
 /// both makes, deleted and made again.

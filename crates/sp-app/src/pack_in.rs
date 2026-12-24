@@ -38,8 +38,8 @@ pub(crate) struct Progress {
     /// Those changed here since they were copied: copied again first.
     again: VecDeque<usize>,
     started: bool,
-    /// Of a pack to be kept beside what is here: what it is known again by, and what the id of each
-    /// song's copy is made from.
+    /// What the pack is known again by, and what the id of each song's copy is made from when it is
+    /// kept beside what is here.
     pack: Option<Uuid>,
     copies: HashMap<Uuid, u128>,
     /// Its songs that weren't in the library when it first came: one that is here as it comes again
@@ -72,14 +72,13 @@ impl Progress {
         Progress { left: (0..opened.songs.len()).collect(), ..Progress::default() }
     }
 
-    /// Keep both: works out what the ids of its songs' copies are made from. The same pack brought in
-    /// again after a quit cut it short finds its copies by them. On a thread: a pack has thousands of
-    /// songs.
-    pub(crate) fn look_for_copies(&mut self, opened: &pack::Opened, same: Option<pack::Same>) {
-        if same == Some(pack::Same::KeepBoth) {
-            let (pack, copies) = copies_of(&opened.songs);
-            (self.pack, self.copies) = (Some(pack), copies);
-        }
+    /// Works out what the pack is known again by, whatever is done with the songs here already: once it
+    /// is in whole, nothing is kept of its being cut short before. And what the ids of its songs'
+    /// copies are made from, for Keep both: the same pack brought in again after a quit cut it short
+    /// finds its copies by them. On a thread: a pack has thousands of songs.
+    pub(crate) fn know_again(&mut self, opened: &pack::Opened) {
+        let (pack, copies) = copies_of(&opened.songs);
+        (self.pack, self.copies) = (Some(pack), copies);
     }
 
     /// The ids of the copies of the songs here already (`clash`): those of the first copy of the pack
