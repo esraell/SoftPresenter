@@ -225,7 +225,7 @@ const phBLeave = () => { const f = phBField(); if (f) f.blur(); };
 const phBTell = (w, found) => { const show = w && w.show; if (!show) return; w.show = null; show(found); }, phBDrop = () => phBTell(phBR().want, false);
 function phBAsk(ref, again = '', words = false, show = null) {
   if (again && $('hint')) $('hint').classList.remove('on');      // said on the page itself, not over the tabs as well
-  brNow.clicked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
+  brNow.clicked = brNow.asked = null; phBDrop(); const m = phBR(), w = m.want = { ref, again, words, show }; m.why = ''; phBSet(ref); phBRedraw();      // the field keeps the keyboard until something is found: in a look-up that fails, ← then moves in what was typed and not on the screens
   setTimeout(() => { if (m.want !== w) return; m.want = null; phBTell(w, false); phBSay(m, NO_ANSWER_SAID); phBRedraw(); }, NO_ANSWER);
   phBSend(m);
 }

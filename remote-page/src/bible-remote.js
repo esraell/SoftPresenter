@@ -13,8 +13,9 @@
 // chapter: what the passage is read in, as bible text gave it. hist: the history as last read, or null; histFor: what was on
 // screen then. drawn: the passage last brought into view.
 // clicked: the verse the last plain click rang, for the click that puts it up; gone once anything else is looked up or it is up.
+// asked: the verse of the chapter last picked, while it is looked up, for an Enter pressed before the answer.
 // showed: the last click that put one up, so that the second click of a double-click there does nothing.
-const brNow = { clicked: null, showed: null, was: null, chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null, up: null, turned: 0, scrolled: 0 };
+const brNow = { clicked: null, asked: null, showed: null, was: null, chapter: null, hist: null, histWhy: '', histFor: null, adding: false, drawn: null, up: null, turned: 0, scrolled: 0 };
 
 /* ───────── what the app's replies say ───────── */
 // "John 3:16-18", "1. Samuel 3,1-5" → the book, the chapter and its verses; null for a passage over two chapters
@@ -92,7 +93,7 @@ const brOn = row => { const up = phBUp(); return !!up && row.slides.some(sl => b
 function brSpent(m) { const up = phBUp(), rose = !!up && up !== brNow.was; brNow.was = up; if (rose && m.picked) { const row = brRows().find(r => r.on); if (row && brOn(row)) m.picked = false; } }
 // Enter puts up the verse ringed. One picked here and still looked up goes up when it is answered, as by the second click (brShow): its words
 // are there to read already. A reference typed isn't: Enter before its answer puts nothing up.
-const brAwaits = () => { const w = phBR().want; return w && !w.words && !w.again && !w.show ? brRows().findIndex(r => brRef(r, r) === w.ref) : -1; };
+const brAwaits = () => { const w = phBR().want; return w && brNow.asked === w.ref && !w.again && !w.show ? brRows().findIndex(r => brRef(r, r) === w.ref) : -1; };
 const brAwaited = () => { const n = brAwaits(); return n < 0 ? null : document.querySelector(`#brBody [data-a="brVerse:${n}"]`); };
 function brEnter(e) {
   if ((e && e.repeat) || phBR().sent) return; if (phBRing()) return A.phBShow();
@@ -131,7 +132,7 @@ for (const how of ['wheel', 'touchmove', 'scroll']) document.addEventListener(ho
 function brClear() {
   const box = $('slides'), top = box && box.querySelector('.bn-top'), el = box && box.querySelector('#brBody .live'); if (!el || !top || pointerHeld || Date.now() - brNow.scrolled < 400) return;
   const r = el.getBoundingClientRect(), head = r.top - top.getBoundingClientRect().bottom - 8, foot = r.bottom - box.getBoundingClientRect().bottom + 44;
-  if (head < 0 || foot > 0) box.scrollTop += Math.min(head, foot);
+  if (head < 0 || foot > 0) box.scrollTop += head < 0 ? head : Math.min(head, foot);
 }
 // Left: the books, the passage's chapters and verses, as keys or as lists; or the passages that were on screen
 function brLeft() {
@@ -164,7 +165,7 @@ A.brBook = ([lang, n]) => phBAsk(`${brNames(lang)[+n]} 1`);
 A.brChapter = ([c]) => { const p = phBR().found && brPlace(phBR().found.passage); if (p) phBAsk(`${p.book} ${c}`); };
 // A verse is looked up, for the mark Show sends; with Shift, the passage from the one open to it
 A.brPick = ([n], el, ev) => { const rows = brRows(), k = +n; if (!rows[k]) return;
-  const at = rows.findIndex(r => r.on), shift = !!(ev && ev.shiftKey) && at >= 0; phBAsk(brRef(rows[shift ? Math.min(at, k) : k], rows[shift ? Math.max(at, k) : k])); };
+  const at = rows.findIndex(r => r.on), shift = !!(ev && ev.shiftKey) && at >= 0, ref = brRef(rows[shift ? Math.min(at, k) : k], rows[shift ? Math.max(at, k) : k]); phBAsk(ref); brNow.asked = ref; };
 // What a press was, for a click that changes the screens: begun on the verse, not dragged, not held longer than the app takes for a
 // click, no menu open over the page (the click closes that), and not the one that brought the window to the front.
 // A finger or a pen wobbles more than a mouse, so it has more room (still, touch: pixels).
@@ -185,7 +186,7 @@ A.brVerse = ([n], el, ev) => {
   if (showed && at - showed.at <= BR_CLICK.within && Math.hypot(ev.clientX - showed.x, ev.clientY - showed.y) <= brPress.still) return;
   const ref = brRef(row, row), again = before === ref && (m.want ? m.want.ref === ref : phBRing() && m.found.ref === ref);
   if (brOneClick() || again) { brNow.showed = { at, x: ev.clientX, y: ev.clientY }; return brShow(row, ref, at); }
-  phBAsk(ref); brNow.clicked = ref;
+  phBAsk(ref); brNow.clicked = brNow.asked = ref;
 };
 // The verse clicked goes up by the mark of its own look-up, and only when that brings the words that were clicked. Read otherwise by
 // now, it is shown here to be read, and has its ring a moment later.
