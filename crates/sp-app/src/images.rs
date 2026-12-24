@@ -13,12 +13,15 @@ pub(crate) fn folder() -> Option<PathBuf> {
 /// Where a picture object's file is: a whole path as it is; `Media/<name>` in the library's
 /// Media folder (a video brought in by a song pack); otherwise a name in the Images folder. A
 /// name that would climb out of those folders (`..`) is nothing.
+///
+/// `/Users/...` is a whole path on Windows too, though it has no drive and so isn't absolute there:
+/// a library brought over from a Mac names files so, and they are missing, not nothing.
 pub fn resolve(file: &str) -> Option<PathBuf> {
     let path = Path::new(file);
     if file.is_empty() {
         return None;
     }
-    if path.is_absolute() {
+    if path.has_root() {
         return Some(path.to_path_buf());
     }
     if !path.components().all(|part| matches!(part, std::path::Component::Normal(_))) {
@@ -569,6 +572,11 @@ mod tests {
         // A whole path as each system writes one.
         let whole = if cfg!(windows) { r"C:\pictures\logo.png" } else { "/pictures/logo.png" };
         assert_eq!(resolve(whole), Some(PathBuf::from(whole)));
+        // And as a Mac writes one, on every system.
+        for whole in ["/Users/Anna/Pictures/Waves.mp4", "/pictures/logo.png"] {
+            assert_eq!(resolve(whole), Some(PathBuf::from(whole)));
+        }
+        assert_eq!(resolve("../logo.png"), None);
         if let Some(found) = resolve("abc.png") {
             assert!(found.ends_with("Images/abc.png"), "{found:?}");
         }
