@@ -18677,8 +18677,8 @@ fn a_media_playlist_whose_picture_is_refused_doesnt_take_the_place_of_one_asked_
     copy.quit().assert_clean(&run);
 }
 
-/// A video goes up while its still is being read. Its file turns out to be missing, so it is taken off,
-/// and a picture asked for since still comes.
+/// A video goes up while its still is being read. Its file turns out to be missing before it has given a
+/// picture, so it is taken off, and a picture asked for since still comes.
 #[test]
 fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_missing() {
     // (Windows doesn't let a file go that is being played.)
@@ -18692,7 +18692,12 @@ fn a_picture_asked_for_still_comes_when_the_video_before_it_is_taken_off_as_miss
     copy.ok(&["media", "add", &video.to_string_lossy()]);
     copy.quit().assert_clean(&run);
     write_png(&run.file("Slow.png"), [30, 90, 200]);
-    let aids = [("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"), ("SOFTPRESENTER_VIDEO_WAIT", "60000")];
+    // (The video is held back, as one that has given a picture stays up.)
+    let aids = [
+        ("SOFTPRESENTER_SLOW_PICTURES", "15000:Slow"),
+        ("SOFTPRESENTER_VIDEO_WAIT", "60000"),
+        ("SOFTPRESENTER_VIDEO_OPEN_SLOW", "600000@grey"),
+    ];
     let copy = run.start(&aids);
     copy.ok(&["media", "show", "Slow grey"]);
     std::thread::scope(|scope| {
