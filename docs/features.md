@@ -3784,7 +3784,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **A test picture for walls.** Any screen, audience or stage, can show a picture made for
   lining up an LED wall, drawn at the screen's own size and never as a slide: its outermost
   pixels as a white line, a cross through the exact middle, numbered squares counted from the top
-  left, a circle that must look round, eleven steps of grey, lines one pixel wide (they blur if
+  left (nothing but the moving bar covers a number, so a faulty panel can be named by it), a circle that must look round, eleven steps of grey, lines one pixel wide (they blur if
   anything on the way scales the picture), a bar that moves eight pixels at each refresh of a
   60 Hz display, and the screen's name, size and refresh (with a part of a display, the
   display's size too). **Test picture: On this screen** in the screen's own settings puts it on
