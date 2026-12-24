@@ -1376,7 +1376,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   `ffmpeg.exe` and `ffprobe.exe`); where it doesn't, it copies the two programs there from
   beside the program when they are the app's own (with FFmpeg's licence and the note of its
   source from `Licences`), with no network; or else fetches the same build, the zip the
-  project's release `ffmpeg-windows-9.0.2-2` publishes, refused unless it has the size and
+  project's release `ffmpeg-windows-9.0.2-3` publishes, refused unless it has the size and
   SHA-256 the app was built with, of which only its five files are unpacked. Once checked, that
   folder is where FFmpeg is looked for first; then beside the program, then the search path.
   Nothing is ever written beside the program. An older FFmpeg in that folder that is in use just
