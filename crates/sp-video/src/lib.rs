@@ -88,6 +88,8 @@ pub use pace::{Behind, PaceMinute, Taken, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
+#[cfg(any(target_os = "macos", test))]
+mod stand;
 
 /// A testing switch's value (`SOFTPRESENTER_…`), honoured only in a test copy: one started with a
 /// data folder of its own (`SOFTPRESENTER_DATA`), so a switch left set on a church's computer
@@ -1806,6 +1808,10 @@ impl Player {
         self.finish_opening();
         if self.engine.gave_picture() && self.engine.problem().is_none() {
             self.reached = Some(self.position());
+        }
+        #[cfg(target_os = "macos")]
+        if let Engine::System(player) = &mut self.engine {
+            player.notice_standing(&self.path);
         }
         self.tell_fps();
         self.tick_pace(self.moving());
