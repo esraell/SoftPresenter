@@ -26,7 +26,7 @@
 //! documents whose countdown timer, and whose small picture, come before the picture filling the
 //! slide behind them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     Arrangement, Copyright, Group, ImageFit, Object, ObjectKind, Presentation, Reason, Rgba, Role, SLIDE_HEIGHT,
@@ -53,6 +53,13 @@ const MOST_TEXT_IN_BOXES: usize = 4 * 1024 * 1024;
 /// each time a group names one, so a small document could otherwise name its slides hundreds of
 /// thousands of times. A song has tens, a long presentation a few hundred.
 pub const MOST_PRO_SLIDES: usize = 2_000;
+/// The most slides read from one document, and the most groups and arrangements; any more are
+/// counted and left out.
+const MOST_READ: usize = 20_000;
+/// The most text, in bytes, in the slides made from one document: each slide made has its own
+/// copy of its words, notes and names, however often one slide is named. Over it, the document
+/// is refused before any slide is made, as a small one could otherwise fill the memory.
+const MOST_TEXT: usize = 64 * 1024 * 1024;
 
 /// One field of a Protocol Buffers message: its number and its value.
 enum Value<'a> {
@@ -211,6 +218,21 @@ struct Cue {
     left_out: ProLeftOut,
 }
 
+impl Cue {
+    /// How much text, in bytes, a slide made from it has a copy of.
+    fn text_bytes(&self) -> usize {
+        let names = |media: &ProMedia| media.names.iter().map(String::len).sum::<usize>();
+        let words: usize = self.words.iter().map(|words| words.text.len()).sum();
+        let said: usize = [&self.label, &self.notes].into_iter().flatten().map(String::len).sum();
+        let boxes = self.boxes.iter().map(|(shows, _)| match shows {
+            ProShows::Media(media) => names(media),
+            ProShows::Web(address) => address.len(),
+        });
+        let behind = self.media.iter().chain(&self.more_pictures).map(names);
+        words + said + behind.sum::<usize>() + boxes.sum::<usize>()
+    }
+}
+
 /// A picture or video a slide of a `.pro` document shows, as the document names its file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProMedia {
@@ -290,7 +312,7 @@ pub struct ProBox {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProCheck {
     /// Its text boxes besides the words, the translation and the reference, each a box at its
-    /// place.
+    /// place. One that stands on several slides counts on the first.
     pub text_boxes: usize,
     /// Its pictures besides the one behind it, each a box over the whole slide.
     pub pictures: usize,
@@ -360,7 +382,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         match number {
             3 => name = text_of(&value),
             10 => selected = first_text(bytes_of(&value), 1)?,
-            11 => {
+            11 if arrangements.len() < MOST_READ => {
                 let (mut id, mut arrangement_name, mut ids) = (String::new(), String::new(), Vec::new());
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -373,7 +395,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 passed.note(Part::Arrangement, bytes_of(&value));
                 arrangements.push((id, arrangement_name, ids));
             }
-            12 => {
+            12 if groups.len() < MOST_READ => {
                 let mut group = GroupRead::default();
                 for read in Fields::of(bytes_of(&value)) {
                     match read? {
@@ -395,7 +417,7 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 passed.note(Part::SlidesInGroup, bytes_of(&value));
                 groups.push(group);
             }
-            13 => {
+            13 if cue_order.len() < MOST_READ => {
                 let (id, cue) = read_cue(bytes_of(&value))?;
                 cue_order.push(id.clone());
                 // Two slides of one id: the last is the one its groups show.
@@ -417,7 +439,21 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
                 }
                 passed.note(Part::Copyright, bytes_of(&value));
             }
+            // Past the most read.
+            11 | 12 => passed.add(ProKind::Unknown, 1),
+            13 => passed.add(ProKind::SlidesCut, 1),
             _ => {}
+        }
+    }
+    // The slides to be made, as they are below: those the groups name, then those in no group.
+    let placed: HashSet<&String> = groups.iter().flat_map(|group| &group.cues).collect();
+    let named = groups.iter().flat_map(|group| &group.cues);
+    let loose = cue_order.iter().filter(|id| !placed.contains(id));
+    let mut text = 0;
+    for cue in named.chain(loose).filter_map(|id| cues.get(id)).take(MOST_PRO_SLIDES) {
+        text += cue.text_bytes();
+        if text > MOST_TEXT {
+            return Err(Reason::DocumentTooLarge);
         }
     }
     // Whether slides are switched on is written only for the ones that are, in some documents,
@@ -425,7 +461,6 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     let says = cues.values().any(|cue| cue.enabled.is_some());
     let mut song_groups = Vec::new();
     let mut group_ids: HashMap<String, Uuid> = HashMap::new();
-    let mut placed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let ranking = rank_positions(cues.values());
     let main_cyrillic = main_script(cues.values(), &ranking);
     // A document with no words anywhere is a presentation of what else its slides show: its
@@ -437,11 +472,17 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
     let mut to_check = Vec::new();
     // The boxes made so far, and the text in those that hold words.
     let (mut made_boxes, mut made_text) = (0, 0);
+    // Each further text with its place: one that stands on slide after slide (a hymn's number)
+    // is checked once, on the first.
+    let mut stood: HashSet<(String, [u32; 4])> = HashSet::new();
     let mut make_slide = |cue: &Cue| {
-        let (objects, further) =
-            if any_words { slide_objects(&cue.words, &ranking, main_cyrillic) } else { (Vec::new(), Vec::new()) };
-        let mut slide = Slide::new(objects);
         let mut left = cue.left_out;
+        let (objects, further) = if any_words {
+            slide_objects(&cue.words, &ranking, main_cyrillic, &mut left)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let mut slide = Slide::new(objects);
         let mut check = ProCheck::default();
         slide.label = cue.label.clone();
         slide.notes = cue.notes.clone();
@@ -483,7 +524,10 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
             }
             made_boxes += 1;
             made_text += words.text.len();
-            check.text_boxes += 1;
+            let place = [frame.x, frame.y, frame.w, frame.h].map(f32::to_bits);
+            if stood.insert((words.text.trim().to_owned(), place)) {
+                check.text_boxes += 1;
+            }
             slide.objects.push(words_at(words, frame, size));
         }
         if check != ProCheck::default() {
@@ -502,18 +546,17 @@ fn read(bytes: &[u8], file_title: &str) -> Result<ProDocument, Reason> {
         passed.add(ProKind::SlidesCut, there - slides.len());
         // Slides it names that the document doesn't have.
         passed.add(ProKind::Unknown, cue_ids.len() - there);
-        placed.extend(cue_ids.iter().cloned());
         if slides.is_empty() {
             continue;
         }
         // The colour the church gave the group, or the one its name has here.
-        let color = color.unwrap_or_else(|| group_color(name));
+        let color = color.filter(|color| !looks_red(*color)).unwrap_or_else(|| group_color(name));
         let group = Group { id: Uuid::new_v4(), name: name.clone(), color, slides };
         group_ids.insert(id.clone(), group.id);
         song_groups.push(group);
     }
     // Slides in no group, if a document has any, come last.
-    let loose: Vec<&Cue> = cue_order.iter().filter(|id| !placed.contains(*id)).filter_map(|id| cues.get(id)).collect();
+    let loose: Vec<&Cue> = cue_order.iter().filter(|id| !placed.contains(id)).filter_map(|id| cues.get(id)).collect();
     let room = loose.len().min(MOST_PRO_SLIDES - made);
     passed.add(ProKind::SlidesCut, loose.len() - room);
     let loose: Vec<Slide> = loose.into_iter().take(room).map(&mut make_slide).collect();
@@ -588,6 +631,20 @@ fn color_of(message: &[u8]) -> Option<Rgba> {
     }
     let [red, green, blue] = [parts[0], parts[1], parts[2]].map(|part| (part * 255.0).round() as u8);
     (parts[3] > 0.0).then(|| Rgba::rgb(red, green, blue))
+}
+
+/// Whether a colour is red to the eye, pinkish and orange reds too. In the app red means "on
+/// screen now" and nothing else, so no group has it.
+fn looks_red(color: Rgba) -> bool {
+    let [red, green, blue] = [color.r, color.g, color.b].map(f32::from);
+    let (most, least) = (red.max(green).max(blue), red.min(green).min(blue));
+    // Too grey to have a colour.
+    if most - least < most * 0.4 || most == 0.0 {
+        return false;
+    }
+    // Where it is on the wheel of colours, in degrees from pure red.
+    let turn = (green - blue) / (most - least) * 60.0;
+    red == most && (-30.0..=20.0).contains(&turn)
 }
 
 /// A text box besides a slide's words, at `frame`: its words in its own size of type, scaled as
@@ -690,11 +747,13 @@ fn ranked_words<'a>(boxes: &'a [TextBox], ranking: &[usize]) -> Vec<(usize, &'a 
 /// hold the two languages the other way round from the rest of the song (`main_cyrillic`), the
 /// words in the song's main language are still the main words. With them, the filled boxes that
 /// are none of these, in the document's order; not one that shows something else in place of its
-/// words, which would come in saying what it said on the day it was saved.
+/// words, which would come in saying what it said on the day it was saved. A second reference,
+/// and a box saying the same as one used (a copy for its shadow), are counted in `left`.
 fn slide_objects<'a>(
     boxes: &'a [TextBox],
     ranking: &[usize],
     main_cyrillic: Option<bool>,
+    left: &mut ProLeftOut,
 ) -> (Vec<Object>, Vec<&'a TextBox>) {
     let references: Vec<(usize, &str)> = boxes
         .iter()
@@ -723,9 +782,20 @@ fn slide_objects<'a>(
         used.push(*at);
         objects.push(Object::text(Role::reference(), reference.trim().to_owned()));
     }
-    let further =
-        boxes.iter().enumerate().filter(|(at, words)| !words.is_empty() && !words.linked && !used.contains(at));
-    (objects, further.map(|(_, words)| words).collect())
+    let mut further = Vec::new();
+    for (at, words) in boxes.iter().enumerate() {
+        if words.is_empty() || words.linked || used.contains(&at) {
+            continue;
+        }
+        if reference.is_some() && is_reference(&words.text) {
+            left.add(ProKind::MoreReferences, 1);
+        } else if used.iter().any(|&at| boxes[at].text.trim() == words.text.trim()) {
+            left.add(ProKind::RepeatedWords, 1);
+        } else {
+            further.push(words);
+        }
+    }
+    (objects, further)
 }
 
 /// True for words in Cyrillic letters.
@@ -1562,14 +1632,14 @@ mod tests {
             r"{\rtf1 \fs90 \u1055?\u1089? 132:3}",
         ];
         let doc = [field(12, &group("g", "", &["a"])), field(13, &cue("a", &boxes, "", true))].concat();
-        let song = read_pro_file(&doc, "x").unwrap();
-        let slide = &song.groups[0].slides[0];
+        let document = read_pro_document(&doc, "x").unwrap();
+        let slide = &document.song.groups[0].slides[0];
         assert_eq!(slide.text_for(&Role::primary()), Some("Свет"), "the larger type is the main words");
         assert_eq!(slide.text_for(&Role::translation()), Some("Let your light shine"));
         assert_eq!(slide.text_for(&Role::reference()), Some("Пс 132:3"), "the reference in the main words' script");
-        assert_eq!(slide.objects.len(), 4, "the empty box is left out");
-        assert_eq!(slide.objects[3].as_text(), Some("Psalm 133:3"), "the other reference is a box of its own");
-        assert_eq!(slide.objects[3].role, None);
+        assert_eq!(slide.objects.len(), 3, "neither the empty box nor the other reference");
+        assert_eq!(document.left_out.count(ProKind::MoreReferences), 1, "which is counted");
+        assert!(document.to_check.is_empty(), "and there is nothing to check");
     }
 
     #[test]
@@ -1848,6 +1918,40 @@ mod tests {
         assert_eq!(left_out.count(ProKind::SlidesCut), 501, "and the slides past it are said");
     }
 
+    /// Each slide made has a copy of its words: a small document naming one long slide over and
+    /// over would fill the memory. It is refused before any slide is made.
+    #[test]
+    fn a_document_whose_slides_would_fill_the_memory_is_refused() {
+        let long = format!(r"{{\rtf1 {}}}", "a".repeat(1024 * 1024));
+        let naming = |times: usize| {
+            [field(12, &group("g", "Verse", &vec!["a"; times])), field(13, &cue("a", &[long.as_str()], "", true))]
+                .concat()
+        };
+        assert_eq!(read_pro_document(&naming(MOST_PRO_SLIDES), "x").err(), Some(Reason::DocumentTooLarge));
+        assert_eq!(read_pro_document(&naming(2), "x").unwrap().song.slide_count(), 2);
+        assert!(read_pro_document(&document(), "x").is_ok());
+        // The names of what it shows count too.
+        let address = format!("https://example.org/{}", "a".repeat(1024 * 1024));
+        let boxes = [
+            field(12, &group("g", "Verse", &["a"; MOST_PRO_SLIDES])),
+            field(13, &cue_showing("a", "Words", &[media_action(&address, "", Some(false))])),
+        ]
+        .concat();
+        assert_eq!(read_pro_document(&boxes, "x").err(), Some(Reason::DocumentTooLarge));
+    }
+
+    #[test]
+    fn slides_past_the_most_read_are_not_read() {
+        let ids: Vec<String> = (0..=MOST_READ).map(|n| n.to_string()).collect();
+        let mut doc = field(12, &group("g", "Verse", &[ids[0].as_str(), ids[MOST_READ].as_str()]));
+        for id in &ids {
+            doc.extend(field(13, &cue(id, &[r"{\rtf1 Words}"], "", true)));
+        }
+        let document = read_pro_document(&doc, "x").unwrap();
+        assert_eq!(document.left_out.count(ProKind::SlidesCut), 1, "and it is counted");
+        assert_eq!(document.song.groups[0].slides.len(), 1, "the group's second slide is the one past the most");
+    }
+
     #[test]
     fn a_group_has_the_colour_the_document_gives_it_or_its_names() {
         let coloured = |id: &str, colour: &[u8]| {
@@ -1859,14 +1963,56 @@ mod tests {
             coloured("h", &[]),
             field(12, &group("i", "Chorus", &["a"])),
             // Out of range, and no number at all.
-            coloured("j", &[float(1, 7.0), float(2, f32::NAN), float(3, -2.0), float(4, 1.0)].concat()),
+            coloured("j", &[float(1, -7.0), float(2, f32::NAN), float(3, 2.0), float(4, 1.0)].concat()),
+            // Red, and a pinkish red.
+            coloured("k", &[float(1, 1.0), float(4, 1.0)].concat()),
+            coloured("l", &[float(1, 0.8), float(3, 0.3), float(4, 1.0)].concat()),
             field(13, &cue("a", &[r"{\rtf1 Shine on}"], "", true)),
         ]
         .concat();
         let song = read_pro_file(&doc, "x").unwrap();
         let colours: Vec<Rgba> = song.groups.iter().map(|group| group.color).collect();
         let named = group_color("Chorus");
-        assert_eq!(colours, [Rgba::rgb(255, 128, 0), named, named, Rgba::rgb(255, 0, 0)]);
+        assert_eq!(colours, [Rgba::rgb(255, 128, 0), named, named, Rgba::rgb(0, 0, 255), named, named]);
+    }
+
+    /// Red means "on screen now": no name's own colour is taken for it, and dark and light reds are.
+    #[test]
+    fn reds_are_told_from_the_groups_own_colours() {
+        for name in ["", "Verse", "Chorus", "Bridge", "Pre-Chorus", "Intro", "Ending", "Tag", "Vamp", "Refrain"] {
+            assert!(!looks_red(group_color(name)), "{name}");
+        }
+        for (r, g, b) in [(255, 0, 0), (90, 0, 10), (255, 110, 110), (230, 40, 90), (240, 60, 20)] {
+            assert!(looks_red(Rgba::rgb(r, g, b)), "{r} {g} {b}");
+        }
+        for (r, g, b) in [(0, 0, 0), (255, 255, 255), (130, 120, 120), (255, 160, 0), (220, 0, 220)] {
+            assert!(!looks_red(Rgba::rgb(r, g, b)), "{r} {g} {b}");
+        }
+    }
+
+    #[test]
+    fn a_line_on_every_slide_is_checked_once_and_a_copy_of_the_words_is_left_out() {
+        let slide = |id: &str, words: &str| {
+            let sized = |size: u32| format!(r"{{\rtf1 \fs{size} {words}}}");
+            let boxes = [
+                text_element(r"{\rtf1 \fs40 Hymn 12}", [0.0, 0.0, 300.0, 60.0]),
+                text_element(&sized(120), [0.0, 100.0, 1920.0, 400.0]),
+                text_element(r"{\rtf1 \fs100 Brilla}", [0.0, 500.0, 1920.0, 200.0]),
+                text_element(&sized(90), [4.0, 104.0, 1920.0, 400.0]),
+            ];
+            slide_of(id, &boxes, [1920.0, 1080.0], &[])
+        };
+        let doc = presentation_of("Song", &[("a", slide("a", "Shine on")), ("b", slide("b", "Shine again"))]);
+        let document = read_pro_document(&doc, "x").unwrap();
+        let slides: Vec<&Slide> = document.song.slides().map(|(_, slide)| slide).collect();
+        assert_eq!(slides.len(), 2);
+        for slide in &slides {
+            let further: Vec<&str> =
+                slide.objects.iter().filter(|o| o.role.is_none()).filter_map(Object::as_text).collect();
+            assert_eq!(further, ["Hymn 12"], "the line is on both, the copy of the words on neither");
+        }
+        assert_eq!(document.to_check, [(slides[0].id, ProCheck { text_boxes: 1, pictures: 0 })]);
+        assert_eq!(document.left_out.count(ProKind::RepeatedWords), 2);
     }
 
     #[test]
@@ -1927,8 +2073,9 @@ mod tests {
 
     #[test]
     fn boxes_and_words_past_the_most_are_cut_and_said() {
-        let line = text_element(r"{\rtf1 Shine on}", [0.0, 0.0, 100.0, 40.0]);
-        let doc = presentation_of("Song", &[("a", slide_of("a", &vec![line; 103], [1920.0, 1080.0], &[]))]);
+        let line = |n: usize| text_element(&format!(r"{{\rtf1 Shine on {n}}}"), [0.0, 0.0, 100.0, 40.0]);
+        let lines: Vec<Vec<u8>> = (0..103).map(line).collect();
+        let doc = presentation_of("Song", &[("a", slide_of("a", &lines, [1920.0, 1080.0], &[]))]);
         let document = read_pro_document(&doc, "x").unwrap();
         assert_eq!(document.song.groups[0].slides[0].objects.len(), MOST_BOXES_ON_A_SLIDE);
         assert_eq!(document.left_out.count(ProKind::BoxesCut), 3);
@@ -1937,7 +2084,8 @@ mod tests {
         let slide = cue("a", &[r"{\rtf1 \fs30 One}", r"{\rtf1 \fs20 Two}", &long], "", true);
         let doc = [field(12, &group("g", "", &["a"; 10])), field(13, &slide)].concat();
         let document = read_pro_document(&doc, "x").unwrap();
-        let further: usize = document.to_check.iter().map(|(_, check)| check.text_boxes).sum();
+        let objects = document.song.slides().flat_map(|(_, slide)| &slide.objects);
+        let further = objects.filter(|object| object.role.is_none()).count();
         assert_eq!((further, document.left_out.count(ProKind::BoxesCut)), (4, 6));
         assert_eq!(document.song.slide_count(), 10, "the words of every slide come");
     }

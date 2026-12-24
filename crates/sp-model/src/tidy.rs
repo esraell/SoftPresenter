@@ -640,7 +640,10 @@ fn tidy_slide(mut slide: Slide, chars: &mut CharFixes) -> (Vec<Slide>, Outcome) 
                 part.actions.clear();
                 part.macros.clear();
                 part.hot_key = None;
-                part.check = None;
+                // A box at a place of its own is on every part, so each needs the look.
+                if part.objects.iter().all(|object| object.role.is_some()) {
+                    part.check = None;
+                }
             }
             part.objects[*primary].set_text(&piece.join("\n"));
             if let (Some((at, _)), Some(theirs)) = (translation, &translated) {
@@ -729,6 +732,25 @@ mod tests {
             objects.push(Object::text(Role::translation(), translation));
         }
         Slide::new(objects)
+    }
+
+    /// The parts of a long slide with a box at a place of its own each have that box, so each
+    /// keeps the mark that says to look at it. A mark about the words alone stays on the first.
+    #[test]
+    fn a_long_slides_parts_keep_the_mark_when_a_box_of_its_own_is_on_each() {
+        let song = |further: bool| {
+            let mut long = slide("One\nTwo\n\nThree\nFour", None);
+            if further {
+                long.objects.push(Object { role: None, ..Object::text(Role::primary(), "Hymn 12") });
+            }
+            long.check = Some("Look".to_owned());
+            song_of(vec![long])
+        };
+        let marked = |song: &Presentation| -> Vec<bool> {
+            tidy_song(song, TidyOptions::default()).song.slides().map(|(_, slide)| slide.check.is_some()).collect()
+        };
+        assert_eq!(marked(&song(true)), [true, true]);
+        assert_eq!(marked(&song(false)), [true, false]);
     }
 
     // Titles and words below are made up for these tests.

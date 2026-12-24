@@ -593,8 +593,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   chosen), slide labels and notes, slides switched off, and its copyright details. A slide's
   text box in the largest type becomes the words, the next the translation, and a line such as
   "Psalm 133:3" the reference. Any other text box with words stays a box of its own, at its place and
-  in its size of type, whatever the theme, and the slide is marked Check, saying why. A group keeps
-  the colour it had. `.pro` files can also be dropped on the window or given to
+  in its size of type, whatever the theme, and the slide is marked Check, saying why (a line that
+  stands on slide after slide, on the first of them). A second reference, and a box that only repeats the
+  words, stay out. A group keeps the colour it had, unless that is a red, which here means "on screen
+  now": then it has the colour its name has. `.pro` files can also be dropped on the window or given to
   `sp song import`. Each slide also brings what the program that made it shows on it: the
   picture or video behind it goes into the media bin and the slide shows it (a video set to loop
   keeps looping), and a box filled with a picture or video, or a web page (https only), keeps

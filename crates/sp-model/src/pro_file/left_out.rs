@@ -37,6 +37,10 @@ pub enum ProKind {
     HiddenBoxes,
     /// A box that fills itself in: a clock, the next slide's words, a news feed.
     LinkedBoxes,
+    /// A line saying where a passage is from, besides the one that came in as the reference.
+    MoreReferences,
+    /// A box saying the same as the words that came in: a copy for their shadow, say.
+    RepeatedWords,
     /// A drawn shape.
     Shapes,
     /// How a box or slide looks besides its words: its colour, line, shadow, turn; and the colour
@@ -113,6 +117,8 @@ impl ProKind {
         ProKind::NoFile,
         ProKind::HiddenBoxes,
         ProKind::LinkedBoxes,
+        ProKind::MoreReferences,
+        ProKind::RepeatedWords,
         ProKind::Shapes,
         ProKind::BoxLooks,
         ProKind::TextLooks,
@@ -157,6 +163,8 @@ impl ProKind {
             ProKind::NoFile => "media-with-no-file",
             ProKind::HiddenBoxes => "hidden-boxes",
             ProKind::LinkedBoxes => "linked-boxes",
+            ProKind::MoreReferences => "more-references",
+            ProKind::RepeatedWords => "repeated-words",
             ProKind::Shapes => "shapes",
             ProKind::BoxLooks => "box-looks",
             ProKind::TextLooks => "text-looks",
@@ -522,6 +530,16 @@ mod tests {
                 element(drawn([field(13, &field(5, br"{\rtf1 Not shown}")), number(16, 1)].concat()))
             }
             ProKind::LinkedBoxes => element([empty_element(), field(6, &field(4, &[]))].concat()),
+            ProKind::MoreReferences => {
+                let line = |words: &str| worded(words, &[]);
+                let elements = vec![line(r"{\rtf1 \fs60 Psalm 133:3}"), line(r"{\rtf1 \fs60 Psalm 133:4}")];
+                Holds { elements, ..Holds::default() }
+            }
+            ProKind::RepeatedWords => {
+                let line = |words: &str| worded(words, &[]);
+                let elements = vec![line(r"{\rtf1 \fs80 Brilla}"), line(r"{\rtf1 \fs20 Shine on}")];
+                Holds { elements, ..Holds::default() }
+            }
             ProKind::Shapes => element(drawn(field(9, &[field(1, &float(1, 1.0)), number(4, 1)].concat()))),
             ProKind::BoxLooks => element(drawn(double(4, 30.0))),
             ProKind::TextLooks => element(worded(r"{\rtf1 \fs80 Brilla}", &field(3, &field(1, b"a font")))),
