@@ -30627,6 +30627,15 @@ fn a_phones_screen_is_a_video_input_that_only_a_person_shows() {
     let again = copy.ok(&["media", "input", "add", "AirPlay"]);
     assert!(again.text.contains("already"), "{}", again.text);
     assert_eq!(copy.ok(&["media"]).data.as_array().map_or(0, Vec::len), before + 1);
+    // Shown whole until the operator chooses, whose choice is kept.
+    let kept_fit = || {
+        let list = std::fs::read_to_string(run.data.join("media.json")).unwrap_or_default();
+        let list: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
+        list["ndi"][0]["fit"].as_str().unwrap_or("none").to_owned()
+    };
+    copy.wait_for("the new tile saved, shown whole", Duration::from_secs(10), |_| kept_fit() == "fit");
+    copy.ok(&["media", "set", "AirPlay", "scaling=fill"]);
+    copy.wait_for("the operator's choice saved", Duration::from_secs(10), |_| kept_fit() == "fill");
     // Nobody shows a screen: it says how to, and the screens are left alone.
     copy.refused(&["media", "show", "AirPlay"], "Screen Mirroring");
     assert!(copy.status()["media"].is_null());

@@ -12343,14 +12343,8 @@ impl App {
                 }
                 self.camera_chosen(&source);
                 // Made already set: its input chosen, and named after it.
-                let item = media::NdiEntry {
-                    id: Uuid::new_v4(),
-                    position: self.show.media().len(),
-                    settings: sp_model::NdiMedia { source: Some(source), ..sp_model::NdiMedia::default() },
-                    fit: sp_model::ImageFit::Fill,
-                    name: None,
-                }
-                .item();
+                let settings = sp_model::NdiMedia { source: Some(source), ..sp_model::NdiMedia::default() };
+                let item = MediaItem::ndi(Uuid::new_v4(), media::NdiEntry::usual_name(&settings), settings);
                 if let Some(running) = self.running.as_mut() {
                     let state = &mut running.home_state;
                     let shown = state.media_playlist_shown;

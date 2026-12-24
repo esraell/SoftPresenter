@@ -2143,8 +2143,8 @@ fn slide_area(screen: (u32, u32)) -> [u32; 4] {
 }
 
 /// Where a video behind the slide is shown on a screen, as the painter draws it there: on the
-/// slide, as it is fitted; on a screen the slide fills, over all of it, cut at its edges
-/// ([`sp_render::Placement`]).
+/// slide, as it is fitted; on a screen the slide fills, by the screen's own shape, cut at its
+/// edges ([`sp_render::Placement`]).
 fn video_place(
     video: (u32, u32),
     fit: sp_model::ImageFit,
@@ -2154,18 +2154,10 @@ fn video_place(
     if placement.placing.is_whole() {
         return sp_kms::plan::place(video, plane_fit(fit), slide_area(screen));
     }
-    let slide = placement.slide_area(screen.0, screen.1);
-    let over = match fit {
-        sp_model::ImageFit::Fill => placement.background_area(video, screen.0, screen.1)?,
-        sp_model::ImageFit::Stretch => slide,
-        sp_model::ImageFit::Fit => {
-            let (x, y, w, h) = slide;
-            let (video_w, video_h) = (f64::from(video.0.max(1)), f64::from(video.1.max(1)));
-            let scale = (w / video_w).min(h / video_h);
-            let (wide, tall) = (video_w * scale, video_h * scale);
-            (x + (w - wide) / 2.0, y + (h - tall) / 2.0, wide, tall)
-        }
-    };
+    // (One stretched is stretched over the slide.)
+    let over = placement
+        .background_area(video, fit, screen.0, screen.1)
+        .unwrap_or_else(|| placement.slide_area(screen.0, screen.1));
     sp_kms::plan::place_over(video, [over.0, over.1, over.2, over.3], screen)
 }
 
@@ -2643,6 +2635,17 @@ mod tests {
                 assert_eq!(placed.onto, [0, 0, screen.0, screen.1], "{screen:?} {keep:?}");
                 let own = video_place(screen, ImageFit::Fill, filled, screen).expect("placed");
                 assert_eq!(own.source, [0, 0, fixed(screen.0), fixed(screen.1)], "{screen:?} {keep:?}");
+                // Shown whole, none of it is cut off, upright or sideways.
+                for video in [(886, 1920), (1920, 886), (1440, 1080)] {
+                    let placed = video_place(video, ImageFit::Fit, filled, screen).expect("placed");
+                    let [x, y, w, h] = placed.onto;
+                    assert!(x + w <= screen.0 && y + h <= screen.1, "{video:?} {screen:?} {keep:?}");
+                    // (But for the part of a pixel its place is rounded by.)
+                    for (shown, all, on) in [(placed.source[2], video.0, w), (placed.source[3], video.1, h)] {
+                        let cut = 1.0 - f64::from(shown) / f64::from(fixed(all));
+                        assert!(cut * f64::from(on) <= 1.0, "{video:?} {screen:?} {keep:?}: {cut} of it is cut off");
+                    }
+                }
             }
         }
         // The top, the middle and the bottom of a wide wall's picture.

@@ -2749,7 +2749,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   a minute or two. With an AirPlay box on the screens the question says that the picture will show
   at once. Several devices can ask; the first allowed shows, and the others are turned away. The box holds
   the last picture for two seconds when the device goes, then fades, as an NDI Source box does;
-  a screen that isn't moving stays as it is. Fits as a picture does (Fit, Fill, Stretch).
+  a screen that isn't moving stays as it is. Fits as a picture does (Fit, Fill, Stretch). A new
+  box and a new tile show the device's screen whole, upright or sideways, and stay so when it is
+  turned; Scale to Fill is in the tile's menu, and what the operator chooses is kept.
   The device's **sound** plays on the computer's sound output, in step with the picture, while its
   box is on the audience's screens (a box on a stage screen alone is silent) or its tile is on the
   media layer; it stops when the slide goes or is cleared, or the device leaves. The tile has the
@@ -3752,7 +3754,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   wide screen, and Left, Middle or Right on a tall one. The slide is drawn at the screen's own
   size, never stretched. On a filled screen a background that covers its slide (the media layer's
   picture or video, an NDI source, a theme's or a slide's own background picture, the backdrop)
-  covers the screen's own shape instead, so one made as wide as the wall shows whole; the words
+  covers the screen's own shape instead, so one made as wide as the wall shows whole, and one that
+  is shown whole (Scale to Fit) is whole on the wall too, as large as fits; the words
   and everything else placed on the slide stay where the slide has them. The covered edges are
   counted from the slide's edges. The preview is that screen's own picture, with black beside it.
   A line says what the choice does on that very screen, and the little picture there has the

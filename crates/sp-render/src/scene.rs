@@ -75,18 +75,25 @@ impl Placement {
         cover(screen, (f64::from(SLIDE_WIDTH), f64::from(SLIDE_HEIGHT)), (keep, keep))
     }
 
-    /// Where a picture that fills the slide goes on a screen that is filled: over all of the
-    /// screen, whatever the picture's own shape, so one made as wide as the screen shows whole.
-    /// The part kept is the part of the slide that is kept. `None` where the slide is shown
-    /// whole, and such a picture fills the slide.
-    pub fn background_area(self, picture: (u32, u32), target_w: u32, target_h: u32) -> Option<Area> {
+    /// Where a picture behind the slide goes on a screen that is filled, by the screen's own
+    /// shape and not the slide's, which hangs over its edges. One that fills covers all of the
+    /// screen, so one made as wide as the screen shows whole; the part kept is the part of the
+    /// slide that is kept. One shown whole is as large as fits in the screen, in the middle.
+    /// `None` where it is placed on the slide: the slide is shown whole, or it is stretched to it.
+    pub fn background_area(self, picture: (u32, u32), fit: ImageFit, target_w: u32, target_h: u32) -> Option<Area> {
         let Placing::Fill(keep) = self.placing else { return None };
         let screen = self.screen_area(target_w, target_h);
+        let shape = (f64::from(picture.0), f64::from(picture.1));
+        match fit {
+            ImageFit::Fill => {}
+            ImageFit::Fit => return Some(inside(screen, shape)),
+            ImageFit::Stretch => return None,
+        }
         // The slide hangs over at the top and bottom of a wider screen, at the sides of a taller
         // one; the other way the picture is in the middle, as it is on the slide.
         let wider = screen.2 * f64::from(SLIDE_HEIGHT) >= screen.3 * f64::from(SLIDE_WIDTH);
         let keep = if wider { (Keep::Middle, keep) } else { (keep, Keep::Middle) };
-        Some(cover(screen, (f64::from(picture.0), f64::from(picture.1)), keep))
+        Some(cover(screen, shape, keep))
     }
 }
 
@@ -101,6 +108,17 @@ fn cover(over: Area, shape: (f64, f64), keep: (Keep, Keep)) -> Area {
     // As in `fit_rect`: the side that fits is the target's own, to the bit.
     let (w, h) = if tw * sh >= th * sw { (tw, tw * sh / sw) } else { (th * sw / sh, th) };
     (x + (tw - w) * keep.0.share(), y + (th - h) * keep.1.share(), w, h)
+}
+
+/// The largest rectangle of a shape inside `place`, in the middle of it.
+fn inside(place: Area, shape: (f64, f64)) -> Area {
+    let (x, y, tw, th) = place;
+    let (sw, sh) = shape;
+    if sw <= 0.0 || sh <= 0.0 {
+        return place;
+    }
+    let (w, h) = if tw * sh <= th * sw { (tw, tw * sh / sw) } else { (th * sw / sh, th) };
+    (x + (tw - w) / 2.0, y + (th - h) / 2.0, w, h)
 }
 
 /// What is on screen, bottom layer first. A layer that is `None` is clear.
@@ -384,8 +402,8 @@ fn draw_fitted(scene: &mut Scene, to_target: Affine, picture: &Picture, fit: Ima
     scene.pop_layer();
 }
 
-/// A picture behind the slide, as `fit` says: on the slide, but one that fills it fills a
-/// screen the slide fills, by the screen's own shape ([`Placement::background_area`]).
+/// A picture behind the slide, as `fit` says: on the slide, but on a screen the slide fills by
+/// the screen's own shape ([`Placement::background_area`]).
 fn draw_background(
     scene: &mut Scene,
     placement: Placement,
@@ -395,8 +413,7 @@ fn draw_background(
     target_h: u32,
 ) {
     let size = (picture.width(), picture.height());
-    let covering = placement.background_area(size, target_w, target_h).filter(|_| fit == ImageFit::Fill);
-    let Some((x, y, w, h)) = covering else {
+    let Some((x, y, w, h)) = placement.background_area(size, fit, target_w, target_h) else {
         return draw_fitted(scene, slide_to_target(placement, target_w, target_h), picture, fit);
     };
     scene.push_clip_layer(Fill::NonZero, Affine::IDENTITY, &rect_of(placement.screen_area(target_w, target_h)));
@@ -442,8 +459,8 @@ fn paint_theme_and_media(
     if let Some(source) = layers.ndi_media {
         let shown = crate::pictures::ndi_shown(source);
         let size = shown.picture.as_ref().map(|picture| (picture.width(), picture.height()));
-        let covering = size.and_then(|size| placement.background_area(size, target_w, target_h));
-        if let Some((x, y, w, h)) = covering.filter(|_| layers.media_fit == ImageFit::Fill) {
+        let place = size.and_then(|size| placement.background_area(size, layers.media_fit, target_w, target_h));
+        if let Some((x, y, w, h)) = place {
             // Its place is the picture's own shape, cut to the screen's edges.
             let rect = SlideRect { x: 0.0, y: 0.0, w: w as f32, h: h as f32 };
             let outline = (rect_of(placement.screen_area(target_w, target_h)) - Vec2::new(x, y)).to_path(0.1);
@@ -3193,7 +3210,9 @@ mod tests {
                 let placement = Placement { placing: Placing::Whole, screen };
                 assert_eq!(placement.slide_area(w, h), fit_rect(w, h), "{w}x{h}");
                 assert_eq!(placement.screen_area(w, h), (0.0, 0.0, f64::from(w), f64::from(h)));
-                assert_eq!(placement.background_area((4000, 300), w, h), None);
+                for fit in ImageFit::ALL {
+                    assert_eq!(placement.background_area((4000, 300), fit, w, h), None);
+                }
             }
         }
     }
@@ -3236,10 +3255,35 @@ mod tests {
             let placement = Placement { placing: Placing::Fill(keep), screen: None };
             for (w, h) in [(2432, 640), (3840, 1080), (256, 1152)] {
                 let whole = Some((0.0, 0.0, f64::from(w), f64::from(h)));
-                assert_eq!(placement.background_area((w, h), w, h), whole, "{w}x{h}");
-                assert_eq!(placement.background_area((w * 2, h * 2), w, h), whole, "{w}x{h} twice as fine");
-                assert_eq!(placement.background_area((1920, 1080), w, h), Some(placement.slide_area(w, h)));
+                let area = |picture| placement.background_area(picture, ImageFit::Fill, w, h);
+                assert_eq!(area((w, h)), whole, "{w}x{h}");
+                assert_eq!(area((w * 2, h * 2)), whole, "{w}x{h} twice as fine");
+                assert_eq!(area((1920, 1080)), Some(placement.slide_area(w, h)));
             }
+        }
+    }
+
+    /// Whichever part of the slide is kept: none of the picture is cut off, it keeps its shape,
+    /// is as large as fits, and is in the middle.
+    #[test]
+    fn a_picture_shown_whole_is_whole_on_a_filled_screen_of_any_shape() {
+        for keep in Keep::ALL {
+            let placement = Placement { placing: Placing::Fill(keep), screen: None };
+            for (w, h) in [(1920, 1080), (1920, 384), (2432, 640), (256, 1152)] {
+                for picture in [(886, 1920), (1920, 886), (1440, 1080), (1920, 1080)] {
+                    let what = format!("{picture:?} on {w}x{h} {keep:?}");
+                    let (x, y, wide, tall) = placement.background_area(picture, ImageFit::Fit, w, h).expect("placed");
+                    let (tw, th) = (f64::from(w), f64::from(h));
+                    assert!(x >= 0.0 && y >= 0.0 && x + wide <= tw + 1e-9 && y + tall <= th + 1e-9, "{what}");
+                    assert!((wide - tw).abs() < 1e-9 || (tall - th).abs() < 1e-9, "as large as fits: {what}");
+                    let shape = f64::from(picture.0) / f64::from(picture.1);
+                    assert!((wide / tall - shape).abs() < 1e-9, "its own shape: {what}");
+                    let middle = (x + wide / 2.0 - tw / 2.0, y + tall / 2.0 - th / 2.0);
+                    assert!(middle.0.abs() < 1e-9 && middle.1.abs() < 1e-9, "in the middle: {what}");
+                }
+            }
+            // One stretched over the slide goes with the slide.
+            assert_eq!(placement.background_area((886, 1920), ImageFit::Stretch, 1920, 384), None);
         }
     }
 
