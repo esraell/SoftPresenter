@@ -594,13 +594,25 @@
       state.itemPick = [key(2), key(3)]; s = await sent(() => line(M.item([key(2)]), 'Move 2 Down').f()); ok('two picked move together', words(s) === `playlist move #${uid(2)} #${uid(3)} to 3`);
       state.itemPick = [key(2), key(5)]; ok('two with others between them aren’t pushed together by one press', !line(M.item([key(2)]), 'Move 2')); state.itemPick = [];
       // dragging
-      const drop = (from, to, after) => listDrop({ what: 'moveItem', to, after }, { args: [from] });
+      const list = state.src.id, drop = (from, to, after) => listDrop({ what: 'moveItem', to, after }, { args: [from], list });
       s = await sent(() => drop(key(2), key(5), true)); ok('an item dragged down lands where the line showed', words(s) === `playlist move ${uid(2)} to 5`);
       s = await sent(() => drop(key(5), key(2), false)); ok('and up', words(s) === `playlist move ${uid(5)} to 2`);
-      s = await sent(() => listDrop({ what: 'mediaAfterItem', to: key(2) }, { args: [DOC.media[0].id] })); ok('a picture dropped on an item goes in after it', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3` && counts(s[0]) === 'playlist');
+      s = await sent(() => listDrop({ what: 'mediaAfterItem', to: key(2) }, { args: [DOC.media[0].id], list })); ok('a picture dropped on an item goes in after it', words(s) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3` && counts(s[0]) === 'playlist');
       { const row = q(`#left [data-drag="item:${key(5)}"]`), tile = q(`#slides [data-drag="slide:${HK()},1"]`), from = el => ({ ...dragOf(el), el }); if (row && tile) {
         dragging = from(q(`#left [data-drag="item:${key(2)}"]`)); const a = dropFor(row, { clientY: 0 }); dragging = from(q(`#slides [data-drag="slide:${HK()},0"]`)); const b = dropFor(tile, {}); dragging = null;
         ok('an item can be dropped among the items, and a slide nowhere: its order isn’t changed from here', !!a && a.what === 'moveItem' && b === null); } }
+      // the playlist changes at the computer during a drag: by the page's own drag and drop, as a hand does it
+      { const drag = async (from, onto, meanwhile) => { render(); const a = q(from), b = q(onto), r = b.getBoundingClientRect(), ev = (type, el, o) => el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom - 1, ...o }));
+          const i = got.length, r0 = refusals; ev('dragstart', a); const held = !!dragging; if (meanwhile) change(meanwhile); ev('dragover', b); ev('drop', b); ev('dragend', a); await wait(30); const out = { held, sent: got.slice(i), refused: refusals - r0, why: hint() }; change({ playlists: pls(), playlist: P }); await wait(30); return out; };
+        const row = n => `#left [data-drag="item:${key(n)}"]`, clip = `[data-drag="media:${DOC.media[0].id}"]`, no = r => r.held && !r.sent.length && r.refused === 1 && /changed since/.test(r.why), without = n => ({ playlist: { ...P, rev: 'e5', items: P.items.filter(i => i.uid !== uid(n)).map((i, k) => ({ ...i, item: k + 1 })) } });
+        const other = { playlists: pls().map(p => ({ ...p, front: p.number === 3 })), playlist: { ...P, name: 'Friday to Sunday, at 7', rev: 'f1', items: P.items.slice(0, 2) } };
+        if (!phApp()) { let r = await drag(row(2), row(5)); ok('nothing changed meanwhile: the drop sends its move', r.held && words(r.sent) === `playlist move ${uid(2)} to 5` && !r.refused);
+          ok('the item it is dropped on was taken out meanwhile: nothing is sent, and it says so', no(await drag(row(2), row(5), without(5))));
+          ok('nor when the dragged one was', no(await drag(row(2), row(5), without(2))));
+          ok('nor when another playlist is in front', no(await drag(row(1), row(2), other)));
+          r = await drag(clip, row(2)); ok('a picture dragged from the bin goes in after the item', r.held && words(r.sent) === `playlist media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num} at 3`);
+          ok('not when the item has gone', no(await drag(clip, row(2), without(2)))); ok('and never into another playlist put in front meanwhile', no(await drag(clip, row(2), other))); ok('nor onto a placeholder that has gone', no(await drag(clip, row(6), without(6)))); }
+        for (const what of ['findToItem', 'findInSlot']) { const i = got.length, r0 = refusals; listDrop({ what, to: 'ruGone' }, { args: ['song', HARB().song], list }); ok(`a found song dropped where nothing is any more goes nowhere (${what})`, got.length === i && refusals === r0 + 1); } }
       // adding, right after the open item
       state.openItem = key(2); ok('Add to Playlist offers what the app takes from here', M.addItem().filter(i => i.t).map(i => i.t).filter(x => x !== 'A media playlist').join('|') === 'A song…|A header…|A placeholder…|A picture or video');
       line(M.addItem(), 'A song').f(); await until(() => !!state.sheet); ok('a song is picked from the whole library', all('#pickList .rowbtn').length === REMOTE.library.songs.length && REMOTE.library.songs.length > 1 && !/0 slides/.test(q('#sheet').textContent));
@@ -615,7 +627,7 @@
       change({ playlists: pls(), playlist: P }); state.openItem = key(2);
       // a placeholder
       A.fillSlot([key(6)]); await until(() => !!state.sheet); s = await sent(() => click(all('#pickList .rowbtn').find(b => /Morning Hills/.test(b.textContent)))); ok('a placeholder is filled by its own id', words(s) === `playlist fill ${uid(6)} with ${P.items[2].id}` && counts(s[0]) === 'playlist');
-      s = await sent(() => listDrop({ what: 'mediaInSlot', id: key(6) }, { args: [DOC.media[0].id] })); ok('with a picture too', words(s) === `playlist fill ${uid(6)} with media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num}`);
+      s = await sent(() => listDrop({ what: 'mediaInSlot', id: key(6) }, { args: [DOC.media[0].id], list })); ok('with a picture too', words(s) === `playlist fill ${uid(6)} with media ${REMOTE.mediaById ? DOC.media[0].id : DOC.media[0].num}`);
       // taking out asks, since this page has no Undo
       s = await sent(() => line(M.item([key(3)]), 'Remove from Playlist').f()); ok('Remove asks first, naming the item', !s.length && !!state.sheet && /Morning Hills/.test(q('#sheet').textContent));
       s = await sent(() => click(button('Cancel'))); ok('Cancel sends nothing', !s.length && !state.sheet);
