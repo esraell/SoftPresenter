@@ -482,11 +482,14 @@ impl Writer {
 /// (`last_run::not_saved`), should the app be ended before it is written, until it is.
 #[derive(Default)]
 pub struct Slow {
+    /// Each with its name as the note has it (`last_run::in_a_line`), as those below.
     named: Vec<(PathBuf, String)>,
     /// Those that could be saved nowhere ([`Slow::lost`]).
     lost: Vec<(PathBuf, String)>,
     /// Those of them there was no room to name.
     unsaid: Vec<PathBuf>,
+    /// Some of the user's own changes that wait aren't named, as far as is known.
+    unnamed: bool,
     /// What the songs an import brought are called together, while some wait that aren't named each.
     import: Option<&'static str>,
     /// What the user's own changes are called together, while there are some that aren't named each.
@@ -541,15 +544,14 @@ impl Slow {
             }
         }
         let some_left = |slow: &Slow, held: &[PathBuf]| !held.iter().all(|path| slow.names(path));
-        let of_own = some_left(self, &own);
+        self.unnamed = some_left(self, &own);
         let standing = self.standing.is_some_and(|(_, since)| now.duration_since(since) >= Slow::EVERY);
-        if standing && !of_own && own.len() + imported.len() <= Slow::MOST {
+        if standing && !self.unnamed && own.len() + imported.len() <= Slow::MOST {
             imported.iter().for_each(|path| _ = self.add(path, &name));
         }
-        let [import, others] = lines_for_many();
         let of_import = some_left(self, &imported);
-        stand_for(&mut self.import, of_import, import);
-        stand_for(&mut self.others, of_own || !self.unsaid.is_empty(), others);
+        stand_for(&mut self.import, of_import, lines_for_many()[0]);
+        self.say_others();
         if first
             && !self.named.is_empty()
             && let Some(at) = writer.at()
@@ -558,6 +560,12 @@ impl Slow {
             let more = writer.left().saturating_sub(1);
             crate::applog::problem("saving", &format!("quitting still waits for {name} and {more} more"));
         }
+    }
+
+    /// Names "other changes" while there are some that aren't named, waiting or saved nowhere.
+    fn say_others(&mut self) {
+        let needed = self.unnamed || !self.unsaid.is_empty();
+        stand_for(&mut self.others, needed, lines_for_many()[1]);
     }
 
     /// Whether this file is named.
@@ -573,7 +581,7 @@ impl Slow {
         if self.named.len() >= Slow::MOST {
             return false;
         }
-        let name = name(path);
+        let name = last_run::in_a_line(&name(path));
         let fits = last_run::not_saved(&name);
         if fits {
             self.named.push((path.to_path_buf(), name));
@@ -612,18 +620,22 @@ impl Slow {
     /// What was to be saved in `path` could be saved nowhere: named for the next start, and not taken
     /// back, but where a later save of it comes through ([`Slow::settled`]).
     pub fn lost(&mut self, path: &Path, name: &str) {
-        // What still waits makes room for it (the next look says so).
-        while !last_run::not_saved(name) {
-            let Some((_, waits)) = self.named.pop() else {
-                self.unsaid.push(path.to_path_buf());
-                stand_for(&mut self.others, true, lines_for_many()[1]);
-                break;
-            };
+        let name = last_run::in_a_line(name);
+        self.unsaid.retain(|unsaid| unsaid != path);
+        // What still waits makes room for it, "other changes" standing for that before it is taken back.
+        while !last_run::not_saved(&name) {
+            let waits = self.named.pop();
+            match &waits {
+                Some(_) => self.unnamed = true,
+                None => self.unsaid.push(path.to_path_buf()),
+            }
+            self.say_others();
+            let Some((_, waits)) = waits else { break };
             self.take_back(&waits);
         }
         self.named.retain(|(named, _)| named != path);
         if !self.lost.iter().any(|(lost, _)| lost == path) {
-            self.lost.push((path.to_path_buf(), name.to_owned()));
+            self.lost.push((path.to_path_buf(), name));
         }
     }
 
@@ -634,6 +646,7 @@ impl Slow {
             let (_, name) = self.lost.remove(at);
             self.take_back(&name);
         }
+        self.say_others();
     }
 
     /// Takes a name back, unless another file has it too: two songs may have one title.
@@ -1112,6 +1125,7 @@ mod tests {
     /// whose save failed for good keeps its name.
     #[test]
     fn a_quit_names_what_the_writer_still_holds_until_it_is_written() {
+        let _alone = last_run::alone();
         let dir = TempDir::new("slow-quit");
         let [stuck, behind, fails] =
             ["slow-stuck", "slow-behind", "slow-fails"].map(|name| dir.0.join(format!("{name}.sppres")));
@@ -1201,6 +1215,7 @@ mod tests {
     /// one of the import's own songs too; the import's songs only as the one import.
     #[test]
     fn a_quit_names_the_users_own_changes_behind_an_import_that_goes_on() {
+        let _alone = last_run::alone();
         let dir = TempDir::new("own-behind");
         let file = |name: &str| dir.0.join(format!("{name}.sppres"));
         let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -1234,6 +1249,7 @@ mod tests {
     /// named, also once all places are taken; one line stands for those there is no place for.
     #[test]
     fn a_quit_names_the_last_changes_behind_many_saves_and_the_rest_in_one_line() {
+        let _alone = last_run::alone();
         let dir = TempDir::new("many-own");
         let file = |name: &str| dir.0.join(format!("{name}.sppres"));
         let name = |path: &Path| path.file_stem().unwrap().to_string_lossy().into_owned();
@@ -1269,6 +1285,103 @@ mod tests {
         writer.drain();
         slow.look(&writer, since, name);
         assert!(named().is_empty() && slow.others.is_none() && slow.files().next().is_none());
+    }
+
+    /// Titles so long that there is room for a dozen: the last changes are named, and stay so while the
+    /// writer stands still, with one line for the rest. Two titles alike as far as the note has them are
+    /// one name there, which stays until both files are written.
+    #[test]
+    fn a_quit_names_what_it_can_of_long_titles_and_one_name_for_two_until_both_are_written() {
+        let _alone = last_run::alone();
+        let dir = TempDir::new("long-titles");
+        let words = "Господь ".repeat(38);
+        let name = |path: &Path| match path.file_stem().unwrap().to_string_lossy().into_owned() {
+            // (Alike but for their ends.)
+            twin if twin.starts_with("twin") => format!("long-twin {words}{twin}"),
+            other => format!("long-{other} {words}"),
+        };
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("long-")).collect() };
+        let writer = quiet();
+        // A save that stands still until it is answered.
+        let still = |stem: &str| {
+            let ((answer, answers), (began, begins)) = (mpsc::channel::<()>(), mpsc::channel::<()>());
+            let path = dir.0.join(format!("{stem}.sppres"));
+            writer.write(Save::new(path.clone(), Kind::Song, Guard::Any, move || {
+                let _ = began.send(());
+                let _ = answers.recv();
+                b"own".to_vec()
+            }));
+            (path, answer, begins)
+        };
+        let (_, first, _begins) = still("first");
+        for number in 0..18 {
+            let path = dir.0.join(format!("{number}.sppres"));
+            writer.write(Save::new(path, Kind::Song, Guard::Any, || b"own".to_vec()));
+        }
+        let twin = dir.0.join("twin-1.sppres");
+        writer.write(Save::new(twin.clone(), Kind::Song, Guard::Any, || b"own".to_vec()));
+        let (other_twin, last, last_begins) = still("twin-2");
+        let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
+        let mut slow = Slow::default();
+        let mut looks = Vec::new();
+        for _ in 0..2 {
+            slow.look(&writer, since, name);
+            looks.push((named(), slow.others.is_some(), slow.names(&twin) && slow.names(&other_twin)));
+            std::thread::sleep(Slow::EVERY + Duration::from_millis(50));
+        }
+        // All but the other twin are written.
+        drop(first);
+        last_begins.recv().unwrap();
+        slow.look(&writer, since, name);
+        let (one_left, others) = (named(), slow.others.is_some());
+        drop(last);
+        writer.drain();
+        slow.look(&writer, since, name);
+        let twins = last_run::in_a_line(&name(&twin));
+        for (names, others, both) in &looks {
+            assert_eq!(names.first(), Some(&twins), "the last change");
+            assert!(names.len() > 5 && names.len() < 19 && *others && *both, "{names:?}");
+        }
+        // (One more may have found room, where another test's name went.)
+        assert!(looks[1].0.starts_with(&looks[0].0), "{looks:?}");
+        assert_eq!((one_left, others), (vec![twins], false), "the other twin still waits");
+        assert!(named().is_empty() && slow.others.is_none());
+    }
+
+    /// A change that could be saved nowhere takes the room of those that only wait: "other changes" stands
+    /// for them at once, and for those saved nowhere there is no room for either, until these are saved.
+    #[test]
+    fn a_change_saved_nowhere_is_named_before_those_that_wait_and_none_goes_unsaid() {
+        let _alone = last_run::alone();
+        let file = |number: usize| PathBuf::from(format!("{number}.sppres"));
+        let title = |number: usize| format!("long-{number} {}", "Господь ".repeat(38));
+        let named =
+            || -> Vec<String> { last_run::lost().into_iter().filter(|name| name.starts_with("long-")).collect() };
+        let mut slow = Slow::default();
+        // Filled with long titles, then to the brim with short ones.
+        let mut waiting = 0;
+        for long in [true, false] {
+            while slow.add(&file(waiting), |_| if long { title(waiting) } else { format!("long-{waiting}") }) {
+                waiting += 1;
+            }
+        }
+        let full = (slow.others.is_none(), waiting < Slow::MOST);
+        slow.lost(&file(100), &title(100));
+        let (one, said) = (named(), slow.others.is_some());
+        for number in 101..120 {
+            slow.lost(&file(number), &title(number));
+        }
+        let unsaid = (slow.unsaid.len(), slow.named.len());
+        // Nothing waits any more; then each is saved after all.
+        let since = Instant::now().checked_sub(LEAVE_WITHIN).expect("the computer has run for longer");
+        slow.look(&quiet(), since, |_| String::new());
+        let still_said = slow.others.is_some();
+        (100..120).for_each(|number| slow.settled(&file(number)));
+        assert_eq!(full, (true, true));
+        assert!(one.contains(&last_run::in_a_line(&title(100))) && said, "{one:?}");
+        assert!(unsaid.0 > 0 && unsaid.1 == 0 && still_said, "{unsaid:?}");
+        assert!(named().is_empty() && slow.others.is_none(), "without another look");
     }
 
     /// A change that takes the place of an import's save still waiting is the user's.

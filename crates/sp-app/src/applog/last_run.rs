@@ -231,9 +231,10 @@ pub fn saved(name: &str) {
     }
 }
 
-/// A name as the file has it.
-fn in_a_line(name: &str) -> String {
-    name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect()
+/// A name as the file has it, the same when it is one already: two long titles may have one.
+pub fn in_a_line(name: &str) -> String {
+    let start: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
+    start.trim_end().to_owned()
 }
 
 /// Adds a line to this run's file, if it is held.
@@ -241,6 +242,13 @@ fn note(line: &str) {
     if let Some((file, _)) = HELD.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         add(file, line);
     }
+}
+
+/// For a test that names more than a few, or minds how many fit: one at a time.
+#[cfg(test)]
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// What [`not_saved`] was told so far.
