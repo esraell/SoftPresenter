@@ -4250,6 +4250,50 @@ fn a_video_the_system_has_no_decoder_for_is_played_with_ffmpeg() {
     copy.quit().assert_clean(&run);
 }
 
+/// On a Mac, one video after another started through `sp`, with nobody at the mouse or the keyboard,
+/// doesn't keep every player the system made for them. The system lets go of some things only as it
+/// handles an event (the mouse, a key), and with none 160 finished players of 200 were still in
+/// memory. (An event of the system's own, just before the last video, would hide the fault.)
+#[cfg(target_os = "macos")]
+#[test]
+fn finished_videos_leave_no_players_behind_with_nobody_at_the_computer() {
+    let name = "finished_videos_leave_no_players_behind_with_nobody_at_the_computer";
+    let Some(run) = Run::new(name) else { return };
+    let Some(video) = small_video(&run, name, "Bars.mp4") else { return };
+    const STARTS: usize = 30;
+    // The one just made, and a few the system hasn't quite finished with.
+    const MOST_IN_MEMORY: usize = 6;
+    // Testing aid: SOFTPRESENTER_COUNT_PLAYERS says in the log, as each player is made, how many of
+    // those made so far are in memory.
+    let copy = run.start(&[("SOFTPRESENTER_COUNT_PLAYERS", "1")]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    bin_read(&run);
+    for start in 1..=STARTS {
+        copy.ok(&["media", "show", "bars"]);
+        wait_until(&run, "the system's player made", Duration::from_secs(10), || {
+            players_in_memory(&run.log()).len() >= start
+        });
+        copy.ok(&["clear", "media"]);
+    }
+    let counted = players_in_memory(&run.log());
+    say(&format!("{name}: players in memory as each was made: {counted:?}"));
+    assert!(
+        counted.last().is_some_and(|last| *last <= MOST_IN_MEMORY),
+        "finished players stayed in memory; as each was made there were {counted:?}{}",
+        run.context()
+    );
+    // It quits cleanly with a player only just let go.
+    copy.quit().assert_clean(&run);
+}
+
+/// How many of the system's players were in memory as each was made, as the log says with
+/// `SOFTPRESENTER_COUNT_PLAYERS`.
+#[cfg(target_os = "macos")]
+fn players_in_memory(log: &str) -> Vec<usize> {
+    let counts = log.lines().filter_map(|line| line.split_once(" of the system's players made, "));
+    counts.filter_map(|(_, rest)| rest.split_once(" in memory")?.0.parse().ok()).collect()
+}
+
 /// On a Mac, a video whose sound the system can't play (it would play silently, with nothing said) is
 /// played with FFmpeg, sound and pictures both; one with a sound track it does play, or none, stays with
 /// the system's player.

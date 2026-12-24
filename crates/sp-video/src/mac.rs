@@ -11,12 +11,13 @@ pub use drag::{DragOffer, drag_offer};
 pub use gpu::{GpuImport, GpuNext};
 pub use measure::{decode_speed, ffmpeg_plays_its_sound, sound_plays};
 
+use std::cell::RefCell;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, MainThreadMarker};
 use objc2_av_foundation::{
@@ -701,6 +702,25 @@ impl OutputWait {
     }
 }
 
+/// Testing aid: SOFTPRESENTER_COUNT_PLAYERS=1 says in the log, as each of the system's players is
+/// made, how many have been and how many of those are still in memory, this one with them. The
+/// app lets go of a player as its video goes, but the player stays for as long as anything else
+/// holds it, the system included.
+fn count_players(made: &Retained<AVPlayer>) -> Option<String> {
+    thread_local! {
+        /// How many have been made, and those not yet seen gone. (Players live on the main thread.)
+        static PLAYERS: RefCell<(usize, Vec<Weak<AVPlayer>>)> = const { RefCell::new((0, Vec::new())) };
+    }
+    crate::testing_aid("SOFTPRESENTER_COUNT_PLAYERS")?;
+    let (count, living) = PLAYERS.with_borrow_mut(|(count, living)| {
+        *count += 1;
+        living.push(Weak::from_retained(made));
+        living.retain(|player| player.load().is_some());
+        (*count, living.len())
+    });
+    Some(format!("Testing aid: {count} of the system's players made, {living} in memory"))
+}
+
 /// A picture's time in the video, and when it was due on screen (see [`crate::pace`]).
 type Due = Option<(f64, Instant)>;
 
@@ -761,6 +781,7 @@ impl Player {
         let sound = crate::sound::listened().then(|| tap::Tapped::attach(&item)).flatten();
         // SAFETY: made on the main thread with a live item.
         let player = unsafe { AVPlayer::playerWithPlayerItem(Some(&item), mtm) };
+        let notes = count_players(&player).into_iter().collect();
         // At the end the player stays where it is, so it can be looped or left on its last picture.
         // SAFETY: a plain setter on a live object.
         unsafe { player.setActionAtItemEnd(AVPlayerActionAtItemEnd::None) };
@@ -789,7 +810,7 @@ impl Player {
             gate: Gate::new(has_sound),
             waiting: None,
             name,
-            notes: Vec::new(),
+            notes,
         })
     }
 
