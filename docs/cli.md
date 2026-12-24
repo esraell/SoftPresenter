@@ -2328,7 +2328,9 @@ follow rule's rows. The ATEM's page sends nothing to the switcher but its connec
 ## A Stream Deck
 
 A Stream Deck plugged into the computer SoftPresenter runs on (Linux, for now) can be lit and read
-by SoftPresenter itself. On a SoftPresenter Room box it is used at once; on any other computer it is
+by SoftPresenter itself. An account that isn't root needs
+[the udev rule](../packaging/linux/udev/70-softpresenter-streamdeck.rules), which the Linux package
+doesn't install yet. On a SoftPresenter Room box it is used at once; on any other computer it is
 left alone until someone switches it on, as another program may run it. Its keys are built from the show (Previous, Next, Clear, the props and
 the macros) until one is set, and then they are the church's own. Settings › Integrations ›
 Stream Deck shows the decks and their keys, and sends these same commands.
