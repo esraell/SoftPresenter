@@ -526,7 +526,7 @@ impl crate::App {
     /// the history being undone; else Undo Import, which leaves the history a step to redo. Songs it went
     /// over are as they were before again; `over`: those of them that nobody knows as they were. An
     /// import by hand comes off the playlist or out of the library it went into first, but for what is on
-    /// the screens.
+    /// the screens and what stays anyway.
     pub(crate) fn take_back_import(
         &mut self,
         whole: &Whole,
@@ -537,21 +537,35 @@ impl crate::App {
         let announced = self.announcing.as_ref().and_then(|on| on.song());
         let up: HashSet<usize> = self.show.live().map(|live| live.presentation).into_iter().chain(announced).collect();
         let Some(running) = self.running.as_ref() else { return Err(went_wrong()) };
-        let up_keys: Vec<String> = up.iter().filter_map(|at| running.home_state.song_keys.get(*at)).cloned().collect();
+        let state = &running.home_state;
+        let unsaved: HashSet<usize> = self.unsaved.iter().copied().collect();
+        let anyway = match &whole.by_hand {
+            Some(_) => whole.stay_anyway(&self.show, state, announced, |at| {
+                changed.contains(&at) || unsaved.contains(&at) || self.asked_or_held(at)
+            }),
+            None => Vec::new(),
+        };
+        let keep = up.iter().copied().chain(anyway.iter().map(|(at, _)| *at));
+        let keep: Vec<String> = keep.filter_map(|at| state.song_keys.get(at)).cloned().collect();
         let off = whole
             .by_hand
             .as_deref()
-            .and_then(|added| added.but_for(&up_keys))
+            .and_then(|added| added.but_for(&keep))
             .filter(|added| self.redo_file_import(added, false));
         let Some(running) = self.running.as_ref() else { return Err(went_wrong()) };
         let state = &running.home_state;
-        let unsaved: HashSet<usize> = self.unsaved.iter().copied().collect();
-        let (go, stay) = whole.judge(&self.show, state, announced, |at| {
+        let (go, mut stay) = whole.judge(&self.show, state, announced, |at| {
             changed.contains(&at) || unsaved.contains(&at) || self.asked_or_held(at)
         });
         let (again, as_they_are) = whole.judge_replaced(&self.show, state, announced, |at| {
             changed.contains(&at) || unsaved.contains(&at) || self.asked_or_held(at)
         });
+        // One kept in its playlist stays for what kept it, not for being there.
+        for (at, why) in &mut stay {
+            if let Some((_, first)) = anyway.iter().find(|(kept, _)| *kept == *at) {
+                *why = first.clone();
+            }
+        }
         let songs = self.show.presentations();
         let still_over: Vec<Replaced> =
             whole.replaced.iter().filter(|song| as_they_are.iter().any(|(at, _)| *at == song.at)).cloned().collect();
@@ -668,9 +682,10 @@ impl crate::App {
     }
 
     /// Puts back what was taken back of an import (Redo), into its libraries, made again if they went,
-    /// and its playlists, after the others.
-    pub(crate) fn put_import_back(&mut self, whole: &Whole) {
-        let Some(running) = self.running.as_ref() else { return };
+    /// and its playlists, after the others. False when the playlist or library an import by hand went into
+    /// has changed so much that they can't go there: its songs are in the library again.
+    pub(crate) fn put_import_back(&mut self, whole: &Whole) -> bool {
+        let Some(running) = self.running.as_ref() else { return false };
         // Only what went: a song that stayed is there, and its file is its own.
         let gone: HashSet<usize> = running.home_state.removed_songs.iter().copied().collect();
         let songs: Vec<usize> = whole.songs.iter().map(|song| song.at).filter(|at| gone.contains(at)).collect();
@@ -678,7 +693,7 @@ impl crate::App {
         let over: Vec<Replaced> = whole.replaced.iter().filter(as_it_was).cloned().collect();
         let onto = whole.by_hand.as_deref().filter(|added| !matches!(added, Added::AllSongs(_)));
         if songs.is_empty() && whole.lists.is_empty() && over.is_empty() && onto.is_none() {
-            return;
+            return true;
         }
         let back = whole.only(&songs, &running.home_state);
         if !songs.is_empty() {
@@ -694,14 +709,12 @@ impl crate::App {
         }
         if whole.by_hand.is_some() {
             // Onto the playlist or into the library it went into, after its songs are there.
-            if let Some(added) = onto {
-                self.redo_file_import(added, true);
-            }
-            return;
+            return onto.is_none_or(|added| self.redo_file_import(added, true));
         }
         let ids: Vec<Uuid> =
             back.songs.iter().map(|song| song.was.id).chain(over.iter().map(|song| song.now.id)).collect();
         self.note_in_report(whole.report, move |report| report.put_back(&ids));
+        true
     }
 
     /// Changes an import's report, as the card shows it and as it is kept.

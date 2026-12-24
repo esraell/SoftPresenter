@@ -12237,8 +12237,7 @@ impl App {
             && let file_import::Added::Whole(whole) = &**added
         {
             let done = if redo {
-                self.put_import_back(whole);
-                Ok(())
+                self.put_import_back(whole).then_some(()).ok_or_else(|| removed.changed_since())
             } else {
                 self.take_back_import(whole, &std::collections::HashSet::new(), Vec::new(), true).map(|went| {
                     self.with_state(|state| match &whole.by_hand {

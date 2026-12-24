@@ -669,8 +669,8 @@ pub(crate) enum Added {
 }
 
 impl Added {
-    /// What can come off the playlist or out of the library again while the songs `up` are on the
-    /// screens: those stay where they are. `None` for nothing.
+    /// What can come off the playlist or out of the library again but for these songs, which stay where
+    /// they are: they are on the screens, or stay in the library. `None` for nothing.
     pub(crate) fn but_for(&self, up: &[String]) -> Option<Added> {
         match self {
             Added::Playlist(items) => {

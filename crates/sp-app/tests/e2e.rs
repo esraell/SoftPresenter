@@ -27765,6 +27765,19 @@ fn undo_in_the_notice_of_an_import_into_a_playlist_takes_its_new_songs_too() {
     assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
     copy.ok(&["redo"]);
     assert_eq!((items(), new_here()), (whole.map(str::to_owned).to_vec(), 2));
+
+    // One that stays for another reason, here another playlist, keeps its place too.
+    copy.ok(&["clear", "all"]);
+    copy.ok(&["playlist", "new", "Evening"]);
+    copy.ok(&["playlist", "add", "Harbour", "to", "Evening"]);
+    copy.ok(&["undo"]);
+    assert_eq!((items(), new_here()), (["Opening", "Harbour"].map(str::to_owned).to_vec(), 1));
+    let said = copy.ok(&["notices"]).text;
+    assert!(said.contains("Harbour stays in your library") && said.contains("Evening"), "{said}");
+    // Its playlist renamed meanwhile, Redo has the songs again and says that they aren't in it.
+    copy.ok(&["playlist", "rename", "Sunday", "to", "Morning"]);
+    copy.refused(&["redo"], "has changed since");
+    assert_eq!(new_here(), 2);
     copy.quit().assert_clean(&run);
 }
 

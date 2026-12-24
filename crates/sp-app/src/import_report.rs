@@ -983,14 +983,48 @@ impl Whole {
         announced: Option<usize>,
         changed: impl Fn(usize) -> bool,
     ) -> (Vec<usize>, Vec<(usize, Stays)>) {
+        self.judged(show, state, announced, changed, false)
+    }
+
+    /// The songs of an import by hand that stay whether or not it can come off the playlist or out of the
+    /// library it went into, each with why: they keep their place there.
+    pub fn stay_anyway(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+    ) -> Vec<(usize, Stays)> {
+        self.judged(show, state, announced, changed, true).1
+    }
+
+    /// `off`: as if it was off the playlist or out of the library an import by hand went into.
+    fn judged(
+        &self,
+        show: &Show,
+        state: &HomeState,
+        announced: Option<usize>,
+        changed: impl Fn(usize) -> bool,
+        off: bool,
+    ) -> (Vec<usize>, Vec<(usize, Stays)>) {
         let songs = show.presentations();
         let finder = crate::studio::SongFinder::new(show, state);
-        let (playlists, titles) = in_playlists(&finder, state, &playlists_in::that_go(&state.services, &self.lists));
+        let went_into = self.by_hand.as_deref().filter(|_| off);
+        let mut but = playlists_in::that_go(&state.services, &self.lists);
+        if let Some(Added::Playlist(items)) = went_into {
+            but.push(items.playlist);
+        }
+        let (playlists, titles) = in_playlists(&finder, state, &but);
         let played = played(show, state, &finder);
         let mut own: HashMap<&str, HashSet<Uuid>> = HashMap::new();
         for library in &self.libraries {
             for key in &library.songs {
                 own.entry(key.as_str()).or_default().insert(library.id);
+            }
+        }
+        if let Some(Added::Library { id, songs }) = went_into {
+            for key in songs {
+                own.entry(key.as_str()).or_default().insert(*id);
             }
         }
         let mut others: HashMap<&str, &str> = HashMap::new();
@@ -1206,6 +1240,41 @@ pub(crate) mod tests {
         assert_eq!(go, [4, 5]);
         let sunday = || Stays::Playlist("Sunday".to_owned());
         assert_eq!(stay, [(1, sunday()), (2, sunday()), (3, Stays::Library("Hymns".to_owned()))]);
+    }
+
+    /// A song of an import by hand that stays for another reason than the playlist or library the import
+    /// went into is told beforehand, so that it keeps its place there.
+    #[test]
+    fn what_stays_anyway_is_told_apart_from_what_only_the_imports_own_list_holds() {
+        let (mut show, mut state, mut whole) = library();
+        let youth = whole.libraries.remove(0);
+        for at in 1..=5 {
+            let item = Item::song(state.song_keys[at].clone(), whole.songs[at - 1].was.title.clone());
+            state.services.list[0].items.push(item);
+        }
+        state.services.list[0].name = "Sunday".to_owned();
+        let changed = Presentation { title: "Harbour Lights".to_owned(), ..(*whole.songs[0].was).clone() };
+        show.replace_presentation(1, Arc::new(changed));
+        let anyway = |state: &HomeState, whole: &Whole| whole.stay_anyway(&show, state, None, |at| at == 4);
+        let changed = [(1, Stays::Changed), (4, Stays::Changed)];
+        // Into the library: the playlist holds them all.
+        whole.by_hand = Some(Box::new(Added::Library { id: youth.id, songs: youth.songs.clone() }));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        let items = std::mem::take(&mut state.services.list[0].items);
+        assert_eq!(anyway(&state, &whole), changed);
+        // Into the playlist: the library holds them all, until it is gone.
+        state.services.list[0].items = items;
+        whole.by_hand = Some(Box::new(Added::Playlist(crate::removed::RemovedItems {
+            playlist: 0,
+            name: "Sunday".to_owned(),
+            items: Vec::new(),
+            live_item: None,
+            chosen: None,
+        })));
+        assert_eq!(anyway(&state, &whole).len(), 5);
+        state.libraries.clear();
+        assert_eq!(anyway(&state, &whole), changed);
+        assert_eq!(judge(&show, &state, &whole).1.len(), 5, "once it can't come off, all stay");
     }
 
     #[test]

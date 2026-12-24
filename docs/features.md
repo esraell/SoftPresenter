@@ -810,8 +810,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   report: they come in at once and go where they were put. Their notice has See Songs too when two
   songs or more came, and that of File › Import has Undo until something else is changed. It takes back
   what the import brought, by the same rules: its new songs, and its items in the playlist or its songs
-  in the library they went into; what is on the screens stays there and keeps its place, and the notice
-  says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
+  in the library they went into; what is on the screens stays there, a song that stays keeps its place in
+  that playlist or library, and the notice says which songs stay and why. (Edit › Undo only takes them off that playlist or library; after an
   import into All Presentations it takes the songs, off the screens too.) An import of more than 30 songs
   into a playlist, which asks first, has no Undo in its notice. `sp songs find
   --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
