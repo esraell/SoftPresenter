@@ -834,15 +834,15 @@ mod tests {
         assert!(until(&mut gear, |_| desk.changes().contains(&mute(1, true))), "{:?}", desk.changes());
     }
 
-    /// The desk never answered for mic 1's mute, and says very late that it is open, which looks like
-    /// a hand on it. A camera cut to just then shuts mic 1: not yet, but once the desk no longer
+    /// The desk never answered for mic 2's mute, and says very late that it is open, which looks like
+    /// a hand on it. A camera cut to just then shuts mic 2: not yet, but once the desk no longer
     /// wins. Not if anybody moves the mic meanwhile, at the desk or here, or cuts to another camera,
     /// or turns the rule off; and a mic to be opened is never opened late.
     #[test]
     fn a_mic_that_perhaps_no_hand_opened_is_shut_once_the_desk_no_longer_wins() {
         for meanwhile in ["nothing", "at the desk", "here", "another camera", "rule off", "to be opened"] {
             let desk = idle_desk();
-            desk.desk().never_answers = vec![(0x00, 0x00)];
+            desk.desk().never_answers = vec![(0x00, 0x01)];
             let atem = switcher::Fake::start(switcher::studio(3));
             let mut gear = gear(Duration::from_millis(100));
             gear.mixer.settings.desk_wins_seconds = 2;
@@ -852,24 +852,24 @@ mod tests {
             gear.mixer_command_here(&words(&format!("mixer connect {}", desk.typed()))).expect("the desk");
             gear.atem_command(&words(&format!("atem connect {}", atem.address))).expect("the switcher");
             assert!(until(&mut gear, |gear| gear.mixer.holds() && gear.program() == Some(3)));
-            let mic = mixer::Strip::Input(1);
+            let mic = mixer::Strip::Input(2);
             assert_eq!(gear.mixer.muted(mic), None, "never answered for");
             let opened = meanwhile == "to be opened";
-            desk.change(0x00, 0x00, 0x00, u8::from(opened));
+            desk.change(0x00, 0x01, 0x00, u8::from(opened));
             assert!(until(&mut gear, |gear| gear.mixer.muted(mic) == Some(opened)), "{meanwhile}: heard");
-            let camera = if opened { 1 } else { 2 };
+            let camera = if opened { 2 } else { 1 };
             atem.push(&[switcher::program(0, camera)]);
             assert!(until(&mut gear, |_| desk.changes().len() == 2), "{meanwhile}: {:?}", desk.changes());
             let of_mic = |desk: &desk::Fake| -> Vec<_> {
-                desk.changes().into_iter().filter(|heard| [mute(1, true), mute(1, false)].contains(heard)).collect()
+                desk.changes().into_iter().filter(|heard| [mute(2, true), mute(2, false)].contains(heard)).collect()
             };
             assert_eq!(of_mic(&desk), vec![], "{meanwhile}: the desk wins");
             match meanwhile {
                 "at the desk" => {
-                    desk.change(0x00, 0x00, 0x00, 0x01);
-                    desk.change(0x00, 0x00, 0x00, 0x00);
+                    desk.change(0x00, 0x01, 0x00, 0x01);
+                    desk.change(0x00, 0x01, 0x00, 0x00);
                 }
-                "here" => drop(gear.mixer_command_here(&words("mixer unmute 1")).expect("unmute")),
+                "here" => drop(gear.mixer_command_here(&words("mixer unmute 2")).expect("unmute")),
                 "another camera" => atem.push(&[switcher::program(0, 7)]),
                 "rule off" => drop(gear.mixer_command_here(&words("mixer automation off")).expect("off")),
                 _ => {}
@@ -877,8 +877,8 @@ mod tests {
             past_two_seconds(&mut gear);
             let sent = match meanwhile {
                 // Once, never twice.
-                "nothing" => vec![mute(1, true)],
-                "here" => vec![mute(1, false)],
+                "nothing" => vec![mute(2, true)],
+                "here" => vec![mute(2, false)],
                 _ => vec![],
             };
             assert_eq!(of_mic(&desk), sent, "{meanwhile}");
