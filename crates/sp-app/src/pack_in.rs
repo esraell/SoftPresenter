@@ -137,6 +137,22 @@ impl Progress {
     pub(crate) fn here(&self) -> usize {
         self.came() + self.skipped.len()
     }
+
+    /// What its report says of one of this name that comes in no further.
+    pub(crate) fn cut_short(&self, name: &str) -> Brought {
+        let from = vec![(pack::shown(name), self.added.len())];
+        Brought { came: self.came(), from, stopped: true, ..Brought::default() }
+    }
+
+    /// What its report is made of, for whoever has the pack no more once a thread works on it
+    /// ([`crate::pack_keep::Copying`]); given back with [`Progress::gather_on`].
+    pub(crate) fn take_gathered(&mut self) -> Option<Gathered> {
+        self.gathered.take()
+    }
+
+    pub(crate) fn gather_on(&mut self, gathered: Option<Gathered>) {
+        self.gathered = gathered;
+    }
 }
 
 /// What a pack is known again by, and what the ids of its songs' copies are made from, by the songs'
@@ -263,14 +279,17 @@ impl App {
         applog::event("pack", &said);
         self.finish_job(job, Err(said));
         let name = waiting.opened.name.clone();
-        // What is in has its report all the same, as Find's import has when a quit cuts it short.
-        if let Some(gathered) = waiting.going.gathered.take() {
-            let from = vec![(pack::shown(&name), waiting.going.added.len())];
-            let brought = Brought { came: waiting.going.came(), from, stopped: true, ..Brought::default() };
-            self.end_gathering(gathered, &brought, &[], (0, 0));
-        }
+        self.pack_cut_short_is_in(waiting.going.take_gathered(), &waiting.going.cut_short(&name));
         waiting.give_up();
         Some(part_in(&name, came, all))
+    }
+
+    /// What is in of a pack that comes in no further has its report and its step to undo all the same, as
+    /// Find's import has when a quit cuts it short: Undo Import would take back the import before it.
+    pub(crate) fn pack_cut_short_is_in(&mut self, gathered: Option<Gathered>, brought: &Brought) {
+        if let Some(gathered) = gathered.filter(|_| brought.came > 0) {
+            self.end_gathering(gathered, brought, &[], (0, 0));
+        }
     }
 
     /// The app quits: the packs being opened, waiting for an answer or having their songs copied don't
@@ -294,6 +313,11 @@ impl App {
             applog::event("pack", &said);
             self.finish_job(Some(job), Err(said));
             lost.push(told);
+        }
+        // The songs of one whose others are being copied again.
+        let cut = self.packs_copying.iter_mut().filter_map(|copying| copying.gathered.take());
+        for (gathered, brought) in cut.collect::<Vec<_>>() {
+            self.pack_cut_short_is_in(Some(gathered), &brought);
         }
         lost
     }

@@ -2038,7 +2038,9 @@ fn the_docks_quit_waits_until_saves_that_stand_still_are_done() {
     change_what_stands_still(&run, &copy);
     // Asked to go while a reply waits for its save, the app sends it before it waits itself.
     std::thread::sleep(Duration::from_millis(27_500).saturating_sub(began.elapsed()));
+    let asked = Instant::now();
     let late = copy.ok(&["mixer", "name", "2", "Choir"]);
+    assert!(asked.elapsed() < Duration::from_secs(5), "at once: after {:?}{}", asked.elapsed(), run.context());
     assert_eq!(late.data["applied"], true, "the reply says it isn't saved{}", run.context());
     wait_until(&run, "macOS asked to terminate it", Duration::from_secs(30), || {
         run.log().contains("asking macOS to terminate the app")
@@ -27856,6 +27858,8 @@ fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_comp
     let name = "a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_compared_again";
     let Some(run) = Run::new(name) else { return };
     let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "700"), ("SOFTPRESENTER_IMPORT_PANIC", "Lamps.sppack again")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 2)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
     copy.ok(&["song", "import", &songs_in(&run, "Lamp", 8)]);
     let lamps: Vec<String> = (0..8).map(|n| format!("Lamp {n:04}")).collect();
     let [first, next] =
@@ -27891,10 +27895,65 @@ fn a_pack_whose_copying_panics_part_way_says_how_much_is_in_and_the_next_is_comp
     assert!(came.ok, "{}{}", came.text, run.context());
     assert!(words("Lamp 0006").contains("in the morning"), "the first pack's{}", run.context());
     assert!(words("Lamp 0006 (from home)").contains("at home"), "the next one's{}", run.context());
+    // Undo Import takes back what each brought, and says which: the next one, then the first as far as it
+    // came, and never the import before them.
+    let undone = copy.ok(&["songs", "find", "--undo"]).text;
+    assert!(undone.starts_with("Others.sppack, "), "{undone}");
+    copy.refused(&["song", "text", "Lamp 0006 (from home)"], "");
+    assert!(words("Lamp 0006").contains("in the morning"), "the first pack's stays{}", run.context());
+    let undone = copy.ok(&["songs", "find", "--undo", "2"]).text;
+    assert!(undone.starts_with("Lamps.sppack, "), "{undone}");
+    copy.refused(&["song", "text", "Lamp 0006"], "");
+    for title in here.iter().filter(|title| **title != "Lamp 0007") {
+        assert!(words(title).contains("at church"), "{title} is as it was{}", run.context());
+    }
+    assert!(words("Lamp 0007").contains("in between"), "{}", run.context());
+    assert!(words("Star 0000").contains("in the morning"), "Find's import stays{}", run.context());
     let quitted = copy.quit();
     assert!(quitted.status.success(), "the copy exited with {}{}", quitted.status, run.context());
     // The one panic is the testing aid's.
     assert_eq!(quitted.log.matches("[crash]").count(), 1, "{}", quitted.log);
+}
+
+/// A quit while a song a pack goes over is copied again, others of it in already: those have their report,
+/// so Undo Import at the next start takes them back, and not the import before.
+#[test]
+fn a_quit_while_a_pack_copies_again_leaves_what_is_in_to_be_taken_back() {
+    let Some(run) = Run::new("a_quit_while_a_pack_copies_again_leaves_what_is_in_to_be_taken_back") else { return };
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_SONGS", "2500"), ("SOFTPRESENTER_STANDS_STILL", "copies")]);
+    copy.ok(&["songs", "find", "--in", &songs_in(&run, "Star", 1)]);
+    copy.ok(&["songs", "find", "--import", "1"]);
+    copy.ok(&["song", "import", &songs_in(&run, "Lamp", 3)]);
+    let pack = run.file("Lamps.sppack").to_string_lossy().into_owned();
+    copy.ok(&["song", "export", "Lamp 0000", "Lamp 0001", "Lamp 0002", "--to", &pack]);
+    copy.ok(&["song", "delete", "Lamp 0001", "--yes"]);
+    for title in ["Lamp 0000", "Lamp 0002"] {
+        copy.ok(&["song", "words", title, &format!("[Verse 1]\n{title} at church")]);
+        wait_for(&run, "the words saved", &|| song_file_with(&run.data, &format!("{title} at church")).is_some());
+    }
+    std::thread::scope(|scope| {
+        let import = scope.spawn(|| run.sp(&["song", "import", &pack, "--replace"]));
+        let first = || copy.ok(&["song", "text", "Lamp 0000"]).text.contains("in the morning");
+        wait_for(&run, "the first song is in", &first);
+        copy.ok(&["song", "words", "Lamp 0002", "[Verse 1]\nLamp in between"]);
+        wait_for(&run, "it is copied again", &|| run.log().contains("Testing aid: copies stands still"));
+        copy.ok(&["menu", "Quit"]);
+        wait_for(&run, "the quit has begun", &|| run.log().contains("quitting: saving"));
+        std::fs::write(run.data.join("answers"), "").expect("the folder answers");
+        copy.wait_for_quit(QUIT_WITHIN).assert_clean(&run);
+        let _ = import.join();
+    });
+    let copy = run.start(&[]);
+    let words = |title: &str| copy.ok(&["song", "text", title]).text;
+    let notices = copy.ok(&["notices"]).text;
+    assert!(notices.contains("Lamps.sppack (2 of 3 songs are in the library)"), "{notices}");
+    assert!(words("Lamp 0001").contains("in the morning"), "it came{}", run.context());
+    let undone = copy.ok(&["songs", "find", "--undo"]).text;
+    assert!(undone.starts_with("Lamps.sppack, "), "{undone}");
+    copy.refused(&["song", "text", "Lamp 0001"], "");
+    assert!(words("Lamp 0002").contains("in between"), "never gone over{}", run.context());
+    assert!(words("Star 0000").contains("in the morning"), "Find's import stays{}", run.context());
+    copy.quit().assert_clean(&run);
 }
 
 /// A quit while a pack is being opened, and while it waits for its answer: the next start names it.

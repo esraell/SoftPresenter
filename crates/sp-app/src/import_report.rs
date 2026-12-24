@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use sp_engine::Show;
 use sp_model::carried::LeftKind;
 use sp_model::{NoWords, Presentation, ProKind, ProLeftOut, ShowAction, Uuid};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::file_import::Added;
 use crate::home::HomeState;
@@ -126,6 +127,9 @@ pub struct Went {
     /// Of an import by hand: its songs came off the playlist or out of the library they went into.
     pub off_its_list: bool,
 }
+
+/// So many letters of a source's name tell which import it was.
+const NAME_MOST: usize = 40;
 
 /// So many songs that stay are named in the notice of an import by hand.
 const NAMED: usize = 3;
@@ -368,14 +372,31 @@ impl Report {
         day(self.when)
     }
 
-    /// One line of it: when, and how many songs came in.
+    /// Which import it was: what it brought songs from, and when.
+    pub fn which(&self) -> String {
+        let shown = |name: &String| {
+            let mut cut: String = name.graphemes(true).take(NAME_MOST).collect();
+            if cut.len() < name.len() {
+                cut.push('\u{2026}');
+            }
+            cut
+        };
+        let brought = self.from.iter().any(|(_, songs)| *songs > 0);
+        let from: Vec<&String> =
+            self.from.iter().filter(|(_, songs)| *songs > 0 || !brought).map(|(name, _)| name).collect();
+        let more = (from.len() > 2).then(|| "\u{2026}".to_owned());
+        let words = from.iter().take(2).copied().map(shown).chain(more).chain([self.day()]);
+        words.collect::<Vec<_>>().join(", ")
+    }
+
+    /// One line of it: which import, and how many songs came in.
     pub fn line(&self) -> String {
         tn(
             "settings.import_report.line",
             self.songs.len() as u64,
             "{day}: {n} song came in.",
             "{day}: {n} songs came in.",
-            &[("day", &self.day())],
+            &[("day", &self.which())],
         )
     }
 
@@ -1523,6 +1544,25 @@ pub(crate) mod tests {
             said: vec!["Main: its letters are not certain.".to_owned()],
             ..Report::default()
         }
+    }
+
+    /// An import is known by what it brought songs from, and when: long names are cut, and many aren't
+    /// all said.
+    #[test]
+    fn a_report_says_which_import_it_was() {
+        with_language(Language::English, || {
+            let mut report = report();
+            let day = report.day();
+            assert_eq!(report.which(), format!("Main, Youth, {day}"), "none came from Empty");
+            assert!(report.line().starts_with(&format!("Main, Youth, {day}: 4 songs")), "{}", report.line());
+            report.from[2].1 = 1;
+            assert_eq!(report.which(), format!("Main, Youth, \u{2026}, {day}"));
+            // Songs gone over only: none came in new, and it has its name all the same.
+            report.from = vec![("\u{439}".repeat(NAME_MOST + 1), 0)];
+            assert_eq!(report.which(), format!("{}\u{2026}, {day}", "\u{439}".repeat(NAME_MOST)));
+            report.from.clear();
+            assert_eq!(report.which(), day);
+        });
     }
 
     #[test]

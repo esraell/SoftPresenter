@@ -548,9 +548,25 @@ impl Notices {
         self.about_songs_in(text, CameIn { playlist, report, ..CameIn::default() }, keys);
     }
 
-    /// Says that an import was taken back but for some of its songs: See Songs tells which, and why.
-    pub fn taken_back_in_part(&mut self, text: String, report: Uuid) {
-        self.about_songs_in(text, CameIn { report: Some(report), ..CameIn::default() }, vec![see_songs()]);
+    /// Says how an import was taken back. Where some of its songs `stayed` (its report), See Songs tells
+    /// which, and why. `logged`: what the log says, without the import's name.
+    pub fn taken_back(&mut self, said: Result<String, String>, stayed: Option<Uuid>, logged: &str) {
+        let text = match said {
+            Ok(text) => text,
+            Err(problem) => {
+                self.trouble_logged_as(problem, logged);
+                return;
+            }
+        };
+        let id = self.next + 1;
+        let (about, keys) = match stayed {
+            Some(_) => (Some(Waiting::Playlist(id)), vec![see_songs()]),
+            None => (None, Vec::new()),
+        };
+        self.push_entry(Kind::Info, text, about, keys, true, Some(logged));
+        if stayed.is_some() {
+            self.came.insert(id, CameIn { report: stayed, ..CameIn::default() });
+        }
     }
 
     /// Says how an import by hand was taken back, naming the songs that stay; several can be seen with why.
