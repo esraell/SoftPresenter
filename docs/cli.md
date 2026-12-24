@@ -1390,7 +1390,7 @@ new songbook's library too, and Remove leaves it while another library uses it.
 | `slide frame SONG N\|all OBJECT x= y= w= h=` | Where an object sits, in the slide's pixels (1920 × 1080); `reset` puts it back. A box partly or wholly off the slide is warned about |
 | `slide add SONG [after N] [group NAME] WORDS` | A new slide, at the end unless after N; with a group, only the new slide is in it |
 | `slide add SONG [after N] [group NAME] --blank`, `… --media ITEM` | A new slide with no words: `--blank` is empty and laid out like the slide before it (the slide menu's Add Slide); `--media` shows a picture or video from the media bin when it goes on screen, as the media bin's Add to … as a Slide makes it |
-| `slide delete SONG N`, `slide duplicate SONG N`, `slide move SONG N to M` | Deletes (at once; `sp undo` puts it back), copies or moves a slide (a moved slide joins the group where it lands). N may be several slides, `1,3,5`, `2-4` or `"#ID"`s, all found before anything changes and changed as one undo step: those deleted go together; the copies go, in order, after the last of them; those moved go together, in order, the first to place M (each joins the group where it lands). `data.changed` lists each slide with its `id` (a copy's new one, with `copy_of`) |
+| `slide delete SONG N`, `slide duplicate SONG N`, `slide move SONG N to M` | Deletes (at once; `sp undo` puts it back), copies or moves a slide (a moved slide joins the group where it lands). The slide open in the editor at the computer isn't deleted: that is refused (`editing_at_computer`), and nothing is changed. N may be several slides, `1,3,5`, `2-4` or `"#ID"`s, all found before anything changes and changed as one undo step: those deleted go together; the copies go, in order, after the last of them; those moved go together, in order, the first to place M (each joins the group where it lands). `data.changed` lists each slide with its `id` (a copy's new one, with `copy_of`) |
 | `slide group SONG N NAME` | Slide N starts a group of that name (or renames the group it starts) |
 | `slide label SONG N LABEL\|none`, `slide notes SONG N TEXT\|none`, `slide hotkey SONG N KEY\|none` | A slide's label, operator notes and hot key (one letter or digit) |
 | `slide checked SONG N` | Takes the "to check" mark off a slide that came in from a presentation (the menu's Mark as Checked) |
@@ -2865,7 +2865,7 @@ has `data.param` (`not_found`); one that fits several things has `data.candidate
 | `held` | 4 | 403 | no | The person at the computer has held agents back |
 | `signed_out` | 4 | 401 | no | Not signed in: the device was forgotten, its sign-in ran out, or a password or pairing code was wrong |
 | `changed` | 5 | 409 | no | What it acts on changed since it was read (`data.moved`) |
-| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change |
+| `editing_at_computer` | 5 | 409 | no | The Edit view is open at the computer on what it would change, or on a slide it would take away (`slide delete`, `song words`, `song text`, `song delete`, `catalog use-newer`, `timelychurch use-newer`) |
 | `nothing_done` | 5 | 409 | no | Taken, but there was nothing for it to act on (`sp menu Bold` with no slide open in the editor) |
 | `needs_confirmation` | 5 | 428 | no | It needs a yes first (`data.ask`; for an AI assistant, `data.confirm`, answered in the window) |
 | `not_running` | 6 | 503 | no | SoftPresenter isn't running, or isn't listening for commands |

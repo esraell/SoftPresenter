@@ -1,5 +1,5 @@
 {
-  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop. notices.edited_slide_gone is not yet read by a native speaker.",
+  "_note": "German (du, lower case; German capitalisation; „…“ for quotation marks), not yet reviewed by a German speaker. The glossary is in docs/translating.md. The notices list (Meldungen: Alle entfernen, Neu laden, Meine behalten) and everything said in a notice or a refusal: imports, song packs and bundles, presentations, themes and versions (Designvarianten), the library's moves and saves, errors shown in the window, window titles and a slide's Check reasons; reasons that fill another sentence start in lower case and have no full stop.",
   "notices.ask.reload": "Neu laden",
   "notices.ask.keep_mine": "Meine behalten",
   "notices.button.question": "Eine Frage wartet: Klicke, um sie zu beantworten",
@@ -21,7 +21,6 @@
   "notices.versions.none_on": "Keine Variante ist aktiv: Die Bildschirme zeigen das übliche Aussehen.",
   "notices.versions.needs_name": "Eine Variante braucht einen Namen.",
   "notices.theme_gone": "Dieses Design gibt es nicht mehr.",
-  "notices.edited_slide_gone": "Die im Editor offene Folie ist nicht mehr in {song}, deshalb wurde der Editor geschlossen.",
   "notices.versions.has_already": "Das Design {theme} hat die Variante {version} schon.",
   "notices.versions.choose_template": "Wähle eine Vorlage, mit der die Variante beginnt.",
   "notices.versions.templates_missing": "Diese Vorlagen sind nicht im Design.",

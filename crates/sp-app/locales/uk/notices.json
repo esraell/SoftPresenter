@@ -1,5 +1,5 @@
 {
-  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names. notices.edited_slide_gone is not yet read by a native speaker.",
+  "_note": "Ukrainian; see topbar.json and docs/translating.md. The notices list (Сповіщення: its button, Очистити все, Перечитати and Залишити мою, the strip under a song changed outside), and everything put in a notice or a refusal cue: imports, song packs and bundles (both пакет пісень, as the import menu says), presentations, themes and versions, the library's moves and saves, errors shown in the window, the Settings and Screens windows' titles. The language names (notices.catalog.lang.*) are only ever said as «пісні {language}», so they are written in the instrumental (українською, англійською). Counts given by tf (no plural form) are put after a colon or in brackets («пісень: 12»), which reads right for any number. The Trash is Смітник, as on a Mac; System Settings pages use Apple's Ukrainian names.",
   "notices.ask.reload": "Перечитати",
   "notices.ask.keep_mine": "Залишити мою",
   "notices.button.question": "Чекає запитання: клацніть, щоб відповісти",
@@ -21,7 +21,6 @@
   "notices.versions.none_on": "Жодну версію не ввімкнено: екрани показують звичайний вигляд.",
   "notices.versions.needs_name": "Версії потрібна назва.",
   "notices.theme_gone": "Цієї теми вже немає.",
-  "notices.edited_slide_gone": "Слайда, відкритого в редакторі, більше немає в пісні «{song}», тому редактор закрито.",
   "notices.versions.has_already": "{theme} уже має версію {version}.",
   "notices.versions.choose_template": "Виберіть шаблон, з якого почнеться версія.",
   "notices.versions.templates_missing": "Цих шаблонів немає в темі.",

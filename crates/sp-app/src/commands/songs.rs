@@ -562,6 +562,7 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
             let yes = words.iter().any(|word| word == "--yes");
             let named: Vec<String> = words.iter().filter(|word| *word != "--yes").cloned().collect();
             let at = shelf.song(&named.join(" "))?;
+            leaves_open_slide(shelf, at, None)?;
             let title = title_of(shelf, at);
             let on_screen = shelf.show().live().is_some_and(|live| live.presentation == at);
             let playlists = playlists_using(shelf, at);
@@ -583,6 +584,9 @@ pub(crate) fn plan_on(shelf: &impl Shelf, parsed: &Parsed) -> Result<Planned, St
             let fresh = !parsed.spec.song_as_is;
             let song = shelf.show().presentations().get(at).cloned().ok_or("That song is gone.")?;
             let built = Box::new(build(shelf, at, &song, &edit)?);
+            if let Some(after) = &built.after {
+                leaves_open_slide(shelf, at, Some(after))?;
+            }
             Change::Song { at, edit, fresh, built }
         }
     };
@@ -617,6 +621,13 @@ pub(crate) fn library_given(state: Option<&HomeState>, typed: &[String]) -> Resu
         });
     }
     Ok(given)
+}
+
+/// Refuses a change to the song at `at` (`None`: it is deleted) that would take away the slide
+/// open in the editor (`HomeState::leaves_open_slide`).
+fn leaves_open_slide(shelf: &impl Shelf, at: usize, after: Option<&Presentation>) -> Result<(), String> {
+    let (Some(state), Some(now)) = (shelf.state(), shelf.show().presentations().get(at)) else { return Ok(()) };
+    state.leaves_open_slide(at, now, after)
 }
 
 fn title_of(shelf: &impl Shelf, at: usize) -> String {
@@ -1305,6 +1316,10 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
                 .ok_or_else(|| refused("That song is gone.".to_owned()))?;
             // Read again from its file: the change is worked out from what was read.
             let built = if same_song(&now, found) { *built } else { build(shelf, at, &now, &edit).map_err(refused)? };
+            // The slide may have been opened there since the plan was made.
+            if let Some(after) = &built.after {
+                leaves_open_slide(shelf, at, Some(after)).map_err(refused)?;
+            }
             let on_screen = built.data["on_screen"].as_str() == Some("when_shown");
             let kept = on_screen && matches!(edit, Edit::Words { .. } | Edit::File { .. });
             let looping = match edit {
@@ -1333,6 +1348,7 @@ pub(crate) fn apply_on(shelf: &mut impl Shelf, planned: Planned, command: &str) 
             }
         }
         Change::Delete { at, yes, .. } => {
+            leaves_open_slide(shelf, at, None).map_err(refused)?;
             shelf.read_again(at);
             let title = title_of(shelf, at);
             if !yes {
@@ -1660,6 +1676,42 @@ mod tests {
     fn parsed(words: &[&str]) -> Parsed {
         let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
         resolve(&words).unwrap_or_else(|| panic!("{words:?} is a row"))
+    }
+
+    /// The slide open in the editor is never taken away by a command: a song given fewer words, a
+    /// newer version whose slides are all new, and the song deleted are refused before anything
+    /// is changed. Words that leave the slide there go in.
+    #[test]
+    fn a_song_command_never_takes_away_the_slide_open_in_the_editor() {
+        let open = |bench: &mut Bench, presentation: usize, slide: usize| {
+            bench.state.editing =
+                crate::editor::EditDraft::of(&bench.show, sp_engine::SlideRef { presentation, slide });
+            assert!(bench.state.editing.is_some());
+        };
+        let two = "[Verse 1]\nUno\n\n[Chorus]\nDos";
+        for (words, at, slide, title) in [
+            (&["song", "words", "River", two][..], RIVER, 2, "River"),
+            (&["song", "delete", "River", "--yes"], RIVER, 0, "River"),
+            (&["catalog", "use-newer", "Morning"], MORNING, 0, "Morning"),
+        ] {
+            let why = format!(
+                "Slide {} of {title} is open in the editor at the computer, so nothing was changed.",
+                slide + 1
+            );
+            let mut bench = a_bench();
+            let early = plan_on(&bench, &parsed(words)).expect("nothing is open yet");
+            open(&mut bench, at, slide);
+            let songs = seen(&bench)["songs"].clone();
+            assert_eq!(plan_on(&bench, &parsed(words)).err().as_deref(), Some(why.as_str()), "{words:?}");
+            let Refusal(refused) = apply_on(&mut bench, early, words[0]).expect_err("refused");
+            assert_eq!((refused.text.as_str(), refused.code.as_deref()), (why.as_str(), Some("editing_at_computer")));
+            assert_eq!(seen(&bench)["songs"], songs, "{words:?}");
+            assert!(bench.state.removed_songs.is_empty(), "{words:?}");
+        }
+        let mut bench = a_bench();
+        open(&mut bench, RIVER, 1);
+        let planned = plan_on(&bench, &parsed(&["song", "words", "River", two])).expect("slide 2 stays");
+        assert!(apply_on(&mut bench, planned, "song").is_ok());
     }
 
     /// Everything a song or library change could touch: the songs, the libraries, which one is

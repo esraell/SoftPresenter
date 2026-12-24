@@ -3053,20 +3053,35 @@ impl HomeState {
                 || self.end_look.is_some_and(|open| open.door == crate::end_look::Door::Settings))
     }
 
+    /// Whether a command may put `after` in place of `now`, the song at `song` (`None`: the song
+    /// is deleted): refused, in words for its reply, when that would take away the slide open in
+    /// the editor. The operator's next keys would otherwise be the show's, or another slide's.
+    pub fn leaves_open_slide(
+        &self,
+        song: usize,
+        now: &sp_model::Presentation,
+        after: Option<&sp_model::Presentation>,
+    ) -> Result<(), String> {
+        let Some(open) = self.editing.as_ref().filter(|open| open.at.presentation == song) else { return Ok(()) };
+        if after.is_some_and(|after| after.slides().any(|(_, slide)| slide.id == open.slide.id)) {
+            return Ok(());
+        }
+        let refused = format!(
+            "Slide {} of {} is open in the editor at the computer, so nothing was changed.",
+            open.at.slide + 1,
+            now.title
+        );
+        crate::control::note_refusal(&refused, crate::commands::codes::Code::EditingAtComputer, serde_json::json!({}));
+        Err(refused)
+    }
+
     /// After the slides of the song at `song` were changed from outside the window (a command, a
     /// page): the editor open on one of them stays on that slide, wherever it now is, with the
-    /// typing, what is picked and its undo as they were. With the slide gone the editor closes and
-    /// says so, never going on in another slide.
+    /// typing, what is picked and its undo as they were. (That slide is never gone:
+    /// `leaves_open_slide`.)
     pub fn editor_follows_song(&mut self, show: &Show, song: usize) {
-        let Some(open) = self.editing.take_if(|open| open.at.presentation == song) else { return };
-        self.editing = open.after_song_changed(show);
-        if self.editing.is_none() {
-            let title = show.presentations().get(song).map(|song| song.title.clone()).unwrap_or_default();
-            self.notices.refuse(tf(
-                "notices.edited_slide_gone",
-                "The slide open in the editor is no longer in {song}, so the editor closed.",
-                &[("song", &title)],
-            ));
+        if let Some(open) = self.editing.take_if(|open| open.at.presentation == song) {
+            self.editing = open.after_song_changed(show);
         }
     }
 
@@ -18187,14 +18202,6 @@ mod tests {
         assert_eq!((draft.slide.label.as_deref(), draft.typing), (Some("End"), Some(words)));
         assert_eq!(Some(draft.undo_depth()), steps);
         assert_eq!(state.edit_steps, [EditStep::Slide], "in the undo order still");
-        assert_eq!(state.notices.refused(), None);
-        // The slide itself deleted: the editor closes and says so, and opens no other slide.
-        change(&mut show, &mut state, &|song| *song = song.without_slide(3).expect("deleted"));
-        assert!(state.editing.is_none());
-        assert_eq!(
-            state.notices.refused(),
-            Some("The slide open in the editor is no longer in Harbour, so the editor closed.")
-        );
     }
 
     #[test]
