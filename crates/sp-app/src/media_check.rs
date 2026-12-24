@@ -1229,6 +1229,12 @@ pub fn made_up(look: &str, videos: Vec<PathBuf>, state: &mut crate::home::HomeSt
     }
 }
 
+/// Those that are still among the ones there are `now`, in their order.
+fn still_in<T: Eq + std::hash::Hash>(those: Vec<T>, now: &[T]) -> Vec<T> {
+    let now: HashSet<&T> = now.iter().collect();
+    those.into_iter().filter(|one| now.contains(one)).collect()
+}
+
 /// The videos in the boxes of some objects.
 fn in_boxes<'a>(objects: impl IntoIterator<Item = &'a sp_model::Object>) -> impl Iterator<Item = PathBuf> {
     objects.into_iter().filter_map(|object| match &object.kind {
@@ -1323,7 +1329,7 @@ impl crate::App {
             && let Some((_, theirs)) = self.media_check.at_start.take()
         {
             // Those found to be away meanwhile are asked about when they are back.
-            let theirs: Vec<PathBuf> = theirs.into_iter().filter(|path| videos.contains(path)).collect();
+            let theirs = still_in(theirs, &videos);
             if !theirs.is_empty() {
                 self.media_check.ask(Ask::Library(theirs));
             }
@@ -1443,6 +1449,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a folder");
         dir
+    }
+
+    /// A big library's videos are looked up at the end of the start, not each compared with all the
+    /// others: 5,000 of them were 12 million comparisons in one pass of the window's loop.
+    #[test]
+    fn the_starts_videos_are_looked_up_not_compared_with_each_other() {
+        use std::cell::Cell;
+        thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+        #[derive(Debug, Eq)]
+        struct Video(usize);
+        impl PartialEq for Video {
+            fn eq(&self, other: &Video) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl std::hash::Hash for Video {
+            fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+        let at_start: Vec<Video> = (0..5_000).map(Video).collect();
+        let now: Vec<Video> = (0..5_001).filter(|n| *n != 4_000).map(Video).collect();
+        let still = still_in(at_start, &now);
+        let compared = COMPARED.get();
+        assert!(compared < 50_000, "{compared} comparisons");
+        assert!(still.iter().map(|video| video.0).eq((0..5_000).filter(|n| *n != 4_000)), "in their order");
     }
 
     /// A file that was last changed long ago.
