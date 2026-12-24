@@ -1288,7 +1288,8 @@ struct Typed {
 #[derive(Clone, Debug)]
 pub struct MadeOf {
     making: crate::bible::DeckMaking,
-    /// The splits it was made by, or was last tried with, and the slides that then had to stay.
+    /// The splits it was made by, or was last tried with, and the slides that then had to stay. `None`
+    /// while its split isn't known.
     by: Option<(u64, u64)>,
     stayed: Vec<sp_model::Uuid>,
 }
@@ -2103,7 +2104,9 @@ impl BiblePage {
                     changed.push((slot, new.slides));
                 }
             }
-            self.made_of[at] = Some(MadeOf { making, by: Some(state), stayed });
+            // Asked again until its answer is there: one that splits nothing changes no `state`, and the
+            // slides here may be cut for the template before.
+            self.made_of[at] = Some(MadeOf { making, by: (!missed).then_some(state), stayed });
         }
         changed
     }

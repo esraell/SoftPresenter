@@ -8743,6 +8743,12 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("the folder");
         drop(UnixListener::bind(&path).expect("a socket nobody listens on any more"));
         assert!(std::fs::symlink_metadata(&path).is_ok(), "its file is left behind");
+        // A process another test starts just then has a copy of the socket until its own program runs.
+        let dropped = Instant::now();
+        while UnixStream::connect(&path).is_ok() {
+            assert!(dropped.elapsed() < Duration::from_secs(5), "something still listens on it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let _listening = echo_at(&path).expect("listening in its place");
         assert!(say_to(&path, &["status"]).expect("a reply").ok);
         let _ = std::fs::remove_dir_all(&folder);

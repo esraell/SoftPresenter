@@ -62,8 +62,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     that, as when the projector is unplugged), displays connected, NDI and DeckLink going out, that
     somebody receives each NDI screen, the audience and stage screens on, nothing left on them, and
     the boxes in other rooms. A test picture on one screen is named with that screen. A screen
-    switched off while another shows is only named, and one that uses a part of its display, unless
-    the part doesn't fit there;
+    switched off while another in the room shows is only named. The first audience screen in the list
+    is the room's own (the app's own screen for the stream only when there is no other): switched
+    off it is always something to look at, and so is any display while only an NDI stream goes out.
+    A screen that uses a part of its display is only named too, unless the part doesn't fit there;
   - the sound: that the computer has an output (named) that isn't muted or turned down, and
     SoftPresenter's own music and video levels. An output that never tells its level, as over HDMI,
     is named with the words to listen. On Windows it can't see whether SoftPresenter alone is turned
@@ -73,7 +75,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - the files: that each picture and sound file is there and can be read, those of the themes the slides
     and screens use too, what the media bin found of each video, the tracks of the audio playlist
     shown (their beginning is tried), and that those of the other audio playlists are there. One that
-    is still being copied is neither good nor bad: it says to check again; and the cameras and NDI sources, by what
+    is still being copied is neither good nor bad: it says to check again. So does a video saved again
+    under its name, which is then looked at again; and the cameras and NDI sources, by what
     the app already hears from them, and AirPlay where the playlist shows it: that it is switched on
     and runs, and whether a device shows its screen. A camera the computer hasn't asked about yet is said now, with
     **Ask Now**, so the question doesn't come during the service;
@@ -296,9 +299,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     lists go back only for the church connected now.
   - **Settings › About › Go back to the last version, Go Back…** says which version, what stays
     and what doesn't, then puts the version before in (no older than 1.0.1). The songs and
-    settings stay as they are; settings the earlier version doesn't know come back when it is
-    updated again, from the copy made before going back. A switch puts them back as they were
-    before the update too. The program is the one kept from the last update (the running version
+    settings stay as they are; what the earlier version doesn't know comes back when it is
+    updated again, from the copy made before going back: only the fields a newer version added
+    (`ADDED` in `safety_copy.rs`), so what was cleared meanwhile stays cleared, and a screen sent
+    to another display meanwhile gets neither its part nor its format back. A switch puts them
+    back as they were before the update too. The program is the one kept from the last update (the running version
     and the one before it are kept, where the disk has 1 GB free), or else its release's,
     downloaded; either way with every check an update goes through. The version gone back from is
     offered again, saying so, and goes in only when asked. The Linux package shows the command

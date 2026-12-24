@@ -42,6 +42,17 @@ fn connected(fake: &Fake, switches: Switches) -> Client {
     client
 }
 
+/// The next events, once there are so many. The client's status changes a moment before its event
+/// is sent, so looking right after `wait` for a status can come too early.
+fn told(client: &Client, wanted: usize) -> Vec<Event> {
+    let mut events = Vec::new();
+    wait("the events", || {
+        events.extend(client.events());
+        events.len() >= wanted
+    });
+    events
+}
+
 #[test]
 fn it_connects_through_lost_packets_and_reads_the_whole_state() {
     let fake = Fake::start(fake::studio(1));
@@ -64,7 +75,7 @@ fn it_connects_through_lost_packets_and_reads_the_whole_state() {
         assert_eq!(ack[..], [0x80, 0x0c, answered[2], answered[3], 0, 0, 0, 0, 0, 0, 0, 0]);
         assert!(inner.received.is_empty(), "nothing was asked of it");
     }
-    assert_eq!(client.events(), [Event::Connected], "reading the state for the first time changes nothing");
+    assert_eq!(told(&client, 1), [Event::Connected], "reading the state for the first time changes nothing");
 
     let state = client.known().state;
     assert_eq!(state.version, Some((2, 30)));
@@ -137,7 +148,7 @@ fn it_connects_through_lost_packets_and_reads_the_whole_state() {
 fn what_changes_on_the_switcher_comes_out_as_events() {
     let fake = Fake::start(fake::studio(1));
     let client = connected(&fake, Switches::default());
-    assert_eq!(client.events(), [Event::Connected]);
+    assert_eq!(told(&client, 1), [Event::Connected]);
     let mut events = Vec::new();
     let until = |wanted: usize, events: &mut Vec<Event>| {
         wait("the events", || {
@@ -220,17 +231,17 @@ fn what_changes_on_the_switcher_comes_out_as_events() {
 fn a_switcher_that_goes_away_is_found_again_and_only_real_changes_are_told() {
     let fake = Fake::start(fake::studio(1));
     let client = connected(&fake, Switches::default());
-    assert_eq!(client.events(), [Event::Connected]);
+    assert_eq!(told(&client, 1), [Event::Connected]);
 
     fake.set_gone(true);
     wait("the loss to be noticed", || client.status() != Status::Connected);
-    assert_eq!(client.events(), [Event::Disconnected]);
+    assert_eq!(told(&client, 1), [Event::Disconnected]);
     assert_eq!(client.known().state.mix_effects[&0].program, Some(1), "what it last said is kept");
 
     // It comes back just as it was: connected, and nothing else is told.
     fake.set_gone(false);
     wait("the connection again", || client.status() == Status::Connected);
-    assert_eq!(client.events(), [Event::Connected], "a blip on the network is not a camera change");
+    assert_eq!(told(&client, 1), [Event::Connected], "a blip on the network is not a camera change");
 
     // It comes back with camera 3 on program: that one change is told.
     fake.set_gone(true);
@@ -239,7 +250,7 @@ fn a_switcher_that_goes_away_is_found_again_and_only_real_changes_are_told() {
     fake.set_gone(false);
     wait("the connection again", || client.status() == Status::Connected);
     assert_eq!(
-        client.events(),
+        told(&client, 5),
         [
             Event::Disconnected,
             Event::Connected,

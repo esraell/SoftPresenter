@@ -30,6 +30,8 @@ pub struct View {
     page: Option<Page>,
     /// Going back, the songs and settings are put back too.
     with_data: bool,
+    /// The question has just been opened: the key that restarts takes no press for a moment.
+    fresh: bool,
     /// What the window asked for, done by the app's loop (`App::safety_tick`).
     pub wish: Option<Wish>,
 }
@@ -40,6 +42,7 @@ impl View {
     }
 
     pub fn open_list(&mut self) {
+        app::seen();
         app::read_again();
         self.page = Some(Page::List);
     }
@@ -47,12 +50,22 @@ impl View {
     pub fn open_go_back(&mut self) {
         app::seen();
         self.with_data = false;
+        self.fresh = true;
         self.page = Some(Page::GoBack);
     }
 
     /// Testing aid: the question before the newest copy there is is put back.
     pub fn open_put_back(&mut self) {
-        self.page = app::info().and_then(|info| info.copies.first().cloned()).map(Page::PutBack);
+        if let Some(copy) = app::info().and_then(|info| info.copies.first().cloned()) {
+            self.ask(copy);
+        }
+    }
+
+    /// The question before `copy` is put back. How something else ended is no part of it.
+    fn ask(&mut self, copy: Copy) {
+        app::seen();
+        self.fresh = true;
+        self.page = Some(Page::PutBack(copy));
     }
 
     /// Testing aid: with the songs and settings put back too.
@@ -65,13 +78,22 @@ impl View {
     }
 }
 
+/// What is said while the copies, and the version before, are still being read.
+fn looking_words() -> &'static str {
+    t("settings.find.about.looking", "Looking\u{2026}")
+}
+
 /// The two rows under Updates.
 pub fn rows(ui: &mut egui::Ui, state: &mut HomeState) {
-    let info = app::info().unwrap_or_default();
+    rows_of(ui, state, app::info().as_deref());
+}
+
+/// The rows, with what there is to go back to; `None` while that is still being read.
+fn rows_of(ui: &mut egui::Ui, state: &mut HomeState, info: Option<&app::Info>) {
     let label = t("safety.go_back.label", "Go back to the last version");
     let words = t("safety.go_back.key", "Go Back\u{2026}");
     let size = parts::key_size(ui, words);
-    match &info.before {
+    match info.and_then(|info| info.before.as_ref()) {
         Some((version, _)) => {
             let note = tf(
                 "safety.go_back.about",
@@ -85,7 +107,7 @@ pub fn rows(ui: &mut egui::Ui, state: &mut HomeState) {
             });
         }
         None => {
-            let note = app::nothing_before_words();
+            let note = if info.is_some() { app::nothing_before_words() } else { looking_words() };
             parts::row_greyed(ui, label, note, size, |ui, place| {
                 let id = ui.scope_id().with("go back");
                 flat_button(ui, place, id, words, FontId::proportional(12.5), Flat::Plain, false).hint(note);
@@ -96,7 +118,7 @@ pub fn rows(ui: &mut egui::Ui, state: &mut HomeState) {
         "safety.about",
         "Your songs, playlists, themes and settings are copied before every update, and the last three copies are kept. Pictures, videos and Bibles aren\u{2019}t copied.",
     );
-    let note = match info.room {
+    let note = match info.map_or(0, |info| info.room) {
         0 => note.to_owned(),
         room => {
             let size = (room / 1_000_000).max(1).to_string();
@@ -132,15 +154,15 @@ enum Press {
 
 /// The window, over Settings, while it is open.
 pub fn window(ctx: &egui::Context, state: &mut HomeState) {
-    let info = app::info().unwrap_or_default();
-    draw(ctx, state, &info, &app::doing(), !app::on_screen().is_empty());
+    draw(ctx, state, app::info().as_deref(), &app::doing(), !app::on_screen().is_empty());
 }
 
-/// The window, with what there is to go back to, what is under way, and whether anything is on the
-/// screens. Its title and its keys are always in sight: what is between them scrolls when the
-/// operator's window is too low for it.
-fn draw(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, doing: &Doing, live: bool) {
+/// The window, with what there is to go back to (`None` while that is still being read), what is
+/// under way, and whether anything is on the screens. Its title and its keys are always in sight:
+/// what is between them scrolls when the operator's window is too low for it.
+fn draw(ctx: &egui::Context, state: &mut HomeState, info: Option<&app::Info>, doing: &Doing, live: bool) {
     let Some(page) = state.safety.page.clone() else { return };
+    let fresh = std::mem::take(&mut state.safety.fresh);
     let form = state.clock.known().clone();
     let busy = matches!(doing, Doing::Downloading { .. } | Doing::Checking | Doing::Copying | Doing::Leaving);
     let mut press = None;
@@ -151,7 +173,7 @@ fn draw(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, doing: &Do
             Page::List => t("safety.title", "Safety copies").to_owned(),
             Page::PutBack(_) => t("safety.put_back.title", "Put this copy back?").to_owned(),
             Page::GoBack => {
-                let version = info.before.as_ref().map_or("", |(version, _)| version);
+                let version = info.and_then(|info| info.before.as_ref()).map_or("", |(version, _)| version);
                 tf("safety.go_back.title", "Go back to SoftPresenter {version}?", &[("version", version)])
             }
         };
@@ -178,7 +200,7 @@ fn draw(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, doing: &Do
                 &Wish::PutBack(copy.name.clone()),
                 None,
             )),
-            Page::GoBack => go_back_foot(info, doing, live, state.safety.with_data),
+            Page::GoBack => info.and_then(|info| go_back_foot(info, doing, live, state.safety.with_data)),
         };
         // The window's height, less what it is raised by (twice, as it is placed by its middle), 12
         // over and under it, its frame's 30, and its title.
@@ -197,15 +219,16 @@ fn draw(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, doing: &Do
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 ui.set_width(WORDS);
-                match &page {
-                    Page::List => return list(ui, info, &form),
-                    Page::PutBack(copy) => lines(ui, &app::put_back_words(copy, &form)),
-                    Page::GoBack => go_back(ui, info, &mut state.safety.with_data, &form),
+                match (&page, info) {
+                    (Page::PutBack(copy), _) => lines(ui, &app::put_back_words(copy, &form)),
+                    (_, None) => paragraph(ui, looking_words(), TEXT_DIM),
+                    (Page::List, Some(info)) => return list(ui, info, &form),
+                    (Page::GoBack, Some(info)) => go_back(ui, info, &mut state.safety.with_data, &form),
                 }
                 None
             })
             .inner;
-        press = press.take().or(asked).or(foot.and_then(|foot| foot.show(ui)));
+        press = press.take().or(asked).or(foot.and_then(|foot| foot.show(ui, fresh)));
     });
     if press.is_none() && !busy && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         press = Some(Press::Close);
@@ -220,7 +243,7 @@ fn draw(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, doing: &Do
             app::seen();
             state.safety.page = Some(Page::List);
         }
-        Some(Press::Ask(copy)) => state.safety.page = Some(Page::PutBack(copy)),
+        Some(Press::Ask(copy)) => state.safety.ask(copy),
         Some(Press::Wish(wish)) => {
             state.safety.wish = Some(wish);
             crate::updates::wake();
@@ -535,8 +558,10 @@ impl Foot {
         6.0 + said + 30.0
     }
 
-    /// Draws it; what the key clicked does, if one was.
-    fn show(self, ui: &mut egui::Ui) -> Option<Press> {
+    /// Draws it; what the key clicked does, if one was. With the question just opened (`fresh`), its
+    /// key that restarts is one that has just changed (`press_taken`): a slow double-click on the
+    /// key that opened it never answers it.
+    fn show(self, ui: &mut egui::Ui, fresh: bool) -> Option<Press> {
         ui.add_space(6.0);
         if let Some(words) = self.said {
             ui.add(egui::Label::new(egui::RichText::new(words).font(semibold(13.0)).color(TEXT)).wrap());
@@ -548,6 +573,9 @@ impl Foot {
                 let (place, _) = ui.allocate_exact_size(parts::key_size(ui, words), Sense::hover());
                 let id = ui.scope_id().with(("safety key", words));
                 let response = flat_button(ui, place, id, words, FontId::proportional(12.5), look, enabled).hint(hint);
+                if fresh && matches!(&press, Press::Wish(wish) if *wish != Wish::Stop) {
+                    crate::studio::press_taken(ui, id, "before the question", false);
+                }
                 if crate::studio::press_taken(ui, id, words, response.clicked()) {
                     clicked = Some(press);
                 }
@@ -562,7 +590,93 @@ impl Foot {
 mod tests {
     use super::*;
     use crate::i18n::{Language, with_language};
+    use crate::ndi_download::testing;
     use crate::safety_copy::Problem;
+
+    /// The window drawn as it is with nothing under way and the screens clear.
+    fn shown(state: &mut HomeState, info: Option<&app::Info>) -> impl FnMut(&mut egui::Ui) {
+        move |ui| draw(ui.ctx(), state, info, &Doing::Nothing, false)
+    }
+
+    /// The question's key that restarts, drawn in a few frames from `time` on, then clicked at `at`.
+    fn click_at(ctx: &egui::Context, state: &mut HomeState, info: &app::Info, words: &str, time: f64, at: f64) {
+        let mut texts = Vec::new();
+        // (It is placed by the size it had last.)
+        for frame in 0..4 {
+            let time = time + 0.01 * f64::from(frame);
+            texts = testing::drawn_at(ctx, Some(time), Vec::new(), &mut shown(state, Some(info)));
+        }
+        let (_, place) = texts.iter().find(|(text, _)| text == words).unwrap_or_else(|| panic!("no {words}"));
+        testing::click_at(ctx, place.center(), at, &mut shown(state, Some(info)));
+    }
+
+    /// The second click of a slow double-click, on the key that stands there now, restarts nothing;
+    /// a press after a moment does, and with the copy that was asked about.
+    #[test]
+    fn a_question_just_opened_takes_no_press_for_a_moment() {
+        let info = app::made_up("some").unwrap().info;
+        let ctx = crate::studio::tests::styled();
+        let mut state = HomeState::default();
+        state.safety.page = Some(Page::List);
+        // (It is placed by the size it had last.)
+        for _ in 0..4 {
+            testing::drawn(&ctx, Vec::new(), &mut shown(&mut state, Some(&info)));
+        }
+        assert!(testing::click(&ctx, "Put Back\u{2026}", &mut shown(&mut state, Some(&info))));
+        assert_eq!(state.safety.page, Some(Page::PutBack(info.copies[0].clone())));
+        let (now, key) = (ctx.input(|input| input.time), "Put Back and Restart");
+        // (Later than the toolkit's own double-click, 0.3 s.)
+        click_at(&ctx, &mut state, &info, key, now + 0.01, now + 0.4);
+        assert_eq!(state.safety.wish, None);
+        assert!(testing::click(&ctx, key, &mut shown(&mut state, Some(&info))));
+        assert_eq!(state.safety.wish.take(), Some(Wish::PutBack(info.copies[0].name.clone())));
+
+        state.safety.open_go_back();
+        let (now, key) = (ctx.input(|input| input.time) + 1.0, "Go Back and Restart");
+        click_at(&ctx, &mut state, &info, key, now, now + 0.4);
+        assert_eq!(state.safety.wish, None);
+        assert!(testing::click(&ctx, key, &mut shown(&mut state, Some(&info))));
+        assert_eq!(state.safety.wish.take(), Some(Wish::GoBack { with_data: None, anyway: false }));
+    }
+
+    /// How going back ended is not said of a copy, where Try Again would put that copy back; what is
+    /// still under way stays said.
+    #[test]
+    fn a_question_opens_without_what_failed_before() {
+        let failed = || app::set_doing(Doing::NoProgram("why".to_owned()));
+        let copy = app::made_up("some").unwrap().info.copies[0].clone();
+        let mut view = View::default();
+        failed();
+        view.open_list();
+        assert_eq!(app::doing(), Doing::Nothing);
+        failed();
+        view.ask(copy);
+        assert_eq!(app::doing(), Doing::Nothing);
+        app::set_doing(Doing::Checking);
+        view.open_list();
+        assert_eq!(app::doing(), Doing::Checking);
+        app::set_doing(Doing::Nothing);
+    }
+
+    /// While the copies are being read, nothing is said not to be there.
+    #[test]
+    fn still_reading_is_never_said_to_be_none() {
+        let ctx = crate::studio::tests::styled();
+        let mut state = HomeState::default();
+        let said = |texts: Vec<(String, Rect)>| {
+            let words: Vec<String> = texts.into_iter().map(|(words, _)| words).collect();
+            assert!(words.iter().any(|words| words == looking_words()), "{words:?}");
+            for none in [app::none_words(), app::nothing_before_words()] {
+                assert!(!words.iter().any(|words| words == none), "{none}");
+            }
+        };
+        said(testing::drawn(&ctx, Vec::new(), &mut |ui| rows_of(ui, &mut state, None)));
+        state.safety.page = Some(Page::List);
+        for _ in 0..2 {
+            testing::drawn(&ctx, Vec::new(), &mut shown(&mut state, None));
+        }
+        said(testing::drawn(&ctx, Vec::new(), &mut shown(&mut state, None)));
+    }
 
     /// The least layout the operator's window has, and one lower still: in every language the
     /// window is whole inside it, its title and each of its keys in sight, whatever it says.
@@ -619,7 +733,7 @@ mod tests {
                         // It is placed by the size it had last.
                         for _ in 0..4 {
                             let raw = egui::RawInput { screen_rect: Some(screen), ..egui::RawInput::default() };
-                            let output = ctx.run_ui(raw, |ui| draw(ui.ctx(), &mut state, &info, &doing, live));
+                            let output = ctx.run_ui(raw, |ui| draw(ui.ctx(), &mut state, Some(&info), &doing, live));
                             texts.clear();
                             for shape in &output.shapes {
                                 walk(&shape.shape, &mut texts);

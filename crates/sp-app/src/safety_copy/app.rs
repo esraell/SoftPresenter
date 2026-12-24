@@ -106,16 +106,19 @@ pub fn doing() -> Doing {
     }
 }
 
-fn set_doing(doing: Doing) {
+pub(super) fn set_doing(doing: Doing) {
     let changed = std::mem::replace(&mut *lock(&DOING), doing.clone()) != doing;
     if changed {
         crate::updates::wake();
     }
 }
 
-/// A failure read: the window goes back to what it asked.
+/// A failure read: the window goes back to what it asked. What is still under way stays said.
 pub fn seen() {
-    set_doing(Doing::Nothing);
+    let failed = matches!(*lock(&DOING), Doing::NoProgram(_) | Doing::NotCopied(_));
+    if failed {
+        set_doing(Doing::Nothing);
+    }
 }
 
 /// What there is to go back to, as it was last read; the first time asked, and after
@@ -305,7 +308,19 @@ enum Work {
         anyway: bool,
         stop: Arc<AtomicBool>,
         got: Receiver<Result<Program, Stop>>,
+        /// Something was on the screens since it began, gone again or not: nothing restarts when it
+        /// is done.
+        came_on: bool,
     },
+}
+
+impl Work {
+    /// Whether anything is on the screens now (`live`), kept while the version before is fetched.
+    fn screens(&mut self, live: bool) {
+        if let Work::Fetching { came_on, .. } = self {
+            *came_on |= live;
+        }
+    }
 }
 
 /// The copy made as the app quits with a version to go in.
@@ -500,7 +515,7 @@ impl crate::App {
                     crate::updates::wake();
                 });
                 if spawned.is_ok() {
-                    self.safety.work = Some(Work::Fetching { with_data, anyway, stop, got });
+                    self.safety.work = Some(Work::Fetching { with_data, anyway, stop, got, came_on: false });
                 } else {
                     set_doing(Doing::NoProgram(
                         t("safety.why.other", "a file couldn\u{2019}t be read or written").to_owned(),
@@ -536,7 +551,8 @@ impl crate::App {
             }
             return;
         }
-        let Some(work) = self.safety.work.take() else { return };
+        let Some(mut work) = self.safety.work.take() else { return };
+        work.screens(live);
         if live && !matches!(work, Work::Fetching { .. }) {
             let next = match work {
                 Work::Copying { stop, next, .. } => {
@@ -581,10 +597,12 @@ impl crate::App {
                     self.copied(el, next, copied);
                 }
             },
-            Work::Fetching { with_data, anyway, stop, got } => match got.try_recv() {
-                Err(TryRecvError::Empty) => self.safety.work = Some(Work::Fetching { with_data, anyway, stop, got }),
+            Work::Fetching { with_data, anyway, stop, got, came_on } => match got.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    self.safety.work = Some(Work::Fetching { with_data, anyway, stop, got, came_on });
+                }
                 Ok(Ok(_)) | Ok(Err(Stop::Cancelled)) if stop.load(Relaxed) => set_doing(Doing::Nothing),
-                Ok(Ok(_)) if live => self.screens_came_on(true),
+                Ok(Ok(_)) if came_on => self.screens_came_on(true),
                 Ok(Ok(program)) if anyway => {
                     self.safety.leaving = Some(Leaving { put_back: with_data, program: Some((program, None)) });
                     set_doing(Doing::Leaving);
@@ -1004,5 +1022,18 @@ mod tests {
         let may = |at_quit| Safety { at_quit, ..Safety::default() }.may_install_at_quit();
         assert!(!may(AtQuit::Not));
         assert!(may(AtQuit::Made));
+    }
+
+    /// A song shown and cleared again while the version before comes down: it doesn't restart after.
+    #[test]
+    fn a_song_shown_during_the_download_is_remembered_once_cleared() {
+        let (_tell, got) = channel();
+        let mut work = Work::Fetching { with_data: None, anyway: false, stop: Arc::default(), got, came_on: false };
+        let came_on = |work: &Work| matches!(work, Work::Fetching { came_on: true, .. });
+        work.screens(false);
+        assert!(!came_on(&work));
+        work.screens(true);
+        work.screens(false);
+        assert!(came_on(&work));
     }
 }

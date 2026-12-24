@@ -312,8 +312,12 @@ impl Stamp {
 /// change of what it is a copy of, so the time it was made (and, on Unix, when anything about it
 /// changed) counts too.
 fn fresh(path: &Path) -> bool {
+    changed(path, |at| at.elapsed().map_or(true, |ago| ago < FRESH))
+}
+
+/// Whether any of a file's times is `lately`; so for one that can't be asked.
+fn changed(path: &Path, lately: impl Fn(SystemTime) -> bool) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return true };
-    let lately = |at: SystemTime| at.elapsed().map_or(true, |ago| ago < FRESH);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -325,10 +329,16 @@ fn fresh(path: &Path) -> bool {
     [meta.modified(), meta.created()].into_iter().flatten().any(lately)
 }
 
+/// Whether a time is within [`FRESH`] of now, either way.
+fn lately(at: SystemTime) -> bool {
+    at.elapsed().unwrap_or_else(|ahead| ahead.duration()) < FRESH
+}
+
 /// Whether a file may still be being copied, for all that one look at it tells: for the log's words. What
-/// is so of a video is found by the looks at it ([`Worker::look`]).
+/// is so of a video is found by the looks at it ([`Worker::look`]). One dated far ahead of now, by a camera
+/// whose clock was wrong, would be new for ever by [`fresh`], which only the looks after it can put right.
 pub fn may_be_copied(path: &Path) -> bool {
-    fresh(path) || sp_video::check::held(path)
+    changed(path, lately) || sp_video::check::held(path)
 }
 
 /// What is kept of a file.
@@ -535,8 +545,8 @@ enum Found {
     Copying(PathBuf),
     /// That is over, and nothing was found of the video: its file has gone, say.
     NotCopying(PathBuf),
-    /// What is so of a video, or a picture, now.
-    Video { path: PathBuf, marks: Marks },
+    /// What is so of a video, or a picture, now, and of which file it was found.
+    Video { path: PathBuf, stamp: Stamp, marks: Marks },
     /// A picture's file is quiet, and as this says: one read before it was so is read again.
     Quiet(PathBuf, Stamp),
     /// What is to be told now, of all that was waiting: several are told together.
@@ -1020,7 +1030,7 @@ impl Worker {
                 untold.retain(|(path, _)| *path != job.path);
             }
             if before.is_some() {
-                self.say(Found::Video { path: job.path, marks: Marks::default() });
+                self.say(Found::Video { path: job.path, stamp, marks: Marks::default() });
             }
             return;
         }
@@ -1055,7 +1065,7 @@ impl Worker {
         self.changed |= self.kept.get(&kept.path) != Some(kept);
         let mut marks = kept.marks();
         marks.easier = marks.slow.then(|| (self.tools.easier)(&kept.path));
-        self.say(Found::Video { path: kept.path.clone(), marks });
+        self.say(Found::Video { path: kept.path.clone(), stamp: kept.stamp, marks });
         if kept.cant.is_none() && !kept.measured {
             let line = if library { &mut self.measure_library } else { &mut self.measure_new };
             if !line.contains(&kept.path) {
@@ -1684,8 +1694,9 @@ impl crate::App {
                         self.bin_pictures.read(id, &path);
                     }
                 }
-                Found::Video { path, marks } => {
+                Found::Video { path, stamp, marks } => {
                     let refused = state.files.checked(&path, marks.clone());
+                    state.files.looked_at(&path, stamp);
                     if marks.cant.is_none() && !marks.cut {
                         // It plays: a notice that said it can't goes, and a tile that couldn't
                         // show its picture (the file was still being copied) tries again.
@@ -1905,6 +1916,32 @@ mod tests {
 
     /// Longer than a busy computer keeps the thread waiting between two answers.
     const QUIET: Duration = Duration::from_secs(2);
+
+    /// What is said of a file, as it is now, with nothing wrong.
+    fn found_good(path: &Path) -> Found {
+        Found::Video { path: path.to_owned(), stamp: Stamp::of(path).expect("it is there"), marks: Marks::default() }
+    }
+
+    /// A file dated ahead of now (a camera's clock was wrong) isn't being copied for ever; one only a little
+    /// ahead, as a share's clock may be, or changed just now, may be.
+    #[test]
+    fn a_file_dated_in_the_future_is_not_said_to_be_copied_for_ever() {
+        let dir = folder("tomorrow");
+        let photo = dir.join("photo.jpg");
+        std::fs::write(&photo, "a photo").unwrap();
+        let dated = |at: SystemTime| {
+            std::fs::File::options().write(true).open(&photo).unwrap().set_modified(at).unwrap();
+        };
+        dated(SystemTime::now() + Duration::from_secs(24 * 60 * 60));
+        assert!(may_be_copied(&photo), "it was put there just now");
+        // (When it was put there can't be made earlier.)
+        std::thread::sleep(FRESH + Duration::from_secs(1));
+        assert!(!may_be_copied(&photo));
+        assert!(fresh(&photo), "the bin goes on watching it, and says nothing by this alone");
+        assert!(lately(SystemTime::now() + FRESH / 2) && !lately(SystemTime::now() + FRESH * 2));
+        assert!(lately(SystemTime::now()) && !lately(SystemTime::now() - FRESH));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn is_whole(found: &Found) -> bool {
         matches!(found, Found::Video { marks, .. } if marks.cant.is_none())
@@ -2170,7 +2207,7 @@ mod tests {
         assert!(looks.load(Ordering::SeqCst) <= 2, "decoded {} times", looks.load(Ordering::SeqCst));
         std::fs::write(&copied, some + " and the end").expect("all of it");
         let ended = Instant::now();
-        let plays = Found::Video { path: copied, marks: Marks::default() };
+        let plays = found_good(&copied);
         while run.found.recv_timeout(SETTLE * 4).expect("an answer") != plays {}
         assert!(ended.elapsed() < FRESH, "{:?} after its end", ended.elapsed());
         assert!(told(&run.all(QUIET)).is_empty());
@@ -2226,7 +2263,7 @@ mod tests {
         run.new_file(&video);
         assert_eq!(run.all(QUIET), [Found::Copying(video.clone())]);
         holds.store(false, Ordering::SeqCst);
-        assert_eq!(run.all(SETTLE + QUIET), [Found::Video { path: video, marks: Marks::default() }]);
+        assert_eq!(run.all(SETTLE + QUIET), [found_good(&video)]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2267,7 +2304,7 @@ mod tests {
         let run = Run::new(tools(check, 9.0), None);
         run.new_file(&video);
         let found = run.all(AGAIN + QUIET);
-        let plays = Found::Video { path: video.clone(), marks: Marks::default() };
+        let plays = found_good(&video);
         assert_eq!(found[..3], [Found::Copying(video.clone()), Found::NotCopying(video), plays]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
@@ -2421,7 +2458,7 @@ mod tests {
                 match found {
                     Found::Tell(told) => checks.tell(&told, notices),
                     Found::Copying(path) => checks.take_back(&path, notices),
-                    Found::Video { path, marks } if marks.cant.is_none() => checks.take_back(&path, notices),
+                    Found::Video { path, marks, .. } if marks.cant.is_none() => checks.take_back(&path, notices),
                     _ => {}
                 }
             }
@@ -2546,7 +2583,7 @@ mod tests {
         run.asks.send(Ask::Now(picture.clone())).expect("asked");
         let found = run.until(|found| matches!(found, Found::Video { .. }));
         let quiet = Found::Quiet(picture.clone(), Stamp::of(&picture).unwrap());
-        assert_eq!(found, [quiet, Found::Video { path: picture, marks: Marks::default() }]);
+        assert_eq!(found, [quiet, found_good(&picture)]);
         // Any other kind says when it is quiet, and nothing else.
         let photo = old_file(&dir, "photo.jpg");
         run.new_file(&photo);
@@ -2906,7 +2943,7 @@ mod tests {
         assert!(run.all(QUIET).is_empty());
         run.asks.send(Ask::NoPicture(videos[1].clone())).expect("asked");
         let found = run.all(QUIET);
-        assert_eq!(found, [Found::Video { path: videos[1].clone(), marks: Marks::default() }]);
+        assert_eq!(found, [found_good(&videos[1])]);
         assert_eq!(*looked.lock().expect("the list"), ["b.mp4"]);
         run.end();
         let _ = std::fs::remove_dir_all(dir);
@@ -2932,7 +2969,7 @@ mod tests {
         assert!(run.all(QUIET).is_empty());
         assert_eq!(looks.load(Ordering::SeqCst), 0, "nobody asked for it");
         run.asks.send(Ask::Placed(video.clone())).expect("asked");
-        assert_eq!(run.all(QUIET), [Found::Video { path: video, marks: Marks::default() }], "beside the other");
+        assert_eq!(run.all(QUIET), [found_good(&video)], "beside the other");
         assert_eq!(looks.load(Ordering::SeqCst), 1);
         run.asks.send(Ask::Placed(gone.clone())).expect("asked");
         assert_eq!(run.all(AGAIN + QUIET), [Found::Unknown(gone)]);

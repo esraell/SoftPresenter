@@ -38,14 +38,15 @@
 //!
 //! **Settings a version before didn't know** ([`bring_back`]). A version gone back to leaves out of
 //! its files what it doesn't know. The copy made before going back has it all, and the first
-//! start of that newer version (or a later one) puts back what is missing, leaving everything
-//! changed meanwhile as it is; of the files that go back only, so nothing is allowed again here
-//! either.
+//! start of that newer version (or a later one) puts back the fields named in [`ADDED`] as newer
+//! than the version gone back to, and no others: a label or a note missing now was cleared there.
+//! Everything changed meanwhile stays as it is; and only the files that go back are read, so
+//! nothing is allowed again here either.
 //!
 //! A copy holds what the settings files hold and has their protection: only this user may read it
 //! on a Mac and Linux.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -53,7 +54,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::i18n::t;
@@ -117,7 +118,7 @@ const WORK: [&str; 15] = [
     "messages.json",
     PREFERENCES,
     "props.json",
-    "screens.json",
+    SCREENS,
     "services.json",
     "stage-layouts.json",
     THEMES_IN_USE,
@@ -126,6 +127,7 @@ const WORK: [&str; 15] = [
 /// The small choices, one of which lets the app ask for newer versions by itself: off now, it
 /// stays off ([`with_checks_off`]).
 const PREFERENCES: &str = "preferences.json";
+const SCREENS: &str = "screens.json";
 /// TimelyChurch's note of what came from it: only its lists go back ([`with_lists_of`]).
 const TIMELYCHURCH: &str = "TimelyChurch/settings.json";
 
@@ -826,10 +828,38 @@ fn finish_putting_back(library: &Path) -> Option<Made<bool>> {
     Some(done)
 }
 
+/// What tells one file from another on the disk (see [`file_at`]).
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// Which file a path leads to: the same for two spellings of one, whatever its letters. An error
+/// where there is none, or it can't be told. On a Mac and Linux it is the file's own number on its
+/// disk: on Linux a disk that ignores capitals (a USB stick, a network folder) gives a path back in
+/// the letters asked with. Writing a file anew gives it another number.
+fn file_at(path: &Path) -> io::Result<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(path)
+    }
+}
+
 /// Makes the library's files, which are `from`'s, what `to` has: those that differ are written,
 /// and those `to` hasn't are taken away. Only what another copy has is ever replaced or taken
 /// away: a file that is neither `from`'s nor `to`'s (changed meanwhile, from a synced folder, say)
 /// stays. Doing it again after a stop does what is left.
+///
+/// Which file a name leads to is asked of the disk, never told from its letters ([`file_at`]): on
+/// most Macs and Windows computers "foo" and "Foo" are one file, on most Linux disks two. One
+/// renamed only in its capitals since the copy is the copy's file still. It is asked again after
+/// the writes, which make new files. **What can't be told for sure is kept**: a song too many is
+/// better than one too few.
 fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Changed> {
     let mut changed = Changed::default();
     let mut writes = Vec::new();
@@ -841,15 +871,32 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     let left = |name: &str| {
         crate::applog::event("safety copy", &format!("{name} was changed meanwhile: it stays as it is"));
     };
+    let others: Vec<(&String, &Held)> = from.iter().filter(|(name, _)| !to.contains_key(*name)).collect();
+    let were: Vec<Option<FileId>> = others.iter().map(|(name, _)| file_at(&library.join(name)).ok()).collect();
+    // What each file is to hold: two names can lead to one, by a link.
+    let mut meant: HashMap<PathBuf, &[u8]> = HashMap::new();
     for (name, file) in to {
         // Where it is a link, the file it leads to, as every save does.
         let path = library.join(name);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        if let Some(bytes) = meant.get(&path) {
+            if *bytes != file.bytes.as_slice() {
+                left(name);
+                changed.left += 1;
+            }
+            continue;
+        }
+        meant.insert(path.clone(), &file.bytes);
         let now = read_now(&path, name)?;
         if now.as_ref() == Some(&file.bytes) {
             continue;
         }
-        if now.is_some() && now.as_ref() != from.get(name).map(|file| &file.bytes) {
+        let renamed = || {
+            let this = file_at(&path).ok()?;
+            let at = were.iter().position(|file| file.as_ref() == Some(&this))?;
+            Some(others[at].1)
+        };
+        if now.is_some() && now.as_ref() != from.get(name).or_else(renamed).map(|file| &file.bytes) {
             left(name);
             changed.left += 1;
             continue;
@@ -858,8 +905,30 @@ fn write_back(library: &Path, to: &Files, from: &Files, gate: &Gate) -> Made<Cha
     }
     write_all(library, &writes, gate)?;
     changed.written = writes.len();
-    for (name, file) in from.iter().filter(|(name, _)| !to.contains_key(*name)) {
+    // Where one of `to`'s can't be found now, any of the others may be it.
+    let kept: io::Result<HashSet<FileId>> = if others.is_empty() {
+        Ok(HashSet::new())
+    } else {
+        to.keys().map(|name| file_at(&library.join(name))).collect()
+    };
+    for (name, file) in others {
         let path = library.join(name);
+        let one_of_them = match (&kept, file_at(&path)) {
+            (_, Err(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+            (Ok(kept), Ok(this)) => Ok(kept.contains(&this)),
+            (Err(e), _) => Err(e.to_string()),
+            (_, Err(e)) => Err(e.to_string()),
+        };
+        match one_of_them {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(why) => {
+                let said = format!("{name} stays: whether it is a file of the copy can't be told ({why})");
+                crate::applog::event("safety copy", &said);
+                changed.left += 1;
+                continue;
+            }
+        }
         match read_now(&path, name)? {
             None => {}
             Some(now) if now == file.bytes => {
@@ -996,6 +1065,73 @@ fn with_checks_off(now: &[u8], copied: &[u8]) -> Option<Vec<u8>> {
 // ---------------------------------------------------------------------------------------------
 // Settings the version gone back to didn't know
 
+/// A field a version added to the work it saves, which the versions before it drop.
+struct Added {
+    /// The first version that has it, written with `-0`, the earliest there can be of it: a
+    /// development build of that version knows the field too.
+    version: &'static str,
+    of: Holder,
+    field: &'static str,
+}
+
+/// What a field belongs to, and where that is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The small choices, at the top of their file.
+    Preferences,
+    /// A screen. One that goes somewhere else now gets nothing back: its part and its format
+    /// were for the display it was on.
+    Screen,
+    /// An object of a slide, a theme's template, a prop or a stage layout. One made another kind
+    /// of object meanwhile gets nothing back.
+    Object,
+    /// The same, of one kind only: another kind can have a field of that name from before.
+    ObjectOf(&'static str),
+}
+
+/// Every field added since 1.0.2, with the version that added it. **A version that adds a field to
+/// the songs, themes, or files of [`WORK`] names it here** (`tests.rs` fails until it does). A
+/// field inside a new one, or in a new file, needs no line: an older version drops the outer one
+/// whole and never writes the file.
+///
+/// Two are not here on purpose. That AirPlay went off by itself (`off_by_itself` in
+/// `mirror.json`): an older version drops it only as AirPlay's settings are changed there, and off
+/// is then somebody's choice, which stays; that file never goes back. And a video's `fit_by_shape`,
+/// which 1.0.2 added and 1.0.1 drops: `media-scaling.json` keeps what it says (`media.rs`).
+static ADDED: [Added; 11] = [
+    Added { version: "1.1.0-0", of: Holder::Object, field: "value_links" },
+    Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "mask" },
+    Added { version: "1.1.0-0", of: Holder::ObjectOf("image"), field: "corner" },
+    Added { version: "1.1.0-0", of: Holder::ObjectOf("mirror"), field: "sound" },
+    Added { version: "1.1.0-0", of: Holder::Screen, field: "picture" },
+    Added { version: "1.1.0-0", of: Holder::Screen, field: "part" },
+    Added { version: "1.1.0-0", of: Holder::Screen, field: "format" },
+    Added { version: "1.1.0-0", of: Holder::Preferences, field: "room_name" },
+    Added { version: "1.1.0-0", of: Holder::Preferences, field: "pictures_lost" },
+    Added { version: "1.1.0-0", of: Holder::Preferences, field: "songbooks_part_in" },
+    Added { version: "1.1.0-0", of: Holder::Preferences, field: "packs_part_in" },
+];
+
+impl Added {
+    fn since(&self, version: &Version) -> bool {
+        Version::parse(self.version).is_some_and(|added| added > *version)
+    }
+
+    /// Whether it is a field of this thing, as it was and as it is now: one of the list named
+    /// `list` in the file named `file` (at its top, no list).
+    fn belongs(&self, file: &str, list: &str, was: &Map<String, Value>, now: &Map<String, Value>) -> bool {
+        let same = |field: &str| was.get(field) == now.get(field);
+        match self.of {
+            Holder::Preferences => file == PREFERENCES && list.is_empty(),
+            Holder::Screen => file == SCREENS && list == "screens" && same("output"),
+            Holder::Object => list == "objects" && same("kind"),
+            Holder::ObjectOf(kind) => {
+                list == "objects" && same("kind") && was.get("kind").and_then(Value::as_str) == Some(kind)
+            }
+        }
+    }
+}
+
 /// What [`WENT_BACK`] says: the copy made before going back, from which version to which.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct WentBack {
@@ -1057,19 +1193,26 @@ fn bring_back(library: &Path, this: &Version) -> Option<Made<usize>> {
 }
 
 fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
+    // What the version gone back to didn't know. It knew all the rest, and what is missing of
+    // that was cleared there.
+    let lost: Vec<&Added> = match Version::parse(&went.to) {
+        Some(older) => ADDED.iter().filter(|added| added.since(&older)).collect(),
+        None => Vec::new(),
+    };
+    if lost.is_empty() {
+        return Ok(0);
+    }
     let full = read(library, &find(library, &went.copy)?)?;
-    // What the older version is known to know: whatever was in its own files, as each copy made
-    // before it was updated has them.
-    let its_own: Vec<Files> = list(library)
-        .into_iter()
-        .filter(|copy| copy.record.why == Why::Update && copy.record.from == went.to)
-        .filter_map(|copy| read(library, &copy).ok())
-        .collect();
     let mut changed = Vec::new();
+    let mut seen = HashSet::new();
     // Never a file that allows something, nor TimelyChurch's: they are as they were left.
     for (name, file) in full.iter().filter(|(name, _)| goes_back(name) && *name != TIMELYCHURCH) {
         let path = library.join(name);
         let path = std::fs::canonicalize(&path).unwrap_or(path);
+        // Once, where two names lead to one file.
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         let Ok(now) = std::fs::read(&path) else { continue };
         if now == file.bytes {
             continue;
@@ -1079,13 +1222,7 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
         else {
             continue;
         };
-        let mut known = HashSet::new();
-        for own in its_own.iter().filter_map(|copy| copy.get(name)) {
-            if let Ok(own) = serde_json::from_slice::<Value>(&own.bytes) {
-                note_fields(&own, "", &mut known);
-            }
-        }
-        if add_missing(&base, &mut value, "", &known) == 0 {
+        if bring_in(&base, &mut value, name, "", &lost) == 0 {
             continue;
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&value) else { continue };
@@ -1099,48 +1236,36 @@ fn bring_back_from(library: &Path, went: &WentBack) -> Made<usize> {
     Ok(writes.len())
 }
 
-/// Every field named in `value`, by the fields it is in (a list's items as one).
-fn note_fields(value: &Value, at: &str, known: &mut HashSet<String>) {
-    match value {
-        Value::Object(fields) => {
-            for (name, inside) in fields {
-                let at = format!("{at}/{name}");
-                note_fields(inside, &at, known);
-                known.insert(at);
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|item| note_fields(item, at, known)),
-        _ => {}
-    }
-}
-
-/// Puts into `now` each field `base` has and it hasn't, but for those the older version knew (it
-/// left them out because they were set back to the usual): in objects, and in lists' items of
+/// Puts into `now` the `lost` fields `was` has and it hasn't: in objects, and in lists' items of
 /// the same `id`. Nothing there is changed, no item comes back into a list. How many were put in.
-fn add_missing(base: &Value, now: &mut Value, at: &str, known: &HashSet<String>) -> usize {
-    match (base, now) {
-        (Value::Object(base), Value::Object(now)) => {
+/// `file` is the file's name in the library, `list` the field they are in.
+fn bring_in(was: &Value, now: &mut Value, file: &str, list: &str, lost: &[&Added]) -> usize {
+    match (was, now) {
+        (Value::Object(was), Value::Object(now)) => {
             let mut added = 0;
-            for (name, value) in base {
-                let at = format!("{at}/{name}");
-                match now.get_mut(name) {
-                    Some(inside) => added += add_missing(value, inside, &at, known),
-                    None if known.contains(&at) => {}
-                    None => {
-                        now.insert(name.clone(), value.clone());
-                        added += 1;
-                    }
+            for lost in lost {
+                if let Some(value) = was.get(lost.field)
+                    && !now.contains_key(lost.field)
+                    && lost.belongs(file, list, was, now)
+                {
+                    now.insert(lost.field.to_owned(), value.clone());
+                    added += 1;
+                }
+            }
+            for (name, inside) in now.iter_mut() {
+                if let Some(was) = was.get(name) {
+                    added += bring_in(was, inside, file, name, lost);
                 }
             }
             added
         }
-        (Value::Array(base), Value::Array(now)) => {
+        (Value::Array(was), Value::Array(now)) => {
             let id = |item: &Value| item.get("id").filter(|id| !id.is_null()).cloned();
             now.iter_mut()
                 .filter_map(|item| {
                     let wanted = id(item)?;
-                    let same = base.iter().find(|item| id(item).as_ref() == Some(&wanted))?;
-                    Some(add_missing(same, item, at, known))
+                    let same = was.iter().find(|item| id(item).as_ref() == Some(&wanted))?;
+                    Some(bring_in(same, item, file, list, lost))
                 })
                 .sum()
         }

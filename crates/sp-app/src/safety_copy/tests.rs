@@ -1,4 +1,8 @@
 use std::cell::Cell;
+use std::collections::BTreeSet;
+
+use serde_json::json;
+use sp_model::Uuid;
 
 use super::*;
 
@@ -541,23 +545,23 @@ fn nothing_taken_away_since_is_allowed_again() {
         put_back(&library, &copy.name, "1.2.0", NOW + 2 * DAY, &free).unwrap();
         same("put back");
 
-        // The other way round: brought back at the newer version's first start, with a switch the
-        // older one didn't know.
+        // The other way round: brought back at the newer version's first start, with a field the
+        // older one didn't know, which comes back in a file of the work.
         for (name, _) in ALLOWED_THEN {
-            put(&library, name, r#"{"a_newer_switch":true}"#);
+            put(&library, name, r#"{"objects":[{"id":1,"value_links":{}}]}"#);
         }
-        let ask = Ask { why: Why::GoingBack, from: "1.2.0", to: "1.1.0", now: NOW + 3 * DAY };
+        let ask = Ask { why: Why::GoingBack, from: "1.2.0", to: "1.0.2", now: NOW + 3 * DAY };
         let going = make(&library, &ask, &free).unwrap();
         note_going_back(&library, &going).unwrap();
         for (name, _) in ALLOWED_THEN {
             if now.contains_key(name) {
-                put(&library, name, "{\"off\":true}")
+                put(&library, name, r#"{"objects":[{"id":1}]}"#)
             } else {
                 std::fs::remove_file(library.join(name)).unwrap()
             }
         }
         let before = whole(&library);
-        at_start(&library, "1.2.0", Some("1.1.0"), NOW + 4 * DAY, &free);
+        at_start(&library, "1.2.0", Some("1.0.2"), NOW + 4 * DAY, &free);
         let after = whole(&library);
         for (name, _) in ALLOWED_THEN {
             assert_eq!(after.get(name), before.get(name), "{name}, brought back");
@@ -681,6 +685,229 @@ fn a_file_changed_meanwhile_stays_as_it_is() {
     assert_eq!(text(&library, "Songs/New.sppres"), "{\"new\":2}");
 }
 
+/// Whether "foo" and "Foo" are one file in this folder, tried there: a Mac's disk can be either.
+fn ignores_capitals(folder: &Path) -> bool {
+    let probe = folder.join("a probe");
+    std::fs::write(&probe, "").unwrap();
+    let same = folder.join("A PROBE").exists();
+    std::fs::remove_file(probe).unwrap();
+    same
+}
+
+/// The files in Songs of a name, whatever its capitals.
+fn songs_named(library: &Path, name: &str) -> Vec<String> {
+    let songs = std::fs::read_dir(library.join("Songs")).unwrap();
+    let mut found: Vec<String> = songs.map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    found.retain(|song| song.to_lowercase() == name);
+    found.sort();
+    found
+}
+
+/// A song renamed only in its capitals since the copy, on a disk where that is the same file: it
+/// is never taken away as one that came since, and one changed too gets the copy's words, or its
+/// own again where the putting back fails.
+#[test]
+fn a_song_renamed_in_its_capitals_only_stays() {
+    for (words, fails) in
+        [("{\"id\":\"f\"}", false), ("{\"id\":\"f\",\"new\":1}", false), ("{\"id\":\"f\",\"new\":1}", true)]
+    {
+        let library = library("capitals");
+        if !ignores_capitals(&library) {
+            return;
+        }
+        put(&library, "Songs/foo.sppres", "{\"id\":\"f\"}");
+        let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+        std::fs::rename(library.join("Songs/foo.sppres"), library.join("Songs/Foo.sppres")).unwrap();
+        put(&library, "Songs/Foo.sppres", words);
+        put(&library, "services.json", "[]");
+        // The song is swapped first; the services fail.
+        let gate = |step| if fails && step == Step::Swap(1) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+        let back = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &gate);
+        assert_eq!(songs_named(&library, "foo.sppres").len(), 1, "{words}, {fails}");
+        if fails {
+            assert!(back.is_err());
+            assert_eq!(text(&library, "Songs/Foo.sppres"), words, "undone");
+            assert_eq!(text(&library, "services.json"), "[]", "undone");
+        } else {
+            let written = if words.contains("new") { 2 } else { 1 };
+            assert_eq!(back.unwrap().changed, Changed { written, removed: 0, left: 0 });
+            assert_eq!(text(&library, "Songs/Foo.sppres"), "{\"id\":\"f\"}");
+        }
+    }
+}
+
+/// Songs of these names in a copy, each with these words.
+fn songs(names: &[&str], words: &str) -> Files {
+    let held = || Held { bytes: words.as_bytes().to_vec(), mode: None };
+    names.iter().map(|name| (format!("Songs/{name}.sppres"), held())).collect()
+}
+
+/// The song isn't there as the putting back begins (a synced folder, a power cut before): what is
+/// written then is the copy's, though the library as it was calls it by other capitals.
+#[test]
+fn a_song_just_written_is_never_taken_away_by_its_other_capitals() {
+    let library = library("capitals missing");
+    if !ignores_capitals(&library) {
+        return;
+    }
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &songs(&["Foo"], "{}"), &free).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/foo.sppres"), "{}");
+}
+
+/// The same on every disk of a Mac and Linux: a name that leads nowhere as the paths are compared,
+/// and to the copy's song after the writes, stays.
+#[cfg(unix)]
+#[test]
+fn a_name_that_comes_to_the_copys_song_while_it_is_written_stays() {
+    let library = library("there again");
+    let link = library.join("Songs/other.sppres");
+    let gate = |step: Step| -> io::Result<()> {
+        if step == Step::File(0) {
+            assert!(!library.join("Songs/foo.sppres").exists());
+            std::os::unix::fs::symlink("foo.sppres", &link)?;
+        }
+        Ok(())
+    };
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &songs(&["other"], "{}"), &gate).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/other.sppres"), "{}");
+}
+
+/// A song of the copy is gone again after the writes (another computer took it away): whether
+/// another name was that song can't be told any more, so it stays.
+#[test]
+fn what_cant_be_told_is_kept() {
+    let library = library("not told");
+    put(&library, "Songs/a.sppres", "{}");
+    put(&library, "Songs/came since.sppres", "{}");
+    let gate = |step: Step| -> io::Result<()> {
+        if step == Step::Swap(0) {
+            std::fs::remove_file(library.join("Songs/a.sppres"))?;
+        }
+        Ok(())
+    };
+    let changed = write_back(&library, &songs(&["a", "b"], "{}"), &songs(&["a", "came since"], "{}"), &gate).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 1 });
+    assert_eq!(text(&library, "Songs/came since.sppres"), "{}");
+}
+
+/// Two spellings of one file are one, told on every disk: a second name of it stands in for other
+/// capitals on a Mac and Linux, where a file is told by its number.
+#[test]
+fn two_spellings_of_one_file_are_one() {
+    let library = library("one file");
+    let at = |name: &str| file_at(&library.join(format!("Songs/{name}.sppres"))).ok();
+    put(&library, "Songs/foo.sppres", "{}");
+    put(&library, "Songs/same words.sppres", "{}");
+    let other = if cfg!(unix) { "other" } else { "FOO" };
+    if cfg!(unix) {
+        std::fs::hard_link(library.join("Songs/foo.sppres"), library.join("Songs/other.sppres")).unwrap();
+    }
+    assert!(at("foo").is_some());
+    assert_eq!(at("foo"), at(other));
+    assert_ne!(at("foo"), at("same words"));
+    assert_eq!(at("none"), None);
+
+    // And none that is a file of the copy is taken away; one that only holds the same is.
+    let since = songs(&[other, "same words"], "{}");
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &since, &free).unwrap();
+    assert_eq!(changed, Changed { written: 0, removed: 1, left: 0 });
+    assert!(at("foo").is_some() && at("foo") == at(other));
+    assert_eq!(at("same words"), None);
+
+    // One changed since as well gets the copy's words: it was the library's by its other name.
+    put(&library, "Songs/foo.sppres", "{\"new\":1}");
+    let since = songs(&[other], "{\"new\":1}");
+    let changed = write_back(&library, &songs(&["foo"], "{}"), &since, &free).unwrap();
+    assert_eq!((changed.written, changed.left), (1, 0));
+    assert_eq!(text(&library, "Songs/foo.sppres"), "{}");
+}
+
+/// Two names in Songs that lead to one file, and the song changed since: it is put back once, and
+/// undone once.
+#[cfg(unix)]
+#[test]
+fn two_names_of_one_song_are_put_back() {
+    let library = library("links");
+    put(&library, "Songs/a.sppres", "{\"was\":1}");
+    std::os::unix::fs::symlink("a.sppres", library.join("Songs/b.sppres")).unwrap();
+    let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/a.sppres", "{\"new\":1}");
+    put(&library, "services.json", "[]");
+    let is_link = || std::fs::symlink_metadata(library.join("Songs/b.sppres")).unwrap().is_symlink();
+    // The song is swapped first; the services fail.
+    let full = |step| if step == Step::Swap(1) { Err(io::ErrorKind::StorageFull.into()) } else { Ok(()) };
+    let failed = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &full).unwrap_err();
+    assert_eq!(failed.why, Problem::Full);
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"new\":1}", "undone");
+    assert!(!library.join(FOLDER).join(PUTTING_BACK).exists(), "undone to its end");
+    let back = put_back(&library, &copy.name, "1.2.0", NOW + 2 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 2, removed: 0, left: 0 });
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"was\":1}");
+    assert!(is_link());
+
+    // A copy that has two songs where there is one now: the first is put back, the other is said.
+    let mut two = songs(&["a"], "{\"a\":1}");
+    two.extend(songs(&["b"], "{\"b\":1}"));
+    let changed = write_back(&library, &two, &songs(&["a", "b"], "{\"was\":1}"), &free).unwrap();
+    assert_eq!(changed, Changed { written: 1, removed: 0, left: 1 });
+    assert_eq!(text(&library, "Songs/a.sppres"), "{\"a\":1}");
+    assert!(is_link());
+}
+
+/// What the version gone back to left out of a song with two names comes back by one write.
+#[cfg(unix)]
+#[test]
+fn a_song_of_two_names_gets_its_fields_back() {
+    let library = library("links brought back");
+    let full = r#"{"objects":[{"id":1,"value_links":{}}]}"#;
+    put(&library, "Songs/a.sppres", full);
+    std::os::unix::fs::symlink("a.sppres", library.join("Songs/b.sppres")).unwrap();
+    went(&library, "1.1.0", "1.0.2", NOW);
+    put(&library, "Songs/a.sppres", r#"{"objects":[{"id":1}]}"#);
+    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + DAY, &free);
+    assert_eq!(said, [Said::BroughtBack], "{log:?}");
+    assert_eq!(value(&library, "Songs/b.sppres"), serde_json::from_str::<Value>(full).unwrap());
+}
+
+/// Two hard links to one song are two places on the disk: each gets the copy's words.
+#[cfg(unix)]
+#[test]
+fn two_hard_links_to_one_song_are_both_put_back() {
+    let library = library("hard links");
+    put(&library, "Songs/a.sppres", "{\"was\":1}");
+    std::fs::hard_link(library.join("Songs/a.sppres"), library.join("Songs/b.sppres")).unwrap();
+    let copy = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/a.sppres", "{\"new\":1}");
+    assert_eq!(text(&library, "Songs/b.sppres"), "{\"new\":1}");
+    let back = put_back(&library, &copy.name, "1.2.0", NOW + DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 2, removed: 0, left: 0 });
+    for name in ["Songs/a.sppres", "Songs/b.sppres"] {
+        assert_eq!(text(&library, name), "{\"was\":1}", "{name}");
+    }
+}
+
+/// Where capitals make two files, they are two: one that came since is taken away though it holds
+/// the same, and the copy's own stays; and both stay where the copy has both.
+#[test]
+fn two_songs_that_differ_in_capitals_stay_two() {
+    let library = library("two capitals");
+    if ignores_capitals(&library) {
+        return;
+    }
+    put(&library, "Songs/foo.sppres", "{\"id\":\"f\"}");
+    let one = make(&library, &update("1.1.0", "1.2.0", NOW), &free).unwrap();
+    put(&library, "Songs/Foo.sppres", "{\"id\":\"f\"}");
+    let both = make(&library, &update("1.2.0", "1.3.0", NOW + DAY), &free).unwrap();
+    let back = put_back(&library, &one.name, "1.3.0", NOW + 2 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 0, removed: 1, left: 0 });
+    assert_eq!(songs_named(&library, "foo.sppres"), ["foo.sppres"]);
+    let back = put_back(&library, &both.name, "1.3.0", NOW + 3 * DAY, &free).unwrap();
+    assert_eq!(back.changed, Changed { written: 1, removed: 0, left: 0 });
+    assert_eq!(songs_named(&library, "foo.sppres"), ["Foo.sppres", "foo.sppres"]);
+}
+
 #[test]
 fn a_damaged_copy_isnt_listed() {
     let library = library("not listed");
@@ -696,27 +923,6 @@ fn a_damaged_copy_isnt_listed() {
     std::fs::write(&zip, bytes).unwrap();
     std::fs::File::options().write(true).open(&zip).unwrap().set_modified(UNIX_EPOCH + START_WAITS).unwrap();
     assert_eq!(list_checked(&library), [first]);
-}
-
-/// Gone back twice, 1.3 to 1.2 and then to 1.1: each newer version finds its own settings again.
-#[test]
-fn going_back_twice_loses_no_settings() {
-    let library = library("twice");
-    put(&library, "preferences.json", r#"{"language":"ru","two":2,"three":3}"#);
-    let back = |from, to, now| {
-        let copy = make(&library, &Ask { why: Why::GoingBack, from, to, now }, &free).unwrap();
-        note_going_back(&library, &copy).unwrap();
-    };
-    back("1.3.0", "1.2.0", NOW);
-    put(&library, "preferences.json", r#"{"language":"ru","two":2}"#);
-    back("1.2.0", "1.1.0", NOW + DAY);
-    put(&library, "preferences.json", r#"{"language":"de"}"#);
-    let prefs = || serde_json::from_str::<Value>(&text(&library, "preferences.json")).unwrap();
-    assert_eq!(at_start(&library, "1.2.0", Some("1.1.0"), NOW + 2 * DAY, &free).0, [Said::BroughtBack]);
-    assert_eq!(prefs(), serde_json::json!({"language": "de", "two": 2}));
-    assert_eq!(at_start(&library, "1.3.0", Some("1.2.0"), NOW + 3 * DAY, &free).0, [Said::BroughtBack]);
-    assert_eq!(prefs(), serde_json::json!({"language": "de", "two": 2, "three": 3}));
-    assert!(!library.join(FOLDER).join(WENT_BACK).exists());
 }
 
 #[test]
@@ -745,40 +951,352 @@ fn a_newer_version_copies_the_library_before_it_reads_it() {
     assert_eq!(said, [Said::NotCopied { to: "1.4.0".to_owned(), why: Problem::Full }]);
 }
 
-/// The version gone back to saves its settings without those it doesn't know; the newer one, put in
-/// again, finds them back, with what was changed meanwhile.
+/// What 1.0.2 saves, by type (see the file's head).
+const SHAPE_1_0_2: &str = include_str!("shape-1.0.2.txt");
+
+/// Each type (or kind of one) in [`SHAPE_1_0_2`]: the source it is in, its name, its fields.
+fn shape() -> impl Iterator<Item = (&'static str, &'static str, BTreeSet<&'static str>)> {
+    SHAPE_1_0_2.lines().filter(|line| !line.starts_with('#')).map(|line| {
+        let (of, fields) = line.split_once(": ").expect(line);
+        let (source, name) = of.split_once(' ').expect(line);
+        (source, name, fields.split(' ').collect())
+    })
+}
+
+/// The fields 1.0.2 saves of a type.
+fn known(name: &str) -> BTreeSet<&'static str> {
+    shape().find(|(_, of, _)| *of == name).unwrap_or_else(|| panic!("no {name}")).2
+}
+
+/// The sources [`SHAPE_1_0_2`] names, as they are now.
+fn source(path: &str) -> &'static str {
+    match path {
+        "sp-app/src/audio.rs" => include_str!("../audio.rs"),
+        "sp-app/src/backdrop.rs" => include_str!("../backdrop.rs"),
+        "sp-app/src/key_table.rs" => include_str!("../key_table.rs"),
+        "sp-app/src/libraries.rs" => include_str!("../libraries.rs"),
+        "sp-app/src/macros.rs" => include_str!("../macros.rs"),
+        "sp-app/src/media.rs" => include_str!("../media.rs"),
+        "sp-app/src/messages.rs" => include_str!("../messages.rs"),
+        "sp-app/src/props.rs" => include_str!("../props.rs"),
+        "sp-app/src/screens.rs" => include_str!("../screens.rs"),
+        "sp-app/src/service.rs" => include_str!("../service.rs"),
+        "sp-app/src/timers.rs" => include_str!("../timers.rs"),
+        "sp-model/src/action.rs" => include_str!("../../../sp-model/src/action.rs"),
+        "sp-model/src/build.rs" => include_str!("../../../sp-model/src/build.rs"),
+        "sp-model/src/format.rs" => include_str!("../../../sp-model/src/format.rs"),
+        "sp-model/src/link.rs" => include_str!("../../../sp-model/src/link.rs"),
+        "sp-model/src/spans.rs" => include_str!("../../../sp-model/src/spans.rs"),
+        "sp-model/src/theme.rs" => include_str!("../../../sp-model/src/theme.rs"),
+        "sp-model/src/transition.rs" => include_str!("../../../sp-model/src/transition.rs"),
+        "sp-model/src/types.rs" => include_str!("../../../sp-model/src/types.rs"),
+        _ => panic!("{path} isn't read"),
+    }
+}
+
+/// The fields of a type in its source, and of each kind of it (`ObjectKind.Image`), but for those
+/// never saved.
+fn fields_in(source: &'static str, name: &str) -> BTreeMap<String, BTreeSet<&'static str>> {
+    let opens = |line: &&str| {
+        let head = line.split(['{', '<']).next().unwrap_or_default().trim_end();
+        let head = head.strip_prefix("pub(crate) ").or(head.strip_prefix("pub ")).unwrap_or(head);
+        line.ends_with('{') && (head == format!("struct {name}") || head == format!("enum {name}"))
+    };
+    let field = |words: &'static str| {
+        let name = words.split_once(": ")?.0.rsplit(' ').next()?;
+        name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_').then_some(name)
+    };
+    let mut lines = source.lines().skip_while(|line| !opens(line));
+    assert!(lines.next().is_some(), "{name} is no longer in its source");
+    let (mut at, mut unsaved) = (name.to_owned(), false);
+    let mut found: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
+    for line in lines.take_while(|line| *line != "}") {
+        let words = line.trim();
+        if words.starts_with("//") {
+            continue;
+        }
+        if words.starts_with("#[") {
+            unsaved |= ["(skip)", "(skip,", " skip)"].iter().any(|skip| words.contains(skip));
+            continue;
+        }
+        let kind = line.strip_prefix("    ").is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_uppercase()));
+        if kind {
+            let (kind, inside) = words.split_once(" {").unwrap_or((words, ""));
+            at = format!("{name}.{kind}");
+            unsaved = false;
+            let inside = inside.split([',', '}']).filter_map(|words| field(words.trim()));
+            found.entry(at.clone()).or_default().extend(inside);
+        } else if let Some(field) = field(words)
+            && !std::mem::take(&mut unsaved)
+        {
+            found.entry(at.clone()).or_default().insert(field);
+        }
+    }
+    found
+}
+
+/// Every field the work is saved with now and wasn't by 1.0.2 is in [`ADDED`], and nothing else
+/// is. One a version adds turns this red until it is named there, with that version.
 #[test]
-fn settings_an_older_version_drops_come_back_with_the_newer_one() {
-    let library = library("dropped");
-    let old = r#"{"language":"ru","usual":true,"screens":[{"id":1,"name":"Hall"}]}"#;
-    put(&library, "preferences.json", old);
-    at_start(&library, "1.2.0", Some("1.1.0"), NOW, &free);
-    // The newer version's own: a new setting, one inside a screen, and one in a new group.
-    let new = r#"{"language":"ru","usual":true,"captions":"big","live":{"rate":24},"screens":[{"id":1,"name":"Hall","glow":7},{"id":2,"name":"Stage","glow":8}]}"#;
-    put(&library, "preferences.json", new);
-    put(&library, "Songs/Amazing Grace.sppres", r#"{"id":"b","new field":[1,2]}"#);
-    let copy = make(&library, &Ask { why: Why::GoingBack, from: "1.2.0", to: "1.1.0", now: NOW + DAY }, &free).unwrap();
-    note_going_back(&library, &copy).unwrap();
+fn every_field_added_since_1_0_2_is_on_the_list() {
+    let mut added = BTreeSet::new();
+    for (path, name, known) in shape() {
+        let of = name.split('.').next().unwrap();
+        let mut now = fields_in(source(path), of);
+        let now = now.remove(name).unwrap_or_else(|| panic!("{path} has no {name} with fields"));
+        added.extend(now.difference(&known).map(|field| format!("{name} {field}")));
+    }
+    let listed: BTreeSet<String> = ADDED
+        .iter()
+        .map(|added| {
+            let name = match added.of {
+                Holder::Preferences => "Prefs".to_owned(),
+                Holder::Screen => "Screen".to_owned(),
+                Holder::Object => "Object".to_owned(),
+                Holder::ObjectOf(kind) => kind_named(kind),
+            };
+            format!("{name} {}", added.field)
+        })
+        .collect();
+    assert_eq!(added, listed);
+    assert!(ADDED.iter().all(|added| Version::parse(added.version).is_some()));
+}
 
-    // The older version runs, and saves what it knows: the language changed, one screen deleted,
-    // "usual" left out for being as usual.
-    let (said, _) = at_start(&library, "1.1.0", Some("1.2.0"), NOW + DAY, &free);
-    assert_eq!(said, [], "the older one brings nothing back");
-    put(&library, "preferences.json", r#"{"language":"de","screens":[{"id":1,"name":"Main hall"}]}"#);
-    put(&library, "Songs/Amazing Grace.sppres", r#"{"id":"b","words":"new words"}"#);
+/// `image` as [`SHAPE_1_0_2`] names it.
+fn kind_named(kind: &str) -> String {
+    format!("ObjectKind.{}{}", kind[..1].to_uppercase(), &kind[1..])
+}
 
-    let (said, log) = at_start(&library, "1.3.0", Some("1.1.0"), NOW + 5 * DAY, &free);
-    assert_eq!(said, [Said::BroughtBack], "{log:?}");
-    let now: Value = serde_json::from_str(&text(&library, "preferences.json")).unwrap();
-    let expected: Value = serde_json::from_str(
-        r#"{"language":"de","captions":"big","live":{"rate":24},"screens":[{"id":1,"name":"Main hall","glow":7}]}"#,
-    )
+const SONG: &str = "Songs/Amazing Grace.sppres";
+const THEME: &str = "Themes/Main theme.sptheme";
+
+/// The files of a library with every field of [`ADDED`] filled, as this version writes them; and
+/// a shape's corner, an NDI box's sound, a slide's label and its notes, which 1.0.2 knows too.
+fn all_filled() -> Vec<(&'static str, Value)> {
+    let id = Uuid::from_u128;
+    let objects: Vec<sp_model::Object> = serde_json::from_value(json!([
+        {"id": id(1), "name": "Photo", "kind": "image", "file": "speaker.jpg", "mask": "rounded",
+            "corner": 0.25, "value_links": {"picture": "speaker.photo", "show_when": "speaker.name"}},
+        {"id": id(2), "name": "Bar", "kind": "shape", "shape": "rounded_rect", "corner": 0.5,
+            "value_links": {"fill": {"value": "fund.raised", "out_of": "fund.goal"}}},
+        {"id": id(3), "name": "Phone", "kind": "mirror", "sound": true},
+        {"id": id(4), "name": "Camera", "kind": "ndi", "source": "PC (Camera)", "sound": true},
+    ]))
     .unwrap();
-    assert_eq!(now, expected, "the new settings are back, what was changed since stays");
-    let song: Value = serde_json::from_str(&text(&library, "Songs/Amazing Grace.sppres")).unwrap();
-    assert_eq!(song, serde_json::json!({"id": "b", "words": "new words", "new field": [1, 2]}));
+    let mut slide = sp_model::Slide::new(objects.clone());
+    (slide.label, slide.notes) = (Some("Opening".to_owned()), Some("Lights down".to_owned()));
+    let song = crate::deck::presentation("Amazing Grace".to_owned(), vec![slide]);
+    let mut theme = sp_model::Theme::builtin();
+    theme.templates[0].objects = objects.clone();
+    let layouts = vec![theme.templates[0].clone()];
+    theme.versions.push(sp_model::ThemeVersion { id: id(5), name: "Evening".to_owned(), templates: layouts.clone() });
+    let mut prop = crate::props::Prop::new("Lower third".to_owned());
+    prop.slide.objects = objects;
+    let screen: crate::screens::Screen = serde_json::from_value(json!({
+        "id": id(6), "name": "Wall", "output": {"display": "LED"}, "picture": {"fill": "start"}, "format": "1080p50",
+        "part": {"used": true, "wide": 1920, "high": 320, "left": 0, "top": 40},
+    }))
+    .unwrap();
+    let prefs: crate::service::Prefs = serde_json::from_value(json!({
+        "language": "ru", "room_name": "Hall", "pictures_lost": ["speaker.jpg"], "songbooks_part_in": ["ru"],
+        "packs_part_in": [{"pack": id(7), "new": [id(8)]}],
+    }))
+    .unwrap();
+    let read = |text: String| serde_json::from_str(&text).unwrap();
+    vec![
+        (SONG, read(sp_model::to_library_json(&song))),
+        (THEME, read(theme.to_json())),
+        ("props.json", read(serde_json::to_string(&[prop]).unwrap())),
+        ("stage-layouts.json", read(serde_json::to_string(&layouts).unwrap())),
+        (SCREENS, read(crate::screens::to_json(&[screen]))),
+        (PREFERENCES, read(serde_json::to_string(&prefs).unwrap())),
+    ]
+}
+
+/// What 1.0.2 makes of a file it reads and saves again: only the fields it knows stay
+/// ([`SHAPE_1_0_2`]). Those it drops go into `lost`, each with the list its thing is in.
+fn saved_by_1_0_2(file: &str, list: &str, value: &mut Value, lost: &mut BTreeSet<(String, String)>) {
+    match value {
+        Value::Object(fields) => {
+            let keep = match (file, list) {
+                (PREFERENCES, "") => Some(known("Prefs")),
+                (SCREENS, "screens") => Some(known("Screen")),
+                (_, "objects") => {
+                    let kind = known(&kind_named(fields["kind"].as_str().unwrap()));
+                    Some(known("Object").into_iter().chain(kind).collect())
+                }
+                _ => None,
+            };
+            if let Some(keep) = keep {
+                let gone: Vec<String> = fields.keys().filter(|name| !keep.contains(name.as_str())).cloned().collect();
+                for name in gone {
+                    fields.remove(&name);
+                    lost.insert((list.to_owned(), name));
+                }
+            }
+            fields.iter_mut().for_each(|(name, inside)| saved_by_1_0_2(file, name, inside, lost));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| saved_by_1_0_2(file, list, item, lost)),
+        _ => {}
+    }
+}
+
+/// Gone back from one version to another: what the copy made then is, and the note of it.
+fn went(library: &Path, from: &str, to: &str, now: i64) {
+    let copy = make(library, &Ask { why: Why::GoingBack, from, to, now }, &free).unwrap();
+    note_going_back(library, &copy).unwrap();
+}
+
+fn value(library: &Path, name: &str) -> Value {
+    serde_json::from_str(&text(library, name)).unwrap()
+}
+
+/// A slide of the song, and an object of it by its place.
+const SLIDE: &str = "/groups/0/slides/0";
+
+/// 1.0.2 saves songs, themes, props, stage layouts, screens and settings without what it doesn't
+/// know: exactly the fields of [`ADDED`]. The newer version, put in again, finds every one of them
+/// back, with what was changed meanwhile.
+#[test]
+fn what_1_0_2_drops_comes_back_with_the_newer_version() {
+    let library = library("dropped");
+    at_start(&library, "1.1.0", Some("1.0.2"), NOW, &free);
+    let filled = all_filled();
+    for (name, file) in &filled {
+        put(&library, name, &file.to_string());
+    }
+    went(&library, "1.1.0", "1.0.2", NOW + DAY);
+    let (said, _) = at_start(&library, "1.0.2", Some("1.1.0"), NOW + DAY, &free);
+    assert_eq!(said, [], "the older one brings nothing back");
+
+    // Everything is changed there, and one screen's name.
+    let mut lost = BTreeSet::new();
+    for (name, file) in &filled {
+        let mut file = file.clone();
+        saved_by_1_0_2(name, "", &mut file, &mut lost);
+        match *name {
+            SONG => file["title"] = json!("Amazing"),
+            SCREENS => file["screens"][0]["name"] = json!("Main hall"),
+            PREFERENCES => file["language"] = json!("de"),
+            _ => {}
+        }
+        put(&library, name, &file.to_string());
+    }
+    let listed: BTreeSet<(String, String)> = ADDED
+        .iter()
+        .map(|added| {
+            let list = match added.of {
+                Holder::Preferences => "",
+                Holder::Screen => "screens",
+                Holder::Object | Holder::ObjectOf(_) => "objects",
+            };
+            (list.to_owned(), added.field.to_owned())
+        })
+        .collect();
+    assert_eq!(lost, listed, "what 1.0.2 drops is what the list names");
+
+    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 5 * DAY, &free);
+    assert_eq!(said, [Said::BroughtBack], "{log:?}");
+    for (name, mut file) in filled {
+        match name {
+            SONG => file["title"] = json!("Amazing"),
+            SCREENS => file["screens"][0]["name"] = json!("Main hall"),
+            PREFERENCES => file["language"] = json!("de"),
+            _ => {}
+        }
+        assert_eq!(value(&library, name), file, "{name}");
+    }
     // Once.
-    assert_eq!(at_start(&library, "1.3.0", Some("1.3.0"), NOW + 6 * DAY, &free).0, []);
+    assert_eq!(at_start(&library, "1.1.0", Some("1.1.0"), NOW + 6 * DAY, &free).0, []);
+}
+
+/// A label, a note, a corner and a box's sound cleared in the version gone back to, which knows
+/// them, stay cleared; also where no version before ever wrote them, so that no earlier copy could
+/// say it knows them (1.0.1, then 1.1, then 1.0.2 for the first time).
+#[test]
+fn what_was_cleared_in_the_older_version_stays_cleared() {
+    let library = library("cleared");
+    at_start(&library, "1.1.0", Some("1.0.1"), NOW, &free);
+    let full = all_filled().swap_remove(0).1;
+    put(&library, SONG, &full.to_string());
+    went(&library, "1.1.0", "1.0.2", NOW + DAY);
+    let mut song = full;
+    let clear = |song: &mut Value| {
+        let slide = song.pointer_mut(SLIDE).unwrap();
+        for field in ["label", "notes"] {
+            assert!(slide.as_object_mut().unwrap().remove(field).is_some(), "{field}");
+        }
+        for (object, field) in [(1_usize, "corner"), (3, "sound")] {
+            assert!(slide["objects"][object].as_object_mut().unwrap().remove(field).is_some(), "{field}");
+        }
+    };
+    let mut expected = song.clone();
+    clear(&mut expected);
+    saved_by_1_0_2(SONG, "", &mut song, &mut BTreeSet::new());
+    clear(&mut song);
+    put(&library, SONG, &song.to_string());
+    let (said, log) = at_start(&library, "1.1.0", Some("1.0.2"), NOW + 2 * DAY, &free);
+    assert_eq!(said, [Said::BroughtBack], "{log:?}");
+    assert_eq!(value(&library, SONG), expected, "the links and the round picture only");
+}
+
+/// Gone back from 1.2 to 1.1, which knows 1.1's own fields: one cleared there stays cleared. And
+/// gone back again from there, to 1.0.2: 1.1 finds the rest of its own, and 1.2 after it clears
+/// nothing and brings nothing of 1.1's back.
+#[test]
+fn a_version_gone_back_to_knows_its_own_fields() {
+    let library = library("twice");
+    let full = all_filled();
+    let (song, prefs) = (&full[0].1, &full[5].1);
+    put(&library, SONG, &song.to_string());
+    put(&library, PREFERENCES, &prefs.to_string());
+    went(&library, "1.2.0", "1.1.0", NOW);
+    let (mut song, mut prefs) = (song.clone(), prefs.clone());
+    let photo = song.pointer_mut(&format!("{SLIDE}/objects/0")).unwrap().as_object_mut().unwrap();
+    assert!(photo.remove("value_links").is_some() && photo.remove("mask").is_some());
+    assert!(prefs.as_object_mut().unwrap().remove("pictures_lost").is_some());
+    let in_1_1 = |library: &Path| {
+        assert_eq!(value(library, SONG), song);
+        assert_eq!(value(library, PREFERENCES), prefs);
+    };
+    put(&library, SONG, &song.to_string());
+    put(&library, PREFERENCES, &prefs.to_string());
+
+    went(&library, "1.1.0", "1.0.2", NOW + DAY);
+    for (name, file) in [(SONG, &song), (PREFERENCES, &prefs)] {
+        let mut file = file.clone();
+        saved_by_1_0_2(name, "", &mut file, &mut BTreeSet::new());
+        put(&library, name, &file.to_string());
+    }
+    assert_eq!(at_start(&library, "1.1.0", Some("1.0.2"), NOW + 2 * DAY, &free).0, [Said::BroughtBack]);
+    in_1_1(&library);
+    assert_eq!(at_start(&library, "1.2.0", Some("1.1.0"), NOW + 3 * DAY, &free).0, []);
+    in_1_1(&library);
+    assert!(!library.join(FOLDER).join(WENT_BACK).exists());
+
+    let new_to = |version: &str| {
+        let version = Version::parse(version).unwrap();
+        ADDED.iter().filter(|added| added.version == "1.1.0-0" && added.since(&version)).count()
+    };
+    let all = ADDED.iter().filter(|added| added.version == "1.1.0-0").count();
+    assert_eq!(["1.0.1", "1.0.2", "1.1.0-dev.1", "1.1.0", "1.2.0"].map(new_to), [all, all, 0, 0, 0]);
+}
+
+/// What a screen's part and format were for is the display it was on, and a round corner is a
+/// picture's: a screen sent elsewhere meanwhile, or an object made another kind, gets none back.
+#[test]
+fn nothing_comes_back_to_what_became_something_else() {
+    let lost: Vec<&Added> = ADDED.iter().collect();
+    let was = json!({"screens": [{"id": 1, "output": {"display": "LED"}, "part": {"used": true}},
+        {"id": 2, "output": "window", "format": "auto"}, {"id": 3, "output": "off", "format": "auto"}]});
+    let mut now = json!({"screens": [{"id": 1, "output": {"display": "TV"}}, {"id": 2, "output": "window"}]});
+    assert_eq!(bring_in(&was, &mut now, SCREENS, "", &lost), 1);
+    let expected = json!({"screens": [{"id": 1, "output": {"display": "TV"}},
+        {"id": 2, "output": "window", "format": "auto"}]});
+    assert_eq!(now, expected, "nor does a screen removed since");
+    let was = json!({"objects": [{"id": 1, "kind": "image", "corner": 0.5, "mask": "rounded"}]});
+    let mut now = json!({"objects": [{"id": 1, "kind": "shape"}]});
+    assert_eq!(bring_in(&was, &mut now, SONG, "", &lost), 0);
 }
 
 #[test]
