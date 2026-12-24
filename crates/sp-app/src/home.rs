@@ -3069,10 +3069,38 @@ impl HomeState {
         after: Option<&sp_model::Presentation>,
     ) -> Result<(), String> {
         let Some(open) = self.editing.as_ref().filter(|open| open.at.presentation == song) else { return Ok(()) };
-        if after.is_some_and(|after| after.slides().any(|(_, slide)| slide.id == open.slide.id)) {
-            return Ok(());
+        match after.and_then(|after| after.slides().find(|(_, slide)| slide.id == open.slide.id)) {
+            Some((_, slide)) => self.keeps_open_box(slide, &format!("{}, slide {}", now.title, open.at.slide + 1)),
+            None => Err(Self::open_slide_refused(open, now)),
         }
-        Err(Self::open_slide_refused(open, now))
+    }
+
+    /// Whether a command may make what the editor has open (called `of` in replies) into `after`:
+    /// refused when that would take away the box being typed in, or an object picked there or
+    /// being renamed. The next letter would otherwise be a key of the editor's, and Escape
+    /// Clear All.
+    pub fn keeps_open_box(&self, after: &Slide, of: &str) -> Result<(), String> {
+        let Some(open) = self.editing.as_ref() else { return Ok(()) };
+        let renaming = open.renaming.as_ref().map(|(id, _)| *id);
+        let held = open.typing.into_iter().chain(open.selected).chain(renaming).chain(open.also.iter().copied());
+        for id in held {
+            let Some(object) = open.slide.objects.iter().find(|object| object.id == id) else { continue };
+            // A template's boxes for words are made anew with each draft: each is the box of its role.
+            let same = |now: &sp_model::Object| {
+                let of_role = open.layered && crate::editor::is_words_box(object) && now.role == object.role;
+                now.id == id || (of_role && crate::editor::is_words_box(now))
+            };
+            if !after.objects.iter().any(same) {
+                let refused = format!(
+                    "{of}: {} is being edited at the computer, so nothing was changed.",
+                    crate::slide_cli::object_name(object)
+                );
+                let code = crate::commands::codes::Code::EditingAtComputer;
+                crate::control::note_refusal(&refused, code, serde_json::json!({}));
+                return Err(refused);
+            }
+        }
+        Ok(())
     }
 
     /// The same for a command that replaces the words of the song at `song` as text (`song words`,

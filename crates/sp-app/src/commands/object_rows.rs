@@ -862,6 +862,33 @@ fn screens(desk: &impl Desk, place: Place) -> Option<Screens> {
     }
 }
 
+/// Whether the editor at the computer has what is at `place` open.
+fn open_in_editor(state: &HomeState, place: Place) -> bool {
+    let Some(at) = state.editing.as_ref().map(|draft| draft.at) else { return false };
+    if let Some(edit) = &state.theme_edit {
+        // The usual templates, which are the ones these commands change.
+        return matches!(place, Place::Template { theme, template }
+            if edit.index == theme && edit.version.is_none() && edit.template == template);
+    }
+    match place {
+        Place::Slide { song, slide } => at == sp_engine::SlideRef { presentation: song, slide },
+        Place::Prop { at: prop } => at.presentation == crate::props::PROP_SLOT && at.slide == prop,
+        Place::Stage { at: layout } => at.presentation == crate::stage::STAGE_SLOT && at.slide == layout,
+        Place::Template { .. } => false,
+    }
+}
+
+/// Refuses a change that would take away the box the operator is typing in, or an object picked
+/// there, in the editor open on what it changes (`HomeState::keeps_open_box`).
+fn keeps_open_box(desk: &impl Desk, built: &Built) -> Result<(), String> {
+    match desk.state() {
+        Some(state) if built.after.is_some() && open_in_editor(state, built.opened.place) => {
+            state.keeps_open_box(&built.opened.draft.slide, &built.opened.title)
+        }
+        _ => Ok(()),
+    }
+}
+
 fn plan(app: &crate::App, parsed: &Parsed) -> Result<Plan, Refusal> {
     plan_on(app, parsed)
         .map(|planned| Plan { id: parsed.spec.id, step: Step::Object(planned) })
@@ -884,6 +911,7 @@ pub(crate) fn plan_on(desk: &impl Desk, parsed: &Parsed) -> Result<Planned, Stri
     if a_picture {
         return Err(usage_of(verb));
     }
+    keeps_open_box(desk, &built)?;
     let kept = kept(desk, place).ok_or("The app isn't ready.")?;
     let timers = asked.ask.reads_timers().then(|| desk.state().map(timers_of).unwrap_or_default());
     let against = Against { place, kept, drawn: drawn_with(desk, place), timers };
@@ -917,6 +945,8 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
             built = build(desk, opened, &asked, no_picture).map_err(refused)?;
         }
     }
+    // It may have been picked there since the plan was made.
+    keeps_open_box(desk, &built).map_err(refused)?;
     Ok(put(desk, built))
 }
 
@@ -996,6 +1026,7 @@ mod tests {
 
     use super::*;
     use crate::commands::perform::tests_of::{area_on_plan, resolved};
+    use crate::editor::EditDraft;
 
     /// The app's songs, themes, props, stage layouts and timers, without its windows. `outside`:
     /// what River's file says once it changed outside the app, read when it is read again.
@@ -1345,6 +1376,68 @@ mod tests {
         let refused = plan_on(&bench, &resolved(&words)).expect_err("no address");
         assert_eq!(refused, "url isn't a setting of a media object. See: sp object keys");
         assert!(resolved(&words[..6]).spec.run.is_none(), "a picture itself isn't on plan");
+    }
+
+    /// The box being typed in, or only picked, in the editor open on a slide, a prop, a template
+    /// or a stage layout is not deleted by a command: refused before anything is changed, in the
+    /// plan, and when typing began after the plan was made. Another object there goes.
+    #[test]
+    fn a_box_being_edited_at_the_computer_is_not_deleted_by_a_command() {
+        let last = |bench: &Bench| bench.state.stage_layouts.len() - 1;
+        for target in TARGETS {
+            let mut bench = a_bench();
+            let note = Object {
+                name: "Note".to_owned(),
+                role: None,
+                ..Object::text(sp_model::Role::primary(), "Words being typed")
+            };
+            let (stage, theme) = (last(&bench), bench.themes[1].clone());
+            let draft = match target[0] {
+                "slide" => {
+                    let mut river = (*bench.show.presentations()[RIVER]).clone();
+                    river.groups[0].slides[0].objects.push(note.clone());
+                    bench.show.replace_presentation(RIVER, Arc::new(river));
+                    EditDraft::of(&bench.show, SlideRef { presentation: RIVER, slide: 0 })
+                }
+                "prop" => {
+                    bench.state.props[0].slide.objects.push(note.clone());
+                    crate::studio::prop_draft(&bench.state, 0)
+                }
+                "template" => {
+                    bench.themes[1].templates[0].objects.push(note.clone());
+                    let theme = Theme { templates: bench.themes[1].templates.clone(), ..theme };
+                    let draft = EditDraft::of_template(&theme.templates[0], 0);
+                    bench.state.theme_edit = Some(crate::home::ThemeEdit::of(1, theme));
+                    Some(draft)
+                }
+                _ => {
+                    bench.state.stage_layouts[stage].objects.push(note.clone());
+                    crate::stage_editor::draft(&bench.state, stage)
+                }
+            };
+            let mut draft = draft.expect("open");
+            assert!(draft.slide.objects.iter().any(|object| object.id == note.id), "{target:?}");
+            let words = typed("delete", target, &["Note"]);
+            let early = planned(&bench, &words);
+            draft.selected = Some(note.id);
+            draft.typing = Some(note.id);
+            bench.state.editing = Some(draft);
+            let before = seen(&bench);
+            let refusal =
+                |refused: &str| refused.ends_with("Note is being edited at the computer, so nothing was changed.");
+            let why = plan_on(&bench, &resolved(&words)).expect_err("being typed in");
+            assert!(refusal(&why), "{target:?}: {why}");
+            let Refusal(refused) = apply_on(&mut bench, early).expect_err("being typed in");
+            assert!(refusal(&refused.text), "{target:?}: {}", refused.text);
+            assert_eq!(refused.code.as_deref(), Some("editing_at_computer"), "{target:?}");
+            assert_eq!(seen(&bench), before, "{target:?}: nothing changed");
+            let open = bench.state.editing.as_mut().expect("still open");
+            assert_eq!(open.typing.take(), Some(note.id), "{target:?}: still typing");
+            // Only picked now: refused too. The bar beside it isn't, and goes.
+            assert!(plan_on(&bench, &resolved(&words)).is_err_and(|why| refusal(&why)), "{target:?}: picked");
+            let bar = planned(&bench, &typed("delete", target, &["Bar"]));
+            assert!(apply_on(&mut bench, bar).is_ok(), "{target:?}");
+        }
     }
 
     /// A command that changes the prop or stage layout open in the editor leaves the operator
