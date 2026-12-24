@@ -34,8 +34,25 @@ use sp_render::{
 const LIVE_VALUE_FRAME: Duration = Duration::from_nanos(16_666_667);
 
 /// How often a playing video is looked at for a new picture: more often than any video's
-/// frame rate.
+/// frame rate. Sooner where its next picture is due sooner (see [`look_again_for_video`]).
 const VIDEO_POLL: Duration = Duration::from_millis(8);
+/// How long after a video's next picture is due it is looked for, and the least time between two
+/// looks.
+const AFTER_DUE: Duration = Duration::from_millis(1);
+/// After this many looks that found nothing though a picture was due, the player is late: it is
+/// looked at every [`VIDEO_POLL`] again until it gives one.
+const EMPTY_LOOKS: u8 = 2;
+
+/// How long after `now` a playing video is looked at again: just after its next picture is `due`,
+/// and within `most` whatever is due (a picture was found up to 8 ms after its time, a refresh
+/// late on many displays). `empty` looks have found nothing since that time.
+fn look_again_for_video(most: Duration, due: Option<Instant>, empty: u8, now: Instant) -> Duration {
+    match due {
+        Some(due) if empty < EMPTY_LOOKS => (due + AFTER_DUE).saturating_duration_since(now).clamp(AFTER_DUE, most),
+        _ => most,
+    }
+}
+
 /// Whether the screens' thread has been told of a capture input's new picture and hasn't taken
 /// the message yet: no second one is sent meanwhile.
 static INPUT_PICTURE_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -3614,6 +3631,8 @@ struct Output {
     /// When a video last gave a new picture, or a message last came (so a video just shown is
     /// looked at often from the start).
     video_moved_at: Instant,
+    /// The looks that found no new picture since one was due (see [`look_again_for_video`]).
+    empty_looks: u8,
     /// Since when nothing but the stage screens' clock has been drawn (see `rest_pictures`).
     stillness: Stillness,
     /// When a video (or a box's video or NDI picture) last gave a new picture.
@@ -4665,6 +4684,7 @@ impl Output {
             video_room: planes::VideoRoom::default(),
             slide_changes: slide_changes::SlideChanges::default(),
             video_moved_at: Instant::now(),
+            empty_looks: 0,
             stillness: Stillness::new(Instant::now()),
             video_came_at: None,
             ndi_pictures: NdiPictures::default(),
@@ -4777,12 +4797,13 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 .map_or(Duration::ZERO, |since| Duration::from_nanos(u64::from(since.subsec_nanos())));
             // A playing video is looked at for a new picture far more often.
             let wait = if output.plays_video() {
-                output.video_poll()
+                output.video_wait()
             } else {
                 Duration::from_secs(1).saturating_sub(into_second) + Duration::from_millis(5)
             };
             // No longer than until a picture the GPU was too slow with is due again.
             let wait = output.draw_again_in().map_or(wait, |due| wait.min(due));
+            let waiting_since = Instant::now();
             let values_first = output.live_values_in().is_some_and(|due| due < wait);
             match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
@@ -4798,9 +4819,10 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                         continue;
                     }
                     // Otherwise the time changes only as a second begins (a video, or a web page
-                    // or video in a box, wakes this far more often than that).
+                    // or video in a box, wakes this far more often than that): by the time really
+                    // waited, which is another each time and can be longer than asked.
                     let new_second =
-                        !output.plays_video() || into_second + output.video_poll() >= Duration::from_secs(1);
+                        !output.plays_video() || into_second + waiting_since.elapsed() >= Duration::from_secs(1);
                     // While a video gives pictures, the one that comes as a second begins draws
                     // the time with it (`draw_video`).
                     let video_draws_it =
@@ -4825,7 +4847,7 @@ fn serve(output: &mut Output, rx: &Receiver<OutputMsg>) {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         } else if output.plays_video() {
-            let wait = output.video_poll();
+            let wait = output.video_wait();
             match output.idle_for(wait, rx) {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Timeout) => {
@@ -8399,9 +8421,6 @@ impl Output {
         self.frame.plays_video() || self.announcement.as_ref().is_some_and(|shown| shown.video.is_some())
     }
 
-    /// Takes the playing video's newest picture, if a new one has come. True when it has.
-    /// How long to wait before looking at a playing video for a new picture: a refresh's
-    /// worth while pictures come, longer once none has come for a second.
     /// Whether the thread, with nothing asked of it, only waits to look at a playing video
     /// again (see `serve`): nothing is fading, building, scrolling or on its way back.
     fn waits_for_video_looks(&self) -> bool {
@@ -8413,10 +8432,31 @@ impl Output {
             && !self.ndi_waiting()
     }
 
+    /// The longest the thread waits before it looks at a playing video for a new picture: a
+    /// refresh's worth while pictures come, longer once none has come for a second.
     fn video_poll(&self) -> Duration {
         if self.video_moved_at.elapsed() < Duration::from_secs(1) { VIDEO_POLL } else { VIDEO_IDLE_POLL }
     }
 
+    /// How long to wait before looking at a playing video for a new picture.
+    fn video_wait(&self) -> Duration {
+        // While a drawing waits for its pictures to be painted no picture is taken
+        // (`take_video_picture`), so none that is due is worth hurrying for.
+        if self.owed.is_some() {
+            return self.video_poll();
+        }
+        look_again_for_video(self.video_poll(), self.next_video_due(), self.empty_looks, Instant::now())
+    }
+
+    /// When the first of the videos playing (behind the slide, in its boxes, on the Announcements
+    /// layer) is due to give its next picture, where any says.
+    fn next_video_due(&self) -> Option<Instant> {
+        let boxes = self.frame.slide_video.iter().map(|(_, video)| video);
+        let announced = self.announcement.as_ref().and_then(|shown| shown.video.as_ref()).map(|(_, video)| video);
+        self.frame.video.iter().chain(boxes).chain(announced).filter_map(sp_video::Frames::next_due).min()
+    }
+
+    /// Takes the playing video's newest picture, if a new one has come. True when it has.
     fn take_video_picture(&mut self) -> bool {
         // While a drawing waits for its pictures to be painted (`due_now`), the video's picture
         // stays the one they are painted with. A video on a display plane of its own goes on
@@ -8428,6 +8468,7 @@ impl Output {
             return false;
         }
         let looking = Instant::now();
+        let was_due = self.next_video_due().is_some_and(|due| due <= looking);
         let mut new = false;
         // The video behind the slide: its pixels go straight from the player into a texture on
         // the GPU, the same one for every picture, with nothing copied or put in another order
@@ -8577,6 +8618,7 @@ impl Output {
             new = true;
         }
         self.take_capture_pictures();
+        self.empty_looks = if new { 0 } else { self.empty_looks.saturating_add(u8::from(was_due)) };
         if new {
             let now = Instant::now();
             self.video_moves += 1;
@@ -12092,6 +12134,74 @@ mod tests {
         output.step_fade();
         assert!(output.fading.is_none(), "the dissolve has ended");
         assert!(output.preview_fade.is_none() && previews_drawn(&output) > before, "and the preview's with it");
+    }
+
+    /// A playing video is looked at as its next picture is due, never more than 8 ms later than
+    /// now, and never again and again when the player is late.
+    #[test]
+    fn a_video_is_looked_at_when_its_next_picture_is_due() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let look = |due, empty| look_again_for_video(VIDEO_POLL, due, empty, now);
+        assert_eq!(look(None, 0), VIDEO_POLL, "nothing known");
+        assert_eq!(look(Some(now + ms(33)), 0), VIDEO_POLL, "far off");
+        assert_eq!(look(Some(now + ms(3)), 0), ms(4));
+        assert_eq!(look(Some(now), 0), AFTER_DUE);
+        // Due already, and nothing there: twice at once, then as before.
+        let past = now.checked_sub(ms(20));
+        assert!(past.is_some());
+        assert_eq!((look(past, 0), look(past, 1)), (AFTER_DUE, AFTER_DUE));
+        assert_eq!((look(past, 2), look(past, 200)), (VIDEO_POLL, VIDEO_POLL));
+        // One that has given nothing for a second is looked at as seldom as before.
+        assert_eq!(look_again_for_video(VIDEO_IDLE_POLL, past, 2, now), VIDEO_IDLE_POLL);
+    }
+
+    /// A player that gives nothing once its picture is due: in 200 ms the thread looks about as
+    /// often as every 8 ms, two looks more at most.
+    #[test]
+    fn a_player_that_gives_nothing_is_not_looked_at_again_and_again() {
+        let start = Instant::now();
+        let due = start + Duration::from_millis(5);
+        let (mut now, mut empty, mut looks) = (start, 0_u8, 0);
+        while now < start + Duration::from_millis(200) {
+            now += look_again_for_video(VIDEO_POLL, Some(due), empty, now);
+            empty = empty.saturating_add(u8::from(due <= now));
+            looks += 1;
+        }
+        assert!(looks <= 200 / 8 + 3, "{looks} looks");
+    }
+
+    /// While a drawing waits for its pictures to be painted on the processor's own thread, the video's
+    /// next picture is soon overdue and not taken: the thread doesn't look for it every millisecond.
+    #[test]
+    fn a_video_is_not_hurried_for_while_a_painting_is_awaited() {
+        let test = "a_video_is_not_hurried_for_while_a_painting_is_awaited";
+        if sp_video::ffmpeg_program().is_none() {
+            println!("SKIPPED: {test}: no FFmpeg here");
+            return;
+        }
+        let Some((mut output, _device)) = with_no_screens(test) else { return };
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/backgrounds/Drifting Light.mp4");
+        let (lend, begin) = (sp_video::Lend::Planes, sp_video::Begin { looping: true, ..Default::default() });
+        let mut player = sp_video::Player::open_with_ffmpeg(&path, lend, begin).expect("the video opens");
+        player.play();
+        output.frame.enabled = true;
+        output.frame.video = Some(player.frames());
+        let began = Instant::now();
+        while !(output.take_video_picture() && output.next_video_due().is_some()) {
+            player.tick();
+            assert!(began.elapsed() < Duration::from_secs(30), "the video plays");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let all = OwedWhich::of(Which::All);
+        output.owed = Some(Owed { new_picture: true, which: all, picture_changes: false, since: Instant::now() });
+        let (began, mut looks) = (Instant::now(), 0);
+        while began.elapsed() < Duration::from_millis(400) {
+            std::thread::sleep(output.video_wait());
+            assert!(!output.take_video_picture(), "none is taken meanwhile");
+            looks += 1;
+        }
+        assert!(looks <= 400 / 8 + 2, "{looks} looks in 0.4 s");
     }
 
     /// A picture read while a fade runs: a screen that doesn't fade is drawn with it afterwards.

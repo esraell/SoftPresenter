@@ -430,6 +430,12 @@ impl Frames {
         self.pace().map(|pace| pace.so_far())
     }
 
+    /// When a playing video's next picture is due on the screens, by the last one taken and its
+    /// pictures a second. `None` while that isn't known, and for any other source.
+    pub fn next_due(&self) -> Option<std::time::Instant> {
+        self.pace()?.next_due()
+    }
+
     /// How a playing video's pictures reach the screens; `None` as [`Frames::taken_so_far`] says.
     fn pace(&self) -> Option<Arc<pace::Pace>> {
         let Frames::Video(video) = self else { return None };

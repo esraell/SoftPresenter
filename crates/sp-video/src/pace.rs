@@ -263,6 +263,8 @@ struct Counts {
     /// The picture taken last, while this run of pictures lasts: its time in the video, and
     /// when it was taken.
     last: Option<(f64, Instant)>,
+    /// When that picture was due on screen.
+    last_due: Option<Instant>,
     /// A looping video went round by starting its next pass afresh (see [`Pace::went_round`]):
     /// the next picture taken begins a new run, but the time the last stayed up counts.
     went_round: bool,
@@ -399,6 +401,16 @@ impl Pace {
             }
         }
         counts.last = Some((at, now));
+        counts.last_due = Some(due);
+    }
+
+    /// When the picture after the one taken last is due on screen; `None` until one of this run of
+    /// pictures has been taken (after a start, a pause, a seek or a loop going round).
+    pub(crate) fn next_due(&self) -> Option<Instant> {
+        let counts = self.counts();
+        counts.last.filter(|_| !counts.went_round && counts.minute.fps > 0.0)?;
+        let picture = Duration::try_from_secs_f64(1.0 / counts.minute.fps).ok()?;
+        counts.last_due?.checked_add(picture)
     }
 
     /// A pause, a seek or a start: the next picture begins a new run, with nothing counted for
@@ -819,6 +831,23 @@ mod tests {
         pace.taken_now(2.0, at(2000), at(2000));
         let minute = pace.take_at(true, at(2100)).expect("it played");
         assert_eq!((minute.shown, minute.repeated, minute.longest_gap), (1, 0, Duration::ZERO));
+    }
+
+    #[test]
+    fn the_next_picture_is_due_one_pictures_time_after_the_last_taken() {
+        let pace = pace(25.0);
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(pace.next_due(), None, "nothing taken yet");
+        // By when it was due, not by when it was taken.
+        pace.taken_now(0.0, at(0), at(7));
+        assert_eq!(pace.next_due(), Some(at(40)));
+        pace.went_round();
+        assert_eq!(pace.next_due(), None, "the next pass begins when it begins");
+        pace.taken_now(0.0, at(60), at(61));
+        assert_eq!(pace.next_due(), Some(at(100)));
+        pace.break_run();
+        assert_eq!(pace.next_due(), None, "after a seek or a pause");
     }
 
     /// Pictures 40 ms apart, and a thread held up from 45 to 170 ms: the two that were due and
