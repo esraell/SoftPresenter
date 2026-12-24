@@ -5813,6 +5813,44 @@ fn ffmpegs_on(video: &Path) -> Vec<String> {
     all.lines().filter(of_it).map(str::to_owned).collect()
 }
 
+/// A video whose pixels aren't square, as some cameras and discs have them, is shown in its own shape
+/// behind the words, whatever plays it: here pixels twice as wide as high, so that the video has the
+/// screen's shape and all of it is seen, the red along its top too. Drawn as it is stored it would be
+/// higher than wide, and its top would be off the screen.
+#[test]
+fn a_video_whose_pixels_arent_square_is_shown_in_its_own_shape() {
+    let name = "a_video_whose_pixels_arent_square_is_shown_in_its_own_shape";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.file("Wide.mp4");
+    let source = "color=blue:s=480x540:r=30:d=4,drawbox=x=0:y=0:w=480:h=100:color=red:t=fill,setsar=2/1,format=yuv420p";
+    if !made_with_ffmpeg(name, &video, &["-f", "lavfi", "-i", source, "-c:v", "libx264"]) {
+        return;
+    }
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture once, this long after the
+    // screens first drew: when the video plays, and its still has gone.
+    let on_screen = run.file("on-screen.png");
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "10"),
+    ]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "set", "wide", "loop=on"]);
+    copy.ok(&["media", "show", "wide"]);
+    let began = Instant::now();
+    while !on_screen.exists() {
+        assert!(began.elapsed() < Duration::from_secs(60), "no picture of the screen was saved{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Read once written in full.
+    std::thread::sleep(Duration::from_millis(500));
+    let shown = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+    let at = |down: u32| shown.get_pixel(shown.width() / 2, shown.height() * down / 100).0;
+    let ([r, _, b], [low_r, _, low_b]) = (at(6), at(60));
+    assert!(r > 150 && b < 100, "the top of the video is on the screen: {:?}{}", at(6), run.context());
+    assert!(low_b > 150 && low_r < 100, "and the rest below it: {:?}{}", at(60), run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// How many of a video's pictures the screens showed, as the log's last line of its pace says.
 fn pictures_shown(log: &str, file: &str) -> Option<u64> {
     let line = log.lines().rev().find(|line| line.contains(&format!("{file} at ")) && line.contains(" shown, "))?;

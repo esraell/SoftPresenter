@@ -28,7 +28,10 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGPDFBox,
     CGPDFDocument, CGPDFPage, kCGColorSpaceSRGB,
 };
-use objc2_core_media::{CMFormatDescription, CMTime, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero};
+use objc2_core_media::{
+    CMFormatDescription, CMTime, CMVideoFormatDescriptionGetDimensions,
+    CMVideoFormatDescriptionGetPresentationDimensions, kCMFormatDescriptionExtension_ContainsAlphaChannel, kCMTimeZero,
+};
 use objc2_core_video::{
     CVGetCurrentHostTime, CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
     CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
@@ -83,37 +86,66 @@ fn at_seconds(seconds: f64) -> CMTime {
     unsafe { CMTime::with_seconds(seconds, 600) }
 }
 
-/// The size to ask the system's decoder for when a video is wider than [`MAX_VIDEO_WIDTH`]: its
-/// own divided by a whole number, so its shape stays. `None` for a video no wider than that,
-/// or whose size can't be read (its pictures are then halved as they are taken).
+/// The size to ask the system's decoder for, where its pictures as they are stored won't do: when its
+/// pixels aren't square, as the decoder leaves them so, and when it is wider than [`MAX_VIDEO_WIDTH`]
+/// (see [`crate::asked_size`]). `None` for any other video, or one whose size can't be read (pictures
+/// too wide are then halved as they are taken).
 fn smaller_size(asset: &AVAsset) -> Option<(u32, u32)> {
-    // SAFETY: reads a static the framework defines.
-    let video = unsafe { AVMediaTypeVideo }?;
-    // The newer call that replaces this one answers later, on another thread; this one reads
-    // the file's header now, and can wait on the system for as long as it likes: it is only
-    // ever made on the thread that opens the video (see [`Opening`]), never the main one.
-    #[allow(deprecated)]
-    // SAFETY: plain getters on live objects.
-    let size = unsafe { asset.tracksWithMediaType(video).firstObject()?.naturalSize() };
-    crate::smaller_than_wide(size.width, size.height, MAX_VIDEO_WIDTH as f64)
+    let filed = Filed::read(asset)?;
+    crate::asked_size(filed.stored, filed.square, MAX_VIDEO_WIDTH as f64)
 }
 
 /// The width and height of a file's pictures, and whether they are H.264. Reads the file's header,
 /// as [`smaller_size`] does, and only on that thread.
 fn coded(asset: &AVAsset) -> Option<(u32, u32, bool)> {
-    // SAFETY: reads a static the framework defines.
-    let video = unsafe { AVMediaTypeVideo }?;
-    #[allow(deprecated)]
-    // SAFETY: plain getters on live objects.
-    let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
-    // SAFETY: plain getters on a live object.
-    let (size, descriptions) = unsafe { (track.naturalSize(), track.formatDescriptions()) };
-    let description = descriptions.firstObject()?;
-    // SAFETY: every element of a track's format descriptions is a CMFormatDescription, a Core
-    // Foundation object that is also an Objective-C one; it is only read, and kept alive here.
-    let codec = unsafe { (*Retained::as_ptr(&description).cast::<CMFormatDescription>()).media_sub_type() };
-    let h264 = [*b"avc1", *b"avc3"].map(u32::from_be_bytes).contains(&codec);
-    Some((size.width.abs() as u32, size.height.abs() as u32, h264))
+    let Filed { natural, h264, .. } = Filed::read(asset)?;
+    Some((natural.width.abs() as u32, natural.height.abs() as u32, h264))
+}
+
+/// What a file says of its pictures.
+struct Filed {
+    /// The size the system gives the track.
+    natural: CGSize,
+    /// The size its pictures are stored in, and the size the whole of them has with its pixels made
+    /// square: neither turned as the file says, nor cut to the clean part of the picture that some files
+    /// name. (The system's scaler, unless told otherwise, stretches the whole picture to the size asked
+    /// for, so asking for the clean part's size would squeeze the edges into it.)
+    stored: (f64, f64),
+    square: (f64, f64),
+    h264: bool,
+}
+
+impl Filed {
+    /// Reads the file's header, and can wait on the system for as long as it likes: only on the thread
+    /// that opens the video (see [`Opening`]) or checks it, never the main one.
+    fn read(asset: &AVAsset) -> Option<Filed> {
+        // SAFETY: reads a static the framework defines.
+        let video = unsafe { AVMediaTypeVideo }?;
+        // (The newer call that replaces this one answers later, on another thread.)
+        #[allow(deprecated)]
+        // SAFETY: plain getters on live objects.
+        let track = unsafe { asset.tracksWithMediaType(video).firstObject() }?;
+        // SAFETY: plain getters on a live object.
+        let (natural, descriptions) = unsafe { (track.naturalSize(), track.formatDescriptions()) };
+        let description = descriptions.firstObject()?;
+        // SAFETY: every element of a track's format descriptions is a CMFormatDescription, a Core
+        // Foundation object that is also an Objective-C one, and a video track's is a video's; it is
+        // only read, and kept alive here.
+        let (codec, stored, square) = unsafe {
+            let description = &*Retained::as_ptr(&description).cast::<CMFormatDescription>();
+            (
+                description.media_sub_type(),
+                CMVideoFormatDescriptionGetDimensions(description),
+                CMVideoFormatDescriptionGetPresentationDimensions(description, true, false),
+            )
+        };
+        Some(Filed {
+            natural,
+            stored: (stored.width.into(), stored.height.into()),
+            square: (square.width, square.height),
+            h264: [*b"avc1", *b"avc3"].map(u32::from_be_bytes).contains(&codec),
+        })
+    }
 }
 
 /// How many pictures a file has in these stretches of the video, after the start of each and up to its
@@ -344,7 +376,7 @@ pub struct Loaded {
     /// The file, its tracks loaded: nothing made from it waits on the file any more.
     asset: Retained<AVURLAsset>,
     /// The size to ask the decoder for (see [`smaller_size`]).
-    smaller: Option<(u32, u32)>,
+    pub smaller: Option<(u32, u32)>,
     /// Whether its pictures may go to the GPU as they are (see [`track_may_carry_alpha`]).
     zero_copy: bool,
     fps: f64,
@@ -678,7 +710,8 @@ impl Player {
         let key = ns_key(unsafe { kCVPixelBufferPixelFormatTypeKey });
         // A video wider than the screens need is asked for smaller, which the system's decoder
         // makes on the GPU as it decodes: far less work than taking pixels out of each full
-        // picture afterwards, and a smoother picture.
+        // picture afterwards, and a smoother picture. One whose pixels aren't square is asked for
+        // with square ones: everything that shows a picture takes its shape from the size it has.
         let smaller = smaller.map(|(w, h)| (NSNumber::new_u32(w), NSNumber::new_u32(h)));
         let (mut keys, mut values) = (vec![key], vec![format.as_ref() as &AnyObject]);
         // Pictures in memory the GPU can read where it is (an IOSurface, which Metal can
