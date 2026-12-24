@@ -15773,12 +15773,15 @@ fn a_video_known_to_play_goes_up_when_the_still_it_was_asked_for_during_is_refus
             copy.wait_for("the video", Duration::from_secs(5), |status| status["media"] == file);
             let said = asked.join().expect("a reply");
             assert!(said.ok, "{file}: {}{}", said.text, run.context());
+            // (An answer that it is still being read would say nothing about the refusal.)
+            assert_ne!(said.data["media"], "being_read", "{file}: {}{}", said.text, run.context());
         });
         // (A media playlist is looked at every half second.)
         std::thread::sleep(Duration::from_millis(1500));
         let status = copy.status();
         assert_eq!(status["media"], file, "it stays up{}", run.context());
-        assert!(status["media_coming"].is_null(), "{status}");
+        // (Its first picture never comes here: the player is held.)
+        assert_eq!(status["media_coming"], file, "{status}{}", run.context());
         assert_eq!(status["media_playlist"].is_null(), !in_playlist, "{status}{}", run.context());
         // (While a video is up, the check of one just added waits.)
         copy.ok(&["clear", "media"]);
