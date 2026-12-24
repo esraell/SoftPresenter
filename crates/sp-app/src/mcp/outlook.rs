@@ -284,7 +284,7 @@ pub(super) fn leans_on(id: &str) -> Option<&'static [Part]> {
         "object.add" | "object.add-media" | "object.set" | "object.duplicate" | "object.order" | "object.rename"
         | "object.hide" | "object.lock" | "object.build" => &[Part::Songs],
         // Which songs, which change or which question isn't in their words.
-        "song.reload-all" | "canva.sync" | "undo" | "redo" | "notices.answer" => ALL,
+        "song.reload-all" | "canva.sync" | "undo" | "redo" | "notices.answer" | "notices.answer-mirror" => ALL,
         _ => return None,
     })
 }

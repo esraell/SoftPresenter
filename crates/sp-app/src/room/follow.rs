@@ -1277,6 +1277,7 @@ mod tests {
         "undo",
         "redo",
         "notices.answer",
+        "notices.answer-mirror",
         "room.release",
         "room.take",
         "room.detach",
