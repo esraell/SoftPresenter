@@ -656,7 +656,13 @@ impl WrittenVersion {
         Self { imported, song: Arc::new(song) }
     }
 
-    pub fn replace(self, show: &mut sp_engine::Show, removed: &[usize]) -> Result<usize, WrittenBlocked> {
+    /// The place of the song imported, for this version to be put there: not over a song changed or
+    /// deleted since, nor one on screen.
+    pub fn place(
+        self,
+        show: &sp_engine::Show,
+        removed: &[usize],
+    ) -> Result<(usize, Arc<Presentation>), WrittenBlocked> {
         let index = show
             .presentations()
             .iter()
@@ -668,8 +674,7 @@ impl WrittenVersion {
         if show.live().is_some_and(|at| at.presentation == index) {
             return Err(WrittenBlocked::OnScreen(self));
         }
-        show.replace_presentation_following(index, self.song);
-        Ok(index)
+        Ok((index, self.song))
     }
 }
 
@@ -1349,7 +1354,9 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let versions = notices.take_written_versions(batch);
         assert_eq!(versions.len(), 1);
-        assert_eq!(versions.into_iter().next().unwrap().replace(&mut show, &[]).unwrap(), 0);
+        let (at, written) = versions.into_iter().next().unwrap().place(&show, &[]).unwrap();
+        assert_eq!(at, 0);
+        show.put_presentation(at, written);
         assert!(notices.answer(notice_id, crate::notices::AS_WRITTEN).is_none());
         let [song] = show.presentations() else { panic!("exactly one song") };
         assert_eq!(song.id, id);

@@ -3282,9 +3282,6 @@ impl HomeState {
         self.picks_keep_words(song, was, now);
         self.picks_follow_song(was, show, song);
         let Some(open) = self.editing.take_if(|open| open.at.presentation == song) else { return };
-        for steps in [&mut self.edit_steps, &mut self.edit_redo] {
-            steps.retain(|step| *step != EditStep::Song);
-        }
         let slide_of = |song: &sp_model::Presentation| {
             song.slides().find(|(_, slide)| slide.id == open.slide.id).map(|(_, slide)| slide.clone())
         };
@@ -3651,7 +3648,7 @@ impl HomeState {
         }
         let Some(draft) = self.editing.as_ref() else { return false };
         let steps = if redo { &self.edit_redo } else { &self.edit_steps };
-        matches!(steps.last(), Some(EditStep::Song | EditStep::Deleted | EditStep::ThemePicture))
+        matches!(steps.last(), Some(EditStep::Song(_) | EditStep::Deleted | EditStep::ThemePicture))
             || if redo { draft.can_redo() } else { draft.can_undo() }
     }
 
@@ -5600,7 +5597,9 @@ fn edit_view(
         // draft's own), or one the app takes back: to the song's slides (moved, pasted,
         // deleted), or something deleted from the list (a template, prop, layout or version).
         // `HomeState::can_undo` says the same, for the buttons that are greyed without one.
-        let apps = |step: Option<&EditStep>| matches!(step, Some(EditStep::Song | EditStep::Deleted));
+        let apps = |step: Option<&EditStep>| {
+            step.copied().filter(|step| matches!(step, EditStep::Song(_) | EditStep::Deleted))
+        };
         if undo && (!keys_taken || undo_new_box || typing_on_slide) {
             if state.edit_steps.last() == Some(&EditStep::ThemePicture)
                 && let Some(edit) = state.theme_edit.as_mut()
@@ -5608,8 +5607,8 @@ fn edit_view(
                 edit.step_picture(false);
                 state.edit_steps.pop();
                 state.edit_redo.push(EditStep::ThemePicture);
-            } else if apps(state.edit_steps.last()) {
-                let step = state.edit_steps.pop().unwrap_or(EditStep::Song);
+            } else if let Some(step) = apps(state.edit_steps.last()) {
+                state.edit_steps.pop();
                 state.edit_redo.push(step);
                 state.song_undo = Some(false);
             } else if draft.undo() {
@@ -5625,8 +5624,8 @@ fn edit_view(
                 edit.step_picture(true);
                 state.edit_redo.pop();
                 state.edit_steps.push(EditStep::ThemePicture);
-            } else if apps(state.edit_redo.last()) {
-                let step = state.edit_redo.pop().unwrap_or(EditStep::Song);
+            } else if let Some(step) = apps(state.edit_redo.last()) {
+                state.edit_redo.pop();
                 state.edit_steps.push(step);
                 state.song_undo = Some(true);
             } else if draft.redo() {
@@ -7628,8 +7627,9 @@ pub enum EditStep {
     Slide,
     /// The background picture behind all of a theme's templates.
     ThemePicture,
-    /// A change to the song's slides (moved, pasted, deleted), which the app undoes.
-    Song,
+    /// A change to a song (its slides moved, pasted, deleted), which the app undoes: the number its
+    /// history has the step by (`ShowHistory::remember`).
+    Song(u64),
     /// Something deleted from one of the Edit view's lists (a template, a prop, a stage layout,
     /// a theme's version), which the app puts back from its one history (see `removed`).
     Deleted,
@@ -7643,7 +7643,7 @@ pub enum EditStep {
 pub fn drop_slide_steps(steps: &mut Vec<EditStep>) -> bool {
     let changed_after = steps
         .iter()
-        .rposition(|step| *step == EditStep::Song)
+        .rposition(|step| matches!(step, EditStep::Song(_)))
         .is_some_and(|last| steps[last + 1..].contains(&EditStep::Slide));
     if changed_after {
         steps.retain(|step| *step == EditStep::Deleted);
@@ -7676,15 +7676,6 @@ pub enum SlideRequest {
     Edit(Vec<(usize, Slide)>),
 }
 
-/// Whether the screens are drawn again after a change to a song's slides asked for from a
-/// slide's menu or the editor, when the change touched the song on screen. A change of group
-/// made in the Edit view with Live Edit off is the one that isn't: a group changes nothing on
-/// the screens by itself, and drawing them again would put up the words changed in the editor
-/// that Live Edit off is keeping back.
-pub fn slide_request_redraws_screens(request: &SlideRequest, editing: bool, live_edit: bool) -> bool {
-    !(matches!(request, SlideRequest::Group(..)) && editing && !live_edit)
-}
-
 /// Where the slide at `place` of a song is once `deleted` (places in the song, in any order)
 /// have gone: the slides before it that went are taken off. For a slide that went itself, the
 /// place of the first slide after it that stayed.
@@ -7696,7 +7687,7 @@ pub fn place_after_deleting(place: usize, deleted: &[usize]) -> usize {
 /// found again by its id (true), or, when it went, the slide now at `instead`, or the last
 /// (false). `None` when the song has no slides left.
 pub fn edited_slide_place(song: &sp_model::Presentation, id: sp_model::Uuid, instead: usize) -> Option<(usize, bool)> {
-    if let Some(found) = song.slides().position(|(_, slide)| slide.id == id) {
+    if let Some(found) = song.place_of_slide(id, instead) {
         return Some((found, true));
     }
     song.slide_count().checked_sub(1).map(|last| (instead.min(last), false))
@@ -15059,11 +15050,11 @@ mod tests {
         };
         run(&mut state, Vec::new());
         // A move, as the app notes it.
-        state.edit_steps.push(EditStep::Song);
+        state.edit_steps.push(EditStep::Song(0));
         let z = |modifiers| Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers };
         run(&mut state, vec![z(Modifiers::COMMAND)]);
         assert_eq!(state.song_undo, Some(false), "the app is asked to undo the move");
-        assert_eq!(state.edit_redo, [EditStep::Song]);
+        assert_eq!(state.edit_redo, [EditStep::Song(0)]);
         state.song_undo = None;
         run(&mut state, vec![z(Modifiers::COMMAND | Modifiers::SHIFT)]);
         assert_eq!(state.song_undo, Some(true), "and to redo it");
@@ -18581,7 +18572,7 @@ mod tests {
             let mut song = (*show.presentations()[0]).clone();
             change(&mut song);
             let was = show.presentations()[0].clone();
-            crate::slide_cli::put_following(show, 0, song);
+            show.put_presentation(0, Arc::new(song));
             state.slides_follow_song(&was, show, 0);
         };
         // `slide label SONG 2 x`.
@@ -18653,7 +18644,7 @@ mod tests {
         let mut changed = (*before).clone();
         changed.groups[0].slides[1].label = Some("End".to_owned());
         changed.groups[0].slides[1].objects.push(sp_model::Object::shape(sp_model::Shape::Rectangle));
-        crate::slide_cli::put_following(&mut show, 0, changed);
+        show.put_presentation(0, Arc::new(changed));
         state.slides_follow_song(&before, &show, 0);
         let after = show.presentations()[0].clone();
         type_words(&mut show, &mut state, "Typed after");
@@ -18692,7 +18683,7 @@ mod tests {
             draft.record();
             draft.select_only(Some(typed_in));
             draft.typing = Some(typed_in);
-            state.edit_steps = vec![EditStep::Song, EditStep::Slide];
+            state.edit_steps = vec![EditStep::Slide];
             state.picked_slides = [1, 2].map(|slide| SlideRef { presentation: 0, slide }).to_vec();
             // The file has no first slide.
             let mut song = (*was).clone();
@@ -18718,7 +18709,7 @@ mod tests {
             assert_eq!(picked, [0, 1]);
             assert_eq!(open.can_undo(), !slide_changed);
             let steps: &[EditStep] = if slide_changed { &[] } else { &[EditStep::Slide] };
-            assert_eq!(state.edit_steps, steps, "the song's own steps went with its history");
+            assert_eq!(state.edit_steps, steps);
         }
     }
 
@@ -18736,7 +18727,7 @@ mod tests {
         };
         let change = |show: &mut Show, state: &mut HomeState, after: sp_model::Presentation| {
             let was = show.presentations()[0].clone();
-            crate::slide_cli::put_following(show, 0, after);
+            show.put_presentation(0, Arc::new(after));
             state.slides_follow_song(&was, show, 0);
         };
         // `slide delete SONG 1`: it isn't picked any more, and the others are one place higher.
@@ -19803,7 +19794,7 @@ mod tests {
         let was = show.presentations()[0].clone();
         let mut song = (*was).clone();
         song.groups[0].slides.remove(0);
-        crate::slide_cli::put_following(&mut show, 0, song);
+        show.put_presentation(0, Arc::new(song));
         state.slides_follow_song(&was, &show, 0);
         click_slide_words(&ctx, &show, &mut state, "Move Up");
         let asked = state.slide_request.take().map(|(_, request)| request);
@@ -20028,7 +20019,7 @@ mod tests {
         let (_, mut state) = song_open(&[("Verse 1", 2)], 0);
         // The Edit view: the open draft's own steps.
         assert!(!state.can_undo(false) && !state.can_undo(true));
-        state.edit_steps.push(EditStep::Song);
+        state.edit_steps.push(EditStep::Song(0));
         assert!(state.can_undo(false) && !state.can_undo(true));
         state.edit_steps.clear();
         state.edit_redo.push(EditStep::Deleted);
@@ -22657,18 +22648,18 @@ mod tests {
         let at = SlideRef { presentation: 0, slide: 1 };
         assert_eq!(state.slide_request.take(), Some((at, SlideRequest::Group(vec![1], "Bridge".to_owned()))));
         // What the app does with it: the song as changed, kept for Undo, the step noted in the
-        // Edit view's order (`App::handle_slide_request`, `App::note_song_step`).
+        // Edit view's order (`App::handle_slide_request`, `put_song`).
         let song = &show.presentations()[0];
         let changed = song.with_group_over(&[1], "Bridge").expect("the slide is there");
         let names: Vec<&str> = changed.groups.iter().map(|group| group.name.as_str()).collect();
         assert_eq!(names, ["Verse 1", "Bridge", "Chorus"]);
         assert_eq!(changed.slide(1).map(|(_, slide)| slide.id), song.slide(1).map(|(_, slide)| slide.id));
-        state.edit_steps.push(EditStep::Song);
+        state.edit_steps.push(EditStep::Song(0));
         // Undo in the editor takes that step back before any earlier change to the slide.
         time += 0.1;
         frame_events(&ctx, &show, &mut state, pressed(Key::Z, Modifiers::COMMAND), time);
         assert_eq!(state.song_undo, Some(false), "Undo asks the app to put the song's groups back");
-        assert_eq!(state.edit_redo, [EditStep::Song], "and Redo can change the group again");
+        assert_eq!(state.edit_redo, [EditStep::Song(0)], "and Redo can change the group again");
     }
 
     /// The controls that took a click in the frame `ctx` drew last, on the line of `caption`
@@ -27172,21 +27163,6 @@ mod tests {
         assert_eq!(state.inspector.panel, None, "the panel went with the editor");
         frame_events(&ctx, &show, &mut state, vec![key(Key::Escape)], 0.2);
         assert!(!state.chooser_open, "Escape puts the chooser away");
-    }
-
-    #[test]
-    fn a_group_changed_in_the_editor_with_live_edit_off_leaves_the_screens_alone() {
-        let group = SlideRequest::Group(vec![1], "Bridge".to_owned());
-        // In the editor with Live Edit off: the screens keep what they show, so the words
-        // changed in the editor and not yet shown stay back.
-        assert!(!slide_request_redraws_screens(&group, true, false));
-        // With Live Edit on, and from a slide's menu in the Service view, as before.
-        assert!(slide_request_redraws_screens(&group, true, true));
-        assert!(slide_request_redraws_screens(&group, false, false));
-        // Every other change to a song's slides draws them again, as before.
-        for other in [SlideRequest::DeleteMany(vec![1]), SlideRequest::Edit(Vec::new())] {
-            assert!(slide_request_redraws_screens(&other, true, false), "{other:?}");
-        }
     }
 
     /// Import Folder… is in the chooser, the menu where libraries are picked and added: the one

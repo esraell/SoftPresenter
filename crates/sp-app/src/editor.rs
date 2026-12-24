@@ -682,6 +682,34 @@ pub fn clear_spans_for_changes(
     }
 }
 
+/// Puts a picture or a video on a slide, just above its background and under everything else
+/// ([`Slide::over_the_background`]). Returns its id.
+pub fn put_picture(slide: &mut Slide, picture: &crate::images::Imported) -> Uuid {
+    let object = picture.object();
+    let id = object.id;
+    let at = slide.over_the_background();
+    slide.objects.insert(at, object);
+    id
+}
+
+/// Whether the slide has this box, and it is a picture's or a video's.
+pub fn is_picture_box(slide: &Slide, id: Uuid) -> bool {
+    slide.objects.iter().any(|object| object.id == id && matches!(object.kind, ObjectKind::Image { .. }))
+}
+
+/// Changes the media in one box of a slide, leaving its frame and look as they were. False when the
+/// slide has no such box, or it shows that already.
+pub fn change_picture(slide: &mut Slide, id: Uuid, picture: &crate::images::Imported) -> bool {
+    let Some(object) = slide.objects.iter_mut().find(|object| object.id == id) else { return false };
+    let ObjectKind::Image { file, file_name, .. } = &mut object.kind else { return false };
+    if *file == picture.file && *file_name == picture.file_name {
+        return false;
+    }
+    file.clone_from(&picture.file);
+    file_name.clone_from(&picture.file_name);
+    true
+}
+
 impl EditDraft {
     /// Starts editing a slide of the show.
     pub fn of(show: &Show, at: SlideRef) -> Option<EditDraft> {
@@ -1006,11 +1034,8 @@ impl EditDraft {
     /// ([`Slide::over_the_background`]).
     pub fn add_image(&mut self, picture: &crate::images::Imported) {
         self.record();
-        let object = picture.object();
-        self.selected = Some(object.id);
+        self.selected = Some(put_picture(&mut self.slide, picture));
         self.also.clear();
-        let at = self.slide.over_the_background();
-        self.slide.objects.insert(at, object);
     }
 
     /// Puts several pictures or videos on the slide, as [`EditDraft::add_image`] does each, in
@@ -1023,16 +1048,10 @@ impl EditDraft {
 
     /// Changes the media in one box, leaving its frame and look as they were.
     pub fn replace_image(&mut self, id: Uuid, picture: crate::images::Imported) {
-        let Some(at) = self.slide.objects.iter().position(|object| object.id == id) else { return };
-        let ObjectKind::Image { file, file_name, .. } = &self.slide.objects[at].kind else { return };
-        if *file == picture.file && *file_name == picture.file_name {
-            return;
-        }
-        self.record();
-        self.break_run();
-        if let ObjectKind::Image { file, file_name, .. } = &mut self.slide.objects[at].kind {
-            *file = picture.file;
-            *file_name = picture.file_name;
+        let before = self.slide.clone();
+        if change_picture(&mut self.slide, id, &picture) {
+            self.record_slide(before);
+            self.break_run();
         }
     }
 

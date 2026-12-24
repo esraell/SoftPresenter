@@ -696,9 +696,9 @@ impl App {
         if redo {
             state.removed_songs.retain(|at| !songs.contains(at));
         } else {
-            opens = state.take_songs_away(&mut self.show, songs, |_, state| {
-                state.removed_songs.extend_from_slice(songs);
-            });
+            let taking =
+                |_: &sp_engine::Show, state: &mut crate::home::HomeState| state.removed_songs.extend_from_slice(songs);
+            opens = self.show.beside_songs(|show| state.take_songs_away(show, songs, taking));
         }
         for &at in songs {
             let (Some(Some(file)), Some(song)) =

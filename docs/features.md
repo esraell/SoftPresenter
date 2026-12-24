@@ -1562,6 +1562,7 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   is being typed in.
   A song's menu has Loop to First Slide, for a loop of announcements (`sp song loop SONG on|off`). Undo and Redo (Command-Z, Shift-Command-Z) step back through
   these changes in the Service view and on the Bible page, and the audience stays on the same slide;
+  a group renamed and a slide added with Add Slide are steps too;
   what was deleted takes its turn in the same order.
 - **Greyed, not refused:** a control that can't do anything now is greyed, and its hover says why, so
   there is nothing to refuse. Undo and Redo (the buttons under the slides, in the stage layout editor and the

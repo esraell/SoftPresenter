@@ -114,6 +114,7 @@ mod pptx;
 mod private_folder;
 mod pro_media;
 mod props;
+mod put_song;
 mod quick_help;
 mod recent_fonts;
 mod remote;
@@ -207,6 +208,7 @@ use crate::home::{HomeState, ThumbOf, home_ui};
 use crate::key_table::{ActionGroup, KeyAction, KeyTable, Pressed, ShowKey};
 use crate::output::next_picture::Next;
 use crate::output::{Frame, OutputHandle, OutputMsg};
+use crate::put_song::{Change, Kind, SongShow, Who};
 use crate::screens::Placed;
 use crate::thumbs::Thumbs;
 
@@ -984,6 +986,24 @@ struct ShowHistory {
     by: By,
 }
 
+/// Why a step of the history was not carried out, in words for the person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NotStepped {
+    /// It would take away what is being edited at the computer: the step is still there to be taken.
+    Waits(String),
+    /// It can't be done any more (what was deleted has changed since): the step is gone from the
+    /// list, so the one before it can be taken.
+    CouldNot(String),
+}
+
+impl NotStepped {
+    fn words(self) -> String {
+        match self {
+            Self::Waits(why) | Self::CouldNot(why) => why,
+        }
+    }
+}
+
 /// One step of the app's history.
 enum ShowStep {
     /// A song's place, and the song as it was (or, to redo, as it was before the undo).
@@ -994,8 +1014,10 @@ enum ShowStep {
 
 impl ShowHistory {
     /// Keeps a song as it is before a change, and drops what could be redone.
-    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) {
+    /// The number the step has from now on, taken back and done again too.
+    fn remember(&mut self, index: usize, song: Arc<sp_model::Presentation>) -> u64 {
         self.keep(ShowStep::Song(index, song));
+        self.next - 1
     }
 
     /// Keeps something just deleted, to put back, and drops what could be redone.
@@ -1078,6 +1100,13 @@ impl ShowHistory {
         })
     }
 
+    /// Whether the song's step of this number ([`remember`](Self::remember)) is one to take back (or,
+    /// with `redo`, to do again).
+    fn has_song_step(&self, redo: bool, step: u64) -> bool {
+        let steps = if redo { &self.redo } else { &self.undo };
+        steps.iter().any(|(kept, when, _)| matches!(kept, ShowStep::Song(..)) && *when == step)
+    }
+
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
@@ -1111,8 +1140,13 @@ impl ShowHistory {
 
     /// The song the next undo (or redo) would change, when it changes a song.
     fn peek(&self, redo: bool) -> Option<usize> {
+        self.peek_song(redo).map(|(index, _)| index)
+    }
+
+    /// The same, with the song as that step would make it.
+    fn peek_song(&self, redo: bool) -> Option<(usize, &Arc<sp_model::Presentation>)> {
         match if redo { self.redo.last() } else { self.undo.last() } {
-            Some((ShowStep::Song(index, _), _, _)) => Some(*index),
+            Some((ShowStep::Song(index, song), _, _)) => Some((*index, song)),
             _ => None,
         }
     }
@@ -4426,7 +4460,7 @@ struct App {
     commanding: bool,
     /// The jobs an AI assistant started (a Bible download), so the log says how each ended.
     mcp_jobs: mcp::Jobs,
-    show: Show,
+    show: SongShow,
     /// The file each song came from, in the show's order; `None` for the bundled sample.
     sources: Vec<Option<PathBuf>>,
     /// The presentations kept for Bible passages: the Bible page's two, then the two for those
@@ -8118,7 +8152,8 @@ impl App {
                 if let Some(running) = self.running.as_mut() {
                     places = WindowPlaces::take(&mut running.home_state);
                 }
-                let gone = follow_voxlive_item(&mut self.show, self.voxlive_slot, item, &mut places);
+                let gone =
+                    self.show.beside_songs(|show| follow_voxlive_item(show, self.voxlive_slot, item, &mut places));
                 if let Some(running) = self.running.as_mut() {
                     places.give_back(&mut running.home_state);
                     running.thumbs.forget(voxlive::ITEM_ID);
@@ -9692,7 +9727,7 @@ impl App {
         let state = &mut running.home_state;
         let service::Item::Passage(saved) = state.services.front().items.get(item)?.clone() else { return None };
         if !open_it {
-            let (slot, count) = item_place_for_a_command(&mut self.show, state, &saved)?;
+            let (slot, count) = self.show.beside_songs(|show| item_place_for_a_command(show, state, &saved))?;
             return Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } });
         }
         state.bible.open_saved(&saved, live, home::SlidesOf::Passage);
@@ -9703,7 +9738,7 @@ impl App {
             return None;
         }
         let asked = state.bible.asked_slides(slot);
-        place_passage(&mut self.show, slot, passage, asked);
+        self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
         Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } })
     }
 
@@ -11172,13 +11207,6 @@ impl App {
         media::list_to_save(&media::List::from_bin(self.show.media(), playlists, &self.followed_items))
     }
 
-    /// Keeps a song as it is now, so the change about to be made to it can be undone.
-    fn remember_for_undo(&mut self, index: usize) {
-        if let Some(song) = self.show.presentations().get(index).cloned() {
-            self.history.remember(index, song);
-        }
-    }
-
     /// Undoes the last change made to a song in the Service view, or redoes the last one undone.
     /// Keeps the Edit view's undo order and the song history in step: drops what can no longer
     /// be undone safely, notes when the editor opens and closes, and undoes or redoes a change of
@@ -11226,10 +11254,6 @@ impl App {
             self.edit_song = editing;
         }
         let Some(redo) = state.song_undo.take() else { return };
-        // The slide being edited, when it is a song's (a template, a prop or a stage layout is
-        // never followed as one).
-        let followed =
-            (editing.is_some()).then(|| state.editing.as_ref().map(|draft| (draft.at, draft.slide.id))).flatten();
         // The step the editor took: it is the newest of the other list now.
         let taken = if redo { state.edit_steps.last() } else { state.edit_redo.last() }.copied();
         // Something deleted from one of the Edit view's lists: put back (or deleted again),
@@ -11249,15 +11273,8 @@ impl App {
             }
             return;
         }
-        // A change to a song's slides; only a song's slide being edited is followed (a template,
-        // a prop or a stage layout never is).
-        if followed.is_none() {
-            self.undo_show(redo);
-            return;
-        }
+        // A change to a song, its slide being edited following it (`put_song`).
         self.undo_show(redo);
-        // The slide being edited is found again where the change left it.
-        self.follow_edited_slide(followed, followed.map_or(0, |(at, _)| at.slide));
     }
 
     fn pending_removed(&self) -> &[removed::Removed] {
@@ -11300,31 +11317,20 @@ impl App {
         }
     }
 
-    /// A change of a song's slides made from the Edit view goes in its undo order.
-    fn note_song_step(&mut self) {
-        if let Some(running) = self.running.as_mut()
-            && running.home_state.editing.is_some()
-        {
-            running.home_state.edit_steps.push(home::EditStep::Song);
-            running.home_state.edit_redo.clear();
-        }
-    }
-
     fn undo_show(&mut self, redo: bool) {
         // Something deleted, when it was the last change: put back (or deleted again), with no
         // notice, as it is there to see; a notice only says why it couldn't be.
-        if let Some(Err(why)) = self.step_show(redo, false)
+        if let Some(Err(not)) = self.step_show(redo, false)
             && let Some(running) = self.running.as_mut()
         {
-            running.home_state.notices.refuse(why);
+            running.home_state.notices.refuse(not.words());
         }
     }
 
-    /// Takes the next undo (or redo) step of the history: `None` when none was taken, else
-    /// whether it could be (a deletion whose things have changed since can't be put back; the
-    /// step is taken all the same). `by_command`: asked for from outside the window
+    /// Takes the next undo (or redo) step of the history: `None` when there was none, else whether
+    /// it was taken, or why not ([`NotStepped`]). `by_command`: asked for from outside the window
     /// ([`Self::undo_removed`]).
-    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), String>> {
+    fn step_show(&mut self, redo: bool, by_command: bool) -> Option<Result<(), NotStepped>> {
         self.keep_removed();
         if self.history.removed_next(redo) {
             let done = self.undo_removed(redo, by_command);
@@ -11339,23 +11345,11 @@ impl App {
             }
             return done.map(|done| done.map(|_| ()));
         }
-        let current = self.history.peek(redo).and_then(|index| self.show.presentations().get(index).cloned())?;
-        let was = current.clone();
-        let (index, song) = self.history.step(redo, current)?;
-        let changes = self.show.replace_presentation_following(index, song);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            running.home_state.picks_follow_step(&was, &self.show, index, by_command);
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
-        Some(Ok(()))
+        let (index, song) = self.history.peek_song(redo).map(|(index, song)| (index, song.clone()))?;
+        self.show.presentations().get(index)?;
+        let who = if by_command { Who::Command } else { Who::Here };
+        let put = self.put_song(&Change::new(index, song, Kind::Step { redo }), who);
+        Some(put.map(|_| ()).map_err(NotStepped::Waits))
     }
 
     /// Whether an undo (or redo) asked for from outside the window may take this step: refused
@@ -11372,13 +11366,13 @@ impl App {
         &mut self,
         redo: bool,
         by_command: bool,
-    ) -> Option<Result<(removed::Removed, Vec<String>), String>> {
+    ) -> Option<Result<(removed::Removed, Vec<String>), NotStepped>> {
         // The step isn't taken when it would delete what is open in the editor.
         if by_command
             && let Some(next) = self.history.peek_removed(redo)
             && let Err(why) = self.undo_leaves_open(next, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
         // An import whose songs a playlist or library lists now can't be undone; the step is
@@ -11386,7 +11380,7 @@ impl App {
         if let removed::Removed::Import(added) = &removed
             && let Some(why) = self.import_undo_refused(added, redo)
         {
-            return Some(Err(why));
+            return Some(Err(NotStepped::CouldNot(why)));
         }
         let mut stayed = Vec::new();
         if let removed::Removed::Import(added) = &removed {
@@ -11398,7 +11392,7 @@ impl App {
                 .collect();
             // All of them stay: nothing is undone, which is said as any refused step is.
             if matches!(&**added, file_import::Added::AllSongs(all) if !all.is_empty() && all.len() == stayed.len()) {
-                return Some(Err(removed::stayed_words(&stayed)));
+                return Some(Err(NotStepped::CouldNot(removed::stayed_words(&stayed))));
             }
         }
         let done = if removed.in_a_theme() {
@@ -11412,7 +11406,7 @@ impl App {
             let state = &mut self.running.as_mut()?.home_state;
             if by_command { removed.redo_by_command(state, !redo) } else { removed.redo(state, !redo) }
         };
-        Some(if done { Ok((removed, stayed)) } else { Err(removed.changed_since()) })
+        Some(if done { Ok((removed, stayed)) } else { Err(NotStepped::CouldNot(removed.changed_since())) })
     }
 
     /// Turns a song's looping on or off, from its menu.
@@ -11429,34 +11423,15 @@ impl App {
         // Dragging the duration or turning the direction of the song's own transition is one
         // step to undo, not one for each frame of the drag.
         let same_kind = matches!((song.transition, transition), (Some(was), Some(now)) if was.kind == now.kind);
-        if !(same_kind && self.history.peek_own() == Some(index)) {
-            self.history.remember(index, song.clone());
-        }
         let changed = sp_model::Presentation { transition, ..(*song).clone() };
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        // Written once the changes pause, not on every frame of a drag.
-        self.unsaved_since = Some(Instant::now());
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Detail { runs_on: same_kind }));
     }
 
     fn handle_song_loop(&mut self) {
         let Some(index) = self.running.as_mut().and_then(|r| r.home_state.song_loop_request.take()) else { return };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { loops: !song.loops, ..(*song).clone() };
-        self.history.remember(index, song);
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if self.show.live().is_some_and(|live| live.presentation == index) {
-            self.refresh_output();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Order { runs_on: false }));
     }
 
     /// Keeps a song's arrangements as changed in the Service view, and the one it is played in.
@@ -11468,36 +11443,14 @@ impl App {
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { arrangements, arrangement: chosen, ..(*song).clone() };
-        if changed == *song {
-            return;
-        }
         // Typing an arrangement's name is one step to undo, not one for each letter.
         let only_named = |a: &sp_model::Presentation, b: &sp_model::Presentation| {
             a.arrangement == b.arrangement
                 && a.arrangements.len() == b.arrangements.len()
                 && a.arrangements.iter().zip(&b.arrangements).all(|(x, y)| x.id == y.id && x.groups == y.groups)
         };
-        let renaming = only_named(&changed, &song) && self.history.peek_own() == Some(index);
-        if !renaming {
-            self.history.remember(index, song);
-        }
-        let changes = self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        // An arrangement's name being typed is written once typing pauses; anything else at once.
-        if renaming {
-            self.unsaved_since = Some(Instant::now());
-        } else {
-            self.save_unsaved();
-        }
-        if let Some(running) = self.running.as_ref() {
-            running.home_window.request_redraw();
-        }
-        // The stage screens show the next slide in the new order.
-        if changes.slides {
-            self.refresh_output();
-        }
+        let runs_on = only_named(&changed, &song);
+        self.put_own_song(&Change::new(index, changed, Kind::Order { runs_on }));
     }
 
     /// Gives a song a theme of its own, or puts it back on the songs theme.
@@ -11506,21 +11459,8 @@ impl App {
             return;
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
-        if song.theme == id {
-            return;
-        }
         let changed = sp_model::Presentation { theme: id, ..(*song).clone() };
-        self.remember_for_undo(index);
-        self.show.edit_presentation(index, Arc::new(changed), false);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.canvas_for = None;
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, changed, Kind::Theme));
     }
 
     /// Gives a song the copyright details typed in its Info pop-over.
@@ -11530,12 +11470,7 @@ impl App {
         };
         let Some(song) = self.show.presentations().get(index).cloned() else { return };
         let changed = sp_model::Presentation { copyright: details, ..(*song).clone() };
-        self.history.remember(index, song.clone());
-        self.show.replace_presentation(index, Arc::new(changed));
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.unsaved_since = Some(Instant::now());
+        self.put_own_song(&Change::new(index, changed, Kind::Detail { runs_on: false }));
     }
 
     /// Done in Edit Words: the words typed go in their song. If the song's words were changed some
@@ -11572,22 +11507,7 @@ impl App {
         let mut rebuilt = song.reflowed(text);
         // Words edited as text: the chorus is sung after each verse (`chorus_after.rs`).
         rebuilt.follow_parts_as_text(&home::chorus_after_name());
-        if rebuilt == *song {
-            return;
-        }
-        self.history.remember(index, song.clone());
-        let changes = self.show.edit_presentation(index, Arc::new(rebuilt), false);
-        if !self.unsaved.contains(&index) {
-            self.unsaved.push(index);
-        }
-        self.save_unsaved();
-        if changes.slides {
-            self.refresh_output();
-        }
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
-            running.home_window.request_redraw();
-        }
+        self.put_own_song(&Change::new(index, rebuilt, Kind::EditWords));
     }
 
     /// Puts words typed in Edit Words and never finished with Done in their song, as Done does,
@@ -11618,7 +11538,7 @@ impl App {
         }
         let mut state = self.running.as_mut().map(|running| &mut running.home_state);
         let picked = state.as_ref().map(|state| (state.picked_songs.clone(), state.song_anchor, state.picking));
-        let (at, _) = duplicate_song(&mut self.show, state.as_deref_mut(), words.song, None)?;
+        let (at, _) = self.show.beside_songs(|show| duplicate_song(show, state.as_deref_mut(), words.song, None))?;
         if let (Some(state), Some(picked)) = (state, picked) {
             (state.picked_songs, state.song_anchor, state.picking) = picked;
         }
@@ -11627,7 +11547,7 @@ impl App {
         typed.follow_parts_as_text(&home::chorus_after_name());
         typed.catalog = None;
         let (id, title) = (typed.id, typed.title.clone());
-        self.show.replace_presentation(at, Arc::new(typed));
+        self.put_own_song(&Change::new(at, typed, Kind::Unseen));
         self.sources.push(song_ids::library_path(id));
         self.unsaved.push(at);
         applog::event(
@@ -11862,37 +11782,24 @@ impl App {
     /// moment later (see `save_unsaved`). The output is left alone unless Live Edit is on, so
     /// editing never changes what the audience sees by surprise.
     fn apply_edit(&mut self, at: sp_engine::SlideRef, slide: Slide) {
-        let Some(song) = self.show.presentations().get(at.presentation).cloned() else {
+        let Some(song) = self.show.presentations().get(at.presentation) else { return };
+        // By its id: its song may have changed since it was drawn.
+        let Some(place) = song.place_of_slide(slide.id, at.slide) else {
+            applog::event("editor", "a change to a slide its song no longer has was let go");
             return;
         };
-        let slide_id = slide.id;
-        let Some(edited) = song.with_slide(at.slide, slide) else {
-            return;
-        };
-        // A change made in the Service view can be undone there. The Edit view keeps its own steps;
-        // the Service view's steps for the song from before it opened are dropped, so they can't
-        // undo its edits. Its own changes of the song's slides (moves, pastes) are kept.
-        if self.running.as_ref().is_some_and(|r| r.home_state.editing.is_none()) {
-            self.remember_for_undo(at.presentation);
-        } else {
-            self.history.forget_before(at.presentation, self.edit_mark);
-        }
-        let live_edit = self.running.as_ref().is_some_and(|running| running.home_state.live_edit);
-        let changes = self.show.edit_presentation(at.presentation, Arc::new(edited), live_edit);
-        if !self.unsaved.contains(&at.presentation) {
-            self.unsaved.push(at.presentation);
-        }
-        self.unsaved_since = Some(Instant::now());
-        if let Some(running) = self.running.as_mut() {
-            running.thumbs.forget(slide_id);
-            running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
-        }
+        let Some(edited) = song.with_slide(place, slide) else { return };
         // The song is written once the changes pause for a second (not on every letter typed
         // or every frame of a drag, each a whole file written on this thread), on leaving the
         // Edit view, and on quitting.
+        self.put_own_song(&Change::new(at.presentation, edited, Kind::Slide));
+    }
+
+    /// Puts the editor's last change in its song, if it isn't there yet.
+    fn take_pending_edit(&mut self) {
+        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
+            self.apply_edit(at, slide);
+        }
     }
 
     /// Writes every song and theme changed to its file (by way of the library's writer, which
@@ -12580,19 +12487,14 @@ impl App {
 
     /// Puts a version of a song from its file (`file`) in place of the app's: what was not saved
     /// goes, as does its undo history. The editor open on it and the slides picked out stay on the
-    /// same slides ([`home::HomeState::song_read_again`]). A version that is just what the app has
+    /// same slides ([`Kind::File`]). A version that is just what the app has
     /// changes nothing there, and the undo history stays. Returns its title.
     fn take_version(&mut self, index: usize, song: Arc<sp_model::Presentation>, file: PathBuf) -> String {
         let key = song_ids::key_for(Some(&file), song.id, &song.title);
         let title = song.title.clone();
         let had = self.show.presentations().get(index).cloned();
-        let changes = self.show.replace_presentation_following(index, song);
+        self.put_own_song(&Change::new(index, song, Kind::File));
         self.sources[index] = Some(file);
-        // (`None` when it is as the app had it.)
-        let was = had.as_ref().filter(|had| self.show.presentations().get(index) != Some(*had));
-        if was.is_some() {
-            self.history.forget(index);
-        }
         self.unsaved.retain(|at| *at != index);
         self.held_songs.retain(|at| *at != index);
         if let Some(running) = self.running.as_mut() {
@@ -12608,13 +12510,7 @@ impl App {
             if let Some(song) = self.show.presentations().get(index) {
                 state.words_follow(index, || sp_model::to_song_text(song));
             }
-            if let Some(was) = was {
-                state.song_read_again(was, &self.show, index);
-            }
             running.home_window.request_redraw();
-        }
-        if changes.slides {
-            self.refresh_output();
         }
         title
     }
@@ -12804,28 +12700,19 @@ impl App {
         let mut changed = false;
         let mut on_screen = None;
         for version in versions {
-            let index = match version.replace(&mut self.show, &state.removed_songs) {
-                Ok(index) => index,
-                Err(load::WrittenBlocked::Changed) => {
-                    changed = true;
-                    continue;
+            let removed = self.running.as_ref().map_or(&[][..], |running| running.home_state.removed_songs.as_slice());
+            match version.place(&self.show, removed) {
+                Ok((index, song)) => {
+                    self.put_own_song(&Change::new(index, song, Kind::Imported));
+                    replaced += 1;
                 }
-                Err(load::WrittenBlocked::OnScreen(version)) => {
-                    on_screen = Some(version);
-                    continue;
-                }
-            };
-            self.unsaved.push(index);
-            state.picked_slides.retain(|at| at.presentation != index);
-            if state.editing.as_ref().is_some_and(|draft| draft.at.presentation == index) {
-                state.editing = None;
-                state.edit_steps.clear();
-                state.edit_redo.clear();
+                Err(load::WrittenBlocked::Changed) => changed = true,
+                Err(load::WrittenBlocked::OnScreen(version)) => on_screen = Some(version),
             }
-            replaced += 1;
         }
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
         if replaced > 0 {
-            running.thumbs.clear_except(&mut running.egui_renderer, |_| false);
             state.notices.info(crate::i18n::tf(
                 "notices.import.read_as_written",
                 "Imported as written: {count}",
@@ -12842,9 +12729,6 @@ impl App {
             state.notices.retry_as_written(version);
         }
         running.home_window.request_redraw();
-        if replaced > 0 {
-            self.save_unsaved();
-        }
     }
 
     /// On quitting: the changes held back because their files changed outside the app are
@@ -13568,8 +13452,7 @@ impl App {
                         }
                     }
                     None => {
-                        self.show.replace_presentation(index, Arc::new(song));
-                        self.unsaved.push(index);
+                        self.put_own_song(&Change::new(index, song, Kind::Imported));
                         replaced.push(title);
                     }
                 },
@@ -13835,13 +13718,9 @@ impl App {
             && let Some(song) = self.show.presentations().get(index)
         {
             let renamed = sp_model::Presentation { title, ..(**song).clone() };
-            self.history.remember(index, song.clone());
-            self.show.replace_presentation(index, Arc::new(renamed));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
+            self.put_own_song(&Change::new(index, renamed, Kind::Detail { runs_on: false }));
         }
+        let Some(running) = self.running.as_mut() else { return };
         // A group renamed in the editor: its name changes, and its colour with it.
         if let Some((index, group, name)) = running.home_state.pending_group_name.take()
             && let Some(song) = self.show.presentations().get(index)
@@ -13852,33 +13731,21 @@ impl App {
             renamed.groups[group].name = name;
             // The arrangement that sings the chorus after each verse follows the new name.
             renamed.follow_parts_from(song);
-            let ids: Vec<Uuid> = renamed.groups[group].slides.iter().map(|slide| slide.id).collect();
-            self.history.forget(index);
-            self.show.replace_presentation(index, Arc::new(renamed));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
-            }
-            self.unsaved_since = Some(Instant::now());
-            for id in ids {
-                running.thumbs.forget(id);
-            }
-            running.home_window.request_redraw();
+            self.put_own_song(&Change::new(index, renamed, Kind::Group));
         }
+        let Some(running) = self.running.as_mut() else { return };
         // A slide added at the end of a song in the editor: it is made, and opened to edit.
         if let Some(index) = running.home_state.add_slide.take()
             && let Some(song) = self.show.presentations().get(index)
         {
             let (longer, slide) = song.with_slide_added();
-            self.history.forget(index);
-            self.show.replace_presentation(index, Arc::new(longer));
-            if !self.unsaved.contains(&index) {
-                self.unsaved.push(index);
+            self.put_own_song(&Change::new(index, longer, Kind::Slides));
+            if let Some(running) = self.running.as_mut() {
+                let at = sp_engine::SlideRef { presentation: index, slide };
+                running.home_state.editing = EditDraft::of(&self.show, at);
             }
-            self.unsaved_since = Some(Instant::now());
-            let at = sp_engine::SlideRef { presentation: index, slide };
-            running.home_state.editing = EditDraft::of(&self.show, at);
-            running.home_window.request_redraw();
         }
+        let Some(running) = self.running.as_mut() else { return };
         let Some(asked) = running.home_state.new_song_request.take() else {
             return;
         };
@@ -18090,44 +17957,10 @@ impl App {
         // Slides moved to another place: the slide on screen, the one being edited and the ones
         // picked out follow them.
         if let SlideRequest::Move { slides, to, after } = &request {
-            let Some((moved, new_of_old)) = song.with_slides_moved(slides, *to, *after) else { return };
-            self.remember_for_undo(at.presentation);
-            self.note_song_step();
-            self.show.replace_presentation(at.presentation, Arc::new(moved));
-            self.show.slides_reordered(at.presentation, &new_of_old);
-            if !self.unsaved.contains(&at.presentation) {
-                self.unsaved.push(at.presentation);
-            }
-            self.save_unsaved();
-            // What comes next has changed, for the stage screens.
-            self.refresh_output();
-            if let Some(running) = self.running.as_mut() {
-                let state = &mut running.home_state;
-                let follow = |place: &mut sp_engine::SlideRef| {
-                    if place.presentation == at.presentation
-                        && let Some(new) = new_of_old.get(place.slide)
-                    {
-                        place.slide = *new;
-                    }
-                };
-                if let Some(draft) = state.editing.as_mut() {
-                    follow(&mut draft.at);
-                }
-                state.picked_slides.iter_mut().for_each(follow);
-                if let Some(selected) = state.selected_slide.as_mut() {
-                    follow(selected);
-                }
-                running.home_window.request_redraw();
-            }
+            let Some((moved, _)) = song.with_slides_moved(slides, *to, *after) else { return };
+            self.put_own_song(&Change::new(at.presentation, moved, Kind::Slides));
             return;
         }
-        // The slide being edited in this song, if one is: where it is and which it is, so the
-        // editor stays on it wherever the change puts it.
-        let followed = self.running.as_ref().and_then(|running| {
-            let state = &running.home_state;
-            let draft = state.editing.as_ref().filter(|_| state.theme_edit.is_none())?;
-            (draft.at.presentation == at.presentation).then_some((draft.at, draft.slide.id))
-        });
         // Several slides: from the last to the first, so each place still names the same slide.
         if let SlideRequest::DeleteMany(slides) = &request {
             let mut slides = slides.clone();
@@ -18143,32 +17976,17 @@ impl App {
             if changed.slide_count() == song.slide_count() {
                 return;
             }
-            self.remember_for_undo(at.presentation);
-            self.note_song_step();
-            let mut changes = self.show.replace_presentation(at.presentation, Arc::new(changed));
-            for slide in slides.iter().rev() {
-                changes.slides |= self.show.slides_shifted(at.presentation, *slide, false).slides;
-            }
-            if !self.unsaved.contains(&at.presentation) {
-                self.unsaved.push(at.presentation);
-            }
-            self.save_unsaved();
-            if changes.slides {
-                self.refresh_output();
-            }
+            self.put_own_song(&Change::new(at.presentation, changed, Kind::Slides));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.selected_slide = None;
                 running.home_window.request_redraw();
             }
-            // The slide being edited deleted: the one now in its place opens.
-            let instead = followed.map_or(0, |(open, _)| home::place_after_deleting(open.slide, &slides));
-            self.follow_edited_slide(followed, instead);
             return;
         }
-        let (changed, shift) = match &request {
-            SlideRequest::DeleteMany(_) | SlideRequest::Move { .. } => (None, None),
+        let changed = match &request {
+            SlideRequest::DeleteMany(_) | SlideRequest::Move { .. } => None,
             SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => {
-                (song.with_slides_after(at.slide, slides), Some(true))
+                song.with_slides_after(at.slide, slides)
             }
             SlideRequest::InsertMedia { items, after } => {
                 if self.app_made(at.presentation) || items.is_empty() {
@@ -18208,72 +18026,36 @@ impl App {
                 if slides.is_empty() {
                     return;
                 }
-                (song.with_slides_beside(at.slide, &slides, *after), None)
+                song.with_slides_beside(at.slide, &slides, *after)
             }
-            SlideRequest::Group(slides, name) => (song.with_group_over(slides, name), None),
+            SlideRequest::Group(slides, name) => song.with_group_over(slides, name),
             SlideRequest::Edit(edits) => {
                 let mut changed = Some((*song).clone());
                 for (place, slide) in edits {
                     changed = changed.and_then(|song| song.with_slide(*place, slide.clone()));
                 }
-                // Their pictures are made again.
-                if let Some(running) = self.running.as_mut() {
-                    for (_, slide) in edits {
-                        running.thumbs.forget(slide.id);
-                    }
-                }
-                (changed, None)
+                changed
             }
         };
         let Some(changed) = changed else { return };
-        self.remember_for_undo(at.presentation);
-        self.note_song_step();
+        // A slide of this song is open in the editor.
+        let editing = self.running.as_ref().is_some_and(|running| {
+            let state = &running.home_state;
+            state.theme_edit.is_none()
+                && state.editing.as_ref().is_some_and(|draft| draft.at.presentation == at.presentation)
+        });
         let inserted = match &request {
             SlideRequest::InsertMedia { after, .. } => {
                 Some((at.slide + usize::from(*after), changed.slide_count() - song.slide_count()))
             }
             _ => None,
         };
-        let mut changes = if inserted.is_some() {
-            self.show.replace_presentation_following(at.presentation, Arc::new(changed))
-        } else {
-            self.show.replace_presentation(at.presentation, Arc::new(changed))
-        };
-        // As many places taken as slides were pasted.
-        let added = match &request {
-            SlideRequest::PasteAfter(slides) | SlideRequest::AddAfter(slides) => slides.len(),
-            _ => 1,
-        };
-        match shift {
-            Some(false) => changes.slides |= self.show.slides_shifted(at.presentation, at.slide, false).slides,
-            Some(true) => {
-                for _ in 0..added {
-                    changes.slides |= self.show.slides_shifted(at.presentation, at.slide + 1, true).slides;
-                }
-            }
-            None => {}
-        }
-        if !self.unsaved.contains(&at.presentation) {
-            self.unsaved.push(at.presentation);
-        }
-        self.save_unsaved();
-        // Not for a group changed in the editor with Live Edit off: see the function.
-        let (editing, live_edit) = self
-            .running
-            .as_ref()
-            .map_or((false, false), |running| (running.home_state.editing.is_some(), running.home_state.live_edit));
-        if changes.slides && home::slide_request_redraws_screens(&request, editing, live_edit) {
-            self.refresh_output();
-        }
+        let kind = if matches!(request, SlideRequest::Group(..)) { Kind::Group } else { Kind::Slides };
+        self.put_own_song(&Change::new(at.presentation, changed, kind));
         if let Some(running) = self.running.as_mut() {
             let state = &mut running.home_state;
             state.selected_slide = None;
             if let Some((first, count)) = inserted {
-                for picked in &mut state.picked_slides {
-                    if picked.presentation == at.presentation && picked.slide >= first {
-                        picked.slide += count;
-                    }
-                }
                 if state.picked.as_ref().is_some_and(|picked| picked.at.presentation == at.presentation) {
                     state.picked = None;
                 }
@@ -18286,22 +18068,11 @@ impl App {
             }
             running.home_window.request_redraw();
         }
-        match (&request, followed, self.running.as_mut()) {
-            // The Edit view's Add and Copy: the first slide made opens.
-            (SlideRequest::AddAfter(_), Some(_), Some(running)) => {
-                let made = sp_engine::SlideRef { slide: at.slide + 1, ..at };
-                running.home_state.editing = EditDraft::of(&self.show, made);
-                running.home_state.picked_slides.clear();
-            }
-            _ => self.follow_edited_slide(followed, followed.map_or(0, |(open, _)| open.slide)),
-        }
-    }
-
-    /// The slide being edited, found again by its id after its song's slides changed: `followed`
-    /// is where it was and which it is. Gone, the slide now at `instead` (or the last) opens.
-    fn follow_edited_slide(&mut self, followed: Option<(sp_engine::SlideRef, Uuid)>, instead: usize) {
-        if let (Some((at, id)), Some(running)) = (followed, self.running.as_mut()) {
-            running.home_state.editor_follows_step(&self.show, at, id, instead);
+        // The Edit view's Add and Copy: the first slide made opens.
+        if let (SlideRequest::AddAfter(_), true, Some(running)) = (&request, editing, self.running.as_mut()) {
+            let made = sp_engine::SlideRef { slide: at.slide + 1, ..at };
+            running.home_state.editing = EditDraft::of(&self.show, made);
+            running.home_state.picked_slides.clear();
         }
     }
 
@@ -18326,7 +18097,7 @@ impl App {
         // to the library's writer before the libraries and playlists that name it are written),
         // and it opens, unless the song on screen stays open.
         let state = self.running.as_mut().map(|running| &mut running.home_state);
-        let Some((at, opens)) = duplicate_song(&mut self.show, state, index, item) else { return };
+        let Some((at, opens)) = self.show.beside_songs(|show| duplicate_song(show, state, index, item)) else { return };
         let path = song_ids::library_path(self.show.presentations()[at].id);
         if let Some(folder) = path.as_ref().and_then(|path| path.parent()) {
             let _ = std::fs::create_dir_all(folder);
@@ -18379,7 +18150,8 @@ impl App {
         self.unsaved.retain(|at| !gone.contains(at));
         let Some(running) = self.running.as_mut() else { return };
         running.home_window.request_redraw();
-        if let Some(opens) = delete_songs(&mut self.show, &mut running.home_state, &mut self.history, &gone) {
+        let (state, history) = (&mut running.home_state, &mut self.history);
+        if let Some(opens) = self.show.beside_songs(|show| delete_songs(show, state, history, &gone)) {
             self.apply(vec![opens]);
         }
     }
@@ -19710,9 +19482,7 @@ impl App {
             applog::event("editor", &format!("Testing aid: {said}"));
             running.home_window.request_redraw();
         }
-        if let Some((at, slide)) = self.running.as_mut().and_then(|r| r.home_state.pending_edit.take()) {
-            self.apply_edit(at, slide);
-        }
+        self.take_pending_edit();
         self.run_actions();
         self.tick_advance();
         self.handle_audio();
@@ -19736,7 +19506,7 @@ impl App {
         // screen, so the output is untouched.
         if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
             let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-            place_passage(&mut self.show, slot, passage, asked);
+            self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
             // A slide of a playlist's passage clicked goes on screen once the passage is in
             // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
             let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -22084,7 +21854,8 @@ fn main() -> ExitCode {
         }
     }
     start_steps::mark("command socket started");
-    let show = Show::new(songs.into_iter().map(Arc::new).collect());
+    let made = [&bible_slots[..], &[voxlive_slot], &catalog_slots].concat();
+    let show = SongShow::new(Show::new(songs.into_iter().map(Arc::new).collect()), made);
     start_steps::mark("show made");
     let song_history =
         if options.list_displays { song_report::History::default() } else { song_report::History::at_start() };
@@ -26282,14 +26053,11 @@ mod tests {
         let (at, asked) = keyboard.state.slide_request.take().expect("Duplicate asked for");
         assert_eq!(at, sp_engine::SlideRef { presentation: 0, slide: 0 });
         let home::SlideRequest::PasteAfter(copies) = asked else { panic!("{asked:?}") };
-        // The copy put in as the app puts it (`handle_slide_request`): the slide on screen moves
-        // down one place and is still the one on screen.
+        // The copy put in as the door puts it: the slide on screen moves down one place and is still
+        // the one on screen.
         let song = keyboard.show.presentations()[0].clone();
         let made = song.with_slides_after(at.slide, &copies).expect("put in");
-        keyboard.show.replace_presentation(0, Arc::new(made));
-        for _ in 0..copies.len() {
-            keyboard.show.slides_shifted(0, at.slide + 1, true);
-        }
+        keyboard.show.put_presentation(0, Arc::new(made));
         assert_eq!(keyboard.live(), Some((0, 2)));
         assert_eq!(keyboard.show.presentations()[0].slide(2).map(|(_, slide)| slide.id), on_screen);
     }

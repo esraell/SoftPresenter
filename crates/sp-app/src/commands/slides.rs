@@ -31,6 +31,7 @@ use super::resolve::Parsed;
 use crate::control::{Reply, find_media, no_such_slide};
 use crate::home::HomeState;
 use crate::i18n::{tf, tn};
+use crate::put_song::{Change as SongChange, Kind, Who};
 use crate::service_cli::{
     parse_transition, several_slides, show_web_page, slide_web_address, slide_web_refused, slides_copied,
     slides_deleted, slides_moved, slides_moving, transition_words,
@@ -58,12 +59,13 @@ pub(crate) trait Desk {
     /// (`App::find_song`): whether it was read again.
     fn read_again(&mut self, at: usize) -> bool;
     /// A song whose slides changed put in its place as the window's own change to them is
-    /// (`App::change_song`): undone in one step, saved, and on the screens at once.
-    fn put(&mut self, at: usize, song: Presentation);
+    /// (`put_song::Kind::Slides`): undone in one step, saved, and on the screens at once. Refused
+    /// when it would take away what is being edited at the computer.
+    fn put(&mut self, at: usize, song: Presentation) -> Result<(), String>;
     /// A song whose slides' objects changed put in its place as the Edit view puts its changes
-    /// (`App::put_song_as_edited`): a slide of it on screen changes there only with Live Edit
-    /// on. Whether the screens show the change now.
-    fn put_edited(&mut self, at: usize, song: Presentation) -> bool;
+    /// (`put_song::Kind::Objects`): a slide of it on screen changes there only with Live Edit
+    /// on. Whether the screens show the change now. Refused as `put` is.
+    fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String>;
     /// Edit Words opened on the song at `at`, its words as song text being `text`.
     fn open_words(&mut self, at: usize, text: String);
 }
@@ -89,12 +91,12 @@ impl Desk for crate::App {
         self.freshen(at, false)
     }
 
-    fn put(&mut self, at: usize, song: Presentation) {
-        self.change_song(at, song);
+    fn put(&mut self, at: usize, song: Presentation) -> Result<(), String> {
+        self.put_song(&SongChange::new(at, song, Kind::Slides), Who::Command).map(drop)
     }
 
-    fn put_edited(&mut self, at: usize, song: Presentation) -> bool {
-        self.put_song_as_edited(at, song)
+    fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String> {
+        self.put_song(&SongChange::new(at, song, Kind::Objects), Who::Command)
     }
 
     fn open_words(&mut self, at: usize, text: String) {
@@ -344,8 +346,8 @@ impl Planned {
     /// `data.changed`: each slide deleted, copied or moved, then the song changed with the
     /// revision it would have. A slide or group it makes gets its id only as it is made, so a
     /// slide copied is named without its id, and its song without the revision, which only the
-    /// real call knows. A change that puts nothing names nothing (slides moved to where they
-    /// are), nor does Edit Words opened. A slide's change leaves its song's title as it is, so no
+    /// real call knows. A change that leaves the song as it is doesn't name it (slides moved to
+    /// where they are), nor does Edit Words opened. A slide's change leaves its song's title as it is, so no
     /// playlist changes.
     pub(crate) fn changed(&self) -> Vec<Value> {
         let Change::Slides { built, .. } = &self.change else { return Vec::new() };
@@ -363,6 +365,9 @@ impl Planned {
                 thing
             })
             .collect();
+        if **after == *self.song {
+            return changed;
+        }
         let mut song = json!({"kind": "song", "id": after.id.to_string(), "title": after.title});
         if !mints(&self.song, after) {
             song["rev"] = json!(crate::control::song_rev(after));
@@ -1106,7 +1111,7 @@ fn edited(after: Presentation, touched: Vec<usize>, words: String, data: Value, 
 /// change to the objects of the slide on screen shows at once with Live Edit on, and else when
 /// it is next shown; any other change to the song shows at once, the slide on screen staying
 /// there wherever in the song it now is, but it comes off when the song hasn't it any more
-/// (`App::change_song`), and one kept on screen as it was, since a change made with Live Edit
+/// (`put_song::Kind::Slides`), and one kept on screen as it was, since a change made with Live Edit
 /// off, stays so until next shown.
 fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     let after = built.after.as_ref()?;
@@ -1122,7 +1127,7 @@ fn screens(desk: &impl Desk, at: usize, built: &Built) -> Option<Screens> {
     screens_of_a_song(desk.show(), at, after)
 }
 
-/// What the screens do once the whole song at `at` is put as `after` (`App::change_song`), while
+/// What the screens do once the whole song at `at` is put as `after` (`put_song::Kind::Slides`), while
 /// a slide of it is on screen: see [`screens`].
 pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) -> Option<Screens> {
     let live = show.live().filter(|live| live.presentation == at)?;
@@ -1131,7 +1136,7 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
         _ => false,
     };
     let now = show.presentations().get(at)?;
-    let stays = if crate::slide_cli::share_slides(now, after) {
+    let stays = if now.shares_slides(after) {
         now.slide(live.slide).is_some_and(|(_, up)| after.slides().any(|(_, slide)| slide.id == up.id))
     } else {
         live.slide < after.slide_count()
@@ -1146,7 +1151,7 @@ pub(crate) fn screens_of_a_song(show: &Show, at: usize, after: &Presentation) ->
 }
 
 /// What the screens do once the song at `at` has the words of `after`, as Edit Words puts them
-/// (`App::put_song_as_edited`: its slides kept by place), while a slide of it is on screen.
+/// (`put_song::Kind::Words`: its slides kept by place), while a slide of it is on screen.
 pub(crate) fn screens_of_new_words(show: &Show, at: usize, after: &Presentation, live_edit: bool) -> Option<Screens> {
     let live = show.live().filter(|live| live.presentation == at)?;
     Some(match (live.slide < after.slide_count(), live_edit) {
@@ -1570,8 +1575,6 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned, command: &str) ->
     };
     // Read again from its file: the change is worked out from what was read.
     let built = if same_song(&now, &found) { *built } else { build(desk, at, &now, &edit).map_err(refused)? };
-    // The slide may have been opened there since the plan was made.
-    leaves_open_slide(desk, at, &now, &built).map_err(refused)?;
     let mut reply = Reply::done(built.text);
     for thing in built.things {
         reply.changed(thing);
@@ -1581,13 +1584,13 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned, command: &str) ->
     if built.edited {
         let on_screen =
             desk.show().live().is_some_and(|live| live.presentation == at && built.touched.contains(&live.slide));
-        let shown = desk.put_edited(at, after);
+        let shown = desk.put_edited(at, after).map_err(refused)?;
         if on_screen && !shown {
             reply.text.push(' ');
             reply.text.push_str(crate::object_cli::HELD_OFF_SCREENS);
         }
     } else {
-        desk.put(at, after);
+        desk.put(at, after).map_err(refused)?;
     }
     Ok(reply)
 }
@@ -1669,14 +1672,18 @@ mod tests {
             true
         }
 
-        fn put(&mut self, at: usize, song: Presentation) {
+        fn put(&mut self, at: usize, song: Presentation) -> Result<(), String> {
+            let change = SongChange::new(at, song, Kind::Slides);
+            crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
             self.put.push(at);
-            crate::slide_cli::put_following(&mut self.show, at, song);
+            Ok(())
         }
 
-        fn put_edited(&mut self, at: usize, song: Presentation) -> bool {
+        fn put_edited(&mut self, at: usize, song: Presentation) -> Result<bool, String> {
+            let change = SongChange::new(at, song, Kind::Objects);
+            let shown = crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
             self.edited.push(at);
-            self.show.edit_presentation(at, Arc::new(song), self.state.live_edit).slides
+            Ok(shown)
         }
 
         fn open_words(&mut self, at: usize, text: String) {

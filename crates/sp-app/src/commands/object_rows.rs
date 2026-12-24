@@ -34,6 +34,7 @@ use crate::i18n::{t, tf};
 use crate::images::Imported;
 use crate::object_cli::{HELD_OFF_SCREENS, Opened, Place, look_up, steady_box_ids};
 use crate::props::Prop;
+use crate::put_song::{Change as SongChange, Kind, Who};
 use crate::removed::{ObjectsOf, Removed};
 use crate::slide_cli::object_name;
 
@@ -63,8 +64,9 @@ pub(crate) trait Desk {
     /// (`App::find_song`): whether it was read again.
     fn read_again(&mut self, at: usize) -> bool;
     /// The changed objects put back where they are kept, as their editor puts them, with one
-    /// step for Undo; what the reply says of the screens.
-    fn put(&mut self, place: Place, after: After) -> Option<&'static str>;
+    /// step for Undo; what the reply says of the screens. Refused when that would take away what is
+    /// being edited at the computer.
+    fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String>;
 }
 
 impl Desk for crate::App {
@@ -100,13 +102,22 @@ impl Desk for crate::App {
         self.freshen(at, false)
     }
 
-    fn put(&mut self, place: Place, after: After) -> Option<&'static str> {
+    fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String> {
         match (place, after) {
             (Place::Slide { song, slide }, After::Song(changed)) => {
                 let live = self.show.live() == Some(sp_engine::SlideRef { presentation: song, slide });
-                let shown = self.put_song_as_edited(song, Arc::unwrap_or_clone(changed));
-                (live && !shown).then_some(HELD_OFF_SCREENS)
+                let shown = self.put_song(&SongChange::new(song, changed, Kind::Objects), Who::Command)?;
+                Ok((live && !shown).then_some(HELD_OFF_SCREENS))
             }
+            (place, after) => Ok(self.put_beside_songs(place, after)),
+        }
+    }
+}
+
+impl crate::App {
+    /// The changed objects of a prop, a template or a stage layout put back ([`Desk::put`]).
+    fn put_beside_songs(&mut self, place: Place, after: After) -> Option<&'static str> {
+        match (place, after) {
             (Place::Prop { at }, After::Prop(now)) => {
                 let running = self.running.as_mut()?;
                 let live = put_prop(&mut running.home_state, at, *now)?;
@@ -947,7 +958,7 @@ pub(crate) fn apply_on(desk: &mut impl Desk, planned: Planned) -> Outcome {
     }
     // It may have been picked there since the plan was made.
     keeps_open_box(desk, &built).map_err(refused)?;
-    Ok(put(desk, built))
+    put(desk, built).map_err(refused)
 }
 
 /// No plan brings in a picture (see [`plan_on`]).
@@ -956,18 +967,18 @@ fn no_picture(_: &MediaItem) -> Result<Imported, String> {
 }
 
 /// A change worked out, put in place, and its reply.
-fn put(desk: &mut impl Desk, built: Built) -> Reply {
+fn put(desk: &mut impl Desk, built: Built) -> Result<Reply, String> {
     let mut reply = Reply::with(built.text, built.data);
     if let Some(thing) = built.thing {
         reply.changed(thing);
     }
     if let Some(after) = built.after
-        && let Some(screens) = desk.put(built.opened.place, after)
+        && let Some(screens) = desk.put(built.opened.place, after)?
     {
         reply.text.push(' ');
         reply.text.push_str(screens);
     }
-    reply
+    Ok(reply)
 }
 
 /// Whether a thing is as it was found.
@@ -1016,7 +1027,7 @@ pub(crate) fn add_media(app: &mut crate::App, words: &[String]) -> Result<Reply,
     let asked = asked_of("add", words)?;
     let opened = app.open_objects(asked.target.clone())?;
     let built = build(app, opened, &asked, crate::images::import_from_bin)?;
-    Ok(put(app, built))
+    put(app, built)
 }
 
 #[cfg(test)]
@@ -1073,24 +1084,25 @@ mod tests {
             true
         }
 
-        fn put(&mut self, place: Place, after: After) -> Option<&'static str> {
+        fn put(&mut self, place: Place, after: After) -> Result<Option<&'static str>, String> {
             match (place, after) {
                 (Place::Slide { song, slide }, After::Song(changed)) => {
                     let live = self.show.live() == Some(SlideRef { presentation: song, slide });
-                    let shown = self.show.edit_presentation(song, changed, self.state.live_edit).slides;
-                    (live && !shown).then_some(HELD_OFF_SCREENS)
+                    let change = SongChange::new(song, changed, Kind::Objects);
+                    let shown = crate::put_song::put_by_a_command(&mut self.show, &mut self.state, &change)?;
+                    Ok((live && !shown).then_some(HELD_OFF_SCREENS))
                 }
                 (Place::Prop { at }, After::Prop(now)) => {
-                    put_prop(&mut self.state, at, *now).expect("the prop").then_some(PROP_ON_SCREEN)
+                    Ok(put_prop(&mut self.state, at, *now).expect("the prop").then_some(PROP_ON_SCREEN))
                 }
                 (Place::Template { theme, template }, After::Template(now)) => {
                     let was = std::mem::replace(&mut self.themes[theme].templates[template], (*now).clone());
                     self.state.removed.push(template_step(self.themes[theme].id, was, *now));
-                    self.show.live().is_some().then_some(TEMPLATE_ON_SCREEN)
+                    Ok(self.show.live().is_some().then_some(TEMPLATE_ON_SCREEN))
                 }
                 (Place::Stage { at }, After::Stage(now)) => {
                     put_stage(&mut self.state, at, *now);
-                    None
+                    Ok(None)
                 }
                 other => panic!("{other:?}"),
             }
