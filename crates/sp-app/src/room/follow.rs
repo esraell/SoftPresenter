@@ -1151,16 +1151,8 @@ mod tests {
         assert_eq!(ids(asked().filter(compared).collect()), COMPARED_AT_A_BOX);
     }
 
-    /// A theme's templates and versions made, named or put in order: nothing drawn now changes.
-    const RESTYLES_AND_PASSES_HOLD: &[&str] = &[
-        "theme.template-add",
-        "theme.template-duplicate",
-        "theme.template-copy-to",
-        "theme.template-rename",
-        "theme.template-move",
-        "version.add",
-        "version.rename",
-    ];
+    /// A theme's template or version renamed: nothing drawn changes, now or later.
+    const RESTYLES_AND_PASSES_HOLD: &[&str] = &["theme.template-rename", "version.rename"];
 
     /// Rows that count for Hold and don't take a Room box's screens by themselves.
     const COMPARED_AT_A_BOX: &[&str] = &[
@@ -1181,6 +1173,7 @@ mod tests {
         "value.edit",
         "value.remove",
         "source.remove",
+        "source.pause",
         "source.resume",
         "output.remove",
         "output.test",
@@ -1190,8 +1183,13 @@ mod tests {
         "prop.set",
         "prop.set-picture",
         "prop.link",
+        "macro.add",
+        "macro.remove",
         "macro.delete",
+        "macro.step",
+        "macro.move",
         "audio.playlist.delete",
+        "audio.track.move",
         "audio.track.remove",
         "media-playlist.add",
         "media-playlist.remove",
@@ -1215,12 +1213,22 @@ mod tests {
         "deck.clear",
         "deck.clear-all",
         "bible.remove",
+        "song.new-into",
         "song.delete",
+        "playlist.add",
         "playlist.delete",
         "playlist.remove",
+        "playlist.move",
+        "playlist.header",
+        "playlist.media",
+        "playlist.media-playlist",
+        "playlist.placeholder",
+        "playlist.passage",
+        "playlist.fill",
         "library.delete",
         "library.remove",
         "song.rename",
+        "song.duplicate",
         "song.theme",
         "song.transition",
         "song.info-set",

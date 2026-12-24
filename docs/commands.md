@@ -526,7 +526,7 @@ its number but not its name, say, or a transition with no direction.
 | `source add` | `source add feed fetch https://example.org/total.json --every 30 --map total=fundraiser.raised` | A new source: an address or file read for live values. | Computer | Adds something new |
 | `source edit` | `source edit feed --every 60` | A source's settings. | Computer | Something kept |
 | `source remove` | `source remove feed` | Remove a source; its values keep what they last showed. | Computer | Deletes, or takes out of a list; nothing takes it back |
-| `source pause` | `source pause feed` | Pause a source; its values keep what they last showed. | Computer | A setting |
+| `source pause` | `source pause feed` | Pause a source: its values change no more, and one set to hide or change once stale does so. | Computer | A setting |
 | `source resume` | `source resume feed` | Run a paused source again. | Computer | A setting |
 | `source test` | `source test feed` | What a source gives now; nothing changes. | Computer | Nothing |
 | `source test` | `source test feed fetch https://example.org/total.json` | What an address would give as a source; nothing changes. | Computer | Nothing |

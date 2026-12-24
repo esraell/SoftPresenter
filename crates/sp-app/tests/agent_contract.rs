@@ -6220,6 +6220,172 @@ fn hold_and_live_lock_keep_what_is_up_from_an_assistants_edits() {
     copy.quit();
 }
 
+/// The uid of the third item of the playlist in front: an assistant moves none by its number alone.
+fn third_item(copy: &Copy<'_>) -> String {
+    copy.ok(&["playlist", "Sunday"]).data()[2]["uid"].as_str().expect("a third item").to_owned()
+}
+
+/// What comes up by itself, nobody pressing a key, is held as what is up is, while it runs and no
+/// longer: the macro a running slide loop runs and what that macro shows, the playlist a loop goes
+/// on in with Continuous on and the song it goes on into, and the theme words are drawn with.
+/// Before it runs, and once it has stopped, an assistant prepares the same things under Hold.
+#[test]
+fn hold_keeps_what_a_running_loop_brings_up_by_itself() {
+    let name = "hold_keeps_what_a_running_loop_brings_up_by_itself";
+    let Some(run) = Run::new(name) else { return };
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    for song in ["River", "Lake", "Hill"] {
+        copy.ok(&["song", "new", song, "--words", "One\n\nTwo"]);
+    }
+    copy.ok(&["message", "new", "Welcome", "Hello"]);
+    copy.ok(&["message", "new", "Parking", "Move it"]);
+    for made in ["Loop", "Spare"] {
+        copy.ok(&["macro", "new", made]);
+        copy.ok(&["macro", "add", made, "clear", "media"]);
+    }
+    copy.ok(&["macro", "add", "Loop", "show", "message", "Welcome"]);
+    copy.ok(&["slide", "macro", "River", "2", "Loop"]);
+    copy.ok(&["song", "loop", "River", "on"]);
+    // On by itself, though not while the test runs.
+    for slide in ["1", "2"] {
+        copy.ok(&["slide", "go-next", "River", slide, "600"]);
+    }
+    copy.ok(&["theme", "duplicate", "1", "as", "Evening"]);
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "new", "Later"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "River"]);
+    copy.ok(&["playlist", "add", "Lake"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let sent = |words: &[&str]| unhurried(&copy, &token, words);
+    let held = |words: &[&str]| {
+        let reply = sent(words);
+        assert_eq!((&reply["ok"], &reply["code"]), (&json!(false), &json!("held")), "{words:?}: {reply}");
+        reply["text"].as_str().unwrap_or_default().to_owned()
+    };
+    let done = |words: &[&str]| {
+        let reply = sent(words);
+        assert_eq!(reply["ok"], true, "{words:?}: {reply}{}", run.context());
+    };
+    let macro_step = ["macro", "add", "Loop", "clear", "props"];
+    let template = ["theme", "template", "duplicate", "Evening", "Blank", "as", "Big"];
+    let next_item = ["playlist", "add", "Hill", "at", "2"];
+    copy.ok(&["agents", "hold", "on"]);
+    // Nothing runs: all of it is preparing.
+    for words in [&macro_step[..], &["message", "set", "Welcome", "text=Good morning"], &next_item, &template] {
+        done(words);
+    }
+    copy.ok(&["go", "River", "1"]);
+    for words in [
+        &macro_step[..],
+        &["macro", "step", "Loop", "1", "clear", "all"],
+        &["macro", "move", "Loop", "1", "to", "2"],
+        &["macro", "remove", "Loop", "1"],
+        &["message", "set", "Welcome", "text=Go home"],
+    ] {
+        let why = held(words);
+        assert!(why.contains("by itself"), "{words:?}: {why}");
+    }
+    held(&template);
+    // What the loop doesn't use, and the playlist while the loop stays in its song.
+    for words in [
+        &["macro", "add", "Spare", "clear", "all"][..],
+        &["message", "set", "Parking", "text=Please move it"],
+        &["slide", "text", "Hill", "1", "Calm"],
+        &next_item,
+    ] {
+        done(words);
+    }
+    // Out of its song with Continuous on, the loop goes on into the playlist's next item.
+    copy.ok(&["song", "loop", "River", "off"]);
+    copy.ok(&["continuous", "on"]);
+    let third = third_item(&copy);
+    for words in [
+        &next_item[..],
+        &["playlist", "move", &third, "to", "2"],
+        &["playlist", "placeholder", "Sermon", "at", "2"],
+        &["song", "new", "Extra", "--words", "Now", "--playlist", "Sunday", "at", "2"],
+        &["slide", "text", "Hill", "1", "Go home"],
+    ] {
+        let why = held(words);
+        assert!(why.contains("by itself"), "{words:?}: {why}");
+    }
+    done(&["playlist", "add", "Hill", "to", "Later"]);
+    done(&["song", "new", "Spring", "--words", "New"]);
+    // Live lock asks about the same.
+    copy.ok(&["agents", "hold", "off"]);
+    copy.ok(&["agents", "live-lock", "on"]);
+    for words in [&macro_step[..], &next_item] {
+        waits_on_a_yes(&sent(words));
+    }
+    copy.ok(&["agents", "live-lock", "off"]);
+    // The loop stopped: preparing again, though the song is still up.
+    copy.ok(&["slide", "go-next", "River", "1", "none"]);
+    copy.ok(&["agents", "hold", "on"]);
+    done(&macro_step);
+    done(&next_item);
+    copy.quit();
+}
+
+/// The playlist's next item, while the video that is up is set to go on at its end, is held; with
+/// the video set to stop there, or off the screens, it is prepared under Hold.
+#[test]
+fn hold_keeps_the_item_a_video_goes_on_into_at_its_end() {
+    let name = "hold_keeps_the_item_a_video_goes_on_into_at_its_end";
+    let Some(run) = Run::new(name) else { return };
+    let video = run.root.join("Trim.mkv");
+    let made = sp_video::ffmpeg_program().is_some_and(|ffmpeg| {
+        Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=24", "-c:v", "ffv1"])
+            .arg(&video)
+            .stdin(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    if !made {
+        let _ = writeln!(std::io::stderr(), "agent_contract: {name}: skipped: this computer's FFmpeg makes no video");
+        return;
+    }
+    assistants_let_in(&run);
+    let Some(copy) = with_full_control(&run) else { return };
+    for song in ["River", "Lake"] {
+        copy.ok(&["song", "new", song, "--words", "One\n\nTwo"]);
+    }
+    copy.ok(&["playlist", "new", "Sunday"]);
+    copy.ok(&["playlist", "open", "Sunday"]);
+    copy.ok(&["playlist", "add", "River"]);
+    copy.ok(&["playlist", "add", "Lake"]);
+    // At its last slide, so that the video's end goes on into the playlist's next item.
+    copy.ok(&["continuous", "on"]);
+    copy.ok(&["go", "River", "2"]);
+    copy.ok(&["media", "add", &video.to_string_lossy()]);
+    copy.ok(&["media", "show", "Trim"]);
+    let began = Instant::now();
+    while copy.sp(&["video", "status"]).data()["playing"] != true {
+        assert!(began.elapsed() < Duration::from_secs(30), "the video never played{}", run.context());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    copy.ok(&["video", "pause"]);
+    let (token, _) = hello(&copy, "claude-code");
+    let add = ["playlist", "add", "Lake", "at", "2"];
+    copy.ok(&["agents", "hold", "on"]);
+    copy.ok(&["video", "end", "stop"]);
+    let done = unhurried(&copy, &token, &add);
+    assert_eq!(done["ok"], true, "it stops at its end: {done}");
+    copy.ok(&["video", "end", "next"]);
+    let third = third_item(&copy);
+    for words in [&add[..], &["playlist", "move", &third, "to", "2"], &["slide", "text", "Lake", "1", "Go home"]] {
+        let held = unhurried(&copy, &token, words);
+        assert_eq!((&held["ok"], &held["code"]), (&json!(false), &json!("held")), "{words:?}: {held}");
+        assert!(held["text"].as_str().is_some_and(|why| why.contains("by itself")), "{words:?}: {held}");
+    }
+    copy.ok(&["clear", "media"]);
+    let done = unhurried(&copy, &token, &add);
+    assert_eq!(done["ok"], true, "nothing is up: {done}");
+    copy.quit();
+}
+
 /// `macro run` names each step that did nothing because what it acts on is gone, and doesn't say
 /// that the macro ran when none of its steps did anything.
 #[test]
@@ -6336,8 +6502,9 @@ fn an_assistant_is_told_no_files_of_anothers_job_and_no_canva_integration() {
     copy.quit();
 }
 
-/// Live lock's yes to `audio next` is for the track the question names: an assistant that then puts
-/// another next, which needs no yes under Full control, has to ask again. Shuffled, it is for the
+/// Live lock's yes to `audio next` is for the track the question names: once another is put next at
+/// the computer, it has to be asked again. (An assistant is asked before it puts another next: that
+/// track would play by itself.) Shuffled, it is for the
 /// playlists as they are.
 #[test]
 fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
@@ -6359,8 +6526,9 @@ fn a_live_lock_yes_to_another_track_is_for_the_one_named() {
     let (first, question) = waits_on_a_yes(&unhurried(&copy, &token, &next));
     assert!(question.contains("next track, \u{201c}Organ\u{201d}"), "{question}");
     allow(&copy, &question);
-    let moved = unhurried(&copy, &token, &["audio", "track", "move", "Choir", "to", "2"]);
-    assert_eq!(moved["ok"], true, "no yes is asked of it: {moved}");
+    let another = ["audio", "track", "move", "Choir", "to", "2"];
+    waits_on_a_yes(&unhurried(&copy, &token, &another));
+    copy.ok(&another);
     let late = confirmed(&copy, &token, &next, &first);
     assert_eq!((&late["ok"], &late["code"]), (&json!(false), &json!("changed")), "{late}");
     assert_eq!(copy.ok(&["status"]).data()["audio"]["track"], "Prelude");

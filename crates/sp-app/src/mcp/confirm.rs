@@ -345,7 +345,7 @@ impl crate::App {
             return Some(Why::Irreversible);
         }
         let live_lock = self.running.as_ref().is_some_and(|running| running.home_state.mcp.live_lock());
-        (live_lock && self.changes_whats_up(kind, args)).then_some(Why::LiveLock)
+        (live_lock && self.changes_whats_up(kind, args) != super::policy::Changes::Nothing).then_some(Why::LiveLock)
     }
 
     /// The thing of a kind typed by its name, its number or its id, as it is found now: its name,

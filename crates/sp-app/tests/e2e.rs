@@ -14343,11 +14343,13 @@ mod remote {
             self.runtime.block_on(socket.send(Message::text(message.to_string()))).expect("sent");
         }
 
-        /// The next JSON message the server sends (pictures passed over), or how it closed.
+        /// The next JSON message the server sends (pictures passed over), or how it closed. The
+        /// 20 s are for the whole wait: the server's pings don't start them again.
         pub fn receive(&self, socket: &mut WebSocketStream<TlsStream<TcpStream>>) -> Result<Value, Option<u16>> {
             self.runtime.block_on(async {
+                let until = tokio::time::Instant::now() + Duration::from_secs(20);
                 loop {
-                    let next = tokio::time::timeout(Duration::from_secs(20), socket.next()).await;
+                    let next = tokio::time::timeout_at(until, socket.next()).await;
                     match next {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             return Ok(serde_json::from_str(&text).expect("JSON from the server"));
@@ -14355,7 +14357,7 @@ mod remote {
                         Ok(Some(Ok(Message::Close(frame)))) => return Err(frame.map(|f| u16::from(f.code))),
                         Ok(Some(Ok(_))) => {}
                         Ok(Some(Err(_)) | None) => return Err(None),
-                        Err(_) => panic!("the server sent nothing for 20 s"),
+                        Err(_) => panic!("the server sent no message for 20 s"),
                     }
                 }
             })
@@ -16565,17 +16567,22 @@ fn a_paired_device_mutes_the_sound_desk_through_the_app() {
     let status = page.command(&mut buttons, 2, &["mixer", "status"]);
     assert_eq!(status["data"]["channels"], part["channels"], "mixer status is the part: {status}");
 
-    // Five channels in one command, by their numbers, and the change that follows.
-    let reply = page.command(&mut buttons, 3, &["mixer", "mute", "2", "3", "4", "5", "6"]);
-    assert_eq!(reply["ok"], true, "{reply}");
-    let mut after = Value::Null;
-    for _ in 0..400 {
+    // Five channels in one command, by their numbers: its reply waits for the desk to say so, and
+    // the change comes as the desk answers, so either may be first.
+    let mute = ["mixer", "mute", "2", "3", "4", "5", "6"];
+    page.send(&mut buttons, serde_json::json!({"type": "command", "id": 3, "args": mute}));
+    let (mut reply, mut after) = (Value::Null, Value::Null);
+    let began = Instant::now();
+    while (reply.is_null() || after.is_null()) && began.elapsed() < Duration::from_secs(20) {
         let message = page.receive(&mut buttons).expect("the socket stays open");
-        if message["type"] == "change" && muted(&message["parts"]["mixer"]) == [true; 6] {
+        if message["type"] == "reply" && message["id"] == 3 {
+            reply = message["reply"].clone();
+        } else if message["type"] == "change" && muted(&message["parts"]["mixer"]) == [true; 6] {
             after = message["parts"]["mixer"].clone();
-            break;
         }
     }
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["confirmed"], true, "the desk said so: {reply}");
     assert_eq!(muted(&after), [true; 6], "the device is told as the desk answers");
     let reply = page.command(&mut buttons, 4, &["mixer", "unmute", "1"]);
     assert_eq!(reply["ok"], true, "{reply}");

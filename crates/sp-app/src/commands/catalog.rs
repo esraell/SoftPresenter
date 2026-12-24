@@ -76,8 +76,8 @@ pub struct Spec {
     pub at_a_box: AtABox,
     /// It changes how a theme looks, the theme named by its words: at a Room box that is the
     /// setup of a screen that draws with that theme as its own (`App::edits_a_screens_own_theme`).
-    /// It says who may, not whether the picture changes now: making, naming or ordering a theme's
-    /// templates or versions is marked here and is [`Seen::Never`] for Hold, and both are right.
+    /// It says who may, not whether the picture changes now: renaming a theme's template or
+    /// version is marked here and is [`Seen::Never`] for Hold, and both are right.
     pub restyles: bool,
     /// Whether it can change what people see now, for an `Edit`, a `Prepare` or a `Configure` row:
     /// asked of an assistant's command by Hold, Live lock and the rate (`mcp::policy::counts`). A
@@ -109,13 +109,15 @@ pub enum AtABox {
 /// What a command that prepares, edits or sets something may do to what people see now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
-    /// Nothing: what it makes or changes shows, if ever, once something is put up after it.
+    /// Nothing: what it makes or changes shows, if ever, once somebody puts something up after it.
     Never,
     /// It may change what is up, or what is up can't be told from its words: another input on a
     /// camera's tile, a theme's look, a running timer, Undo.
     Always,
     /// What is up while the thing of this kind it names is up (`App::is_up`), and else nothing: a
-    /// song's words, order or theme, a prop, a message, a media playlist.
+    /// song's words, order or theme, a prop, a message, a media playlist. Or what comes up by
+    /// itself (`mcp::by_itself`), nobody pressing a key: those, a macro a slide of a running loop
+    /// runs, the playlist a slide or a video goes on in, the order of the tracks playing.
     WhenUp(Kind),
     /// As `WhenUp`, of what an `object …` command names first: the slide's song or the prop. A
     /// theme's template or a stage layout always counts.
@@ -1670,8 +1672,8 @@ pub const CATALOG: &[Spec] = &[
         .params(&[SOURCE])
         .touches(&[])
         .since(UNRELEASED)
-        .says("Pause a source; its values keep what they last showed.")
-        .ex(&["source pause feed"]).seen(Seen::Never),
+        .says("Pause a source: its values change no more, and one set to hide or change once stale does so.")
+        .ex(&["source pause feed"]).seen(Seen::Always),
     row("source.resume", Values, &["source", "resume"], Configure, Admin)
         .runs(&VALUE_ROWS)
         .logs_only(1)
@@ -1892,13 +1894,13 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[MACRO, STEP])
         .says("Add steps to a macro.")
-        .ex(&["macro add Start clear all then show message Welcome"]).seen(Seen::Never),
+        .ex(&["macro add Start clear all then show message Welcome"]).seen(Seen::WhenUp(Kind::Macro)),
     row("macro.remove", Macros, &["macro", "remove"], Edit, NotButtons)
         .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }])
         .says("Take a step out of a macro.")
-        .ex(&["macro remove Start 2"]).seen(Seen::Never),
+        .ex(&["macro remove Start 2"]).seen(Seen::WhenUp(Kind::Macro)),
     row("macro.delete", Macros, &["macro", "delete"], Remove, NotButtons)
         .runs(&MACRO_ROWS)
         .params(&[MACRO])
@@ -1914,13 +1916,13 @@ pub const CATALOG: &[Spec] = &[
             Param::Words { key: "does", most: usize::MAX },
         ])
         .says("A macro's step does something else, at the same point.")
-        .ex(&["macro step Start 1 clear slide"]).seen(Seen::Never),
+        .ex(&["macro step Start 1 clear slide"]).seen(Seen::WhenUp(Kind::Macro)),
     row("macro.move", Macros, &["macro", "move"], Edit, NotButtons)
         .runs(&MACRO_ROWS)
         .room()
         .params(&[MACRO, Param::Number { key: "step", min: 1.0, max: f64::MAX, unit: Unit::Place }, PLACE])
         .says("Move a macro's step to another place.")
-        .ex(&["macro move Start 2 to 1"]).seen(Seen::Never),
+        .ex(&["macro move Start 2 to 1"]).seen(Seen::WhenUp(Kind::Macro)),
     row("macro.startup", Macros, &["macro", "startup"], Configure, NotButtons)
         .runs(&MACRO_ROWS)
         .params(&[MACRO, ON_OFF])
@@ -2051,7 +2053,7 @@ pub const CATALOG: &[Spec] = &[
         .params(&[Param::Name { key: "track", of: Kind::Track }, PLACE])
         .since(UNRELEASED)
         .says("Move a track of the audio playlist shown to another place.")
-        .ex(&["audio track move Prelude to 1"]).seen(Seen::Never),
+        .ex(&["audio track move Prelude to 1"]).seen(Seen::WhenUp(Kind::Track)),
     row("audio.track.rename", Media, &["audio", "track", "rename"], Edit, NotButtons).runs(&MEDIA_ROWS)
         .params(&[Param::Name { key: "track", of: Kind::Track }, Param::Words { key: "to", most: usize::MAX }])
         .since(UNRELEASED)
@@ -2796,7 +2798,7 @@ pub const CATALOG: &[Spec] = &[
         .ex(&[
             "song new \"Morning Song\" --words \"Wake up\" --theme Hymns --playlist Sunday at 2",
             "song new Welcome --blank --template Title --playlist Sunday",
-        ]).seen(Seen::Never),
+        ]).seen(Seen::WhenUp(Kind::Playlist)),
     row("song.import", Import, &["song", "import"], Prepare, Computer)
         .params(&[Param::File { key: "files", exists: true }, Param::Optional(&Param::Flag { word: "--as-written" })])
         .says("Import songs from files, or folders as libraries.")
@@ -2878,7 +2880,7 @@ pub const CATALOG: &[Spec] = &[
             "playlist add \"Amazing Grace\"",
             "playlist add \"Amazing Grace\" to Sunday",
             "playlist add \"Amazing Grace\" at 1 to Sunday",
-        ]).seen(Seen::Never),
+        ]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.new", Playlists, &["playlist", "new"], Prepare, NotButtons)
         .runs(&PLAYLISTS)
         .room()
@@ -2909,7 +2911,7 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[ITEM, PLACE, IN_PLAYLIST])
         .says("Move items of a playlist to another place: one, or several together in their order.")
-        .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday", "playlist move 3-4 to 1"]).seen(Seen::Never),
+        .ex(&["playlist move 2 to 1", "playlist move 2 to 1 in Sunday", "playlist move 3-4 to 1"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.move-in-list", Playlists, &["playlist", "move"], Edit, NotButtons)
         .runs(&PLAYLISTS)
         .room()
@@ -2921,30 +2923,30 @@ pub const CATALOG: &[Spec] = &[
         .room()
         .params(&[TEXT, AT, IN_PLAYLIST])
         .says("A header in a playlist.")
-        .ex(&["playlist header Worship", "playlist header Worship in Sunday"]).seen(Seen::Never),
+        .ex(&["playlist header Worship", "playlist header Worship in Sunday"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.media", Playlists, &["playlist", "media"], Prepare, NotButtons)
         .runs(&PLAYLISTS)
         .room()
         .params(&[MEDIA, AT, IN_PLAYLIST])
         .says("A picture or video from the media bin in a playlist.")
-        .ex(&["playlist media 2", "playlist media 2 in Sunday"]).seen(Seen::Never),
+        .ex(&["playlist media 2", "playlist media 2 in Sunday"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.media-playlist", Playlists, &["playlist", "media-playlist"], Prepare, NotButtons)
         .runs(&PLAYLISTS)
         .room()
         .params(&[MEDIA_PLAYLIST, AT, IN_PLAYLIST])
         .says("A media playlist in a playlist, to play round.")
-        .ex(&["playlist media-playlist Loop in Sunday"]).seen(Seen::Never),
+        .ex(&["playlist media-playlist Loop in Sunday"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.placeholder", Playlists, &["playlist", "placeholder"], Prepare, NotButtons)
         .runs(&PLAYLISTS)
         .room()
         .params(&[TITLE, AT, IN_PLAYLIST])
         .says("A place kept in a playlist for something to come.")
-        .ex(&["playlist placeholder Sermon in Sunday"]).seen(Seen::Never),
+        .ex(&["playlist placeholder Sermon in Sunday"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.passage", Playlists, &["playlist", "passage"], Prepare, NotButtons)
         .room()
         .params(&[REFERENCE, AT, IN_PLAYLIST])
         .says("A Bible passage in a playlist, leaving the Bible page as it is.")
-        .ex(&["playlist passage \"John 3:16\" in Sunday"]).seen(Seen::Never),
+        .ex(&["playlist passage \"John 3:16\" in Sunday"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("playlist.fill", Playlists, &["playlist", "fill"], Edit, NotButtons)
         .runs(&PLAYLISTS)
         .room()
@@ -2954,7 +2956,7 @@ pub const CATALOG: &[Spec] = &[
             IN_PLAYLIST,
         ])
         .says("Fill a playlist's placeholder with a song or a media item.")
-        .ex(&["playlist fill Sermon with \"Amazing Grace\"", "playlist fill Sermon with media 2"]).seen(Seen::Never),
+        .ex(&["playlist fill Sermon with \"Amazing Grace\"", "playlist fill Sermon with media 2"]).seen(Seen::WhenUp(Kind::Playlist)),
     row("library.new", Songs, &["library", "new"], Prepare, NotButtons)
         .runs(&SONG_ROWS)
         .room()
@@ -3044,7 +3046,7 @@ pub const CATALOG: &[Spec] = &[
             "song duplicate \"Amazing Grace\"",
             "song duplicate \"Amazing Grace\" as \"Grace (short)\"",
             "song duplicate \"Amazing Grace\" --playlist Sunday",
-        ]).seen(Seen::Never),
+        ]).seen(Seen::WhenUp(Kind::Playlist)),
     row("song.theme", Songs, &["song", "theme"], Edit, NotButtons)
         .runs(&SONG_ROWS)
         .room()
@@ -3280,7 +3282,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .since(UNRELEASED)
         .says("A template, as the Theme Editor's Add makes it: with the main box of the one it follows.")
-        .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]).seen(Seen::Never),
+        .ex(&["theme template add Classic", "theme template add Classic after Lyrics in Offering as Giving"]).seen(Seen::WhenUp(Kind::Theme)),
     row("theme.template-duplicate", Themes, &["theme", "template", "duplicate"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
@@ -3292,14 +3294,14 @@ pub const CATALOG: &[Spec] = &[
         ])
         .since(UNRELEASED)
         .says("A copy of a template, after it.")
-        .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]).seen(Seen::Never),
+        .ex(&["theme template duplicate Classic Lyrics", "theme template duplicate Classic Lyrics as Lyrics big"]).seen(Seen::WhenUp(Kind::Theme)),
     row("theme.template-copy-to", Themes, &["theme", "template", "duplicate"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()
         .params(&[THEME, TEMPLATE, Param::Name { key: "to", of: Kind::Version }])
         .since(UNRELEASED)
         .says("A copy of a usual template in one of the theme's versions, as the version's Add a Copy Of.")
-        .ex(&["theme template duplicate Classic Lyrics to Offering"]).seen(Seen::Never),
+        .ex(&["theme template duplicate Classic Lyrics to Offering"]).seen(Seen::WhenUp(Kind::Theme)),
     row("theme.template-delete", Themes, &["theme", "template", "delete"], Remove, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .params(&[THEME, TEMPLATE, Param::Optional(&Param::Name { key: "in", of: Kind::Version })])
@@ -3325,7 +3327,7 @@ pub const CATALOG: &[Spec] = &[
         ])
         .since(UNRELEASED)
         .says("Move a template up or down the list, or to a place in it.")
-        .ex(&["theme template move Classic Lyrics up", "theme template move Classic Lyrics in Offering 1"]).seen(Seen::Never),
+        .ex(&["theme template move Classic Lyrics up", "theme template move Classic Lyrics in Offering 1"]).seen(Seen::WhenUp(Kind::Theme)),
     // What live values change on one of a template's own objects (its shapes, pictures and
     // text, not the boxes for a slide's words), in `slide link`'s words, saved as `theme box`'s
     // changes are. Not a room phone's, for the reason `prop.link` isn't.
@@ -3355,7 +3357,7 @@ pub const CATALOG: &[Spec] = &[
             Param::Optional(&Param::Words { key: "from", most: usize::MAX }),
         ])
         .says("Give a theme a version, starting from copies of its templates.")
-        .ex(&["version add Offering to Classic"]).seen(Seen::Never),
+        .ex(&["version add Offering to Classic"]).seen(Seen::WhenUp(Kind::Theme)),
     row("version.rename", Themes, &["version", "rename"], Edit, NotButtons).restyles()
         .runs(&THEME_ROWS)
         .room()

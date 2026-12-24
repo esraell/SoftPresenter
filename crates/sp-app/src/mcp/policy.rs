@@ -216,6 +216,31 @@ pub enum Counts {
     Yes,
 }
 
+/// What an assistant's request changes of what people see, as things are (`App::changes_whats_up`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changes {
+    Nothing,
+    /// What is up now.
+    Up,
+    /// What comes up by itself after it, nobody pressing a key (`by_itself`).
+    ComesUp,
+}
+
+impl Changes {
+    fn of(up: bool, comes_up: impl FnOnce() -> bool) -> Changes {
+        if up {
+            Changes::Up
+        } else if comes_up() {
+            Changes::ComesUp
+        } else {
+            Changes::Nothing
+        }
+    }
+}
+
+/// Hold's refusal of a change to what comes up by itself.
+pub const HELD_COMES_UP: &str = "AI assistants are on hold, and this would change what comes up by itself: a slide loop, a video set to go on at its end or the audio player is using it now. Once that has stopped, or the operator releases Hold, it can be changed.";
+
 /// Whether Hold, Live lock and the rate are asked of an assistant's request, as far as its words
 /// say: what may change what people see now. What puts something up, moves on or takes it off
 /// (`Live`), a deletion (a message or a prop deleted while it shows leaves the screens with it),
@@ -246,24 +271,25 @@ pub fn counts(kind: Kind, args: &[String]) -> Counts {
 }
 
 impl crate::App {
-    /// Whether an assistant's request changes what people see now ([`counts`]), as things are:
-    /// what Hold refuses, Live lock asks about and the rate counts. A name that finds nothing, or
-    /// words that don't read, count as one that does.
-    pub(super) fn changes_whats_up(&self, kind: Kind, args: &[String]) -> bool {
+    /// What an assistant's request changes of what people see ([`counts`]), as things are: what
+    /// Hold refuses, Live lock asks about and the rate counts, unless it is nothing. A name that
+    /// finds nothing, or words that don't read, count as one that is up.
+    pub(super) fn changes_whats_up(&self, kind: Kind, args: &[String]) -> Changes {
         match counts(kind, args) {
-            Counts::No => false,
-            Counts::Yes => true,
+            Counts::No => Changes::Nothing,
+            Counts::Yes => Changes::Up,
             Counts::WhileUp => {
                 let up = self.names_whats_up(args);
                 // A name that found nothing noted its refusal: not this command's to say.
                 crate::control::forget_noted();
-                up.unwrap_or(true)
+                up.unwrap_or(Changes::Up)
             }
         }
     }
 
-    /// Whether what the words of a `WhenUp` or `Target` row name is up; `None` when they don't say.
-    fn names_whats_up(&self, args: &[String]) -> Option<bool> {
+    /// Whether what the words of a `WhenUp` or `Target` row name is up, or comes up by itself;
+    /// `None` when they don't say.
+    fn names_whats_up(&self, args: &[String]) -> Option<Changes> {
         use crate::commands::catalog::{Kind as Of, Param, Seen};
         use crate::commands::objects::Target;
         let (args, _) = crate::control::playlist_order_words(args);
@@ -284,12 +310,29 @@ impl crate::App {
             Param::Name { key, of: kind } if kind == of => Some(key),
             _ => None,
         })?;
-        self.is_up(of, named.get(key)?.as_str()?)
+        let typed = named.get(key).and_then(|typed| typed.as_str());
+        if of == Of::Playlist {
+            return self.changes_the_playlist_it_goes_on_in(typed, key.starts_with("--"));
+        }
+        self.is_up(of, typed?)
+    }
+
+    /// Whether a change to a playlist changes what comes up by itself: the one in front, while a
+    /// slide or a video goes on in it. None `typed` is the one in front, unless the command then
+    /// puts nothing in any (`none_is_none`: a new song's `--playlist`).
+    fn changes_the_playlist_it_goes_on_in(&self, typed: Option<&str>, none_is_none: bool) -> Option<Changes> {
+        if !self.comes_by_itself().playlist || (typed.is_none() && none_is_none) {
+            return Some(Changes::Nothing);
+        }
+        let front = self.running.as_ref()?.home_state.services.front_at();
+        let named = self.playlist_at_for_cli(typed).ok()?;
+        Some(if named == front { Changes::ComesUp } else { Changes::Nothing })
     }
 
     /// Whether the thing typed by its name, number or id is up now, on the slides or on a layer of
-    /// its own; `None` when nothing is found, or for a kind whose things aren't told apart here.
-    fn is_up(&self, of: crate::commands::catalog::Kind, typed: &str) -> Option<bool> {
+    /// its own, or comes up by itself; `None` when nothing is found, or for a kind whose things
+    /// aren't told apart here.
+    fn is_up(&self, of: crate::commands::catalog::Kind, typed: &str) -> Option<Changes> {
         use crate::announcements::Announce;
         use crate::commands::catalog::Kind as Of;
         let state = &self.running.as_ref()?.home_state;
@@ -302,20 +345,40 @@ impl crate::App {
             Of::Song => {
                 let at = self.find_song_as_is(typed).ok()?;
                 let live = self.show.live().is_some_and(|live| live.presentation == at);
-                Some(live || announced == Some(Announce::Song(at)))
+                let up = live || announced == Some(Announce::Song(at));
+                Some(Changes::of(up, || self.comes_by_itself().songs.contains(&at)))
             }
             Of::Prop => {
                 let id = find(state.props.iter().map(|prop| (prop.name.clone(), prop.id)).collect())?;
-                Some(state.props_live.iter().any(|(prop, _)| prop.id == id))
+                let up = state.props_live.iter().any(|(prop, _)| prop.id == id);
+                Some(Changes::of(up, || self.comes_by_itself().props.contains(&id)))
             }
             Of::Message => {
                 let id = find(state.messages.iter().map(|message| (message.name.clone(), message.id)).collect())?;
-                Some(state.message_live.as_ref().is_some_and(|(message, _)| message.id == id))
+                let up = state.message_live.as_ref().is_some_and(|(message, _)| message.id == id);
+                Some(Changes::of(up, || self.comes_by_itself().messages.contains(&id)))
             }
             Of::MediaPlaylist => {
                 let id = find(state.media_playlists.iter().map(|list| (list.name.clone(), list.id)).collect())?;
                 let plays = self.media_cycle.as_ref().is_some_and(|cycle| cycle.playlist == id);
-                Some(plays || announced == Some(Announce::MediaPlaylist(id)))
+                let up = plays || announced == Some(Announce::MediaPlaylist(id));
+                Some(Changes::of(up, || self.comes_by_itself().media_playlists.contains(&id)))
+            }
+            Of::Macro => {
+                let id = find(state.macros.iter().map(|made| (made.name.clone(), made.id)).collect())?;
+                Some(Changes::of(false, || self.comes_by_itself().macros.contains(&id)))
+            }
+            // Which template or version words are drawn with goes by what every theme has: any
+            // words that are up, or come up, may be drawn in another.
+            Of::Theme => {
+                let up = self.show.live().is_some() || matches!(announced, Some(Announce::Song(_)));
+                Some(Changes::of(up, || self.comes_by_itself().words))
+            }
+            // Not seen but heard: which track comes after the one playing.
+            Of::Track => {
+                let playing = self.player.playing().track.and_then(|track| state.audio.place_of(track));
+                let shown = state.audio.shown().id;
+                Some(Changes::of(false, || playing.is_some_and(|(list, _)| list.id == shown)))
             }
             _ => None,
         }
@@ -790,8 +853,8 @@ mod tests {
     }
 
     /// What a command's words say of what people see: another input, order, look or theme for what
-    /// is up counts, and so does Live Edit switched on; a new song, a playlist's order or a
-    /// setting of the window doesn't.
+    /// is up counts, and so does Live Edit switched on; a new song or a setting of the window
+    /// doesn't.
     #[test]
     fn an_edit_that_can_change_what_is_up_counts() {
         for (line, counted) in [
@@ -807,8 +870,13 @@ mod tests {
             (&["slide", "text", "River", "1", "Downstream"], Counts::WhileUp),
             (&["song", "theme", "River", "Plain"], Counts::WhileUp),
             (&["song", "new", "River"], Counts::No),
-            (&["playlist", "move", "1", "to", "2"], Counts::No),
-            (&["playlist", "move", "1", "to", "2", "--rev", "0123456789abcdef"], Counts::No),
+            // What comes up by itself, while something does.
+            (&["playlist", "move", "1", "to", "2"], Counts::WhileUp),
+            (&["playlist", "move", "1", "to", "2", "--rev", "0123456789abcdef"], Counts::WhileUp),
+            (&["macro", "add", "Start", "clear", "all"], Counts::WhileUp),
+            (&["theme", "template", "move", "Classic", "Lyrics", "up"], Counts::WhileUp),
+            (&["source", "pause", "feed"], Counts::Yes),
+            (&["playlist", "rename", "Sunday", "to", "Easter"], Counts::No),
             (&["status"], Counts::No),
         ] {
             let args = words(line);

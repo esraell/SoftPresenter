@@ -929,7 +929,7 @@ is the whole guide.
 | `sources`, `source list` | Each source: its name, kind, address (secrets hidden), and how it is doing (`live`, or why not) |
 | `source add NAME fetch\|sse\|websocket\|file ADDRESS [options]` | Adds a source and starts it. `--map FROM=TO` sets the value `TO` from the part `FROM` of what it sends |
 | `source edit NAME [options]`, `source remove NAME` | Changes or removes one |
-| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing |
+| `source pause NAME`, `source resume NAME` | A paused source keeps its values and fetches nothing. One set to hide or change once stale (`stale=`) still does so on the screens |
 | `source test NAME`, `source test NAME KIND ADDRESS [options]` | Tries once and says what each rule would set, changing nothing. Its reply waits up to 10 s; the window goes on meanwhile |
 
 Everything but the list is done at the computer only: never from a remote page, a Stream Deck
@@ -2612,7 +2612,7 @@ at any level):
 | Command | Does |
 |---|---|
 | `sp agents [status]` | The level chosen in Settings › AI assistants, whether Hold and Live lock are on, each assistant session now (its id, the name its hello gave, the time it has left), and the sessions whose changes the history keeps, with how many. With `--json`: `level`, `hold`, `live_lock`, `sessions` (`id`, `kind`, `name`, `left_s`) and `history` (`session`, `name`, `steps`) |
-| `sp agents hold on\|off` | Hold: while on, an AI assistant changes nothing people see: every command that would, an edit to what is up among them, or that deletes something is refused with `held`, at every level ([mcp.md](mcp.md#what-changes-what-people-see) says which). Reading goes on, and so does editing what isn't up. Kept until turned off or the app quits |
+| `sp agents hold on\|off` | Hold: while on, an AI assistant changes nothing people see: every command that would, an edit to what is up among them, or that deletes something is refused with `held`, at every level ([mcp.md](mcp.md#what-changes-what-people-see) says which). Reading goes on, and so does editing what neither is up nor comes up by itself (a running slide loop's macros, the playlist it goes on in). Kept until turned off or the app quits |
 | `sp agents live-lock on\|off` | Live lock: while on, every AI assistant's command that Hold refuses waits on the person's yes in the window (`needs_confirmation`, then Allow or Don't Allow in the notices; [mcp.md](mcp.md#what-cant-be-undone-a-yes-in-the-window)), at every level. Kept until turned off or the app quits; turned off, its questions end |
 | `sp agents stop` | What Stop assistants does: full control ends for every assistant, the level goes back to the one chosen before it (for the next start too), and every session ends (each `sp mcp` says hello again for a new one) |
 | `sp agents undo SESSION` | Takes back one assistant session's changes (by its id, or a start of it of 4 characters or more that names one alone), newest first, each as Undo would, until one whose thing someone else (a person, a page or another session) changed after it: that one and older ones stay. Only what Undo can take back is taken: changes to songs, deletions, objects. Settings, screen setup and new things aren't. Redo is emptied after it. `nothing_done` when nothing could be taken back; `editing_at_computer` while a song is open in the Edit view |
