@@ -5,6 +5,10 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.1.0 — 26 December 2026
+
 You can look up a Bible passage on a phone and show it, send pictures and videos from the phone, and take a playlist with its songs, pictures and videos to another computer in one file. A new key checks a playlist before the service. With each update, SoftPresenter copies your songs and settings.
 
 ### New
