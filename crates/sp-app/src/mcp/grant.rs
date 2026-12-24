@@ -188,7 +188,7 @@ impl Never {
                 "A new place for SoftPresenter to send data to, or to fetch or take data from, is added at the computer, not by an agent."
             }
             Never::Studio => {
-                "The studio's gear is set up at the computer, not by an agent: connecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
+                "The studio's gear is set up at the computer, not by an agent: connecting or disconnecting the sound desk or the video switcher, what may be sent to them, the highest level sent to the desk, rules that act by themselves, and the pictures on a Stream Deck's keys."
             }
             Never::Unattended => {
                 "What SoftPresenter does by itself when it opens is set at the computer, not by an agent: it would act after the agent's full control has ended."
@@ -277,16 +277,18 @@ fn named_never(args: &[String]) -> Option<Never> {
             alone_or(&["list"]) || (named && matches!(second.as_str(), "pause" | "resume" | "remove" | "test")),
             Never::Egress,
         ),
-        // The sound desk and the video switcher: connecting to one, and what may be sent to it
+        // The sound desk and the video switcher: whether this computer is connected to one, on or
+        // off (a person's choice at it), and what may be sent to it
         // (each kind is off until allowed at the computer, so that nothing sent from elsewhere can
         // widen it: the desk's ceiling and its rules acting by themselves too). Reading them, and
         // what those limits let through, are left to the tier; `mixer ceiling` alone reads.
         "mixer"
-            if matches!(second.as_str(), "connect" | "allow" | "automation") || (second == "ceiling" && count > 2) =>
+            if matches!(second.as_str(), "connect" | "disconnect" | "allow" | "automation")
+                || (second == "ceiling" && count > 2) =>
         {
             Some(Never::Studio)
         }
-        "atem" if matches!(second.as_str(), "connect" | "allow") => Some(Never::Studio),
+        "atem" if matches!(second.as_str(), "connect" | "on" | "off" | "disconnect" | "allow") => Some(Never::Studio),
         // This computer paired to drive a Room box's screens, with the code the box shows.
         "room" if second == "attach" => Some(Never::WhoConnects),
         // Whether a macro runs when SoftPresenter opens, on or off: it would run at the next
@@ -933,6 +935,10 @@ mod tests {
             ("mixer ceiling 6", Never::Studio),
             ("mixer automation on", Never::Studio),
             ("atem connect 192.168.1.240", Never::Studio),
+            ("mixer disconnect --yes", Never::Studio),
+            ("atem on", Never::Studio),
+            ("atem off", Never::Studio),
+            ("atem disconnect", Never::Studio),
             ("atem allow all", Never::Studio),
             ("deck set 1 9 Logo --picture logo.png", Never::Studio),
             ("room attach 192.168.1.50:4316 --code 123456 --check 3FA2-0B1C-9D4E-77AA", Never::WhoConnects),
@@ -1072,7 +1078,7 @@ mod tests {
         assert_eq!(never_kind(&[]), None);
     }
 
-    /// The sound desk: connecting to it, and the limits on what may be sent to it, stay at the
+    /// The sound desk: connecting to it or letting it go, and the limits on what may be sent to it, stay at the
     /// computer; reading it, and what the limits let through, are left to the tier.
     #[test]
     fn the_sound_desks_connection_and_limits_stay_at_the_computer() {
@@ -1080,6 +1086,8 @@ mod tests {
             "mixer connect 192.168.1.20",
             "mixer connect",
             "MIXER Connect 10.0.0.2:51326",
+            "mixer disconnect",
+            "mixer disconnect --yes",
             "mixer allow mutes on",
             "mixer allow scenes off",
             "mixer ALLOW levels on",
@@ -1108,26 +1116,32 @@ mod tests {
             "mixer link",
             "mixer link 7",
             "mixer name 1 Pastor",
-            "mixer disconnect --yes",
         ] {
             assert_eq!(never(line), None, "{line}");
         }
     }
 
-    /// The video switcher: connecting to it, and allowing kinds of action to be sent, stay at
+    /// The video switcher: its link connected, switched on or off, or forgotten, and allowing kinds of action to be sent, stay at
     /// the computer; the actions it allows, forbidding and reading are left to the tier.
     #[test]
     fn the_switchers_connection_and_what_it_allows_stay_at_the_computer() {
-        for line in ["atem connect 192.168.1.240", "ATEM CONNECT x", "atem allow cut", "atem allow all", "atem allow"] {
+        for line in [
+            "atem connect 192.168.1.240",
+            "ATEM CONNECT x",
+            "atem on",
+            "ATEM On",
+            "atem off",
+            "atem disconnect",
+            "atem allow cut",
+            "atem allow all",
+            "atem allow",
+        ] {
             assert_eq!(never(line), Some(Never::Studio), "{line}");
         }
         for line in [
             "atem",
             "atem status",
             "atem check",
-            "atem on",
-            "atem off",
-            "atem disconnect",
             "atem forbid all",
             "atem keyer fill 7 key 8",
             "atem cut",
