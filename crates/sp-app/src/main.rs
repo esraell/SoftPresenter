@@ -10361,6 +10361,12 @@ impl App {
             }
             self.show.add_media(item);
             self.added_by_hand.insert(id);
+            // A file sent from a page that is new to the bin is in no playlist yet: one that names it means
+            // a deleted file of the same name, left there by an earlier build. (One a followed folder lists
+            // was only waiting to come back.)
+            if media::sent_here(path) && !self.listed_by_a_folder(path) {
+                self.leave_media_playlists(&[path.to_owned()]);
+            }
             applog::event("media", &format!("added {} (its picture is read on a reader)", path.display()));
             if let Some(running) = self.running.as_mut() {
                 running.home_state.drop_hover = false;
@@ -10852,7 +10858,7 @@ impl App {
     /// Fine too when it is to stay, has gone already, or is another file by now, of the same name. (The
     /// look through the library comes last: it is the long one.)
     fn try_delete_sent_file(&self, path: &std::path::Path, then: FileThen) -> std::io::Result<()> {
-        if !media::uploads_folder().is_some_and(|folder| media::is_sent(path, &folder))
+        if !media::sent_here(path)
             || self.show.media().iter().any(|item| item.path == path)
             || self.waits_for_ffmpeg(path)
             || file_then(path) != Some(then)
@@ -18747,7 +18753,6 @@ impl App {
             order.insert(position, self.show.add_media(entry.item()));
         }
         self.show.reorder_media(&order);
-        media::keep_to_the_bin(&mut self.media_playlists, self.show.media());
         self.bin_started = Some((Instant::now(), loaded_files));
     }
 

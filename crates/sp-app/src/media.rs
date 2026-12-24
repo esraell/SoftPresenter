@@ -886,6 +886,11 @@ pub fn is_sent(path: &Path, uploads: &Path) -> bool {
     path.parent() == Some(uploads)
 }
 
+/// [`is_sent`], in this copy's own library.
+pub fn sent_here(path: &Path) -> bool {
+    uploads_folder().is_some_and(|folder| is_sent(path, &folder))
+}
+
 /// True for a file whose name says it is a picture or a video, so it belongs in the media bin
 /// and is not a song.
 pub fn is_media(path: &Path) -> bool {
@@ -1020,19 +1025,6 @@ pub fn leave_playlists(playlists: &mut [Playlist], file: &Path) -> HashMap<Uuid,
         }
     }
     left
-}
-
-/// The media playlists as the app opens: one arranged by hand keeps the files that are in the bin (one
-/// missing just now is). An earlier build left a deleted item's file in them. One a followed folder lists
-/// stays too, as the folder brings it back.
-pub fn keep_to_the_bin(playlists: &mut [Playlist], bin: &[sp_model::MediaItem]) {
-    let followed = playlists.iter().filter(|playlist| !playlist.arranged_by_hand());
-    let mut there: HashSet<PathBuf> = followed.flat_map(|playlist| playlist.files.iter().cloned()).collect();
-    there.extend(bin.iter().map(|item| item.path.clone()));
-    for playlist in playlists.iter_mut().filter(|playlist| playlist.arranged_by_hand()) {
-        playlist.files.retain(|file| there.contains(file));
-        playlist.own.retain(|own| there.contains(&own.file));
-    }
 }
 
 /// True for a video this computer can't play because FFmpeg isn't here: any video, except on a
@@ -1464,25 +1456,6 @@ mod tests {
         assert!(leave_playlists(&mut playlists, Path::new("/c.png")).contains_key(&playlists[0].id));
         let items = playlist_places(&playlists[0].files, &bin);
         assert!(!Round { items: &items, all: &items, at: 0, shown: 0 }.others());
-    }
-
-    /// As the app opens, files of items deleted with an earlier build leave the playlists arranged by hand.
-    /// One in the bin stays, there or not, and so does one a followed folder lists.
-    #[test]
-    fn a_playlist_arranged_by_hand_opens_with_the_files_in_the_bin() {
-        let mut by_hand = Playlist {
-            files: ["/m/a.png", "/u/deleted.png", "/f/new.mp4"].iter().map(PathBuf::from).collect(),
-            ..Playlist::new("Walk-in".to_owned())
-        };
-        let (deleted, new) = (Path::new("/u/deleted.png"), Path::new("/f/new.mp4"));
-        assert!(by_hand.set_own_seconds(deleted, Some(5)) && by_hand.set_off(new, true));
-        let followed =
-            Playlist { files: vec![new.to_owned()], folder: Some("/f".into()), ..Playlist::new("Canva".to_owned()) };
-        let mut playlists = vec![by_hand, followed.clone()];
-        keep_to_the_bin(&mut playlists, &[sp_model::MediaItem::new("a.png".to_owned(), "/m/a.png".into())]);
-        assert_eq!(playlists[0].files, [PathBuf::from("/m/a.png"), new.to_owned()]);
-        assert!(playlists[0].is_off(new) && playlists[0].own.len() == 1);
-        assert_eq!(playlists[1], followed);
     }
 
     /// Canva Sync's new video takes the old one's place in each media playlist as an item

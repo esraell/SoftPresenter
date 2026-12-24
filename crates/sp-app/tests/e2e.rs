@@ -5234,6 +5234,52 @@ fn a_followed_folders_file_that_comes_back_has_its_place_in_another_media_playli
     copy.quit().assert_clean(&run);
 }
 
+/// A media playlist keeps the places of files that aren't in the bin as the app opens: one of a followed
+/// folder on a share that is empty just then, and one deleted with an earlier build, are in their places when
+/// they come back. Only a file sent from a page isn't: it is another one, of the name a deleted one had.
+#[test]
+fn a_media_playlist_opened_while_a_share_is_empty_keeps_its_places() {
+    let Some(run) = Run::new("a_media_playlist_opened_while_a_share_is_empty_keeps_its_places") else { return };
+    let (folder, uploads) = (run.file("Loops"), run.data.join("Media").join("Uploads"));
+    for folder in [&folder, &uploads] {
+        std::fs::create_dir_all(folder).expect("a folder");
+    }
+    let (red, green, back) = (run.file("Red.png"), run.file("Green.png"), run.file("Back.png"));
+    let (blue, away, sent) = (folder.join("Blue.png"), run.file("Away.png"), uploads.join("Sent.png"));
+    for path in [&red, &green, &back, &away, &sent] {
+        write_png(path, [90, 160, 60]);
+    }
+    let list = serde_json::json!({
+        "entries": [{ "path": red }, { "path": green }],
+        "playlists": [
+            { "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2b", "name": "Loop", "files": [], "folder": folder },
+            {
+                "id": "3c1d6a52-8f0b-4b8e-9c7a-2f1e5d4c3b2c",
+                "name": "Walk-in",
+                "files": [red, blue, sent, back, green],
+                "own": [{ "file": blue, "seconds": 5 }],
+            },
+        ],
+    });
+    std::fs::write(run.data.join("media.json"), list.to_string()).expect("the media bin's file");
+    let copy = run.start(&[]);
+    let items = || copy.ok(&["media-playlist", "items", "Walk-in"]);
+    assert_eq!(names_in(&items()), ["Red.png", "Green.png"], "{}", run.context());
+    // The share is back.
+    std::fs::rename(&away, &blue).expect("the folder's file");
+    let in_bin = || copy.ok(&["media"]).data.to_string().contains("Blue.png");
+    wait_until(&run, "the folder's file", Duration::from_secs(40), in_bin);
+    let listed = items();
+    assert_eq!(names_in(&listed), ["Red.png", "Blue.png", "Green.png"], "{}", run.context());
+    assert_eq!(listed.data["items"][1]["seconds"], 5, "{}", listed.data);
+    copy.ok(&["media", "add", &back.to_string_lossy()]);
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
+    copy.ok(&["media", "add", &sent.to_string_lossy()]);
+    assert!(copy.ok(&["media"]).data.to_string().contains("Sent.png"), "{}", run.context());
+    assert_eq!(names_in(&items()), ["Red.png", "Blue.png", "Back.png", "Green.png"], "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A library of 100 videos, four of which can't be played, opens as fast as ever and says so once,
 /// with how many.
 #[test]
