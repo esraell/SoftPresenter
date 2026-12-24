@@ -681,6 +681,39 @@ mod tests {
         assert!(kept == made, "somebody's rights changed ({path}).\nWas:\n{gone:#?}\nNow:\n{new:#?}");
     }
 
+    /// The sound desk and the switcher, whatever `rights.txt` says: what moves them is no page's,
+    /// phone's, deck key's or lesser assistant's, and what they may be sent, and whether they are
+    /// connected, belongs to the computer.
+    #[test]
+    fn the_mixer_and_the_switcher_are_moved_only_from_the_computer_or_with_full_control() {
+        use crate::commands::resolve::by_id;
+        use crate::control::McpCall;
+        use crate::mcp::policy::{Switches, decide_at};
+        let computers = ["mixer.connect", "mixer.disconnect", "mixer.allow", "mixer.ceiling-set", "mixer.automation"]
+            .into_iter()
+            .chain(["atem.connect", "atem.switch", "atem.disconnect", "atem.allow"]);
+        let computers: Vec<&Spec> = computers.map(|id| by_id(id).expect(id)).collect();
+        let moves = ["mixer.scene", "mixer.softkey", "mixer.level", "mixer.toggle", "mixer.pan"];
+        let mut rows: Vec<&Spec> = moves.into_iter().map(|id| by_id(id).expect(id)).collect();
+        rows.extend(CATALOG.iter().filter(|spec| spec.words[0] == "atem" && spec.access != Access::Read));
+        rows.extend(&computers);
+        for (spec, example) in rows.iter().flat_map(|spec| spec.examples.iter().map(move |example| (spec, example))) {
+            let args = example_args(spec, example);
+            for (role, via) in
+                PAGES.into_iter().flat_map(|role| [Via::Password, Via::Paired, Via::Deck].map(|via| (role, via)))
+            {
+                assert!(decide(Principal::Page { role, via }, &args).is_err(), "{example}: {role:?} {via:?}");
+            }
+            let assistant = |full: bool| {
+                let call = McpCall { asked: true, ..McpCall::default() };
+                decide_at(Switches { allowed: true, screens: true }, full, &args, &call).is_ok()
+            };
+            assert!(!assistant(false), "{example}: an assistant below Full control");
+            let computers = computers.iter().any(|kept| kept.id == spec.id);
+            assert!(!computers || !assistant(true), "{example}: Full control");
+        }
+    }
+
     /// No role is ever let do more than Control, and none but the computer any row kept at it.
     #[test]
     fn no_role_is_wider_than_control() {
