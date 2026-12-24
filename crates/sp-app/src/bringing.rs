@@ -32,6 +32,9 @@ const COMMAND_WAITS: Duration = Duration::from_secs(12);
 /// Told of an import whose songs are still being read as the app quits.
 pub(crate) const SONGS_AT_QUIT: &str = "SoftPresenter is quitting, so its songs didn't come in.";
 
+/// Told of a picture still being copied as the app quits.
+const PICTURE_AT_QUIT: &str = "SoftPresenter is quitting, so the picture didn't go in.";
+
 /// How long a file may take before the window says that it is still being copied.
 const LONG: Duration = Duration::from_secs(5);
 
@@ -64,6 +67,9 @@ struct Held {
     at_quit: Reply,
     /// Whether it tells the state after the change (`data.state`).
     stated: bool,
+    /// Whether it is a file's copy ([`Due::copy`]): only `sp` waits for one, and goes on waiting for
+    /// a job once this reply can't be held any longer.
+    copy: bool,
     send: Box<dyn FnOnce(Reply)>,
 }
 
@@ -75,6 +81,9 @@ pub(crate) struct Bringing {
     last: u64,
     waiting: HashMap<u64, Job>,
     replies: HashMap<u64, Held>,
+    /// The copies whose reply went before they were done, each with the number of the job (`job N`)
+    /// that `sp` waits for since.
+    late_copies: HashMap<u64, u64>,
     /// Videos of the media bin that go where they were asked for once their still has been read.
     pub(crate) stills: Vec<crate::placing::AwaitsStill>,
     /// The work the command being carried out waits for.
@@ -96,7 +105,7 @@ pub(crate) struct Due {
 impl Due {
     /// A file being copied.
     pub(crate) fn copy(job: u64) -> Due {
-        let at_quit = Reply::failed("SoftPresenter is quitting, so the picture didn't go in.");
+        let at_quit = Reply::failed(PICTURE_AT_QUIT);
         Due { job, page_waits: false, late: being_copied(), at_quit }
     }
 }
@@ -112,6 +121,7 @@ impl Bringing {
             last: 0,
             waiting: HashMap::new(),
             replies: HashMap::new(),
+            late_copies: HashMap::new(),
             stills: Vec::new(),
             reply_due: None,
         }
@@ -197,9 +207,9 @@ impl Bringing {
 
     /// Holds a command's reply until its work is ready ([`App::answer_brought`]).
     pub(crate) fn hold(&mut self, due: Due, stated: bool, send: impl FnOnce(Reply) + 'static) {
-        let Due { job, late, at_quit, .. } = due;
+        let Due { job, page_waits, late, at_quit } = due;
         let until = Instant::now() + COMMAND_WAITS;
-        self.replies.insert(job, Held { until, late, at_quit, stated, send: Box::new(send) });
+        self.replies.insert(job, Held { until, late, at_quit, stated, copy: !page_waits, send: Box::new(send) });
     }
 
     /// The replies that have waited as long as they may.
@@ -331,6 +341,9 @@ impl App {
         for (then, why) in told {
             then(self, Some(why.to_owned()));
         }
+        for number in std::mem::take(&mut self.bringing.late_copies).into_values() {
+            self.finish_job(Some(number), Err(PICTURE_AT_QUIT.to_owned()));
+        }
         lost.extend(self.stop_coming_in());
         lost.extend(self.stop_file_imports());
         lost
@@ -340,6 +353,9 @@ impl App {
     /// it, else, when it failed, whoever is at the computer (also when that command has had its
     /// reply, that it was still being copied).
     pub(crate) fn answer_brought(&mut self, id: u64, result: Result<Reply, String>) {
+        if let Some(number) = self.bringing.late_copies.remove(&id) {
+            self.finish_job(Some(number), result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone));
+        }
         match (self.bringing.replies.remove(&id), result) {
             (Some(held), Ok(mut reply)) => {
                 if held.stated {
@@ -360,8 +376,21 @@ impl App {
     pub(crate) fn tick_bringing(&mut self) -> Option<Instant> {
         let now = Instant::now();
         for id in self.bringing.replies_due(now) {
-            if let Some(late) = self.bringing.replies.get(&id).map(|held| held.late.clone()) {
-                self.answer_brought(id, Ok(late));
+            let Some((mut late, copy)) = self.bringing.replies.get(&id).map(|held| (held.late.clone(), held.copy))
+            else {
+                continue;
+            };
+            // A copy becomes a job only now, so that one done in time is answered as ever.
+            let number = copy.then(|| self.start_job());
+            if let Some(number) = number {
+                self.last_job = None;
+                late.put("job", serde_json::json!(number));
+                late.put("run", serde_json::json!(self.run_word));
+                late.put("wait", serde_json::json!(true));
+            }
+            self.answer_brought(id, Ok(late));
+            if let Some(number) = number {
+                self.bringing.late_copies.insert(id, number);
             }
         }
         for (words, stops) in self.bringing.taking_long(now) {

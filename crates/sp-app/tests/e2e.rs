@@ -26500,6 +26500,34 @@ fn a_picture_slow_to_copy_holds_up_neither_clear_nor_the_window() {
     copy.quit().assert_clean(&run);
 }
 
+/// A picture that takes longer to copy than a reply is held (12 s) becomes a job then, and `sp`
+/// waits for it: until it is in, or until a quit cuts it short.
+#[test]
+fn a_picture_copied_for_longer_than_a_reply_is_held_is_waited_for() {
+    let name = "a_picture_copied_for_longer_than_a_reply_is_held_is_waited_for";
+    let Some(run) = Run::new(name) else { return };
+    let (red, blue) = (run.file("Red.png"), run.file("Blue.png"));
+    write_png(&red, [220, 20, 20]);
+    write_png(&blue, [20, 20, 220]);
+    let (red, blue) = (red.to_string_lossy(), blue.to_string_lossy());
+    // Each is measured, then copied: 16 seconds at least.
+    let copy = run.start(&[("SOFTPRESENTER_SLOW_FILES", "8000")]);
+    let made = copy.ok(&["prop", "new", "Logo", &red]);
+    assert!(made.took > Duration::from_secs(12), "{:?}", made.took);
+    assert_eq!(made.text, "Made the prop Logo, showing a picture.");
+    assert!(copy.ok(&["props"]).text.contains("Logo"));
+
+    std::thread::scope(|scope| {
+        let asked = scope.spawn(|| run.sp(&["prop", "new", "Other", &blue]));
+        std::thread::sleep(Duration::from_secs(14));
+        assert!(!asked.is_finished(), "sp waits for it{}", run.context());
+        copy.quit().assert_clean(&run);
+        let said = asked.join().expect("its reply");
+        assert!(!said.ok, "{}", said.text);
+        assert_eq!(said.text, "SoftPresenter is quitting, so the picture didn't go in.");
+    });
+}
+
 /// Songs are read, packs written and opened, and the sample backgrounds copied while the window
 /// goes on: Clear is carried out at once meanwhile, and each command's reply comes when it is done,
 /// however long that takes.
