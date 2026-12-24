@@ -74,7 +74,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     and screens use too, what the media bin found of each video, the tracks of the audio playlist
     shown (their beginning is tried), and that those of the other audio playlists are there. One that
     is still being copied is neither good nor bad: it says to check again; and the cameras and NDI sources, by what
-    the app already hears from them. A camera the computer hasn't asked about yet is said now, with
+    the app already hears from them, and AirPlay where the playlist shows it: that it is switched on
+    and runs, and whether a device shows its screen. A camera the computer hasn't asked about yet is said now, with
     **Ask Now**, so the question doesn't come during the service;
   - the words: that they fit on every slide, in the look of each audience screen with a theme of its
     own and on the stage screens too, and that their fonts are on this computer. A long Bible passage

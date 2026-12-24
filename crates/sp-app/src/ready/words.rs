@@ -217,6 +217,12 @@ pub enum Fault {
     PartDoesntFit {
         name: String,
     },
+    /// AirPlay is shown, and this copy has no part that receives it.
+    AirPlayMissing,
+    /// AirPlay is shown, and is switched off.
+    AirPlayOff,
+    /// AirPlay is shown and switched on, and doesn't run.
+    AirPlayTrouble,
     /// Songs or files on their way into the library.
     ComingIn,
     /// The app is about to close for another version.
@@ -296,6 +302,9 @@ impl Fault {
             Fault::TestPattern { .. } => "test_pattern",
             Fault::TestPictureOn { .. } => "test_picture_on",
             Fault::PartDoesntFit { .. } => "part_doesnt_fit",
+            Fault::AirPlayMissing => "airplay_missing",
+            Fault::AirPlayOff => "airplay_off",
+            Fault::AirPlayTrouble => "airplay_trouble",
             Fault::ComingIn => "coming_in",
             Fault::AboutToRestart => "about_to_restart",
             Fault::Identify => "identify",
@@ -391,6 +400,9 @@ impl Fault {
             | Fault::VideoPoor { .. }
             | Fault::SoundCantPlay { .. }
             | Fault::OtherMusic { .. }
+            | Fault::AirPlayMissing
+            | Fault::AirPlayOff
+            | Fault::AirPlayTrouble
             | Fault::InputGone { .. }
             | Fault::NdiMissing { .. }
             | Fault::CameraRefused { .. }
@@ -528,6 +540,20 @@ impl Fault {
                 ),
                 name,
             ),
+            Fault::AirPlayMissing => t(
+                "ready.airplay_missing",
+                "AirPlay can't be used in this copy of SoftPresenter, so nobody's screen can be shown. Take it out of the playlist.",
+            )
+            .to_owned(),
+            Fault::AirPlayOff => t(
+                "ready.airplay_off",
+                "AirPlay is switched off, so nobody can show a screen. Switch it on in Settings › AirPlay.",
+            )
+            .to_owned(),
+            Fault::AirPlayTrouble => {
+                t("ready.airplay_trouble", "AirPlay is switched on but isn't running. Settings › AirPlay says why.")
+                    .to_owned()
+            }
             Fault::ComingIn => {
                 t("ready.coming_in", "Songs or files are still coming in. Wait until they are in, then check again.")
                     .to_owned()
@@ -1033,6 +1059,8 @@ pub enum Unchecked {
     InputNotLooked {
         name: String,
     },
+    /// AirPlay is shown and ready, and no device shows its screen.
+    AirPlayWaiting,
     /// It is there, and nothing takes its picture until it is shown.
     InputPicture {
         name: String,
@@ -1093,6 +1121,7 @@ impl Unchecked {
             Unchecked::CameraAsking => "camera_asking",
             Unchecked::Camera => "camera_access",
             Unchecked::InputPicture { .. } => "input_picture",
+            Unchecked::AirPlayWaiting => "airplay_waiting",
             Unchecked::NotLooked { .. } => "not_looked",
         }
     }
@@ -1112,6 +1141,7 @@ impl Unchecked {
             | Unchecked::Copying { .. }
             | Unchecked::FilesWaiting
             | Unchecked::InputNotLooked { .. }
+            | Unchecked::AirPlayWaiting
             | Unchecked::InputPicture { .. }
             | Unchecked::CameraAsking
             | Unchecked::Camera
@@ -1173,6 +1203,11 @@ impl Unchecked {
                 t("ready.unchecked.camera", "Whether SoftPresenter may use the camera: this computer doesn't say")
                     .to_owned()
             }
+            Unchecked::AirPlayWaiting => t(
+                "ready.unchecked.airplay",
+                "AirPlay: nobody is showing a screen yet. Have the iPhone, iPad or Mac connect, then check again.",
+            )
+            .to_owned(),
             Unchecked::InputPicture { name } => named(
                 tk("ready.unchecked.input_picture", "{name}: it is there, but not whether it gives a picture"),
                 name,

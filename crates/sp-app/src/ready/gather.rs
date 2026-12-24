@@ -13,7 +13,7 @@ use super::{
 };
 use crate::file_facts::FileFacts;
 use crate::home::{HomeState, Pane, TestPicture};
-use crate::i18n::{quoted, tf, tk, tn};
+use crate::i18n::{quoted, t, tf, tk, tn};
 use crate::media::{self, Unavailable};
 use crate::ndi_in::Why;
 use crate::notices::Kind as Notice;
@@ -188,6 +188,10 @@ impl<'a> Gather<'a> {
         if !self.inputs.insert(source.to_owned()) {
             return;
         }
+        if crate::ndi_in::is_airplay(source) {
+            self.airplay(goto);
+            return;
+        }
         let ndi = &self.state.ndi;
         let name = if name.trim().is_empty() { crate::ndi_in::menu_name(source) } else { name.to_owned() };
         if crate::ndi_in::is_device(source) && self.facts.camera.is_none() {
@@ -206,6 +210,35 @@ impl<'a> Gather<'a> {
             self.unchecked(Unchecked::InputPicture { name });
         } else {
             self.unchecked(Unchecked::InputNotLooked { name });
+        }
+    }
+
+    /// AirPlay, where something shows it: by its tile or in a box. With nothing that does, how it is
+    /// set matters to nobody, as no device can put itself on a screen. What the check says elsewhere
+    /// isn't said here: a device that waits to be let in is a question in the notices, and its
+    /// screen being shown is what is still on. Its tile's sound key is left out as every input's is:
+    /// somebody set it.
+    fn airplay(&mut self, goto: Goto) {
+        let settings = Goto::Settings(Pane::PhoneScreens);
+        let state = self.state;
+        let Some(airplay) = &state.ndi.airplay else {
+            return self.found(Fault::AirPlayMissing, goto);
+        };
+        if !airplay.on {
+            return self.found(Fault::AirPlayOff, settings);
+        }
+        if state.mirror.problem.is_some() {
+            return self.found(Fault::AirPlayTrouble, settings);
+        }
+        let mut seen = |words: &'static str| self.facts.report.checked.push((Area::Files, words.to_owned()));
+        // Set so by somebody, who was told then what it means: named, and no fault each week.
+        if !state.mirror.ask {
+            seen(t("ready.seen.airplay_open", "AirPlay lets any device on this network in without asking you"));
+        }
+        if airplay.device.is_some() {
+            seen(t("ready.seen.airplay", "AirPlay: a device is showing its screen"));
+        } else {
+            self.unchecked(Unchecked::AirPlayWaiting);
         }
     }
 
@@ -318,6 +351,7 @@ impl<'a> Gather<'a> {
                     self.file(path, name, goto);
                 }
                 ObjectKind::Ndi { source, .. } if !source.is_empty() => self.input(source, "", goto),
+                ObjectKind::Mirror { .. } => self.input(sp_model::AIRPLAY_SOURCE, "", goto),
                 ObjectKind::Web { url } if !url.is_empty() => self.web_pages += 1,
                 _ => {}
             }

@@ -700,3 +700,56 @@ fn a_videos_failure_doesnt_tell_its_folder() {
     files.play_failed(path, format!("{} has no picture.", path.display()));
     assert_eq!(plays(&files, path, "Welcome.mov"), Plays::No("Welcome.mov has no picture.".to_owned()));
 }
+
+/// AirPlay matters only where something shows it, by its tile or in a box: switched off, not
+/// running or not there it is found, and with nobody showing a screen yet it is never good.
+#[test]
+fn airplay_is_said_as_itself_and_only_where_something_shows_it() {
+    let source = sp_model::AIRPLAY_SOURCE.to_owned();
+    let ready = |on, device: Option<&str>| {
+        let name = "Youth Hall".to_owned();
+        Some(crate::ndi_in::AirPlay { source: source.clone(), on, name, device: device.map(str::to_owned) })
+    };
+    let (show, mut state, items) = with_song(|slide| slide.objects.push(sp_model::Object::mirror()));
+    state.mirror.ask = true;
+    let settings = Goto::Settings(Pane::PhoneScreens);
+
+    let missing = of_items(&show, &state, &items);
+    assert_eq!(codes(&missing), ["airplay_missing"]);
+    state.ndi.airplay = ready(false, None);
+    let off = of_items(&show, &state, &items);
+    assert_eq!((codes(&off), off.report.findings[0].goto), (vec!["airplay_off"], settings));
+    state.ndi.airplay = ready(true, None);
+    state.mirror.problem = Some("it stopped".to_owned());
+    let trouble = of_items(&show, &state, &items);
+    assert_eq!((codes(&trouble), trouble.report.findings[0].goto), (vec!["airplay_trouble"], settings));
+
+    state.mirror.problem = None;
+    let waiting = of_items(&show, &state, &items);
+    assert_eq!((codes(&waiting), unchecked(&waiting)), (vec![], vec!["airplay_waiting"]));
+    assert_eq!(waiting.camera, None, "no camera's permission is asked about for it");
+    never_good(&waiting, Area::Files, "AirPlay that nobody uses yet");
+    state.ndi.airplay = ready(true, Some("Anna's iPhone"));
+    let shown = of_items(&show, &state, &items);
+    assert_eq!((codes(&shown), unchecked(&shown)), (vec![], vec![]));
+    let said = |facts: &Facts| facts.report.checked.iter().filter(|(_, words)| words.contains("AirPlay")).count();
+    assert_eq!(said(&shown), 1);
+    assert!(!format!("{:?}", shown.report).contains("Anna"), "whose it is, is told to nobody");
+    state.mirror.ask = false;
+    let open = of_items(&show, &state, &items);
+    assert_eq!((codes(&open), said(&open)), (vec![], 2), "devices let in without a question: named, no fault");
+
+    // Its tile is the same input, said once.
+    let settings = sp_model::NdiMedia { source: Some(source.clone()), ..sp_model::NdiMedia::default() };
+    let tile = MediaItem::ndi(Uuid::new_v4(), "AirPlay".to_owned(), settings);
+    state.ndi.airplay = ready(false, None);
+    let both = part(&show, &state, |gather| {
+        gather.media(&tile, Goto::Playlist);
+        gather.items(&items);
+    });
+    assert_eq!(codes(&both), ["airplay_off"]);
+
+    let (show, _, items) = with_song(|_| {});
+    let none = of_items(&show, &state, &items);
+    assert_eq!((codes(&none), unchecked(&none)), (vec![], vec![]), "nothing shows it");
+}
