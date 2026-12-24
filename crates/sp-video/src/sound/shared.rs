@@ -17,14 +17,14 @@
 //! server a default changed in ALSA's settings is not followed while an output is held.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{Receiver, SyncSender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::{
-    Broken, FORM_WITHOUT_OUTPUT, Form, Gone, Heard, HeardNow, KEEPER_LOOKS, KEEPER_STANDS_IN, Kept, OPENED_AGAIN_APART,
-    OPENED_AGAIN_MOST, Output, RATE, ROOM_BUFFER, Reader, SAID_APART, Tap, card, catch_panic, say, set_gone,
-    wait_after,
+    Broken, FORM_WITHOUT_OUTPUT, Form, GONE_LOOKS, Gone, Heard, HeardNow, Hold, KEEPER_LOOKS, KEEPER_STANDS_IN, Kept,
+    OPENED_AGAIN_APART, OPENED_AGAIN_MOST, Output, RATE, ROOM_BUFFER, Reader, SAID_APART, Stops, Tap, card,
+    catch_panic, let_go, say, set_gone, wait_after,
 };
 
 /// Told of this many errors while they kept coming, look after look, an output is broken: its
@@ -89,7 +89,7 @@ struct Shared {
     gone: Gone,
     heard: HeardNow,
     /// Dropped, the thread lets the card go and ends.
-    _hold: SyncSender<()>,
+    _hold: Hold,
 }
 
 impl Shared {
@@ -110,17 +110,18 @@ impl Shared {
         let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
         let (gone, heard) = (Gone::default(), HeardNow::default());
         let (theirs, says) = (gone.clone(), heard.clone());
-        std::thread::Builder::new()
+        let keeper = std::thread::Builder::new()
             .name("sound-output".to_owned())
             .spawn(move || {
                 if by_name() {
                     hold_by_name(&tell, &held, &theirs, &says);
                 } else {
-                    hold_default(&tell, &held, &theirs);
+                    hold_default(&tell, &held, &theirs, &says);
                 }
             })
             .map_err(|problem| format!("could not start the sound output's thread: {problem}"))?;
         let (mixer, form) = answer.recv().map_err(|_| "the sound output's thread ended".to_owned())?;
+        let hold = Hold { end: Some(hold), keeper: keeper.thread().clone() };
         Ok(Shared { mixer, form, gone, heard, _hold: hold })
     }
 }
@@ -134,13 +135,11 @@ type Answer = (rodio::mixer::Mixer, Form);
 struct Ready<S> {
     form: Form,
     name: String,
-    /// The frames its buffer holds, where that is known.
-    buffer: Option<u32>,
     play: Box<dyn FnOnce(Reader) -> Result<S, String>>,
 }
 
 /// ALSA's default through cpal, kept until the opening is let go (`held`).
-fn hold_default(tell: &SyncSender<Answer>, held: &Receiver<()>, gone: &Gone) {
+fn hold_default(tell: &SyncSender<Answer>, held: &Receiver<()>, gone: &Gone, heard: &HeardNow) {
     let broken = Broken::default();
     let open = |_: Option<Form>| -> Result<Ready<rodio::OutputStream>, String> {
         let stream = default_stream(&broken)?;
@@ -150,9 +149,9 @@ fn hold_default(tell: &SyncSender<Answer>, held: &Receiver<()>, gone: &Gone) {
             stream.mixer().add(what);
             Ok(stream)
         });
-        Ok(Ready { form, name: "ALSA's default".to_owned(), buffer: None, play })
+        Ok(Ready { form, name: "ALSA's default".to_owned(), play })
     };
-    hold(tell, held, gone, &broken, speakers_silent(), || None, open);
+    hold(tell, held, (gone, heard), &broken, speakers_silent(), || None, open);
 }
 
 /// The card of the display the sound follows, or ALSA's default, opened by its name at the mix's
@@ -192,18 +191,19 @@ fn hold_by_name(tell: &SyncSender<Answer>, held: &Receiver<()>, gone: &Gone, hea
             card::note_open(Some((device, rate, channels)));
             Ok(playing)
         });
-        Ok(Ready { form: Form { channels, rate }, name, buffer: Some(buffer), play })
+        Ok(Ready { form: Form { channels, rate }, name, play })
     };
-    hold(tell, held, gone, &broken, speakers_silent(), moved, open);
+    hold(tell, held, (gone, heard), &broken, speakers_silent(), moved, open);
     card::note_open(None);
 }
 
 /// Opens the card with `open`, tells what to play into, and looks after it until the opening is
-/// let go (`held`). `open` is given the form of what plays, once that is settled.
+/// let go (`held`). `open` is given the form of what plays, once that is settled. `gone` is told
+/// when there is none, and `heard` says how long after a card takes sound it is heard.
 fn hold<S>(
     tell: &SyncSender<Answer>,
     held: &Receiver<()>,
-    gone: &Gone,
+    (gone, heard): (&Gone, &HeardNow),
     broken: &Broken,
     silent: bool,
     moved: impl FnMut() -> Option<String>,
@@ -229,24 +229,47 @@ fn hold<S>(
     if tell.send((mixer, form)).is_err() {
         return 0;
     }
-    let stands_in = |closed: bool| {
-        if closed {
-            kept.nobody_reads();
-            set_gone(gone, true);
+    // A stream that finds it had stopped wakes it.
+    let _ = kept.turn.keeper.set(std::thread::current());
+    // With no card, sound is taken as far ahead as the card would have taken it: a video's pictures
+    // reckon with that ([`Output::heard_after`]).
+    let lead = || heard.get().map_or(Duration::ZERO, |heard| heard.block);
+    let mut stops = Stops::default();
+    let (mut chunks, mut took) = (0, Instant::now());
+    let stands_in = |stands: Stands| {
+        match stands {
+            Stands::Beside => {
+                if let Some(missed) = kept.stand_in() {
+                    stops.say(missed);
+                }
+                let taken = kept.turn.chunks.load(Ordering::Relaxed);
+                if taken != chunks || kept.turn.offered.load(Ordering::Relaxed) != 0 {
+                    (chunks, took) = (taken, Instant::now());
+                } else if took.elapsed() >= KEEPER_LOOKS * GONE_LOOKS {
+                    kept.stands_still();
+                }
+            }
+            Stands::Closed => {
+                kept.nobody_reads();
+                set_gone(gone, true);
+                kept.keep_up_ahead(lead());
+            }
+            Stands::Alone => {
+                kept.keep_up_ahead(lead());
+            }
         }
-        kept.keep_up();
+        kept.turn.offered.load(Ordering::Relaxed) != 0
     };
     keep(stream, held, broken, moved, stands_in, || {
         let ready = catch_panic(|| open(Some(form)))?;
         let opened = ready.form;
         let reader = kept.next_reader();
         let id = reader.id;
-        let before = kept.turn.silent.load(Ordering::Relaxed);
         let stream = (ready.play)(reader)?;
-        filled_with_silence(&kept, before, ready.buffer);
-        // What the room missed is let go before anything is heard again.
-        let missed = kept.keep_up();
-        kept.read_by(id);
+        // What the room missed is let go before anything is heard again. The card fills its buffer
+        // at once as it starts, and has the sound from the very frame it plays when that is due.
+        let missed = kept.keep_up_ahead(lead());
+        kept.offer(id);
         set_gone(gone, false);
         if opened != form {
             say(&format!(
@@ -256,40 +279,6 @@ fn hold<S>(
         }
         Ok((stream, missed))
     })
-}
-
-/// How long a card opened again is waited for to fill its buffer.
-const FILLS_WITHIN: Duration = Duration::from_millis(200);
-
-/// A card whose buffer isn't known has filled it once it asks for nothing for this long: less
-/// than the time between two parts of it later on.
-const FILLED_AFTER: Duration = Duration::from_millis(5);
-
-/// Waits until a card opened again has filled its buffer with silence (`before`: the silent
-/// frames asked for until it was opened). It fills it at once as it starts, and later takes what
-/// it has played: were the sound in that first fill, it would be ahead of its pictures by the
-/// buffer's length from then on.
-fn filled_with_silence(kept: &Kept, before: u64, buffer: Option<u32>) {
-    let began = Instant::now();
-    let (mut asked, mut since) = (0, began);
-    while began.elapsed() < FILLS_WITHIN {
-        std::thread::sleep(Duration::from_millis(1));
-        let now = kept.turn.silent.load(Ordering::Relaxed) - before;
-        if now != asked {
-            (asked, since) = (now, Instant::now());
-        }
-        let filled = match buffer {
-            Some(frames) => asked >= u64::from(frames),
-            None => asked > 0 && since.elapsed() >= FILLED_AFTER,
-        };
-        if filled {
-            break;
-        }
-    }
-    crate::trace_sync(format!(
-        "sync sound card opened again: {asked} silent frames asked for in {:.1} ms (its buffer: {buffer:?})",
-        began.elapsed().as_secs_f64() * 1000.0
-    ));
 }
 
 /// The default output, with the system's usual buffer. An error the stream's thread tells of is
@@ -361,20 +350,30 @@ impl rodio::Source for Part {
     }
 }
 
+/// What an output's keeper is asked to see to, as it stands ([`keep`]).
+#[derive(Clone, Copy)]
+enum Stands {
+    /// A stream is open: only what it missed, or doesn't take yet, is the keeper's.
+    Beside,
+    /// One was closed just now.
+    Closed,
+    /// There is none: the keeper takes the sound in its place.
+    Alone,
+}
+
 /// Keeps an output's stream open until the output is let go (`held` loses its other end),
 /// and opens it again when its thread told of an error, or at once when `moved` says why it
 /// is to play somewhere else now (the display the sound follows changed): the stream it has is
 /// closed first, a sound card being open to one at a time, and what played goes on through the
 /// new one (`open` gives it, and how long the sound had stopped). One that cannot be opened is
-/// tried again less and less often ([`wait_after`]), and at every look without one `stands_in`
-/// takes the sound in its place (told whether one was closed just now). Gives how many times it
-/// opened one.
+/// tried again less and less often ([`wait_after`]). `stands_in` sees to the sound at each round
+/// ([`Stands`]), and says whether it is to be asked again soon. Gives how many times it opened one.
 fn keep<S>(
     mut stream: Option<S>,
     held: &Receiver<()>,
     broken: &Broken,
     mut moved: impl FnMut() -> Option<String>,
-    mut stands_in: impl FnMut(bool),
+    mut stands_in: impl FnMut(Stands) -> bool,
     mut open: impl FnMut() -> Result<(S, Duration), String>,
 ) -> u32 {
     let (mut opened, mut said) = (0, stream.is_none());
@@ -389,14 +388,21 @@ fn keep<S>(
     // It was to move, and until then is tried once a second, however long none opened before: a
     // display that is back may let its card be opened only a moment later.
     let mut moved_until = None::<Instant>;
+    let mut looked = Instant::now();
     loop {
-        let wait = if stream.is_some() { KEEPER_LOOKS } else { KEEPER_STANDS_IN };
-        if let Err(RecvTimeoutError::Disconnected) = held.recv_timeout(wait) {
+        let soon = stream.is_none() || stands_in(Stands::Beside);
+        let wait = KEEPER_LOOKS.saturating_sub(looked.elapsed());
+        std::thread::park_timeout(if soon { wait.min(KEEPER_STANDS_IN) } else { wait });
+        if let_go(held) {
             return opened;
         }
         if stream.is_none() {
-            stands_in(false);
+            stands_in(Stands::Alone);
+        } else if looked.elapsed() < KEEPER_LOOKS {
+            // Not a look yet at how the stream does: its errors are counted from one to the next.
+            continue;
         }
+        looked = Instant::now();
         let told = || broken.lock().unwrap_or_else(PoisonError::into_inner);
         let times = told().times;
         let moving = moved();
@@ -420,7 +426,7 @@ fn keep<S>(
         // Closed first, which ends its thread: nothing more is told of it after this.
         if let Some(stream) = stream.take() {
             drop(stream);
-            stands_in(true);
+            stands_in(Stands::Closed);
         }
         if moving.is_none() && Instant::now() < next {
             continue;
@@ -496,7 +502,7 @@ mod tests {
     use std::sync::mpsc::sync_channel;
 
     use super::super::tests::{Counted, plays_into_the_mix, until};
-    use super::super::{Told, gone_for};
+    use super::super::{STOPPED, Told, gone_for};
     use super::*;
 
     /// The sound thread's endless error on Linux: the card that told of one is closed and
@@ -522,7 +528,7 @@ mod tests {
                     &held,
                     &broken,
                     || None,
-                    |_| {},
+                    |_| false,
                     || {
                         seen.lock().unwrap().push("opened");
                         openings.lock().unwrap().push(Instant::now());
@@ -593,7 +599,7 @@ mod tests {
                             format!("to {card}")
                         })
                     },
-                    |_| {},
+                    |_| false,
                     || {
                         let card = way.lock().unwrap().1;
                         seen.lock().unwrap().push(format!("opened {card}"));
@@ -648,7 +654,7 @@ mod tests {
                     &held,
                     &Broken::default(),
                     moved,
-                    |_| {},
+                    |_| false,
                     move || {
                         let mut tries = tries.lock().unwrap();
                         tries.push(Instant::now());
@@ -670,20 +676,15 @@ mod tests {
 
     /// No card opens as the first sound is asked for: a video's sound goes by the clock from its
     /// first block on, so its pictures move, a track waits at its beginning, and both are heard
-    /// on the card that comes later.
+    /// on the card that comes later, the video with its clock though the card takes its first
+    /// 43 ms at once.
     #[test]
     fn a_video_begun_with_no_card_goes_by_the_clock_and_is_heard_on_the_card_that_comes() {
-        for buffer in [Some(ROOM_BUFFER), None] {
-            begins_with_no_card(buffer);
-        }
-    }
-
-    fn begins_with_no_card(buffer: Option<u32>) {
         let _plays = plays_into_the_mix();
         let (there, gone) = (Arc::new(AtomicBool::new(false)), Gone::default());
         let (tell, answer) = sync_channel(1);
         let (let_go, held) = sync_channel::<()>(0);
-        let (to_card, card) = sync_channel::<(Vec<f32>, Vec<f32>)>(1);
+        let (to_card, card) = sync_channel::<(Instant, Vec<f32>)>(1);
         let holder = std::thread::spawn({
             let (there, gone) = (there.clone(), gone.clone());
             move || {
@@ -699,20 +700,20 @@ mod tests {
                             std::thread::sleep(Duration::from_millis(20));
                             let mut take =
                                 |frames: u32| -> Vec<f32> { what.by_ref().take(frames as usize * 2).collect() };
-                            let fill = take(ROOM_BUFFER);
-                            let mut then = Vec::new();
+                            let starts = Instant::now();
+                            let mut plays = take(ROOM_BUFFER);
                             for _ in 0..20 {
                                 std::thread::sleep(Duration::from_micros(10_667));
-                                then.extend(take(ROOM_BUFFER / 4));
+                                plays.extend(take(ROOM_BUFFER / 4));
                             }
-                            let _ = to_card.send((fill, then));
+                            let _ = to_card.send((starts, plays));
                         });
                         Ok(())
                     });
                     let form = form.expect("settled at the start");
-                    Ok(Ready { form, name: "a card".to_owned(), buffer, play })
+                    Ok(Ready { form, name: "a card".to_owned(), play })
                 };
-                hold(&tell, &held, &gone, &Broken::default(), false, || None, open)
+                hold(&tell, &held, (&gone, &HeardNow::default()), &Broken::default(), false, || None, open)
             }
         });
         let (mixer, form) = answer.recv().unwrap();
@@ -729,11 +730,137 @@ mod tests {
         assert_eq!(track_at.load(Ordering::Relaxed), 0, "the track waits");
         there.store(true, Ordering::Relaxed);
         until("the card is taken", || gone_for(&gone).is_none());
-        let (fill, then) = card.recv().unwrap();
-        assert!(fill.iter().all(|sample| *sample == 0.0), "none of it goes out early, in the card's first fill");
-        assert!(then.iter().skip(1).step_by(2).any(|right| *right > 1.5), "both are heard");
+        let (starts, plays) = card.recv().unwrap();
+        let frames: Vec<[f32; 2]> = plays.chunks_exact(2).map(|frame| [frame[0], frame[1]]).collect();
+        let first = frames.iter().position(|frame| frame[1] > 0.0).expect("something is heard");
+        // Past the fade in both are heard as they are. The left is how many frames of the video came
+        // before, and how many of the track, which goes on from its beginning with the first heard.
+        let past = 1000;
+        assert_eq!(frames[first + past][1], 2.0, "both are heard");
+        let heard = f64::from(frames[first + past][0]) - past as f64;
+        let began = began.lock().unwrap().unwrap();
+        let due = (starts - began).as_secs_f64() * f64::from(RATE) + (first + past) as f64;
+        let late = (due - heard) / f64::from(RATE) * 1000.0;
+        assert!(late.abs() < 5.0, "the video is heard {late:.1} ms after its clock, from frame {first} on");
         assert!(track_at.load(Ordering::Relaxed) > 1000, "the track goes on");
         drop(let_go);
         assert_eq!(holder.join().unwrap(), 1, "opened once");
+    }
+
+    /// A card that stops for 200 ms by itself and goes on (a computer held up, a display's sound
+    /// asleep): its keeper gives it the sound back, a video's with its clock and a track's from
+    /// the frame it stopped at.
+    #[test]
+    fn a_card_that_stops_and_goes_on_is_heard_again_and_in_step() {
+        let _plays = plays_into_the_mix();
+        for video in [true, false] {
+            let what = if video { "a video" } else { "a track" };
+            // A computer too busy to play in time says nothing of this: once more then. It may
+            // hold the keeper up unseen too, so what is wrong must be so three times.
+            let mut wrong = Vec::new();
+            let right = (0..6).any(|_| {
+                match heard_after_a_stop(video) {
+                    Ok(in_time) => return in_time,
+                    Err(problem) => wrong.push(problem),
+                }
+                assert!(wrong.len() < 3, "{what}: {wrong:?}");
+                false
+            });
+            if !right {
+                crate::skipped_in_part("a card that stops and goes on: this computer is too busy to play in time");
+            }
+        }
+    }
+
+    /// Whether what a card plays after a stop is right, or what is wrong with it; false if this
+    /// computer held the card up itself.
+    fn heard_after_a_stop(video: bool) -> Result<bool, String> {
+        const PART: u32 = ROOM_BUFFER / 4;
+        let gone = Gone::default();
+        let (tell, answer) = sync_channel(1);
+        let (let_go, held) = sync_channel::<()>(0);
+        // For each part when it is played, and its frames; the first after the stop is told apart.
+        type Taken = (Instant, bool, Vec<[f32; 2]>);
+        let (to_card, card) = sync_channel::<Option<Vec<Taken>>>(1);
+        let holder = std::thread::spawn({
+            let gone = gone.clone();
+            move || {
+                let open = |_: Option<Form>| {
+                    let to_card = to_card.clone();
+                    let play = Box::new(move |mut what: Reader| -> Result<(), String> {
+                        std::thread::spawn(move || {
+                            let lasts = Duration::from_secs_f64(f64::from(PART) / f64::from(RATE));
+                            let mut due = Instant::now();
+                            let (mut parts, mut in_time) = (Vec::new(), true);
+                            for part in 0..150 {
+                                let stopped = part == 70;
+                                if stopped {
+                                    std::thread::sleep(STOPPED * 2);
+                                    due = Instant::now();
+                                }
+                                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                                in_time &= due.elapsed() < STOPPED / 4;
+                                let samples: Vec<f32> = what.by_ref().take(PART as usize * 2).collect();
+                                let frames = samples.chunks_exact(2).map(|frame| [frame[0], frame[1]]).collect();
+                                parts.push((due, stopped, frames));
+                                due += lasts;
+                            }
+                            let _ = to_card.send(in_time.then_some(parts));
+                        });
+                        Ok(())
+                    });
+                    let form = Form { channels: 2, rate: RATE };
+                    Ok(Ready { form, name: "a card".to_owned(), play })
+                };
+                hold(&tell, &held, (&gone, &HeardNow::default()), &Broken::default(), false, || None, open)
+            }
+        });
+        let (mixer, _) = answer.recv().unwrap();
+        let source = Counted::new(video);
+        let began = source.began.clone();
+        mixer.add(source);
+        let parts = card.recv().unwrap();
+        drop(let_go);
+        assert_eq!(holder.join().unwrap(), 0, "it was never opened again");
+        let Some(parts) = parts else { return Ok(false) };
+        let stop = parts.iter().position(|(_, stopped, _)| *stopped).expect("it stopped");
+        // The frames heard at their full loudness: when each was played, and its number.
+        let heard = |parts: &[Taken]| -> Vec<(Instant, f64)> {
+            let at = |(due, _, frames): &Taken| {
+                let due = *due;
+                let one = move |(n, frame): (usize, &[f32; 2])| {
+                    let plays = due + Duration::from_secs_f64(n as f64 / f64::from(RATE));
+                    (frame[1] == 1.0).then_some((plays, f64::from(frame[0])))
+                };
+                frames.iter().enumerate().filter_map(one).collect::<Vec<_>>()
+            };
+            parts.iter().flat_map(at).collect()
+        };
+        let (before, after) = (heard(&parts[..stop]), heard(&parts[stop..]));
+        let (Some(last), Some(first)) = (before.last(), after.first()) else {
+            return Err("nothing was heard before the stop, or nothing after it".to_owned());
+        };
+        let silent = first.0 - parts[stop].0;
+        if silent > Duration::from_millis(100) {
+            return Err(format!("silent for {silent:?} after the card went on"));
+        }
+        if after.windows(2).any(|two| two[1].1 - two[0].1 != 1.0) {
+            return Err("some is let go of after it went on".to_owned());
+        }
+        if video {
+            // Against how far it was from its clock before the stop, as the card's first parts set it.
+            let began = began.lock().unwrap().unwrap();
+            let late = |(plays, frame): &(Instant, f64)| {
+                plays.saturating_duration_since(began).as_secs_f64() - frame / f64::from(RATE)
+            };
+            let step = (late(first) - late(last)) * 1000.0;
+            if step.abs() > 10.0 {
+                return Err(format!("{step:.1} ms further from its clock than before"));
+            }
+        } else if (first.1 - last.1).abs() > f64::from(RATE) / 20.0 {
+            // It fades in over 10 ms, and nothing more than that and a part may be lost to the ear.
+            return Err(format!("it went on {} frames after the last heard", first.1 - last.1));
+        }
+        Ok(true)
     }
 }

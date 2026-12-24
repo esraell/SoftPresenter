@@ -16334,6 +16334,38 @@ fn audio_is_added_played_moved_through_and_stopped() {
     assert!(saved.contains("Tone.wav"), "the audio playlist was saved: {saved}");
 }
 
+/// A computer with no sound output at all, which then gets one: the track waits where it is, a
+/// notice says why, and goes once there is an output. The copy has a sound setup of its own, a
+/// file that names no output until the test writes one in. That one takes sound as fast as it is
+/// given, so how the track plays on isn't judged here.
+#[cfg(target_os = "linux")]
+#[test]
+fn with_no_sound_output_a_notice_says_so_until_there_is_one() {
+    let Some(run) = Run::new("with_no_sound_output_a_notice_says_so_until_there_is_one") else { return };
+    let tone = run.file("Tone.wav");
+    write_wav(&tone, 600);
+    let setup = run.file("sound.conf");
+    std::fs::write(&setup, "# No sound output.\n").expect("the sound setup");
+    let copy = run.start(&[("ALSA_CONFIG_PATH", &setup.to_string_lossy())]);
+    let said = || {
+        let text = copy.ok(&["notices"]).data.to_string();
+        text.matches("This computer has no sound output right now.").count()
+    };
+    copy.ok(&["audio", "add", &tone.to_string_lossy()]);
+    assert_eq!(said(), 0, "nothing plays yet, so nothing is said{}", run.context());
+    copy.sp(&["audio", "play", "tone"]);
+    wait_for(&run, "a notice says that there is no sound output", &|| said() == 1);
+    // It stands, said once, and the track waits.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(said(), 1, "{}", run.context());
+    let waits = copy.status()["audio"].clone();
+    assert_eq!((&waits["track"], &waits["seconds"]), (&"Tone".into(), &0.into()), "{waits}{}", run.context());
+    std::fs::write(&setup, "pcm.!default { type null }\n").expect("the sound setup");
+    wait_for(&run, "the notice goes once there is an output", &|| said() == 0);
+    assert!(run.log().contains("the sound output was opened again"), "{}", run.context());
+    copy.quit().assert_clean(&run);
+}
+
 /// A track slow to open holds up neither the window nor other commands. `audio play` still waits
 /// to say whether the track plays, as it always has (done once it is heard, refused with why for
 /// one that can't be played), but on its own: `status` is answered meanwhile, and the window's
