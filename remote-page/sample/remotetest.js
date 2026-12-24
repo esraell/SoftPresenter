@@ -1235,6 +1235,25 @@ r0 = refusals; s = await since(() => asRole('buttons', () => { const is = pageRo
       ok('a camera showing is Live and still no NDI source', cam2);
     } finally { if (state.inOpen) A.inFold(); if (state.sheet) closeSheet(); change({ bin: was.bin, media: was.media, inputs: was.inputs || { ndi: 'looking', sources: [] }, live: was.live }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
   });
+  await run('No name of a video input is cut', async () => {
+    const was = { bin: REMOTE.parts.bin, inputs: REMOTE.parts.inputs }, tab = document.body.dataset.ph, change = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    const L = [['SFT - CHURCH LIVESTREAM (#00 (A406250812044))', 'SFT - CHURCH LIVESTREAM'], ['MINI-SERVER.RMV (RMV - ATEM Program)', 'MINI-SERVER.RMV'], ['Camera 1', 'HALL-BOX']].map(([name, computer], n) => ({ id: 'lin' + n, source: name, name, computer }));
+    const cut = es => es.filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible' || e.scrollHeight > e.clientHeight + 1 && getComputedStyle(e).overflowY !== 'visible' || e.getBoundingClientRect().right > e.closest('.ndi-card, .clip').getBoundingClientRect().right + 1).map(e => e.textContent);
+    try {
+      change({ inputs: { ndi: 'found', sources: L }, bin: { ...was.bin, items: [...((was.bin || {}).items || []), { id: 'lclip', number: 85, name: L[0].name, kind: 'input', poster: null, input: { ...L[0], kind: 'network' } }] } });
+      if (phApp()) A.phTab(['media']); A.addInput([]); await wait(60);
+      const grid = q('#sheet .ndi-grid'), cards = () => all('#sheet .ndi-card'), names = () => all('#sheet .ndi-nm b, #sheet .ndi-sub');
+      for (const w of ['', ...(phApp() ? ['280px', '320px'] : [])]) { grid.style.width = w; const c = cut(names()); ok(`every input’s name and place is whole${w ? ` in a list ${w} wide` : ''}${c.length ? ` (cut: ${c.join('; ')})` : ''}`, cards().length === 3 && !c.length); }
+      grid.style.width = '';
+      if (phApp()) {
+        const g = grid.getBoundingClientRect(); ok('on a phone each has a row of its own, the list’s whole width, high enough for a finger', cards().every((e, n) => { const r = e.getBoundingClientRect(); return Math.abs(r.width - g.width) < 2 && r.height >= 48 && (!n || r.top >= cards()[n - 1].getBoundingClientRect().bottom); }));
+        ok('the line under a name starts where the name does', cards().every(e => Math.abs(e.querySelector('.ndi-nm b').getBoundingClientRect().left - e.querySelector('.ndi-sub').getBoundingClientRect().left) < 1));
+        { const s = q('#sheet .ui-sheet'); s.style.maxHeight = '300px'; ok('and on a phone held sideways the list ends above the line and the key under it', q('#sheet .ui-sb').getBoundingClientRect().bottom <= q('#sheet .ui-sf').getBoundingClientRect().top + 1); s.style.maxHeight = ''; }
+        ok('with no room kept for a picture that isn’t sent, and nothing to scroll sideways', all('#sheet .ndi-pic').every(e => e.getBoundingClientRect().height < 40) && all('#sheet, #sheet *').every(e => e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).overflowX === 'visible')); }
+      closeSheet(); await wait(60);
+      if (phApp()) { const c = cut([q('.clip[data-a="media:lclip"] .nm')]); ok(`nor is its tile’s name on a phone${c.length ? ` (cut: ${c.join('; ')})` : ''}`, !c.length); }
+    } finally { if (state.sheet) closeSheet(); change({ bin: was.bin, inputs: was.inputs || { ndi: 'looking', sources: [] } }); if (phApp() && tab) A.phTab([tab]); await wait(60); }
+  });
   await run('What the app’s test of the page found (14 December)', async () => {
     const was = { bin: REMOTE.parts.bin, media: REMOTE.parts.media, messages: REMOTE.parts.messages, live: REMOTE.parts.live }, none = { announcements: null, media_playlist: null, showing: null, video: null };
     // 1. the typed message, as the app keeps it: marked quick, under a name in the app's language
