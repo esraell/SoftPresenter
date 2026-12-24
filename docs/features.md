@@ -2245,6 +2245,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   - Add a Key's line, right of DOES, says faintly what Add a Key is for until it has something
     to say. It listens only while Settings is open on Keys: a page changed by a command or a
     menu ends it.
+  - **A key held with Alt**, on Windows and Linux, never runs the show, in the operator's window
+    or a screen's: Alt+F4, Alt+Space and the like are the system's. (Alt+1 to 7 still open the
+    tool tabs.) A key already down when a window comes to the front, such as the F4 of an Alt+F4
+    that closed another program, does nothing either. Both stay so until they are let go,
+    however long they are held. Alt let go in another program (Alt+Tab) leaves no key held back.
   - Nothing on the page changes size when a choice or the layout changes. In a window too
     narrow for a line beside its control, the line goes under it; there a row's note takes two
     lines before it is cut short.
