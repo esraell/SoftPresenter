@@ -1311,79 +1311,92 @@ pub(crate) fn draw_at(image: &CGImage, width: usize, height: usize) -> Option<Fr
     Some(Frame { width: width as u32, height: height as u32, rgba })
 }
 
+// Reading a still, a length or a picture has an autorelease pool of its own, and so has each page of a
+// PDF: the threads that ask for them live as long as the app, and macOS empties such a thread's pool
+// only as it ends. What they give back is the app's own memory, never an object of the system's.
+
 /// A still from a video, `at` seconds in, no larger than `max_side` on its longer side.
 pub fn still(path: &Path, max_side: u32, at: f64) -> Result<Frame, String> {
-    let url = file_url(path)?;
-    // SAFETY: a valid file URL and no options.
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    // SAFETY: a live asset; the generator may be used on any thread.
-    let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
-    let side = f64::from(max_side);
-    // SAFETY: plain setters on a live object.
-    unsafe {
-        generator.setAppliesPreferredTrackTransform(true);
-        generator.setMaximumSize(CGSize::new(side, side));
-    }
-    // The newer call that replaces this one hands the picture back later, on another thread;
-    // this one waits for it, which a still for the media bin can do.
-    #[allow(deprecated)]
-    // SAFETY: plain values; a null pointer says the actual time isn't wanted.
-    let image = unsafe { generator.copyCGImageAtTime_actualTime_error(at_seconds(at), std::ptr::null_mut()) }.map_err(
-        |error| format!("{}: not a video SoftPresenter can open ({}).", shown_name(path), error.localizedDescription()),
-    )?;
-    draw(&image).ok_or_else(|| format!("{}: the video's picture is empty.", shown_name(path)))
+    objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path)?;
+        // SAFETY: a valid file URL and no options.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        // SAFETY: a live asset; the generator may be used on any thread.
+        let generator = unsafe { AVAssetImageGenerator::assetImageGeneratorWithAsset(&asset) };
+        let side = f64::from(max_side);
+        // SAFETY: plain setters on a live object.
+        unsafe {
+            generator.setAppliesPreferredTrackTransform(true);
+            generator.setMaximumSize(CGSize::new(side, side));
+        }
+        // The newer call that replaces this one hands the picture back later, on another thread;
+        // this one waits for it, which a still for the media bin can do.
+        #[allow(deprecated)]
+        // SAFETY: plain values; a null pointer says the actual time isn't wanted.
+        let image = unsafe { generator.copyCGImageAtTime_actualTime_error(at_seconds(at), std::ptr::null_mut()) }
+            .map_err(|error| {
+                format!("{}: not a video SoftPresenter can open ({}).", shown_name(path), error.localizedDescription())
+            })?;
+        draw(&image).ok_or_else(|| format!("{}: the video's picture is empty.", shown_name(path)))
+    })
 }
 
 /// How long a video is, in seconds, as the system reads it; `None` for one it can't read.
 pub fn length(path: &Path) -> Option<f64> {
-    let url = file_url(path).ok()?;
-    // SAFETY: a valid file URL and no options.
-    let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
-    // SAFETY: a live asset. Asked at once, it waits for the file's header to be read, which a
-    // reader of the media bin's pictures may do.
-    seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0)
+    objc2::rc::autoreleasepool(|_| {
+        let url = file_url(path).ok()?;
+        // SAFETY: a valid file URL and no options.
+        let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) };
+        // SAFETY: a live asset. Asked at once, it waits for the file's header to be read, which a
+        // reader of the media bin's pictures may do.
+        seconds(unsafe { asset.duration() }).filter(|seconds| *seconds > 0.0)
+    })
 }
 
 /// How big a picture file in any format the system reads says it is, the way up the camera held
 /// it. Nothing of the picture is unpacked.
 pub fn picture_size(path: &Path) -> Result<(u32, u32), String> {
-    let source = picture_source(path)?;
-    // SAFETY: a live source and no options.
-    let about = unsafe { source.properties_at_index(0, None) }
-        .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
-    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
-    // named by strings.
-    let about: &NSDictionary<NSString, AnyObject> =
-        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
-    let number = |key: &NSString| about.objectForKey(key)?.downcast::<NSNumber>().ok().map(|n| n.as_u32());
-    // SAFETY: the keys are static strings the framework defines.
-    let (width, height, turned) = unsafe {
-        (
-            number(ns_key(kCGImagePropertyPixelWidth)),
-            number(ns_key(kCGImagePropertyPixelHeight)),
-            number(ns_key(kCGImagePropertyOrientation)),
-        )
-    };
-    let (Some(width), Some(height)) = (width, height) else {
-        return Err(format!("{}: the picture could not be read.", shown_name(path)));
-    };
-    // The four turns by a quarter, of the eight ways up a camera notes.
-    Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path)?;
+        // SAFETY: a live source and no options.
+        let about = unsafe { source.properties_at_index(0, None) }
+            .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
+        // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+        // named by strings.
+        let about: &NSDictionary<NSString, AnyObject> =
+            unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+        let number = |key: &NSString| about.objectForKey(key)?.downcast::<NSNumber>().ok().map(|n| n.as_u32());
+        // SAFETY: the keys are static strings the framework defines.
+        let (width, height, turned) = unsafe {
+            (
+                number(ns_key(kCGImagePropertyPixelWidth)),
+                number(ns_key(kCGImagePropertyPixelHeight)),
+                number(ns_key(kCGImagePropertyOrientation)),
+            )
+        };
+        let (Some(width), Some(height)) = (width, height) else {
+            return Err(format!("{}: the picture could not be read.", shown_name(path)));
+        };
+        // The four turns by a quarter, of the eight ways up a camera notes.
+        Ok(if turned.is_some_and(|turned| (5..=8).contains(&turned)) { (height, width) } else { (width, height) })
+    })
 }
 
 /// How many bits each value of a picture's pixels has (8 for most, 16, 32 for floats), as the system reads
 /// its header. Nothing of the picture is unpacked.
 pub fn picture_depth(path: &Path) -> Option<u32> {
-    let source = picture_source(path).ok()?;
-    // SAFETY: a live source and no options.
-    let about = unsafe { source.properties_at_index(0, None) }?;
-    // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
-    // named by strings.
-    let about: &NSDictionary<NSString, AnyObject> =
-        unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
-    // SAFETY: the key is a static string the framework defines.
-    let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
-    depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path).ok()?;
+        // SAFETY: a live source and no options.
+        let about = unsafe { source.properties_at_index(0, None) }?;
+        // SAFETY: CFDictionary and NSDictionary are toll-free bridged; an image's properties are
+        // named by strings.
+        let about: &NSDictionary<NSString, AnyObject> =
+            unsafe { &*std::ptr::from_ref::<CFDictionary>(&about).cast::<NSDictionary<NSString, AnyObject>>() };
+        // SAFETY: the key is a static string the framework defines.
+        let depth = about.objectForKey(unsafe { ns_key(kCGImagePropertyDepth) })?;
+        depth.downcast::<NSNumber>().ok().map(|depth| depth.as_u32())
+    })
 }
 
 fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGImageSource>, String> {
@@ -1399,26 +1412,28 @@ fn picture_source(path: &Path) -> Result<objc2_core_foundation::CFRetained<CGIma
 /// side, turned the way the camera held it. The system unpacks it whole for some formats:
 /// [`picture_size`] is asked first.
 pub fn picture(path: &Path, max_side: u32) -> Result<Frame, String> {
-    let source = picture_source(path)?;
-    let yes = NSNumber::new_bool(true);
-    let size = NSNumber::new_u32(max_side);
-    // SAFETY: the keys are static strings the framework defines.
-    let keys = unsafe {
-        [
-            ns_key(kCGImageSourceCreateThumbnailFromImageAlways),
-            ns_key(kCGImageSourceCreateThumbnailWithTransform),
-            ns_key(kCGImageSourceThumbnailMaxPixelSize),
-        ]
-    };
-    let options: Retained<NSDictionary<NSString, AnyObject>> =
-        NSDictionary::from_slices(&keys, &[yes.as_ref() as &AnyObject, yes.as_ref(), size.as_ref()]);
-    // SAFETY: NSDictionary and CFDictionary are toll-free bridged; the keys and values are the
-    // types these options take.
-    let options: &CFDictionary = unsafe { &*Retained::as_ptr(&options).cast::<CFDictionary>() };
-    // SAFETY: a live source and a dictionary of options it understands.
-    let image = unsafe { source.thumbnail_at_index(0, Some(options)) }
-        .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
-    draw(&image).ok_or_else(|| format!("{}: the picture is empty.", shown_name(path)))
+    objc2::rc::autoreleasepool(|_| {
+        let source = picture_source(path)?;
+        let yes = NSNumber::new_bool(true);
+        let size = NSNumber::new_u32(max_side);
+        // SAFETY: the keys are static strings the framework defines.
+        let keys = unsafe {
+            [
+                ns_key(kCGImageSourceCreateThumbnailFromImageAlways),
+                ns_key(kCGImageSourceCreateThumbnailWithTransform),
+                ns_key(kCGImageSourceThumbnailMaxPixelSize),
+            ]
+        };
+        let options: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_slices(&keys, &[yes.as_ref() as &AnyObject, yes.as_ref(), size.as_ref()]);
+        // SAFETY: NSDictionary and CFDictionary are toll-free bridged; the keys and values are the
+        // types these options take.
+        let options: &CFDictionary = unsafe { &*Retained::as_ptr(&options).cast::<CFDictionary>() };
+        // SAFETY: a live source and a dictionary of options it understands.
+        let image = unsafe { source.thumbnail_at_index(0, Some(options)) }
+            .ok_or_else(|| format!("{}: the picture could not be read.", shown_name(path)))?;
+        draw(&image).ok_or_else(|| format!("{}: the picture is empty.", shown_name(path)))
+    })
 }
 
 /// Opens a PDF and says how many pages (at most `most_pages`) it has, or why it can't be read.
@@ -1482,8 +1497,11 @@ pub fn pdf_draw(
             if number > pages || stopped.load(Relaxed) {
                 return;
             }
-            let Some(page) = CGPDFDocument::page(Some(&document), number) else { continue };
-            let Some(frame) = draw_page(&page, max_width, max_height, &space) else { continue };
+            let frame = objc2::rc::autoreleasepool(|_| {
+                let page = CGPDFDocument::page(Some(&document), number)?;
+                draw_page(&page, max_width, max_height, &space)
+            });
+            let Some(frame) = frame else { continue };
             drawn.fetch_add(1, Relaxed);
             if !each(number, frame) {
                 stopped.store(true, Relaxed);
