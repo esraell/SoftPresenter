@@ -50,6 +50,7 @@ SoftPresenter comprueba ahora cada vídeo que añades y te avisa si este ordenad
 - **Avisos largos.** La lista de avisos abierta crece para un aviso más largo en vez de cortarlo.
 - **Desactivar los informes anónimos.** La respuesta a Desactivar en el aviso ya no dice que no se ha enviado nada, porque algún informe podía haber salido ya. `sp reports off` y `sp reports on` ya no responden “try again” (prueba otra vez) cuando la elección se ha guardado.
 - **Lo que dice un trabajo en segundo plano.** A una página de Control remoto o a un asistente de IA solo se le dice si un trabajo iniciado en el ordenador ha terminado y si ha ido bien.
+- **Diapositivas con retraso en los Mac Intel.** En un iMac de 2015, una diapositiva podía aparecer cerca de un segundo tarde cuando un reloj o una cuenta atrás de la ventana de SoftPresenter acababa de cambiar. En nuestras pruebas con ese iMac, ninguna volvió a retrasarse.
 
 ## 1.0.1 — 23 December 2026
 

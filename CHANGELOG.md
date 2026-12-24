@@ -53,6 +53,7 @@ SoftPresenter now checks each video you add and tells you of any this computer c
 - **Long notices.** The open list of notices grows for a longer notice instead of cutting it off.
 - **Turning anonymous reports off.** The answer to Turn off on the notice no longer says that nothing was sent, as a report could already have gone. `sp reports off` and `sp reports on` no longer answer "try again" when the choice was saved.
 - **What a background job says.** A remote page or an AI assistant is told only whether a job started at the computer is done and whether it went well.
+- **Late slides on Intel Macs.** On a 2015 iMac, a slide could come up about a second late when a clock or countdown in SoftPresenter's window had just changed. In our tests on that iMac, none did any more.
 
 ## 1.0.1 — 23 December 2026
 

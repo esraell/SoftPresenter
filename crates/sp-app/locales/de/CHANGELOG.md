@@ -50,6 +50,7 @@ SoftPresenter prüft jetzt jedes Video, das du hinzufügst, und sagt dir, wenn d
 - **Lange Meldungen.** Die geöffnete Liste der Meldungen wird für eine längere Meldung größer, statt sie abzuschneiden.
 - **Anonyme Berichte ausschalten.** Die Antwort auf „Ausschalten“ in der Meldung sagt nicht mehr, dass nichts gesendet wurde, denn ein Bericht konnte schon weg sein. `sp reports off` und `sp reports on` antworten nicht mehr „try again“ (noch einmal versuchen), wenn die Wahl gespeichert wurde.
 - **Was ein Hintergrundauftrag sagt.** Eine Seite der Fernsteuerung oder ein KI-Assistent erfährt nur, ob ein am Computer gestarteter Auftrag fertig ist und ob er geklappt hat.
+- **Verspätete Folien auf Intel-Macs.** Auf einem iMac von 2015 konnte eine Folie etwa eine Sekunde zu spät erscheinen, wenn sich eine Uhr oder ein Countdown im Fenster von SoftPresenter gerade geändert hatte. In unseren Tests auf diesem iMac kam keine mehr zu spät.
 
 ## 1.0.1 — 23 December 2026
 
