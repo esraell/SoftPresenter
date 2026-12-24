@@ -1533,6 +1533,11 @@ impl Player {
         }
     }
 
+    /// How loud it plays, as last set.
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
     /// From 0 (silent) to 1.
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume;
