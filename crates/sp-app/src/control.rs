@@ -2229,10 +2229,11 @@ pub fn only_reads(args: &[String]) -> bool {
 
 /// Whether a command asks for the operator's window to be drawn again once it is done: as its row
 /// says (`touches` holds `Redraw`). A command that is no row does. Those that don't change nothing
-/// the window shows: the help, `status`, a job's progress, the lists, a search, the displays, the
+/// the window shows: all that only read (but `songs find`, whose search the window shows), the
 /// sound desk and the switcher, the live values and the outputs. A drawing asked for by one of
 /// them would show nothing new, at the cost of the window's work each time a script, a page or
-/// `sp --wait` asks. A notice the screens give after a command is drawn all the same
+/// `sp --wait` asks. A notice given while one is carried out (a song's file found changed) is drawn
+/// all the same (`App::control`), as is one the screens give after it
 /// (`sync_screens_and_show_notices`).
 pub(crate) fn redraws_after(args: &[String]) -> bool {
     if args.first().is_none_or(String::is_empty) {
@@ -3665,6 +3666,7 @@ impl crate::App {
     pub(crate) fn control(&mut self, el: &dyn Host, args: &[String]) -> Reply {
         self.refresh_playlist_song_titles();
         let held_before = self.held_songs.clone();
+        let said = self.running.as_ref().map(|running| running.home_state.notices.mark());
         self.last_job = None;
         self.packs_asked = PacksAsked::default();
         self.audio_reply_due = None;
@@ -3850,8 +3852,8 @@ impl crate::App {
         };
         self.refresh_playlist_song_titles();
         // A command that changes nothing the window shows doesn't have it drawn again for nothing.
-        if redraws_after(args)
-            && let Some(running) = self.running.as_ref()
+        if let Some(running) = self.running.as_ref()
+            && (redraws_after(args) || Some(running.home_state.notices.mark()) != said)
         {
             running.home_window.request_redraw();
         }
@@ -7612,19 +7614,19 @@ mod tests {
             ("help", false),
             ("status", false),
             ("songs", false),
-            ("slides", true),
+            ("slides", false),
             ("slide", true),
             ("object", true),
             ("playlists", false),
             ("libraries", false),
-            ("library", true),
-            ("playlist", true),
-            ("media", true),
-            ("backdrop", true),
-            ("media-playlist", true),
-            ("voxlive", true),
-            ("canva", true),
-            ("timelychurch", true),
+            ("library", false),
+            ("playlist", false),
+            ("media", false),
+            ("backdrop", false),
+            ("media-playlist", false),
+            ("voxlive", false),
+            ("canva", false),
+            ("timelychurch", false),
             ("themes", false),
             ("screens", false),
             ("timers", false),
@@ -7633,7 +7635,7 @@ mod tests {
             ("messages", false),
             ("props", false),
             ("macros", false),
-            ("audio", true),
+            ("audio", false),
             ("next", true),
             ("previous", true),
             ("prev", true),
@@ -7669,23 +7671,23 @@ mod tests {
             ("test", true),
             ("bibles", false),
             ("screen", true),
-            ("settings", true),
+            ("settings", false),
             ("groups", false),
             ("displays", false),
             ("decklink", false),
             ("theme", true),
-            ("version", true),
-            ("menu", true),
+            ("version", false),
+            ("menu", false),
             ("front", true),
-            ("remote", true),
-            ("room", true),
-            ("mirror", true),
-            ("notices", true),
-            ("reports", true),
-            ("catalog", true),
+            ("remote", false),
+            ("room", false),
+            ("mirror", false),
+            ("notices", false),
+            ("reports", false),
+            ("catalog", false),
             ("songbooks", false),
             ("songbook", true),
-            ("update", true),
+            ("update", false),
             ("mixer", false),
             ("atem", false),
             ("deck", false),
@@ -7712,9 +7714,9 @@ mod tests {
             ("value clear Score", false),
             ("songs find", true),
             ("songs FIND --import 1", true),
-            ("songs report 2026-01-01 2026-12-31", true),
+            ("songs report 2026-01-01 2026-12-31", false),
             ("next --aim 2", true),
-            ("media", true),
+            ("media", false),
             ("words hide", true),
             ("PICK", false),
             ("pick 3", true),
@@ -7723,6 +7725,16 @@ mod tests {
             ("video level", false),
             ("video level 80", true),
             ("video play --layer announcements", true),
+            ("Notices", false),
+            ("notices clear", true),
+            ("slides item 2 in Sunday --full", false),
+            ("bible text John 3:16", false),
+            ("bible John 3:16", true),
+            ("bible view", false),
+            ("bible view slides", true),
+            ("library tidy", false),
+            ("library tidy --apply", true),
+            ("mirror on", true),
             ("KEYS", false),
             ("keys set esc clear_slide", true),
             ("keys reset", true),
