@@ -33,6 +33,42 @@
     click('tab:Stage'); ok('a tab whose state isn’t sent yet says so, and shows nothing of the sample', /next step/.test(q('#tabbody').textContent) && !q('#tabbody [data-a^="stageLay:"]')); click('tab:Timers');
     ok('nothing half-drawn', seams(document.body).length === 0);
   });
+  // A passage's slides change in number when the theme does, or when its split comes late: they are read again, and a tap says
+  // what it was counted in, so the app never answers it with another verse.
+  await run('A passage split another way', async () => {
+    const P = REMOTE.parts.playlist, uid = '0a0a0a0a-0000-4000-8000-0000000000e8', num = P.items.length + 1, sock = REMOTE.socket, sent = [];
+    const items = [...P.items, { item: num, uid, kind: 'passage', title: 'Esther 8:9-10', text: 'Esther 8:9-10', missing: false }];
+    let parts = 1, still = 1;
+    const take = parts => remoteTake({ type: 'change', version: REMOTE.version + 1, parts });
+    // the app's own version and the one each part changed at, which this page may not have heard of yet: a go naming a part changed since is refused
+    const app = { playlist: 0, passages: 0 }, moves = part => { app[part] = REMOTE.version + 1; };
+    const refused = m => ((m.expect || {}).parts || []).filter(part => !(part in app) || app[part] > m.expect.version);
+    sock.send = text => { const m = JSON.parse(text), a = m.args || []; sent.push(m);
+      if (a[0] === 'go' && a[2] === uid) { const moved = refused(m); m.passed = !moved.length; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: moved.length ? { ok: false, text: 'That changed since this page last showed it. Look again, then try.', data: { moved } } : { ok: true, text: '' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num && still) { still--; return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: false, text: 'The slides of Esther 8:9-10 are still being made; try again in a moment.' } })); }
+      if (a[0] === 'slides' && a[1] === 'item' && +a[2] === num) return sock.emit(JSON.stringify({ type: 'reply', id: m.id, reply: { ok: true, text: '', data: [...Array(parts).fill('Esther 8:9'), 'Esther 8:10'].map((group, n) => ({ slide: n + 1, group, words: `${group}, part ${n + 1}` })) } }));
+      return FixtureSocket.prototype.send.call(sock, text); };
+    const deck = () => deckByKey('ru' + uid), tap = async (key, n) => { const at = sent.length; go(key, n); await wait(5); return sent.slice(at).find(m => m.args[0] === 'go'); };
+    try {
+      take({ playlist: { ...P, items }, passages: { split: 3 } });
+      ok('its slides are read, asked for again while the app is still splitting it', await until(() => deck() && deck().slides.length === 2) && still === 0);
+      const old = await tap('ru' + uid, 1);
+      ok('a tap on verse 10 is a go for slide 2, and says which state of the passages it was counted in', old && old.args.join(' ') === `go --aim ${uid} 2` && !!old.expect && old.expect.version === REMOTE.version && old.expect.epoch === REMOTE.epoch && old.expect.parts.join() === 'passages');
+      ok('and goes through', old && old.passed);
+      // a song is up and verse 9 is tapped, and before the page hears of it verse 10; Clear, then a verse; another item put up by somebody else
+      moves('playlist'); const quick = [await tap('ru' + uid, 0), await tap('ru' + uid, 1)];
+      ok('two quick taps both go through, whatever else is on screen by then', quick.every(m => m && m.passed));
+      take({ playlist: { ...P, items, live_item: num } }); ok('another item on screen leaves its slides as they are', deck().slides.length === 2);
+      take({ playlist: { ...P, items, live_item: null } }); ok('and so does Clear', deck().slides.length === 2);
+      moves('passages'); const late = await tap('ru' + uid, 1); ok('a tap just after a new split, not yet heard of, is refused', late && !late.passed);
+      parts = 3; take({ passages: { split: 4 } });
+      ok('split another way, the old slides are gone at once', deck().slides.length !== 2);
+      ok('and are read again', await until(() => deck().slides.length === 4));
+      const now = await tap('ru' + uid, 3); ok('verse 10 is slide 4 now', now && now.args.join(' ') === `go --aim ${uid} 4` && now.passed && now.expect.version > old.expect.version);
+      const song = await tap(HK(), 0); ok('a song’s slide is asked for as ever', song && !song.expect);
+    } finally { delete sock.send; remoteTake({ type: 'change', version: REMOTE.version + 1, parts: { playlist: P, passages: null, live: REMOTE.parts.live } }); state.openItem = HK(); render(); await wait(60); }
+  });
+
   await run('The sample’s other answers', async () => {
     const at = n => REMOTE.slides.get(playlist().items[n - 1].song);
     ok('Morning Hills has slides of its own', await until(() => !!at(3)) && at(3).slides.length === 4);

@@ -11,8 +11,11 @@ use sp_model::{
 };
 
 mod reasons;
-pub use reasons::{Why, words as reason_words};
+pub use reasons::{Why, said_words, words as reason_words};
+pub mod library;
 pub mod openlyrics;
+pub mod pro_library;
+pub mod song_pair;
 
 /// The song shown when the program is started without any files.
 pub const SAMPLE_SONG: &str = include_str!("../../../samples/sample-song.txt");
@@ -203,6 +206,9 @@ pub const BUNDLE_ENDING: &str = crate::bundle::ENDING;
 /// SoftProjector's songbooks: its own database, or a songbook exported from it. Both are
 /// SQLite files holding many songs.
 pub const SONGBOOK_ENDINGS: [&str; 2] = ["sps", "sqlite"];
+/// A song library kept as a pair of files ([`song_pair`]). Other programs' databases end so too,
+/// so it is only among a file window's endings: which file it is goes by its whole name.
+pub const SONG_PAIR_ENDING: &str = "db";
 /// Songbooks are passed around zipped; a zip is one when it holds a songbook.
 pub const SONGBOOK_ZIP_ENDING: &str = "zip";
 /// A song file is a few kilobytes; anything far bigger is not one, and isn't read into memory.
@@ -221,6 +227,7 @@ fn is_importable_by_ending(path: &Path) -> bool {
         .chain(&[RICH_TEXT_ENDING, PRO_ENDING, BUNDLE_ENDING])
         .chain(&SONGBOOK_ENDINGS)
         .any(|ending| has_extension(path, ending))
+        || song_pair::is_one(path)
 }
 
 /// True for a name with an ending songs come in: only what a `.zip` or an `.xml` holds says
@@ -232,9 +239,10 @@ pub fn has_song_ending(path: &Path) -> bool {
         || has_extension(path, openlyrics::ENDING)
 }
 
-/// True for a file of many songs: a SoftProjector database or songbook, or a zip holding some.
+/// True for a file of many songs: a SoftProjector database or songbook, a zip holding some, or
+/// one of the two files of a song library kept as a pair ([`song_pair`]).
 pub fn is_songbook(path: &Path) -> bool {
-    is_songbook_file(path) || is_songbook_zip(path)
+    is_songbook_file(path) || is_songbook_zip(path) || song_pair::is_one(path)
 }
 
 /// True for a name with a songbook's own ending.
@@ -411,23 +419,21 @@ pub fn import_songbook(path: &Path) -> Result<Songbook, String> {
 
 /// The same, with the reason alone when it gives no songs (see [`Refused`]).
 pub fn read_songbook_file(path: &Path) -> Result<Songbook, Refused> {
-    read_songbook_file_until(path, &|| false)
-}
-
-/// The same, stopping part way once `until` says so (Settings › Song files' Find, stopped): what
-/// it gives then is only part of the file, for the caller to set aside.
-pub fn read_songbook_file_until(path: &Path, until: &dyn Fn() -> bool) -> Result<Songbook, Refused> {
     let mut songs = Vec::new();
-    let cautions = read_songbook_file_each(path, until, &mut |song, book| songs.push((song, book)))?;
+    let cautions = read_songbook_file_each(path, &|| false, &mut |song, book| songs.push((song, book)))?;
     Ok(Songbook { songs, cautions: cautions.into_iter().map(|caution| caution.said).collect() })
 }
 
 /// The same, each song handed to `each` as it is made, so the songs are never all held at once
 /// (Settings › Song files' Find counts them so); what the operator should know of it, after.
+/// Once `until` says to stop, it gives only part of the file.
 pub fn read_songbook_file_each(path: &Path, until: &dyn Fn() -> bool, each: EachSong) -> Result<Vec<Caution>, Refused> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if has_extension(path, SONGBOOK_ZIP_ENDING) {
         return import_zipped_songbooks(path, &name, until, each);
+    }
+    if song_pair::is_one(path) {
+        return song_pair::import(path, until, each);
     }
     let file = std::fs::File::open(path).map_err(|e| Refused {
         said: tf(
@@ -564,6 +570,7 @@ pub fn files_to_import(paths: &[PathBuf]) -> Vec<(PathBuf, Option<String>)> {
             files.extend(listed(folder).into_iter().filter(|p| wanted(p)).map(|p| (p, name_of(folder))));
         }
     }
+    song_pair::once_each(&mut files);
     files
 }
 
@@ -630,11 +637,34 @@ pub struct ImportedFile {
     pub as_written: Option<Box<Presentation>>,
     /// The other readings of this file that may already be in the library.
     pub other_keys: Vec<(String, String)>,
+    /// The names of its parts that have no words, which aren't in the song
+    /// (`sp_model::carried::CarriedSong::wordless`).
+    pub wordless: Vec<String>,
+    /// The library it goes into, where the one it comes from says so for each song.
+    pub library: Option<String>,
+    /// Its key in the library it comes from, by which that one's playlists name it.
+    pub key: Option<String>,
 }
 
 impl ImportedFile {
     pub fn words(song: Presentation) -> Self {
-        Self { song, shown: None, as_written: None, other_keys: Vec::new() }
+        Self {
+            song,
+            shown: None,
+            as_written: None,
+            other_keys: Vec::new(),
+            wordless: Vec::new(),
+            library: None,
+            key: None,
+        }
+    }
+
+    /// Gives back the memory its songs' lists have and don't use ([`Presentation::shrink_to_fit`]).
+    pub fn shrink_to_fit(&mut self) {
+        self.song.shrink_to_fit();
+        if let Some(written) = &mut self.as_written {
+            written.shrink_to_fit();
+        }
     }
 }
 
@@ -762,7 +792,8 @@ fn import_pro(path: &Path) -> Result<ImportedFile, NotImported> {
     })?;
     // Its words as ever, with what its slides show besides.
     let (song, shown) = crate::pro_media::presentation(document, path);
-    let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.is_empty();
+    // That its words follow our theme is so of nearly every song, and nothing to bring or say.
+    let anything = !shown.behind.is_empty() || !shown.boxes.is_empty() || !shown.left_out.only_looks();
     Ok(ImportedFile { shown: anything.then_some(shown), ..ImportedFile::words(song) })
 }
 
@@ -845,7 +876,7 @@ fn import_other(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String>
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let legacy = import_song_text(&stem, &text, SongTextMode::Legacy).0;
     other_keys.push(import_key(&as_imported(legacy, path)));
-    Ok(ImportedFile { song, shown: None, as_written, other_keys })
+    Ok(ImportedFile { as_written, other_keys, ..ImportedFile::words(song) })
 }
 
 /// Whether decoded words look like text and not a binary file read as letters: almost no
@@ -1374,7 +1405,7 @@ pub(crate) mod tests {
         let notices = &mut state.notices;
         let versions = [WrittenVersion::new(paired, written)];
         crate::i18n::with_language(crate::i18n::Language::English, || {
-            notices.imported(crate::notices::Kind::Info, "Imported Rain.".to_owned(), &versions);
+            notices.imported(crate::notices::Kind::Info, "Imported Rain.".to_owned(), &versions, None);
         });
         let notice = notices.entries().next().unwrap();
         assert!(notice.text.contains("Imported in two languages: Rain"));

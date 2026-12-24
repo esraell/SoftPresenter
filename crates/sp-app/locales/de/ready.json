@@ -169,5 +169,11 @@
   "ready.taken_back": "Etwas hat sich geändert. Prüfe noch einmal.",
   "ready.taken_back.said": "Die Bildschirme, der Ton oder der Ablauf sind nicht mehr wie bei der Prüfung.",
   "ready.ask_camera": "Jetzt fragen",
-  "ready.ask_camera.hint": "Lass den Computer jetzt nach der Kamera fragen"
+  "ready.ask_camera.hint": "Lass den Computer jetzt nach der Kamera fragen",
+  "ready.passage_doesnt_fit": "{name}, Folie {slide}: Der Text passt nicht. Vergrößere sein Feld in der Vorlage des Designs für Bibelfolien.",
+  "ready.passage_doesnt_fit_many": ["{name}: Der Text passt auf {n} Folie nicht. Vergrößere sein Feld in der Vorlage des Designs für Bibelfolien.", "{name}: Der Text passt auf {n} Folien nicht. Vergrößere sein Feld in der Vorlage des Designs für Bibelfolien."],
+  "ready.passage_doesnt_fit_screen": ["{name}: Auf {screen} passt der Text auf {n} Folie nicht. Vergrößere sein Feld im Design dieses Bildschirms.", "{name}: Auf {screen} passt der Text auf {n} Folien nicht. Vergrößere sein Feld im Design dieses Bildschirms."],
+  "ready.passage_doesnt_fit_stage": ["{name}: Auf {screen} passt der Text auf {n} Folie nicht. Wähle ein Bühnenlayout mit mehr Platz dafür.", "{name}: Auf {screen} passt der Text auf {n} Folien nicht. Wähle ein Bühnenlayout mit mehr Platz dafür."],
+  "ready.many.passage_doesnt_fit": ["Der Text von {n} Bibelstelle passt nicht: {name}.", "Der Text von {n} Bibelstellen passt nicht, zuerst {name}."],
+  "ready.many.passage_doesnt_fit_screen": ["Auf einem Bildschirm mit eigenem Aussehen passt der Text von {n} Bibelstelle nicht: {name}.", "Auf den Bildschirmen mit eigenem Aussehen passt der Text von {n} Bibelstellen nicht, zuerst {name}."]
 }

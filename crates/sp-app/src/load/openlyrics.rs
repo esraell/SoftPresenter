@@ -566,12 +566,12 @@ pub fn import(path: &Path, mode: SongTextMode) -> Result<ImportedFile, String> {
     let read = match (mode, pairs > 0) {
         (SongTextMode::PairLanguages, true) => {
             let other_keys = vec![key(&written)];
-            ImportedFile { song: paired, shown: None, as_written: Some(Box::new(written)), other_keys }
+            ImportedFile { as_written: Some(Box::new(written)), other_keys, ..ImportedFile::words(paired) }
         }
         (SongTextMode::PairLanguages, false) => ImportedFile::words(paired),
         (_, true) => {
             let other_keys = vec![key(&paired)];
-            ImportedFile { song: written, shown: None, as_written: None, other_keys }
+            ImportedFile { other_keys, ..ImportedFile::words(written) }
         }
         (_, false) => ImportedFile::words(written),
     };

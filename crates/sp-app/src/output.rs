@@ -4950,16 +4950,27 @@ fn screens_painter(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Painter
     // picture comes. So is all else a video's first picture would be the first to need, up to
     // the size FFmpeg gives the screens' videos (1080p).
     let preparing = Instant::now();
-    #[cfg(target_os = "macos")]
-    if let Err(e) = painter.prepare_texture_copy(device) {
-        crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
-    }
-    match painter.prepare_video(device, queue, 1920, 1080) {
-        Ok(()) => crate::applog::event(
+    // (Not with a device that has been lost since the painter was begun: whoever asked for the
+    // painter finds that out, and makes another with the next device.)
+    let ready = sp_render::unless_lost(|| {
+        #[cfg(target_os = "macos")]
+        if let Err(e) = painter.prepare_texture_copy(device) {
+            crate::applog::problem("output", &format!("Videos the system plays can't be drawn on this computer: {e}"));
+        }
+        painter.prepare_video(device, queue, 1920, 1080)
+    });
+    match ready {
+        Some(Ok(())) => crate::applog::event(
             "output",
             &format!("The screens' painter was readied for a 1920 x 1080 video in {:?}", preparing.elapsed()),
         ),
-        Err(e) => crate::applog::problem("output", &format!("The screens' painter couldn't be readied for video: {e}")),
+        Some(Err(e)) if !sp_render::device_lost() => {
+            crate::applog::problem("output", &format!("The screens' painter couldn't be readied for video: {e}"));
+        }
+        _ => crate::applog::event(
+            "output",
+            "The screens' painter was not readied for video: the graphics device was lost meanwhile",
+        ),
     }
     // Testing aid: SOFTPRESENTER_OUTPUT_ROOM (see `output_room`).
     if let Some(room) = crate::testing_aids::var("SOFTPRESENTER_OUTPUT_ROOM").as_deref().and_then(output_room) {
@@ -15639,7 +15650,14 @@ mod tests {
             reference: Some(sp_model::Role::reference()),
         }];
         let options = crate::bible::BibleOptions::default();
-        let passage = crate::bible::build_passage("John 3:1-36", &rows, &options, None).expect("John 3");
+        let passage = crate::bible::build_passage(
+            "John 3:1-36",
+            &rows,
+            &options,
+            None,
+            &mut crate::passage_split::Asking::nothing(),
+        )
+        .expect("John 3");
         let theme = sp_model::Theme::builtin_bible();
         let mut scene_of = |at: usize, picture: bool| {
             let layers = Layers {

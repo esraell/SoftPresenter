@@ -177,6 +177,18 @@ pub enum Fault {
         screen: String,
         slides: Vec<usize>,
     },
+    /// A Bible passage's, which aren't to be shortened.
+    PassageTooLong {
+        name: String,
+        slides: Vec<usize>,
+    },
+    PassageTooLongOn {
+        name: String,
+        screen: String,
+        /// It is a stage screen, with a layout in place of a theme.
+        stage: bool,
+        slides: Vec<usize>,
+    },
     FontMissing {
         name: String,
         font: String,
@@ -276,6 +288,8 @@ impl Fault {
             Fault::CameraNotAsked { .. } => "camera_not_asked",
             Fault::WordsTooLong { .. } => "words_dont_fit",
             Fault::WordsTooLongOn { .. } => "words_dont_fit_screen",
+            Fault::PassageTooLong { .. } => "passage_doesnt_fit",
+            Fault::PassageTooLongOn { .. } => "passage_doesnt_fit_screen",
             Fault::FontMissing { .. } => "font_missing",
             Fault::DiskFull { .. } => "disk_full",
             Fault::DiskLow { .. } => "disk_low",
@@ -339,6 +353,8 @@ impl Fault {
             Fault::PassageNotMade { .. }
             | Fault::WordsTooLong { .. }
             | Fault::WordsTooLongOn { .. }
+            | Fault::PassageTooLong { .. }
+            | Fault::PassageTooLongOn { .. }
             | Fault::FontMissing { .. } => Area::Words,
             Fault::DiskFull { .. } | Fault::DiskLow { .. } | Fault::CantSave { .. } | Fault::NotSaved => Area::Saving,
             Fault::Notices { .. } => Area::Notices,
@@ -363,6 +379,8 @@ impl Fault {
             | Fault::ThemeGone { .. }
             | Fault::WordsTooLong { .. }
             | Fault::WordsTooLongOn { .. }
+            | Fault::PassageTooLong { .. }
+            | Fault::PassageTooLongOn { .. }
             | Fault::FontMissing { .. }
             | Fault::DiskLow { .. }
             | Fault::Notices { .. }
@@ -610,6 +628,34 @@ impl Fault {
                 "{name}: on {screen}, the words don't fit on {n} slides. Shorten them, or split the slides.",
                 &[("name", &quoted(name)), ("screen", &quoted(screen))],
             ),
+            Fault::PassageTooLong { name, slides } => match slides.as_slice() {
+                [slide] => tf(
+                    "ready.passage_doesnt_fit",
+                    "{name}, slide {slide}: the words don't fit. Make their box larger in the theme's Bible template.",
+                    &[("name", &quoted(name)), ("slide", &crate::i18n::count(*slide as u64))],
+                ),
+                _ => tn(
+                    "ready.passage_doesnt_fit_many",
+                    slides.len() as u64,
+                    "{name}: the words don't fit on {n} slide. Make their box larger in the theme's Bible template.",
+                    "{name}: the words don't fit on {n} slides. Make their box larger in the theme's Bible template.",
+                    &[("name", &quoted(name))],
+                ),
+            },
+            Fault::PassageTooLongOn { name, screen, stage: false, slides } => tn(
+                "ready.passage_doesnt_fit_screen",
+                slides.len() as u64,
+                "{name}: on {screen}, the words don't fit on {n} slide. Make their box larger in that screen's theme.",
+                "{name}: on {screen}, the words don't fit on {n} slides. Make their box larger in that screen's theme.",
+                &[("name", &quoted(name)), ("screen", &quoted(screen))],
+            ),
+            Fault::PassageTooLongOn { name, screen, stage: true, slides } => tn(
+                "ready.passage_doesnt_fit_stage",
+                slides.len() as u64,
+                "{name}: on {screen}, the words don't fit on {n} slide. Choose a stage layout with more room for them.",
+                "{name}: on {screen}, the words don't fit on {n} slides. Choose a stage layout with more room for them.",
+                &[("name", &quoted(name)), ("screen", &quoted(screen))],
+            ),
             Fault::FontMissing { name, font } => tf(
                 "ready.font_missing",
                 "{name} uses the font {font}, which isn't on this computer, so it looks different. Install the font.",
@@ -774,6 +820,20 @@ impl Fault {
                 n,
                 "On a screen with a look of its own, the words don't fit in {n} item: {name}.",
                 "On the screens with a look of their own, the words don't fit in {n} items, {name} first.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::PassageTooLong { name, .. } => Some(tn(
+                "ready.many.passage_doesnt_fit",
+                n,
+                "The words of {n} passage don't fit: {name}.",
+                "The words of {n} passages don't fit, {name} first.",
+                &[("name", &quoted(name))],
+            )),
+            Fault::PassageTooLongOn { name, .. } => Some(tn(
+                "ready.many.passage_doesnt_fit_screen",
+                n,
+                "On a screen with a look of its own, the words of {n} passage don't fit: {name}.",
+                "On the screens with a look of their own, the words of {n} passages don't fit, {name} first.",
                 &[("name", &quoted(name))],
             )),
             Fault::ThemeGone { name } => Some(tn(

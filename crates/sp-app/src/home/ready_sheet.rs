@@ -356,6 +356,10 @@ fn go(ui: &Ui, show: &Show, state: &mut HomeState, commands: &mut Vec<Command>, 
             state.preferences_open = false;
             state.live_tab = 5;
         }
+        Goto::Stage => {
+            state.preferences_open = false;
+            state.live_tab = 4;
+        }
         Goto::Notices => crate::notices::open_list(ui.ctx()),
         Goto::Theme(id) => {
             state.preferences_open = false;

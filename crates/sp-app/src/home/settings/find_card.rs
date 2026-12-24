@@ -11,8 +11,9 @@ use std::sync::Arc;
 use egui::{FontId, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
 use super::parts::{self, Key, card, keys_line, note};
-use crate::find_songs::{Ask, Card, Kind, Phase, Source, brought_words, folder_name, row_words};
+use crate::find_songs::{Ask, Card, Choosing, Is, Kind, Listed, Phase, Source, brought_words, folder_name, row_words};
 use crate::i18n::{t, tf, tn};
+use crate::playlists_in;
 use crate::quick_help::Hint;
 use crate::studio::{CARE, LINE, PANEL, TEXT, TEXT_DIM, TEXT_FAINT, fixed_semibold, semibold};
 use unicode_segmentation::UnicodeSegmentation;
@@ -98,6 +99,76 @@ fn before(ui: &mut egui::Ui, state: &mut Card) {
     match clicked {
         Some(0) => state.asks.push(Ask::AnotherFolder),
         Some(_) => state.asks.push(Ask::Find),
+        None => {}
+    }
+    last_import(ui, state);
+}
+
+/// The last import, whenever it was: a line with when and how many songs, Show Report and Undo
+/// Import. The report open under it says how many of each thing, and names them where Show Names is
+/// pressed. Nothing when there is no report.
+fn last_import(ui: &mut egui::Ui, state: &mut Card) {
+    let last = &mut state.last;
+    let (Some(id), can_go) = (
+        last.report.as_ref().map(|report| report.id),
+        last.report.as_ref().is_some_and(crate::import_report::Report::can_go_back) && !last.going_back,
+    ) else {
+        return;
+    };
+    let (open, names) = (last.open, last.names);
+    let Some((line, parts)) = last.words() else { return };
+    let width = ui.available_width();
+    let top = ui.cursor().min;
+    ui.painter().hline(top.x..=top.x + width, top.y + 0.5, Stroke::new(1.0, LINE));
+    ui.add_space(12.0);
+    let show = if open {
+        t("settings.import_report.hide", "Hide Report")
+    } else {
+        t("settings.import_report.show", "Show Report")
+    };
+    let keys = [
+        Key::plain(show)
+            .hint(t("quickhelp.find.report", "Shows what the import brought, what to look at and what stayed behind.")),
+        Key::plain(t("settings.import_report.undo", "Undo Import")).enabled(can_go).hint(t(
+            "quickhelp.find.undo_import",
+            "Takes out what the import brought. A song changed or used since stays, and so do pictures and videos.",
+        )),
+    ];
+    let mut listed = names;
+    let clicked = keys_line(ui, "find last import", line, &keys);
+    for (at, part) in parts.iter().enumerate().filter(|_| open) {
+        let shown = names == Some(at);
+        let key = (!part.names.is_empty()).then(|| {
+            if shown {
+                t("settings.import_report.hide_names", "Hide Names")
+            } else {
+                t("settings.import_report.show_names", "Show Names")
+            }
+        });
+        if ui.push_id(("import report", at), |ui| progress_line(ui, &part.said, key)).inner {
+            listed = (!shown).then_some(at);
+        }
+        if shown {
+            let ink = if part.care { CARE } else { TEXT_FAINT };
+            song_rows(
+                ui,
+                "import report names",
+                LEFT_OUT_ROW,
+                LEFT_OUT_ROWS * LEFT_OUT_ROW,
+                part.names.len(),
+                |ui, at| {
+                    if let Some((title, note)) = part.names.get(at) {
+                        SongRow { height: LEFT_OUT_ROW, indent: 0.0, title, note, ink, tick: None }.show(ui);
+                    }
+                },
+            );
+            ui.add_space(12.0);
+        }
+    }
+    last.names = listed;
+    match clicked {
+        Some(0) => last.open = !open,
+        Some(_) => state.asks.push(Ask::TakeBack(id)),
         None => {}
     }
 }
@@ -225,21 +296,24 @@ fn found(ui: &mut egui::Ui, state: &mut Card) {
     if let Some(cut) = state.ended.words() {
         note(ui, &format!("{cut} {}", t("settings.find.so_far", "This is what it found until then.")));
     }
-    if let Some(at) = rows(ui, state, None, true)
+    if state.choosing.is_some() {
+        choose_songs(ui, state, CHOOSING_ROWS * SONG_ROW);
+        ui.add_space(8.0);
+    } else if let Some(at) = rows(ui, state, None, true)
         && let Some(tick) = state.ticked.get_mut(at)
     {
         *tick = !*tick;
     }
     // The key keeps its words, and so its width, whatever is ticked; the count is in the line
     // beside it, which keeps the room of its longest wording so nothing moves as rows are ticked.
-    let new = state.new_ticked();
-    let lead = coming_words(new);
+    let lead = lead_words(state.new_ticked(), state.lists.len());
     // Room for the most it could say: every row ticked (a song in two rows counted twice here, so
     // never short of the digits the count can have).
-    let most = coming_words(state.sources.iter().filter(|source| source.can_import()).map(Source::fresh).sum());
+    let all_lists = state.sources.iter().map(|source| source.playlists.len()).sum();
+    let most = lead_words(state.sources.iter().map(Source::fresh).sum(), all_lists);
     let none = coming_words(0);
     let import = t("settings.find.import_new", "Import New Songs");
-    let keys = [Key::plain(find_again()), Key::main(import).enabled(new > 0)];
+    let keys = [Key::plain(find_again()), Key::main(import).enabled(state.brings_any())];
     match foot(ui, &lead, &[&most, &none], &keys) {
         Some(0) => state.asks.push(Ask::Find),
         Some(_) => state.asks.push(Ask::Import),
@@ -247,7 +321,16 @@ fn found(ui: &mut egui::Ui, state: &mut Card) {
     }
 }
 
-/// The line beside Import: how many new songs the rows ticked bring in, and how they come in;
+/// The line beside Import: what the songs and the playlists ticked bring in.
+fn lead_words(new: usize, lists: usize) -> String {
+    match (new, lists) {
+        (_, 0) => coming_words(new),
+        (0, _) => playlists_in::coming_words(lists),
+        _ => format!("{} {}", coming_words(new), playlists_in::coming_words(lists)),
+    }
+}
+
+/// The line beside Import, of the songs: how many new songs the rows ticked bring in, and how they come in;
 /// with nothing ticked, to tick them.
 fn coming_words(new: usize) -> String {
     if new == 0 {
@@ -273,7 +356,9 @@ fn importing(ui: &mut egui::Ui, state: &mut Card) {
         "Bringing in {n} songs\u{2026} {percent}",
         &[("percent", &percent)],
     );
-    progress_line(ui, &words, None);
+    if progress_line(ui, &words, Some(t("settings.find.stop", "Stop"))) {
+        state.asks.push(Ask::Stop);
+    }
     let width = ui.available_width();
     let (bar, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
     ui.painter().rect_filled(bar, 2.0, PANEL);
@@ -305,10 +390,248 @@ fn done(ui: &mut egui::Ui, state: &mut Card) {
         let (place, _) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
         ui.painter().galley(place.min, galley, TEXT_DIM);
         ui.add_space(12.0);
+        left_out_rows(ui, &brought.out, LEFT_OUT_ROWS * LEFT_OUT_ROW);
     }
     let again = Key::plain(find_again()).hint(t("quickhelp.find.again", "Look for song files again."));
     if keys_line(ui, "find done", "", &[again]).is_some() {
         state.asks.push(Ask::Find);
+    }
+    last_import(ui, state);
+}
+
+/// How high a song's row is in the list to choose from, and how many show at once.
+const SONG_ROW: f32 = 28.0;
+const CHOOSING_ROWS: f32 = 11.0;
+/// The same for the songs that couldn't come in, once an import has ended.
+const LEFT_OUT_ROW: f32 = 22.0;
+const LEFT_OUT_ROWS: f32 = 8.0;
+
+/// The songs that couldn't come in, each with why, scrolling in `height` at most.
+pub(crate) fn left_out_rows(ui: &mut egui::Ui, out: &[crate::find_songs::LeftOut], height: f32) {
+    if out.is_empty() {
+        return;
+    }
+    song_rows(ui, "find left out", LEFT_OUT_ROW, height, out.len(), |ui, at| {
+        if let Some((title, why)) = out.get(at) {
+            let note = crate::load::song_pair::no_words(*why);
+            SongRow { height: LEFT_OUT_ROW, indent: 0.0, title, note, ink: CARE, tick: None }.show(ui);
+        }
+    });
+    ui.add_space(12.0);
+}
+
+/// Rows of one height, only those in view drawn, scrolling in `height` at most.
+fn song_rows(
+    ui: &mut egui::Ui,
+    salt: &str,
+    row: f32,
+    height: f32,
+    count: usize,
+    mut each: impl FnMut(&mut egui::Ui, usize),
+) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::ScrollArea::vertical().id_salt(salt).max_height(height).auto_shrink([false, true]).show_rows(
+            ui,
+            row,
+            count,
+            |ui, shown| shown.for_each(|at| each(ui, at)),
+        );
+    });
+}
+
+/// One song's row in a list: its title, `note` at its right in `ink`, and its tick box: whether it
+/// is ticked and what a click on it does (none for a song that can't be ticked). Title and note are
+/// cut short where they are too long, whole under the pointer.
+struct SongRow<'a> {
+    height: f32,
+    /// How far in its title starts.
+    indent: f32,
+    title: &'a str,
+    note: &'a str,
+    ink: egui::Color32,
+    tick: Option<(bool, &'a str)>,
+}
+
+impl SongRow<'_> {
+    /// True when it was clicked.
+    fn show(self, ui: &mut egui::Ui) -> bool {
+        let SongRow { height, indent, title, note, ink, tick } = self;
+        let width = ui.available_width();
+        let sense = if tick.is_some() { Sense::click() } else { Sense::hover() };
+        let (place, response) = ui.allocate_exact_size(vec2(width, height), sense);
+        // Room at the right for the list's scroll bar.
+        let room = (width - indent - 14.0).max(1.0);
+        let noted = parts::lines_at_most(ui, note, FontId::proportional(12.0), ink, (room * 0.62, 16.0), 1);
+        let beside = if note.is_empty() { 0.0 } else { noted.size().x + 12.0 };
+        let title_ink = if tick.is_none() && indent > 0.0 { TEXT_FAINT } else { TEXT };
+        let named = parts::lines_at_most(ui, title, FontId::proportional(12.5), title_ink, (room - beside, 18.0), 1);
+        let cut = named.elided || noted.elided;
+        let painter = ui.painter();
+        if let Some((ticked, _)) = tick {
+            let at = Rect::from_center_size(pos2(place.min.x + 8.0, place.center().y), vec2(16.0, 16.0));
+            crate::songbooks::paint_tick_box(painter, at, ticked, false, true);
+        }
+        painter.galley(pos2(place.min.x + indent, place.center().y - named.size().y / 2.0), named, title_ink);
+        let at = pos2(place.min.x + indent + room - noted.size().x, place.center().y - noted.size().y / 2.0);
+        painter.galley(at, noted, ink);
+        let whole = cut.then(|| if note.is_empty() { title.to_owned() } else { format!("{title}\n{note}") });
+        match tick {
+            Some((_, hint)) => response.full_name_and_hint(hint, whole.as_deref()).clicked(),
+            None => {
+                response.full_name(whole.unwrap_or_default());
+                false
+            }
+        }
+    }
+}
+
+/// Over a list to choose from: `name` and `said`, Untick All, Tick All (each with its hint) and
+/// Done, then a field to look for a title, saying `search`. The key clicked, if any.
+fn choosing_head(
+    ui: &mut egui::Ui,
+    (name, said): (&str, &str),
+    (untick, tick): (&str, &str),
+    (search, search_hint): (&str, &str),
+    query: &mut String,
+) -> Option<usize> {
+    let title = parts::lines(ui, name, semibold(13.5), TEXT, ui.available_width(), 18.0);
+    let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), title.size().y + 4.0), Sense::hover());
+    ui.painter().galley(place.min, title, TEXT);
+    let keys = [
+        Key::plain(t("settings.find.untick_all", "Untick All")).hint(untick),
+        Key::plain(t("settings.find.tick_all", "Tick All")).hint(tick),
+        Key::main(t("settings.find.choose_done", "Done"))
+            .hint(t("quickhelp.find.choose_done", "Goes back to everything that was found, keeping what is ticked.")),
+    ];
+    let clicked = keys_line(ui, "find choosing", said, &keys);
+    let (field, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+    parts::field(ui, field, query, false, search).hint(search_hint);
+    ui.add_space(8.0);
+    clicked
+}
+
+/// The playlists of one source, to tick: as [`choose_songs`] lists its songs, each with the folders
+/// it is in there, its day, how many items it has and how many of its songs aren't there.
+fn choose_lists(ui: &mut egui::Ui, state: &mut Card, mut choosing: Choosing, height: f32) {
+    let at = choosing.source;
+    let Some(source) = state.sources.get(at) else { return };
+    let ticked = state.lists.iter().filter(|(source, _)| *source == at).count();
+    let clicked = choosing_head(
+        ui,
+        (&source.name, &playlists_in::ticked_words(ticked, source.playlists.len())),
+        (
+            t("quickhelp.find.untick_lists", "Leaves every playlist shown in the list out."),
+            t("quickhelp.find.tick_lists", "Ticks every playlist shown in the list."),
+        ),
+        (
+            t("settings.find.search_lists", "Search the playlists"),
+            t("quickhelp.find.search_lists", "Shows only the playlists whose names or folders have these words."),
+        ),
+        &mut choosing.query,
+    );
+    let shown = choosing.lists_shown(&source.playlists);
+    let mut change = match clicked {
+        Some(key @ (0 | 1)) => Some((shown.to_vec(), key == 1)),
+        _ => None,
+    };
+    if shown.is_empty() {
+        note(ui, t("settings.find.none_match", "No title has these words."));
+    }
+    song_rows(ui, "find choosing playlists", SONG_ROW, height, shown.len(), |ui, row| {
+        let Some((list, found)) = shown.get(row).and_then(|list| Some((*list, source.playlists.get(*list)?))) else {
+            return;
+        };
+        let ticked = state.lists.contains(&(at, list));
+        let (title, note) = (playlists_in::full_name(&found.list), playlists_in::note(found));
+        let hint = t("quickhelp.find.list", "Brings the playlist in with its songs while it is ticked.");
+        let ink = if found.missing > 0 { CARE } else { TEXT_FAINT };
+        let tick = Some((ticked, hint));
+        if (SongRow { height: SONG_ROW, indent: 30.0, title: &title, note: &note, ink, tick }).show(ui) {
+            change = Some((vec![list], !ticked));
+        }
+    });
+    if let Some((lists, ticked)) = change {
+        state.tick_lists(at, &lists, ticked);
+    }
+    if clicked != Some(2) {
+        state.choosing = Some(choosing);
+    }
+}
+
+/// The songs of one source, to tick one by one: its name and how many of its new songs are ticked,
+/// Untick All, Tick All (of the songs shown) and Done, a field to look for a title, and the
+/// songs, scrolling in `height`: those that can't come first, with why. Done goes back to the rows.
+pub(crate) fn choose_songs(ui: &mut egui::Ui, state: &mut Card, height: f32) {
+    let Some(mut choosing) = state.choosing.take() else { return };
+    if choosing.lists {
+        return choose_lists(ui, state, choosing, height);
+    }
+    let Some(source) = state.sources.get(choosing.source) else { return };
+    let all = source.fresh();
+    let said = |n: usize| {
+        tf(
+            "settings.find.choosing",
+            "{n} of {all} new songs ticked",
+            &[("n", &crate::i18n::count(n as u64)), ("all", &crate::i18n::count(all as u64))],
+        )
+    };
+    let clicked = choosing_head(
+        ui,
+        (&source.name, &said(state.songs_ticked(source))),
+        (
+            t("quickhelp.find.untick_all", "Leaves every song shown in the list out."),
+            t("quickhelp.find.tick_all", "Ticks every new song shown in the list."),
+        ),
+        (
+            t("settings.find.search_songs", "Search the titles"),
+            t("quickhelp.find.search_songs", "Shows only the songs whose titles have these words."),
+        ),
+        &mut choosing.query,
+    );
+    let mut change: Option<(Vec<u64>, bool)> = None;
+    let shown = choosing.shown(&source.listed);
+    if let Some(0 | 1) = clicked {
+        let new = shown.iter().filter_map(|at| match source.listed.get(*at)?.is {
+            Is::New(song) => Some(song),
+            _ => None,
+        });
+        change = Some((new.collect(), clicked == Some(1)));
+    }
+    if shown.is_empty() {
+        note(ui, t("settings.find.none_match", "No title has these words."));
+    }
+    song_rows(ui, "find choosing songs", SONG_ROW, height, shown.len(), |ui, at| {
+        let Some(Listed { title, is }) = shown.get(at).and_then(|at| source.listed.get(*at)) else { return };
+        let row = |note, ink, tick| SongRow { height: SONG_ROW, indent: 30.0, title, note, ink, tick };
+        match *is {
+            Is::New(song) => {
+                let ticked = !state.without.contains(&song);
+                let hint = t("quickhelp.find.song", "Brings the song in while it is ticked.");
+                if row("", TEXT_FAINT, Some((ticked, hint))).show(ui) {
+                    change = Some((vec![song], !ticked));
+                }
+            }
+            Is::Here => {
+                row(t("settings.find.song.here", "Already here"), TEXT_FAINT, None).show(ui);
+            }
+            Is::Twice => {
+                row(t("settings.find.song.twice", "Found twice, comes in once"), TEXT_FAINT, None).show(ui);
+            }
+            Is::Out(why) => {
+                row(crate::load::song_pair::no_words(why), CARE, None).show(ui);
+            }
+        }
+    });
+    if let Some((songs, ticked)) = change {
+        state.tick_songs(&songs, ticked);
+        // Songs ticked are to come in, so their source is ticked too.
+        if ticked && let Some(tick) = state.ticked.get_mut(choosing.source) {
+            *tick = true;
+        }
+    }
+    if clicked != Some(2) {
+        state.choosing = Some(choosing);
     }
 }
 
@@ -378,7 +701,7 @@ fn foot(ui: &mut egui::Ui, lead: &str, also: &[&str], keys: &[Key]) -> Option<us
 /// room it took when last laid out at this width, or the last row's until then (worked out when
 /// it comes into view). `can_tick`: as for [`source_row`]. The row clicked, if any.
 pub(crate) fn rows(ui: &mut egui::Ui, state: &mut Card, chosen: Option<&[usize]>, can_tick: bool) -> Option<usize> {
-    let Card { sources, ticked, heights, .. } = state;
+    let Card { sources, ticked, heights, without, lists, choosing, .. } = state;
     let width = ui.available_width();
     if heights.width != width {
         heights.width = width;
@@ -408,8 +731,23 @@ pub(crate) fn rows(ui: &mut egui::Ui, state: &mut Card, chosen: Option<&[usize]>
         let Some(source) = sources.get(at) else { continue };
         let tick = chosen.is_some() || ticked.get(at).copied().unwrap_or(false);
         let before = ui.cursor().min.y;
-        if source_row(ui, source, tick, can_tick) {
-            clicked = Some(at);
+        // How many of its new songs are ticked, said once some aren't.
+        let left = if without.is_empty() { 0 } else { source.new.iter().filter(|song| without.contains(song)).count() };
+        let lists_ticked = lists.iter().filter(|(source, _)| *source == at).count();
+        match source_row(ui, at, source, tick && left < source.fresh().max(1), can_tick, (left, lists_ticked)) {
+            Some(RowClick::Tick) => {
+                // Every one of its songs was unticked by itself: the row ticks them all again.
+                if left > 0 && left == source.fresh() {
+                    source.new.iter().for_each(|song| {
+                        without.remove(song);
+                    });
+                    ticked[at] = false;
+                }
+                clicked = Some(at);
+            }
+            Some(RowClick::Choose) => *choosing = Some(Choosing::of(at)),
+            Some(RowClick::ChooseLists) => *choosing = Some(Choosing::lists_of(at)),
+            None => {}
         }
         let height = ui.cursor().min.y - before;
         heights.heights[at] = Some(height);
@@ -427,13 +765,33 @@ const COUNTS_SHARE: f32 = 0.45;
 /// hover.
 const WHY_LINES: usize = 2;
 
+/// What was clicked of a source's row.
+enum RowClick {
+    /// The row, to tick or untick it.
+    Tick,
+    /// Choose Songs….
+    Choose,
+    /// Choose Playlists….
+    ChooseLists,
+}
+
 /// A row for a source found: its tick box, its name, what and where it is and how many songs,
 /// under them what the operator should know of it (in amber), and at its right how many are new
 /// and already here (in the fixed-width face), or that everything is here. Why one couldn't be
 /// read goes under its name instead, across the row, in amber, in two lines at most. One with
 /// nothing new, or that couldn't be read, is dimmed and can't be ticked. `can_tick`: the rows can
-/// be ticked now (once the search has ended). True when it was clicked to tick or untick it.
-fn source_row(ui: &mut egui::Ui, source: &Source, ticked: bool, can_tick: bool) -> bool {
+/// be ticked now (once the search has ended). A source of several songs has a key under its words,
+/// then, to choose among them, and beside it how many are ticked once some aren't (`left` of its
+/// new songs are unticked); one with playlists has another key under that, to choose among those, and
+/// how many are ticked. What was clicked, if anything.
+fn source_row(
+    ui: &mut egui::Ui,
+    at: usize,
+    source: &Source,
+    ticked: bool,
+    can_tick: bool,
+    (left, lists_ticked): (usize, usize),
+) -> Option<RowClick> {
     let width = ui.available_width();
     let usable = source.can_import();
     let clickable = can_tick && usable;
@@ -453,45 +811,85 @@ fn source_row(ui: &mut egui::Ui, source: &Source, ticked: bool, can_tick: bool) 
     let text_room = if beside { room - right_galley.size().x - 12.0 } else { room };
     let name_galley = parts::lines(ui, &name, semibold(13.5), name_ink, text_room, 18.0);
     let line_galley = parts::lines(ui, &line, FontId::proportional(12.0), TEXT_DIM, text_room, 16.0);
-    let caution_galley = source
-        .caution
-        .as_ref()
-        .map(|caution| parts::lines(ui, caution, FontId::proportional(12.0), CARE, text_room, 16.0));
+    let caution_galley =
+        source.notes().map(|caution| parts::lines(ui, &caution, FontId::proportional(12.0), CARE, text_room, 16.0));
     let caution_height = caution_galley.as_ref().map_or(0.0, |galley| 2.0 + galley.size().y);
     let words_height = name_galley.size().y + 2.0 + line_galley.size().y + caution_height;
     // Under the words: the design's 12 between them and a reason, 4 above counts.
     let under = if warn { 12.0 } else { 4.0 };
     let inner =
         if beside { words_height.max(right_galley.size().y) } else { words_height + under + right_galley.size().y };
+    // Each key with what it does, its hint, and what is said beside it.
+    let mut keys: Vec<(&str, RowClick, &str, String)> = Vec::new();
+    if can_tick && source.can_choose() {
+        let words = t("settings.find.choose_songs", "Choose Songs\u{2026}");
+        let hint = t("quickhelp.find.choose_songs", "Shows its songs, to tick the ones to bring in.");
+        let said = |ticked: usize| {
+            tf(
+                "settings.find.choosing",
+                "{n} of {all} new songs ticked",
+                &[("n", &crate::i18n::count(ticked as u64)), ("all", &crate::i18n::count(source.fresh() as u64))],
+            )
+        };
+        let said = if left > 0 { said(source.fresh().saturating_sub(left)) } else { String::new() };
+        keys.push((words, RowClick::Choose, hint, said));
+    }
+    if can_tick && !source.playlists.is_empty() {
+        let words = t("settings.find.choose_lists", "Choose Playlists\u{2026}");
+        let hint =
+            t("quickhelp.find.choose_lists", "Shows its playlists, to tick the ones to bring in with their songs.");
+        keys.push((
+            words,
+            RowClick::ChooseLists,
+            hint,
+            playlists_in::ticked_words(lists_ticked, source.playlists.len()),
+        ));
+    }
+    let choose_height: f32 = keys.iter().map(|(words, ..)| parts::key_size(ui, words).y + 8.0).sum();
     let sense = if clickable { Sense::click() } else { Sense::hover() };
-    let (place, response) = ui.allocate_exact_size(vec2(width, inner + 22.0), sense);
-    let response = response.full_name(hover_words(source));
+    let (place, response) = ui.allocate_exact_size(vec2(width, inner + choose_height + 22.0), sense);
+    // A row that can't be ticked does nothing, and only says where it is.
+    let hint = if clickable { t("quickhelp.find.source", "Brings its new songs in while it is ticked.") } else { "" };
+    let response = response.full_name_and_hint(hint, Some(&hover_words(source)));
     let painter = ui.painter();
     painter.hline(place.x_range(), place.min.y + 0.5, Stroke::new(1.0, LINE));
     let top = place.min.y + 11.0 + if beside { (inner - words_height) / 2.0 } else { 0.0 };
     // The tick box (a place that couldn't be looked in has none): beside the name and the line
     // under it when a reason for not being read is under them, else in the row's middle.
     if source.kind != Kind::Place {
-        let middle = if warn { top + words_height / 2.0 } else { place.center().y };
+        let middle = if warn { top + words_height / 2.0 } else { place.min.y + 11.0 + inner / 2.0 };
         let tick = Rect::from_center_size(pos2(place.min.x + 8.0, middle), vec2(16.0, 16.0));
         crate::songbooks::paint_tick_box(painter, tick, ticked && usable, !can_tick && usable, clickable);
     }
-    let left = place.min.x + 30.0;
+    let edge = place.min.x + 30.0;
     let name_height = name_galley.size().y;
     let line_height = line_galley.size().y;
-    painter.galley(pos2(left, top), name_galley, name_ink);
-    painter.galley(pos2(left, top + name_height + 2.0), line_galley, TEXT_DIM);
+    painter.galley(pos2(edge, top), name_galley, name_ink);
+    painter.galley(pos2(edge, top + name_height + 2.0), line_galley, TEXT_DIM);
     if let Some(caution) = caution_galley {
-        painter.galley(pos2(left, top + name_height + 2.0 + line_height + 2.0), caution, CARE);
+        painter.galley(pos2(edge, top + name_height + 2.0 + line_height + 2.0), caution, CARE);
     }
     let right_at: Pos2 = if beside {
-        pos2(place.max.x - right_galley.size().x, place.center().y - right_galley.size().y / 2.0)
+        pos2(place.max.x - right_galley.size().x, place.min.y + 11.0 + (inner - right_galley.size().y) / 2.0)
     } else {
-        pos2(left, top + words_height + under)
+        pos2(edge, top + words_height + under)
     };
     let right_ink = if warn { CARE } else { counts_ink };
     painter.galley(right_at, right_galley, right_ink);
-    clickable && response.clicked()
+    let mut key_top = place.min.y + 11.0 + inner + 8.0;
+    for (nth, (words, click, hint, said)) in keys.into_iter().enumerate() {
+        let key = Rect::from_min_size(pos2(edge, key_top), parts::key_size(ui, words));
+        key_top = key.max.y + 8.0;
+        if parts::key(ui, key, ui.scope_id().with(("find choose", at, nth)), words, false).hint(hint).clicked() {
+            return Some(click);
+        }
+        if !said.is_empty() {
+            let said = parts::words(ui, &said, FontId::proportional(12.0), TEXT_FAINT, 0.0, f32::INFINITY);
+            let at = pos2(key.max.x + 10.0, key.center().y - said.size().y / 2.0);
+            ui.painter().galley(at, said, TEXT_FAINT);
+        }
+    }
+    (clickable && response.clicked()).then_some(RowClick::Tick)
 }
 
 /// A row's hover: where it is; for one that couldn't be read, the whole reason first, lead-in and
@@ -502,7 +900,7 @@ fn hover_words(source: &Source) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::find_songs::{Brought, Ended, PlaceName, Read, Usual, Where};
     use crate::home::HomeState;
@@ -524,7 +922,11 @@ mod tests {
             twice: 0,
             why: None,
             caution: None,
+            said: Vec::new(),
             cloud: false,
+            listed: Vec::new(),
+            playlists: Vec::new(),
+            left: Vec::new(),
             new: (0..songs.saturating_sub(here) as u64).map(|n| n + songs as u64 * 1000).collect(),
         }
     }
@@ -588,6 +990,7 @@ mod tests {
                 left_out: 29,
                 twice: 4,
                 failed: false,
+                ..Brought::default()
             });
         }
         state
@@ -626,6 +1029,129 @@ mod tests {
         let mut state = state_in(Phase::Done);
         assert!(click(&mut state, "Find Again"));
         assert_eq!(state.find_songs.asks, [Ask::Find]);
+    }
+
+    /// The last import's line has its report behind Show Report, the names behind Show Names, and
+    /// Undo Import; nothing is there without a report, nor to undo once every song went.
+    #[test]
+    fn the_last_import_shows_its_report_and_asks_to_be_taken_back() {
+        for phase in [Phase::Before, Phase::Done] {
+            let mut state = state_in(phase);
+            assert!(!click(&mut state, "Show Report"), "no report yet");
+            let mut report = crate::import_report::tests::report();
+            state.find_songs.last.set(Some(report.clone()));
+            assert!(!click(&mut state, "Show Names"), "the names wait behind the report");
+            assert!(click(&mut state, "Undo Import"));
+            assert_eq!(state.find_songs.asks, [Ask::TakeBack(report.id)]);
+            assert!(click(&mut state, "Show Report"));
+            assert!(state.find_songs.last.open);
+            assert!(click(&mut state, "Show Names"));
+            assert_eq!(state.find_songs.last.names, Some(0), "the first count's");
+            // Every song went.
+            let ids: Vec<sp_model::Uuid> = report.songs.iter().map(|song| song.id).collect();
+            report.taken_back(5, &ids, Vec::new());
+            state.find_songs.last.set(Some(report));
+            state.find_songs.asks.clear();
+            click(&mut state, "Undo Import");
+            assert!(state.find_songs.asks.is_empty(), "the key is off");
+        }
+    }
+
+    /// A library of three new songs, one here, one twice and one that can't come.
+    pub(crate) fn library() -> Source {
+        let song = |title: &str, is| Listed { title: title.to_owned(), is };
+        Source {
+            twice: 1,
+            listed: vec![
+                song("Without Words", Is::Out(sp_model::NoWords::Missing)),
+                song("Harbour Song", Is::New(5000)),
+                song("Harbour Song", Is::Twice),
+                song("Morning Light", Is::Here),
+                song("River Song", Is::New(5001)),
+                song("Zion Hill", Is::New(5002)),
+            ],
+            new: vec![5000, 5001, 5002],
+            ..source("Worship Program", Kind::Database, (Usual::Documents, &["Worship Program"]), 5, 1)
+        }
+    }
+
+    /// The same library with two playlists.
+    pub(crate) fn library_with_playlists() -> Source {
+        let list = |name: &str, new: Vec<u64>, missing| playlists_in::Found {
+            list: Arc::new(sp_model::carried::CarriedPlaylist { name: name.to_owned(), ..Default::default() }),
+            new,
+            missing,
+        };
+        let playlists = vec![list("Sunday", vec![5001], 1), list("Evening", Vec::new(), 0)];
+        Source { playlists, ..library() }
+    }
+
+    #[test]
+    fn playlists_come_only_when_somebody_ticks_them() {
+        let mut state = state_in(Phase::Before);
+        state.find_songs.phase = Phase::Found;
+        state.find_songs.add(library_with_playlists());
+        state.find_songs.ticked[0] = false;
+        assert!(!state.find_songs.brings_any());
+        assert!(click(&mut state, "Choose Playlists\u{2026}"));
+        assert!(state.find_songs.choosing.as_ref().is_some_and(|choosing| choosing.lists));
+        assert!(click(&mut state, "Sunday"));
+        assert_eq!((state.find_songs.lists.len(), state.find_songs.new_ticked()), (1, 1), "with its new song");
+        assert!(click(&mut state, "Tick All"));
+        assert_eq!(state.find_songs.lists.len(), 2);
+        assert!(click(&mut state, "Untick All"));
+        assert!(!state.find_songs.brings_any());
+        assert!(click(&mut state, "Evening") && click(&mut state, "Done"));
+        assert!(state.find_songs.choosing.is_none() && state.find_songs.brings_any());
+        assert!(click(&mut state, "Import New Songs"));
+        assert_eq!(state.find_songs.asks, [Ask::Import], "a playlist alone is enough");
+    }
+
+    #[test]
+    fn the_songs_of_a_library_are_chosen_one_by_one() {
+        let mut state = state_in(Phase::Before);
+        state.find_songs.phase = Phase::Found;
+        state.find_songs.add(library());
+        assert_eq!(state.find_songs.new_ticked(), 3);
+        assert!(click(&mut state, "Choose Songs\u{2026}"));
+        assert!(state.find_songs.choosing.is_some());
+        assert!(click(&mut state, "River Song"));
+        assert_eq!((state.find_songs.new_ticked(), state.find_songs.without.len()), (2, 1));
+        assert!(click(&mut state, "River Song"));
+        assert_eq!(state.find_songs.new_ticked(), 3);
+        // One here already or that can't come has nothing to tick.
+        assert!(click(&mut state, "Morning Light"));
+        assert!(click(&mut state, "Without Words"));
+        assert_eq!(state.find_songs.new_ticked(), 3);
+        assert!(click(&mut state, "Untick All"));
+        assert_eq!(state.find_songs.new_ticked(), 0);
+        // Tick All ticks what the words looked for show.
+        state.find_songs.choosing.as_mut().unwrap().query = "hill".to_owned();
+        assert!(click(&mut state, "Tick All"));
+        assert_eq!((state.find_songs.new_ticked(), state.find_songs.without.contains(&5002)), (1, false));
+        assert!(click(&mut state, "Done"));
+        assert!(state.find_songs.choosing.is_none());
+        // Back at the rows, the source's own tick still takes it all out and in.
+        assert!(click(&mut state, "Worship Program"));
+        assert_eq!(state.find_songs.new_ticked(), 0);
+        assert!(click(&mut state, "Worship Program"));
+        assert_eq!(state.find_songs.new_ticked(), 1);
+        // With none of its songs left, its tick brings them all back.
+        state.find_songs.tick_songs(&[5000, 5001, 5002], false);
+        assert!(click(&mut state, "Worship Program"));
+        assert_eq!((state.find_songs.new_ticked(), state.find_songs.chosen()), (3, vec![0]));
+    }
+
+    #[test]
+    fn an_import_can_be_stopped_and_names_the_songs_left_out_at_its_end() {
+        let mut state = state_in(Phase::Importing);
+        assert!(click(&mut state, "Stop"));
+        assert_eq!(state.find_songs.asks, [Ask::Stop]);
+        let mut state = state_in(Phase::Done);
+        let out = (0..5000).map(|n| (format!("Song {n}"), sp_model::NoWords::Empty)).collect();
+        state.find_songs.brought.as_mut().unwrap().out = out;
+        assert!(click(&mut state, "Song 0"), "named, with why beside it");
+        assert!(!click(&mut state, "Song 4000"), "only the rows in view are drawn");
     }
 
     #[test]

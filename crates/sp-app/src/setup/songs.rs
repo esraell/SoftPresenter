@@ -18,7 +18,7 @@ use crate::studio::{CARD, CARE, PANEL, READY, TEXT, TEXT_DIM, TEXT_FAINT, semibo
 /// True when songs found on this computer are ticked to come in: the step's key then reads
 /// Bring In and Continue, and brings them in.
 pub fn bringing(state: &HomeState) -> bool {
-    state.find_songs.phase == Phase::Found && state.find_songs.new_ticked() > 0
+    state.find_songs.phase == Phase::Found && state.find_songs.brings_any()
 }
 
 /// The step was passed with its key: the songbooks ticked start downloading (and are what
@@ -77,6 +77,15 @@ pub fn coming_words(new: usize, again: bool) -> String {
         words.push_str(t("setup.songs.stay_out", "Songs already in your library stay out."));
     }
     words
+}
+
+/// The same, with the playlists ticked.
+fn coming_with_lists(new: usize, lists: usize, again: bool) -> String {
+    match (new, lists) {
+        (_, 0) => coming_words(new, again),
+        (0, _) => crate::playlists_in::coming_words(lists),
+        _ => format!("{} {}", coming_words(new, again), crate::playlists_in::coming_words(lists)),
+    }
 }
 
 /// What the card says a Mac will ask when it looks.
@@ -153,7 +162,11 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
         ui,
         t("setup.songs.here", "Already on this computer"),
         // The line goes once there are results: the rows say what they are.
-        if found { "" } else { t("setup.songs.here.about", "Song libraries, SoftProjector songbooks and song files") },
+        if found {
+            ""
+        } else {
+            t("setup.songs.here.about", "Song libraries, EasyWorship and SoftProjector songs, and song files")
+        },
     );
     // The rows scroll inside the card, above the line that says what comes in.
     let list = |ui: &mut egui::Ui, below: f32| (inside.max.y - ui.cursor().min.y - below).max(60.0);
@@ -233,6 +246,13 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 }
             });
         }
+        Phase::Found if card.choosing.is_some() => {
+            // Over the songs: the source's name, the keys and the field; under them, the line.
+            let height = list(ui, 118.0 + 8.0 + 2.0 * 17.0);
+            find_card::choose_songs(ui, card, height);
+            ui.add_space(8.0);
+            super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
+        }
         Phase::Found => {
             // Two lines' room for the line under the rows, in every language.
             let height = list(ui, 8.0 + 2.0 * 17.0);
@@ -248,7 +268,7 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                     }
                 });
             ui.add_space(8.0);
-            super::small(ui, &coming_words(card.new_ticked(), setup.again()), 2);
+            super::small(ui, &coming_with_lists(card.new_ticked(), card.lists.len(), setup.again()), 2);
         }
         Phase::Importing => {
             let percent = (card.progress.clamp(0.0, 1.0) * 100.0).floor() as u64;
@@ -260,7 +280,9 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 "Bringing in {n} songs\u{2026} {percent}",
                 &[("percent", &percent)],
             );
-            find_card::progress_line(ui, &words, None);
+            if find_card::progress_line(ui, &words, Some(t("settings.find.stop", "Stop"))) {
+                card.asks.push(Ask::Stop);
+            }
             let chosen = card.chosen();
             let height = list(ui, 0.0);
             egui::ScrollArea::vertical().id_salt("setup songs found").max_height(height).show(ui, |ui| {
@@ -273,6 +295,8 @@ fn already_here(ui: &mut egui::Ui, setup: &mut Setup, state: &mut HomeState, env
                 let said = brought_words(brought).concat();
                 super::words(ui, &said, FontId::proportional(12.5), TEXT_DIM, 18.0, 1);
                 ui.add_space(10.0);
+                let height = list(ui, 52.0);
+                find_card::left_out_rows(ui, &brought.out, height);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;

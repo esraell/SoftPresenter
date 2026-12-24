@@ -606,6 +606,16 @@ fn refused<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, Stri
     }
 }
 
+/// Why nothing is painted with a lost device: another takes its place.
+fn the_loss() -> PaintError {
+    PaintError::NotNow("the graphics device was lost".to_owned())
+}
+
+/// An error where the app knows by now that the device is lost.
+fn not_lost() -> Result<(), PaintError> {
+    if crate::device_lost() { Err(the_loss()) } else { Ok(()) }
+}
+
 /// A graphics error's lines as one, for a message and the log.
 fn one_line(error: &str) -> String {
     error.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1250,11 +1260,17 @@ impl Painter {
         width: u32,
         height: u32,
     ) -> Result<(), PaintError> {
+        // A lost device refuses nothing: it gives back things that can't be used, and each use of
+        // one is an error. So each step looks whether it is still there.
+        not_lost()?;
         if self.to_colours.is_none() {
             // A pipeline the graphics refuse is said, by its label, and not kept.
-            self.to_colours = Some(refused(device, || ToColours::new(device)).map_err(PaintError::Failed)?);
+            let made = refused(device, || ToColours::new(device)).map_err(PaintError::Failed)?;
+            not_lost()?;
+            self.to_colours = Some(made);
         }
         let Some(moving) = self.moving_picture(device, width, height, PixelOrder::Rgba) else { return Ok(()) };
+        not_lost()?;
         let (cw, ch) = YuvPlanes::chroma_size(width, height);
         let (luma, chroma) = (vec![16u8; width as usize * height as usize], vec![128u8; cw as usize * ch as usize * 2]);
         // Warm the layout used for most FFmpeg videos on this platform.
@@ -1392,7 +1408,7 @@ impl Painter {
         base_color: Color,
     ) -> Result<(), PaintError> {
         crate::unless_lost(|| self.paint_now(device, queue, scene, target, w, h, base_color))
-            .unwrap_or_else(|| Err(PaintError::NotNow("the graphics device was lost".to_owned())))
+            .unwrap_or_else(|| Err(the_loss()))
     }
 
     #[allow(clippy::too_many_arguments)]

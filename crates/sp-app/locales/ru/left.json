@@ -94,7 +94,6 @@
   "left.song.delete_from_library": "Удалить из библиотеки…",
   "left.song_picker.search": "Поиск в библиотеке",
   "left.song_picker.in_playlist": "В этом списке",
-  "left.song_picker.none": "Ни в одном названии этого нет.",
   "left.song.no_slide_on": "В этой презентации нет включённых слайдов",
   "left.item.song": "Презентация",
   "left.item.announce.hint": "Сама идёт по кругу поверх слайдов, пока её не уберут",

@@ -3,8 +3,10 @@
 //! import's own reasons ([`Why`]). The window says them in its language; `sp` and the log keep
 //! the English ([`Why::english`], and `i18n::english_of` for a sentence already said).
 
+use super::song_pair::no_words;
 use crate::i18n::{Language, t, tf, tn, with_language};
-use sp_model::{Damage, Reason};
+use sp_model::carried::{NotRead, Said};
+use sp_model::{Damage, NoWords, Reason};
 
 /// Why a file of many songs gave none, or a place couldn't be looked in, kept as what it is
 /// until it is said, so the window says it in the language set and `sp` in English.
@@ -14,6 +16,8 @@ pub enum Why {
     NotSongbook,
     /// A songbook with no songs in it.
     NoSongs,
+    /// A folder none of whose song files, this many, can be read.
+    NoneRead(usize),
     /// A zip with no songbook in it SoftPresenter can read.
     NoSongbookInZip,
     /// A songbook in a zip that unpacks to more than any.
@@ -24,6 +28,10 @@ pub enum Why {
     NotAllowed,
     /// The system couldn't open the file or look in the place: its own words.
     System(String),
+    /// The program the file belongs to has it open, with changes not in it yet.
+    OpenElsewhere,
+    /// A library kept in two files side by side, without the other one.
+    OtherFileMissing,
     /// What the songbook's reader said.
     Reader(Reason),
 }
@@ -37,6 +45,13 @@ impl Why {
                     .to_owned()
             }
             Why::NoSongs => t("notices.import.why.no_songs", "it has no songs in it").to_owned(),
+            Why::NoneRead(files) => tn(
+                "notices.import.why.none_read",
+                *files as u64,
+                "its {n} song file has nothing SoftPresenter can bring in",
+                "none of its {n} song files has anything SoftPresenter can bring in",
+                &[],
+            ),
             Why::NoSongbookInZip => t(
                 "notices.import.why.zip_no_songbook",
                 "it has no SoftProjector songbook in it that SoftPresenter can read",
@@ -50,6 +65,16 @@ impl Why {
             )
             .to_owned(),
             Why::NotAllowed => t("settings.find.denied", "SoftPresenter isn\u{2019}t allowed to look there").to_owned(),
+            Why::OpenElsewhere => t(
+                "notices.import.why.open_elsewhere",
+                "it is open in EasyWorship, or was when it was copied. Close EasyWorship first, then try again",
+            )
+            .to_owned(),
+            Why::OtherFileMissing => t(
+                "notices.import.why.other_file_missing",
+                "its songs are in two files, Songs.db and SongWords.db, and the other one isn't beside it",
+            )
+            .to_owned(),
             Why::System(said) => said.clone(),
             Why::Reader(reason) => words(reason),
         }
@@ -134,6 +159,11 @@ pub fn words(reason: &Reason) -> String {
         Reason::TooManyColumns => {
             fixed(t("notices.import.reason.too_many_columns", "it has more columns than any table"))
         }
+        Reason::NotOlderLibrary => {
+            fixed(t("notices.import.reason.not_older_library", "it isn't a song library SoftPresenter can read"))
+        }
+        Reason::OlderDamaged => fixed(t("notices.import.reason.older_damaged", "the library is damaged or cut short")),
+        Reason::Password => fixed(t("notices.import.reason.password", "it is protected with a password")),
         Reason::XmlSongbook => fixed(t(
             "notices.import.reason.xml_songbook",
             "it is a songbook saved as XML, which SoftPresenter doesn't read yet",
@@ -149,6 +179,13 @@ pub fn words(reason: &Reason) -> String {
         Reason::DocumentDamaged => {
             fixed(t("notices.import.reason.document_damaged", "the file is damaged or isn't a song document"))
         }
+        Reason::PlaylistsTooLarge => {
+            fixed(t("notices.import.reason.playlists_too_large", "the file is too large to be playlists"))
+        }
+        Reason::NewerPlaylists => fixed(t(
+            "notices.import.reason.newer_playlists",
+            "it was saved by a newer version of its program, whose playlists SoftPresenter can't read yet",
+        )),
         Reason::NoSlides => {
             fixed(t("notices.import.reason.no_slides", "it has no slides in it, or isn't a song document"))
         }
@@ -224,6 +261,31 @@ fn damage_words(damage: Damage) -> String {
         }
         Damage::TableOutsideFile => {
             t("notices.import.damage.table_outside_file", "a table starts on a page the file doesn't have").to_owned()
+        }
+    }
+}
+
+/// What a reader says of a whole library, in the language set: a whole sentence, without its end.
+pub fn said_words(said: &Said) -> String {
+    match said {
+        Said::UnsureLetters { songs, example } => tn(
+            "notices.import.said.unsure_letters",
+            *songs as u64,
+            "It doesn\u{2019}t say which alphabet {n} of its songs is written in. That one reads \u{201c}{example}\u{201d}: check that it is right",
+            "It doesn\u{2019}t say which alphabet {n} of its songs are written in. One of them reads \u{201c}{example}\u{201d}: check that they are right",
+            &[("example", example)],
+        ),
+        Said::PlaylistsUnread { file, why } => {
+            let why = match why {
+                NotRead::Missing => t("notices.import.said.no_file", "there is no such file").to_owned(),
+                NotRead::InCloud => no_words(NoWords::InCloud).to_owned(),
+                NotRead::Reader(reason) => words(reason),
+            };
+            tf(
+                "notices.import.said.playlists_unread",
+                "Its playlists couldn\u{2019}t be read: {file} ({why})",
+                &[("file", file), ("why", &why)],
+            )
         }
     }
 }
@@ -313,9 +375,17 @@ mod tests {
 
     #[test]
     fn the_imports_own_reasons_are_said_in_the_language_set_and_in_english_for_sp() {
-        for why in
-            [Why::NotSongbook, Why::NoSongs, Why::NoSongbookInZip, Why::ZipTooMuch, Why::ZipDamaged, Why::NotAllowed]
-        {
+        for why in [
+            Why::NotSongbook,
+            Why::NoSongs,
+            Why::NoneRead(3),
+            Why::NoSongbookInZip,
+            Why::ZipTooMuch,
+            Why::ZipDamaged,
+            Why::NotAllowed,
+            Why::OpenElsewhere,
+            Why::OtherFileMissing,
+        ] {
             let english = why.english();
             for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
                 let said = with_language(language, || why.words());

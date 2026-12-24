@@ -75,7 +75,9 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
     the app already hears from them. A camera the computer hasn't asked about yet is said now, with
     **Ask Now**, so the question doesn't come during the service;
   - the words: that they fit on every slide, in the look of each audience screen with a theme of its
-    own and on the stage screens too, and that their fonts are on this computer;
+    own and on the stage screens too, and that their fonts are on this computer. A long Bible passage
+    is looked at in the slides it is split into; one that still doesn't fit has its key go to the
+    theme, or to the Stage tab, as its words aren't to be shortened;
   - that it can save, room on the disk, and unread warnings.
 
   Next, Clear and the other keys that run the show work while its window is open, and so does the
@@ -553,11 +555,32 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   name gives (so importing both brings each song once). A songbook saved as XML
   is not read yet, and says so. SoftProjector's Bible files (`.spb`) install as other Bible
   files do (see the Bible page).
+- **Bringing songs across from EasyWorship**, which keeps them in `Songs.db` and `SongWords.db`
+  (6 and later) or in `Songs.DB` and `Songs.MB` (2009 and older). The
+  two files are one library, side by side in the program's data folder. Import files, a drop, a folder
+  chosen, Find songs on this computer and `sp song import` all take them, by either file. Each song
+  comes with its title, author, copyright, slides and parts. A part keeps its name, in any language,
+  and one the person made up ("Vamp") stays as they wrote it. Two languages on a slide go to
+  its two text boxes, by the import's own rule, and a part written out again word for word gives
+  an "As sung" arrangement; so does a part's name with nothing under it, where the part was written
+  out before. A name with no words of its own ("Interlude") is left out, and which song it was in is
+  said. The song's number comes along where the program says it is the CCLI's, or else only where it
+  looks like one (5 to 8 digits) and the two fields that may hold it don't disagree. Both files are only read, whole, into memory, never
+  locked or changed, and nothing is left beside them. While version 6 or later has them open with
+  changes waiting, or they change as they are read, nothing comes in, and it says to close
+  EasyWorship first. Version 2009 and older leave no such sign, so close them before an import. A song that can't come (no words, empty words, letters it can't read) is named with why.
+  A library of 2009 or older mostly doesn't say which alphabet its songs are in. Songs with letters
+  outside English are then read by their look, each by itself, and the import says how many there
+  were; Find songs also shows a line of one to check. No library of that age in an alphabet other
+  than the Latin one has been tried yet. Files that are damaged or made to do harm are refused, or read within limits:
+  256 MB a file, 200,000 songs, 2 MB of words and 2,000 slides a song. This is shown with files made for
+  the tests, two of them by SQLite itself.
 - **Finding the songs already on this computer.** Settings › Song files › Find songs on this
   computer looks, at any time, for what the song import reads: SoftProjector's songbooks
   (`.sps`, zipped or not) and its database `spData.sqlite` (where SoftProjector keeps it on each
   system: beside its program, its VirtualStore copy or ProgramData on Windows, inside the app on
-  a Mac), folders of `.pro` song documents (a library), and folders of song files (ChordPro and
+  a Mac), EasyWorship's libraries (above; on Windows also in Public Documents),
+  folders of `.pro` song documents (a library), and folders of song files (ChordPro and
   lyric files, SoftPresenter's own, and `.txt` whose words name a song's parts). It looks in
   Documents, Downloads, Desktop and SoftProjector's folder, and in any folder added with Choose
   a Folder… (Search Another Folder… once a search has found nothing), on a thread of its own.
@@ -599,17 +622,54 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   place the computer won't let it look in is a row saying so. Import New Songs keeps its words
   and its size whatever is ticked: the line beside it says how many new songs come in, or to
   tick what to bring in, in room for two lines, so nothing moves as rows are ticked. Nothing
-  comes in until Import:
+  comes in until Import. A source with more than one song has Choose Songs… under its line: its songs by
+  title, those that can't come first, each new one with a tick, the others saying why not ("Already
+  here", "Found twice, comes in once", "its words are empty"), with a field to search the titles,
+  how many are ticked, Tick All and Untick All (of the songs shown) and Done. A song unticked stays
+  out of every source it is in. A library with playlists has Choose Playlists… too, none of them
+  ticked: each with the folders it is in there, its day, how many items it has and how many of its
+  songs come. One ticked comes in with its songs, ticked or not, as a new playlist after
+  the others, never in place of one of the same name ("Sunday (2)"); the playlist in front stays in
+  front. An item that can't come (a song that isn't there, a picture, a passage) keeps its place as
+  a placeholder with its name, and the report counts and names it, as it does a song found by the
+  name of its file only, and one with an order of its own there. ProPresenter's folder (up to version 21, or a copy of
+  it) is found as one such library, told by its folders Libraries and Playlists: the songs of each
+  folder in Libraries still go into a library of that name, with their pictures and videos, and its
+  playlists are read from the one file `Playlists/Library`. When that file isn't there, can't be
+  read or is only in the cloud, the row says so and the songs come all the same. Then
   each ticked source then comes in through the import's own path, as a library of its name with
   only its new songs (a song already here stays where it is), read on a thread of its own and
   taken in a few milliseconds at a time, with a bar, so neither the window nor the screens wait
   (a search or an import whose thread goes wrong ends as failed, keeps what it had, and says so;
   the card lays out only the rows in view, so 200,000 found draw in a few milliseconds);
-  a notice and the card say how many came in, from which, and how many were left out. Two ticked
+  a notice and the card say how many came in, from which, and how many were left out, and the
+  card lists each song that could not come in, with why. Stop, while songs come in, keeps those in
+  and brings no more. Two ticked
   copies of one songbook count their songs once, and so does a source with a song twice in it
   ("2 new · 1 found twice"); what came in says those came in once ("7 found in more than one
   place came in once"), never that they were in the library already. `sp songs find [--in FOLDER]…` lists the same,
   numbered, and `sp songs find --import N…|NAME` brings them in (at the computer only).
+  A song file that can't be read is said under its folder's row ("2 more song files here couldn't be
+  read, so they won't come in"), and a folder of song documents with nothing in any of them is a row saying that.
+- **The report of an import, and Undo Import.** Each import from Find songs on this computer leaves
+  a report, on the same card: "23 December 2026, 9:12 PM: 214 songs came in." with Show Report and
+  Undo Import, there again after a restart. The report gives counts first: what came in; what came
+  in but not all of it (a picture that isn't on this computer or couldn't be copied, slides marked
+  Check, parts without words); what stayed behind, by kind ("timers (3)") and in how many songs;
+  what could not come in; the files that had a problem. Show Names lists the songs of a count, with
+  what is said of each. The newest five are kept, in the data folder's Imports folder, never in the log.
+  Undo Import, or Undo right after the import, takes out the playlists it made that nobody changed
+  (never the one in front), and the songs that are as they came, their
+  files, and a library the import made once it is empty. A song changed since, open, on the
+  screens, in a playlist or another library, or played by a macro or a slide stays, and the report
+  names it with why; nothing on the screens changes, and Redo puts the others back. Its pictures and videos stay in the media
+  bin. Files dropped on the window, File › Import and song packs leave no report. `sp songs find
+  --report` and `--undo` do the same (`import_report.rs`, `import_report_cli.rs`).
+  Songs in an older ProPresenter library say so when a newer one is on the computer, since an upgrade
+  to version 22 leaves the old folder where it was; when it isn't certain which of two is in use,
+  they say to make sure; for version 22, which SoftPresenter can't
+  read, they say to export it to a folder first. `sp songs find` lists every such library with its
+  kind, when it was last changed and how much is in it (`which_library.rs`). It opens no file.
 - **Bringing a library across from ProPresenter 7.** Import Folder… (in the chooser under the
   left column's name, and File › Import Folder… on a Mac) opens its Libraries folder. Choose one
   library or the folder of all of them. Each folder becomes a library of the same name. Each song is named as its file is ("12 - Amazing Grace", hymn
@@ -621,11 +681,16 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   [cli.md](cli.md#tidying-the-library)). Each song keeps its groups, slides, arrangements (and the one
   chosen), slide labels and notes, slides switched off, and its copyright details. A slide's
   text box in the largest type becomes the words, the next the translation, and a line such as
-  "Psalm 133:3" the reference. `.pro` files can also be dropped on the window or given to
+  "Psalm 133:3" the reference. Any other text box with words stays a box of its own, at its place and
+  in its size of type, whatever the theme, and the slide is marked Check, saying why (a line that
+  stands on slide after slide, on the first of them). A second reference, and a box that only repeats the
+  words, stay out. A group keeps the colour it had, unless that is a red, which here means "on screen
+  now": then it has the colour its name has. `.pro` files can also be dropped on the window or given to
   `sp song import`. Each slide also brings what the program that made it shows on it: the
   picture or video behind it goes into the media bin and the slide shows it (a video set to loop
   keeps looping), and a box filled with a picture or video, or a web page (https only), keeps
-  its place and size under the words, scaled to SoftPresenter's slide. A document with no words
+  its place and size under the words, scaled to SoftPresenter's slide. A slide's second picture comes
+  in as a box over the whole slide, under the words, and the slide is marked Check. A document with no words
   (a sermon's or a children's programme's slides of pictures and videos) comes in as a
   presentation of its slides, in its order and groups. Each file is looked for where the
   document says it is: at its address, under the program's own folder (the one its libraries
@@ -636,7 +701,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   (a long video, which would hold the window up while it copied), or with no room for it, is
   shown from where it is, and so is every file after an import has copied 1 GB, and the notice
   says so. A document makes at most 2,000 slides. A live camera or a timer can't come across, and the notice says
-  how many slides showed one. A document that is empty says so ("Spare.pro is empty: it has no
+  how many slides showed one. Everything else a document holds that doesn't come across is counted by
+  kind and named in the log (chords, sounds, further videos, timelines, macros, hot keys, slides that go
+  on by themselves, looks, slides and boxes past the most read, and anything the reader doesn't know);
+  no window lists it yet. A document that is empty says so ("Spare.pro is empty: it has no
   slides."; "…its slides have nothing on them"), and the log counts empty files apart. A library
   of 4,372 songs comes across in about a third of a second.
 - **Song bundles from ProPresenter 7** (`.proBundle`, one song or several, with their pictures
@@ -788,7 +856,11 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   after Е, І and Ї after И, Ñ after N, a letter with an accent with the same letter without),
   **New presentation** and a filter. The filter, the find box and `sp search` compare words folded:
   case, ё and е, accents and punctuation make no difference (jesus finds Jesús, еще finds ещё),
-  while й, ї, є, і and ґ stay letters of their own. **A number typed finds that hymn first**
+  while й, ї, є, і and ґ stay letters of their own. The filter of a library and the find box look for
+  every word typed, in any order, in a song's title and its words, over the end of a line too, and so
+  do the pickers of one song (A Presentation, Fill from the Library, Real song), with a line of its words;
+  the filter lists those found by their titles first, then those found by their words, whose line shows
+  with the pointer on them. In a playlist the filter looks at the items' titles only. **A number typed finds that hymn first**
   (only digits, with a "." or ")" after them allowed): a song's number is the one its title
   starts with ("105. The first Noel", "105 The first Noel": digits, then ".", ")", "-", ":" or a
   space; never its CCLI number). The filter, the find box, a placeholder's Fill from the
@@ -1857,9 +1929,10 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
 - **The window** is three round panels on a dark window: the left column, the middle, and a
   right column (the same in the Service and Bible views; in the Edit view the inspector alone).
   Along the top: the views (Service, Bible, Edit), a
-  find box (press `/`, or Command-F: it finds songs by title and then each slide whose words
-  have what is typed, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), a slide picked being brought into view and
-  ringed in ink for a moment, a Bible passage when a reference is typed (named and quoted in the language it was
+  find box (press `/`, or Command-F: it finds songs that have every word typed, in any order and
+  over a line's end, each song once: by title first, with its first line under it, then by its words,
+  with the line found, a hymn's number typed finding that song first (see the library above), tagged with its group ("Song · Chorus"), its slide being brought into view and
+  ringed in ink for a moment once picked, a Bible passage when a reference is typed (named and quoted in the language it was
   typed in), songs of the song catalog's songbooks after the library's in a development build
   (see the song catalog), and verses that hold the words, from the Bibles in use written in the words'
   alphabet, each saying which Bible it is from ("Bible · KJV"); each result has a small mark at its left, so songs and the Bible read apart at a glance: a note in the libraries' lilac for songs, with its tag in lilac too, and an open book in ink for the Bible, with its tag dim so its title reads first (slides the app makes, Bible passages and live captions, have an ink dot too; only the playlist's blue and the libraries' lilac mark a kind by colour); Return opens what is picked without putting anything on the screens,
@@ -2317,6 +2390,18 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   None), the box its verse goes in and the box its reference goes in, with its licence and ×
   to take it off; + Another translation adds one (up to four), Manage Bibles… opens the Bibles
   window, and Done folds them again. The app remembers which.
+- A passage too long for its slide is split where its words fit, measured with the Bible template
+  they are drawn with, and never set smaller than 70% of the size the template gives them (or than
+  its smallest size, when that is larger). Verses are kept whole while they fit; a verse too long
+  for one slide goes on over the next, cut at the end of a sentence, else at a comma, else between
+  two words. Two languages are cut into as many parts, so they stay side by side, and each slide
+  names its own verses. Next, a clicker, a phone and `sp` go through the parts one by one. Another
+  theme splits the passage again, as does a change to its Bible template once it rests; the slide on
+  screen keeps its words, and Next goes on from it. The whole passage on slides of several verses
+  isn't split again until it is off the screens. The split goes by the main theme's usual Bible
+  template only: a theme version, or a screen with a theme of its own, may still be too small for a
+  slide. A slide whose words still don't fit has a "!" on its picture, and in place of its dot in
+  the slides' two lists; pointed at, it says what to do.
 - Options opens a panel: what each slide shows (one verse, or the whole passage), verse numbers,
   the translation's name, where the reference goes (on every slide, the whole passage on every
   slide or the last, or none) and the theme, beside a preview of the first and last slides that

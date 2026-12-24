@@ -877,12 +877,18 @@ struct Line {
     words_height: f32,
     top: f32,
     height: f32,
-    /// Its slide, when the slides made for the passage have one: the place of its verse among
-    /// those they were made from (its chapter's, with a slide a verse), or the passage's one
-    /// slide when the passage is one slide.
-    slide: Option<usize>,
+    /// Its slides, when those made for the passage have it: usually one, several when it is too
+    /// long for one, and one it shares with other verses when the passage isn't a slide a verse.
+    slide: Option<std::ops::Range<usize>>,
     /// Part of the passage asked for: lit.
     asked: bool,
+}
+
+impl Line {
+    /// Whether that slide has this verse, or a part of it.
+    fn has(&self, slide: usize) -> bool {
+        self.slide.as_ref().is_some_and(|slides| slides.contains(&slide))
+    }
 }
 
 /// What the page was laid out from, so it is laid out again only when one of them changes.
@@ -890,6 +896,7 @@ struct Line {
 struct Made {
     shown: String,
     deck: String,
+    verses: Vec<(VerseRef, usize)>,
     choices: String,
     bibles: (usize, Option<usize>),
     width: i32,
@@ -970,6 +977,7 @@ fn lay_out(ui: &egui::Ui, page: &mut BiblePage, width: f32) {
     let made = Made {
         shown: page.shown.clone(),
         deck: held.deck.clone(),
+        verses: held.verses.clone(),
         choices: page.choices(),
         bibles,
         width: width.round() as i32,
@@ -1003,14 +1011,11 @@ fn lay_out(ui: &egui::Ui, page: &mut BiblePage, width: f32) {
             (reader.clone(), whole)
         };
         chapter = Some((whole.start.book, whole.start.chapter));
-        // The verses the slides were made from, as `build_passage` makes them: the chapter's
-        // round the passage (see `bible::page_deck`), or the passage's own.
-        let deck = Some(&held)
-            .filter(|held| held.passage == page.shown)
-            .and_then(|held| sp_bible::parse_reference_in(&held.deck, &lead.info.language).ok())
-            .unwrap_or(range);
-        let places: Vec<VerseRef> = lead.verses(deck).into_iter().map(|(place, _)| place).collect();
-        slides = if break_on { places.len() } else { usize::from(!places.is_empty()) };
+        // The verses the slides were made from (the chapter's round the passage, or the
+        // passage's own: see `bible::page_deck`) and where each one's slides are among them.
+        let held = Some(&held).filter(|held| held.passage == page.shown && !held.verses.is_empty());
+        let places = held.map_or(&[][..], |held| held.verses.as_slice());
+        slides = held.map_or(0, |held| held.count);
         let text_width = page_text_width(width);
         let number = ui.fonts_mut(|fonts| fonts.layout_no_wrap("0".to_owned(), fixed_semibold(12.0), TEXT)).size().y;
         for (verse, words) in numbered_by.verses(whole) {
@@ -1039,11 +1044,11 @@ fn lay_out(ui: &egui::Ui, page: &mut BiblePage, width: f32) {
                 .as_ref()
                 .map_or(0.0, |under| 3.0 + page_text(ui, under, true, text_width, under_note.as_deref()).size().y);
             let height = 2.0 * PAD_Y + (words_height + under_height).max(number + 7.0);
-            let slide = if break_on {
-                places.iter().position(|place| *place == at_lead)
-            } else {
-                places.contains(&at_lead).then_some(0)
-            };
+            // Its slides: up to the first of the next verse that begins on another slide.
+            let slide = places.iter().find(|(place, _)| *place == at_lead).map(|(_, first)| {
+                let next = places.iter().map(|(_, slide)| *slide).find(|slide| slide > first);
+                *first..next.unwrap_or(slides)
+            });
             let asked = range.start <= at_lead && at_lead <= range.end;
             lines.push(Line {
                 verse,
@@ -1165,7 +1170,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
         lines
             .iter()
             .find(|line| target_verse == Some(line.lead))
-            .or_else(|| lines.iter().find(|line| target_slide.is_some() && line.slide == target_slide))
+            .or_else(|| lines.iter().find(|line| target_slide.is_some_and(|slide| line.has(slide))))
             .or_else(|| lines.iter().find(|line| line.asked))
     } else {
         None
@@ -1196,7 +1201,7 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
             let response = ui.interact(rect, egui::Id::unique(("bible page verse", line.verse.verse)), Sense::click());
             let in_passage = line.asked;
             let is_live = on_screen.is_some_and(|range| range.start <= line.lead && line.lead <= range.end);
-            let is_picked = picked.is_some() && line.slide.is_some() && line.slide == picked;
+            let is_picked = picked.is_some_and(|picked| line.has(picked));
             if is_live {
                 painter.rect_filled(rect, 10.0, TALLY.gamma_multiply(0.2));
             } else if is_picked {
@@ -1232,7 +1237,12 @@ pub fn page_view(ui: &mut egui::Ui, show: &Show, state: &mut HomeState, commands
                 painter.galley(pos2(text_left, y), page_text(ui, under, true, text_width, note), under_ink);
             }
             if response.clicked() {
-                clicked = Some((line.verse, line.slide, response.double_clicked(), response.id));
+                clicked = Some((
+                    line.verse,
+                    line.slide.as_ref().map(|slides| slides.start),
+                    response.double_clicked(),
+                    response.id,
+                ));
             }
         }
         // A verse just put on screen is also kept in sight.
@@ -1474,8 +1484,8 @@ pub(crate) fn found_picked(show: &Show, state: &mut HomeState, picked: Option<Op
                 // The verse alone is the passage, its first verse picked; its whole chapter, the
                 // verse picked in it.
                 let slide = match (chapter, &lead, verse) {
-                    (true, Some(lead), Some(verse)) if state.bible.options.break_on_new_verse => {
-                        crate::bible::in_its_chapter(lead, verse).1
+                    (true, Some(_), Some(verse)) if state.bible.options.break_on_new_verse => {
+                        state.bible.first_slide_of(verse).unwrap_or(0)
                     }
                     _ => state.bible.passage_slides().start,
                 };
@@ -1680,7 +1690,14 @@ mod tests {
             reference: Some(sp_model::Role::reference()),
         }];
         let options = crate::bible::BibleOptions { display_translation: true, ..Default::default() };
-        let passage = crate::bible::build_passage("John 3:16-17", &rows, &options, None).unwrap();
+        let passage = crate::bible::build_passage(
+            "John 3:16-17",
+            &rows,
+            &options,
+            None,
+            &mut crate::passage_split::Asking::nothing(),
+        )
+        .unwrap();
         let (group, _) = passage.slide(1).unwrap();
         assert_eq!(group.name, "John 3:17 (KJV)");
         let range = sp_bible::parse_reference_in(verses_named(&group.name), "en").unwrap();

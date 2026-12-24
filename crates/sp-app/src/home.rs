@@ -17,7 +17,9 @@ use crate::displays::DisplayInfo;
 use crate::editor::EditDraft;
 use crate::i18n::{t, tf, tk, tn, ts};
 use crate::key_table::KeyAction;
+use crate::passage_split::{Asking, Splits};
 use crate::screens::{Kind, Output, Screen};
+use crate::song_search::{ListFinder, SongMatch, SongMatches, SongWords};
 
 use crate::icons::{self, Icon};
 use crate::quick_help::Hint;
@@ -642,6 +644,10 @@ pub struct HomeState {
     /// picked out with the arrow keys.
     pub library_search: Option<(String, usize)>,
     pub song_finder: SongFinder,
+    /// The picker of one song (Add to playlist, Fill from the Library, Real song).
+    pub song_picker: SongPicker,
+    /// The song list in the left column, through its Filter.
+    pub song_lists: ListFinder,
     pub find_results: FindResults,
     pub find_return: Option<FindReturn>,
     /// The search is open but its box has given the keyboard back (a result was dropped in the
@@ -1169,7 +1175,91 @@ pub struct Held {
     /// first translation names it; and that numbering.
     pub kept: String,
     pub numbering: Option<sp_bible::Numbering>,
+    /// Each verse of the slides made, as the first translation numbers it, and the place of its
+    /// first slide: a verse too long for one slide has several.
+    pub verses: Vec<(sp_bible::VerseRef, usize)>,
+    /// How the first translation numbers them.
+    pub numbers: Option<sp_bible::Numbering>,
+    /// How many slides were made.
+    pub count: usize,
 }
+
+impl Held {
+    /// How far each slide brings the reading: its last verse, and how many of that verse's parts
+    /// (of how many) have been shown by then.
+    fn reaches(&self) -> Vec<(sp_bible::VerseRef, usize, usize)> {
+        let mut reaches = Vec::with_capacity(self.count);
+        let mut rest = self.verses.as_slice();
+        while let Some((_, first)) = rest.first() {
+            let here = rest.iter().take_while(|(_, slide)| slide == first).count();
+            let (group, after) = rest.split_at(here);
+            let parts = after.first().map_or(self.count, |(_, slide)| *slide).saturating_sub(*first);
+            if let Some((last, _)) = group.last() {
+                reaches.extend((1..=parts).map(|part| (*last, part, parts)));
+            }
+            rest = after;
+        }
+        reaches
+    }
+
+    /// The slide of `now`, the same verses made another way (other options, another translation, a
+    /// split since known), after which Next shows what comes after `slide` here: none of it
+    /// skipped, however the two are split. `None` for other verses, or when the verse of `slide`
+    /// isn't among those asked for now.
+    fn goes_on(&self, slide: usize, now: &Held, asked: &std::ops::Range<usize>) -> Option<usize> {
+        let (from, to) = (self.numbers?, now.numbers?);
+        let there = |verse| sp_bible::convert(verse, from, to);
+        // The numbering tables join a psalm's title to its first verse one way only.
+        let alike = |was: Option<&(sp_bible::VerseRef, usize)>, is: Option<&(sp_bible::VerseRef, usize)>| {
+            was.zip(is)
+                .is_some_and(|((was, _), (is, _))| there(*was) == *is || sp_bible::convert(*is, to, from) == *was)
+        };
+        if !alike(self.verses.first(), now.verses.first()) || !alike(self.verses.last(), now.verses.last()) {
+            return None;
+        }
+        let (verse, _) = self.verses.iter().rev().find(|(_, first)| *first <= slide)?;
+        let (_, first) = now.verses.iter().rev().find(|(is, _)| *is <= there(*verse))?;
+        if !asked.contains(first) {
+            return None;
+        }
+        let (verse, part, parts) = *self.reaches().get(slide)?;
+        let verse = there(verse);
+        now.reaches().iter().rposition(|(last, now_part, now_parts)| {
+            *last < verse || (*last == verse && now_part * parts <= part * now_parts)
+        })
+    }
+}
+
+/// A passage typed for a command, before its slides are made.
+struct Typed {
+    /// Its verses, and their name, as the first translation numbers them.
+    range: sp_bible::Range,
+    title: String,
+    saved: crate::service::SavedPassage,
+    /// Its name as the page would say it to the operator.
+    name: String,
+    rows: Vec<crate::bible::RowChoice>,
+}
+
+/// What one of the places for passages holds, to be split again when its split comes late or the
+/// Bible template changes ([`BiblePage::split_again`]).
+#[derive(Clone, Debug)]
+pub struct MadeOf {
+    making: crate::bible::DeckMaking,
+    /// The splits it was made by, or was last tried with, and the slides that then had to stay.
+    by: Option<(u64, u64)>,
+    stayed: Vec<sp_model::Uuid>,
+}
+
+impl MadeOf {
+    fn new(making: crate::bible::DeckMaking, missed: bool, state: (u64, u64)) -> MadeOf {
+        MadeOf { making, by: (!missed).then_some(state), stayed: Vec::new() }
+    }
+}
+
+/// The slide of a verse found, if it makes one, and, when its split wasn't known as it was made,
+/// the splits known then: with others it is made again.
+pub type FoundSlide = (Option<Slide>, Option<(u64, u64)>);
 
 /// How the passage asked for is kept (by Add, and in the history): see `Held::kept`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1258,6 +1348,13 @@ pub struct BiblePage {
     pub command_saved: [Option<crate::service::SavedPassage>; 2],
     /// Whether each of those was put up as an item of the playlist (`go --aim`), not on its own.
     pub command_from_item: [bool; 2],
+    /// Where passages too long for a slide are split, and what each of the four places
+    /// ([`BiblePage::places`]) was made of.
+    pub splits: Splits,
+    pub made_of: [Option<MadeOf>; 4],
+    /// What the show has in each place ([`Self::places`]): behind `held` while a passage just
+    /// made is still to go in.
+    pub placed: [Held; 4],
     /// How the passage shown is kept, for when it is made again or a verse longer.
     pub keep: Keep,
     /// The passage now shown as the operator reads it: named in the operator's language (the
@@ -1277,7 +1374,7 @@ pub struct BiblePage {
     pub found: Vec<crate::bible::FoundVerse>,
     /// The slide each verse found makes, by what is looked up for it, for the search's verses
     /// under Slides ([`BiblePage::found_slide`]), and the choices they were made with.
-    pub found_slides: (String, std::collections::HashMap<String, Option<Slide>>),
+    pub found_slides: (String, std::collections::HashMap<String, FoundSlide>),
     /// The words typed in the reference field whose verses are listed now, if any.
     pub live_words: Option<String>,
     /// When Scripture Lookup was last typed in: its passage is made a moment after typing
@@ -1377,6 +1474,9 @@ impl Default for BiblePage {
             command_held: Default::default(),
             command_saved: Default::default(),
             command_from_item: [false; 2],
+            splits: Splits::default(),
+            made_of: Default::default(),
+            placed: Default::default(),
             keep: Keep::Lead,
             reading: String::new(),
             language: None,
@@ -1672,8 +1772,32 @@ impl BiblePage {
 
     /// A saved passage's slides, made as opening it would make them, but leaving the page as
     /// it is: its translations, options, what is typed and the passage shown all stay, so the
-    /// command line can read a playlist's passage while the operator uses the page.
+    /// command line can read a playlist's passage while the operator uses the page. Refused while
+    /// a long one's split isn't known: whoever reads the slides asks for one by its number next,
+    /// and that number is of the slides as they are split.
     pub fn passage_of(&mut self, saved: &crate::service::SavedPassage) -> Result<sp_model::Presentation, String> {
+        match self.saved_deck(saved, Splits::opening)? {
+            (_, true) => Err(slides_still_made(&saved.lookup)),
+            (deck, false) => Ok(deck.slides),
+        }
+    }
+
+    /// The same for a picture as the window is drawn: a split not known yet isn't waited for, and
+    /// what was made without it is made again once [`Self::passages_made_with`] has changed.
+    /// Whether it was missed is said with it.
+    pub fn passage_in_passing(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+    ) -> Result<(sp_model::Presentation, bool), String> {
+        self.saved_deck(saved, Splits::for_pictures).map(|(deck, missed)| (deck.slides, missed))
+    }
+
+    /// A saved passage's own slides, and whether their split was missed.
+    fn saved_deck(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        asking: for<'a> fn(&'a mut Splits) -> Asking<'a>,
+    ) -> Result<(crate::bible::Deck, bool), String> {
         let (rows, options, _) = self.saved_choices(saved);
         // None of its translations installed: the page's own, as opening it would leave them.
         let rows = if rows.is_empty() { self.rows.clone() } else { rows };
@@ -1683,7 +1807,11 @@ impl BiblePage {
         let numbering =
             saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name).unwrap_or(in_use[0].info.numbering);
         let lookup = crate::bible::renumbered(&saved.lookup, numbering, &in_use);
-        crate::bible::build_passage(&lookup, &choices, &options, self.template)
+        let range = crate::bible::range_typed(&lookup, &choices)?;
+        let mut asking = asking(&mut self.splits);
+        let deck = crate::bible::page_deck(range, &choices, &options, self.template, false, &mut asking)?;
+        let missed = asking.missed;
+        Ok((deck, missed))
     }
 
     /// The same, only when every Bible it takes has been read already: reading one for the first
@@ -1695,7 +1823,7 @@ impl BiblePage {
         if !rows.iter().filter_map(|row| row.bible).all(read) {
             return None;
         }
-        self.passage_of(saved).ok()
+        self.passage_in_passing(saved).ok().map(|(passage, _)| passage)
     }
 
     /// What it takes to make a saved passage's slides on another thread, as [`Self::passage_of`]
@@ -1708,17 +1836,39 @@ impl BiblePage {
             .iter()
             .filter_map(|row| Some((self.shelf.reader(row.bible?)?, row.verse.clone(), row.reference.clone())))
             .collect();
-        crate::bible::PassageToMake { saved: saved.clone(), rows, options, template: self.template, missing }
+        crate::bible::PassageToMake {
+            saved: saved.clone(),
+            rows,
+            options,
+            template: self.template,
+            missing,
+            splitting_by: self.splits.splitting_by(),
+        }
     }
 
     /// Everything a saved passage's slides are made with beside the passage itself, as text, so a
     /// change to any of it can be noticed: the page's choices, the boxes and the Bibles there are,
-    /// which of them have been read, and whether one was put in another's place.
+    /// which of them have been read, whether one was put in another's place, and the splits known.
     pub fn passages_made_with(&self) -> String {
         let bibles: Vec<(&str, bool)> = (self.shelf.bibles.iter().enumerate())
             .map(|(at, bible)| (bible.id.as_str(), self.shelf.reader(at).is_some_and(|reader| reader.loaded.is_some())))
             .collect();
-        format!("{} {:?} {:?} {} {bibles:?}", self.choices(), self.boxes, self.template, self.shelf.puts)
+        format!(
+            "{} {:?} {:?} {} {bibles:?} {:?}",
+            self.choices(),
+            self.boxes,
+            self.template,
+            self.shelf.puts,
+            self.splits.state_for_pictures()
+        )
+    }
+
+    /// A number that goes up when a playlist's passages may be other slides than before, or other
+    /// words: the Bible template has changed, a long one's split is known only now, or a Bible was
+    /// put in or taken out. Nothing else moves it.
+    pub fn slides_changed(&self) -> u64 {
+        let (look, late) = self.splits.state();
+        look + late + self.shelf.puts
     }
 
     /// A passage typed as on the page (in English, Russian, Ukrainian or German, read in that language's
@@ -1730,6 +1880,14 @@ impl BiblePage {
         &mut self,
         typed: &str,
     ) -> Result<(sp_model::Presentation, crate::service::SavedPassage, String), String> {
+        let typed = self.typed(typed)?;
+        let mut asking = self.splits.opening();
+        let passage = crate::bible::build_range(typed.range, &typed.rows, &self.options, self.template, &mut asking)?;
+        Ok((passage, typed.saved, typed.name))
+    }
+
+    /// The same without its slides.
+    fn typed(&mut self, typed: &str) -> Result<Typed, String> {
         let rows = self.row_choices()?;
         let in_use: Vec<&sp_bible::Bible> = rows.iter().map(|row| row.bible.as_ref()).collect();
         let first_numbering = in_use[0].info.numbering;
@@ -1743,21 +1901,22 @@ impl BiblePage {
             Some(language) => crate::bible::renumbered(typed, crate::bible::numbering_of(language, &in_use), &in_use),
             None => typed.to_owned(),
         };
-        let passage = crate::bible::build_passage(&lookup, &rows, &self.options, self.template)?;
+        let range = crate::bible::range_typed(&lookup, &rows)?;
+        let title = crate::bible::title_of(range, &rows)?;
         let (kept, numbering) = match &typed_in {
             Some(language) => (
-                crate::bible::named_in(&passage.title, first_numbering, language, &in_use, false),
+                crate::bible::named_in(&title, first_numbering, language, &in_use, false),
                 crate::bible::numbering_of(language, &in_use),
             ),
-            None => (passage.title.clone(), first_numbering),
+            None => (title.clone(), first_numbering),
         };
         let saved = crate::service::SavedPassage {
             lookup: kept,
             numbering: Some(numbering.name().to_owned()),
             ..self.settings()
         };
-        let name = crate::bible::name_for_operator(&passage.title, &in_use, &languages[reader.min(rows.len() - 1)]);
-        Ok((passage, saved, name))
+        let name = crate::bible::name_for_operator(&title, &in_use, &languages[reader.min(rows.len() - 1)]);
+        Ok(Typed { range, title, saved, name, rows })
     }
 
     /// The passage a command puts on screen, made as the page makes one looked up (with a slide a
@@ -1770,42 +1929,63 @@ impl BiblePage {
         in_use: &[usize],
     ) -> Result<Option<(SlideRef, sp_model::Presentation)>, String> {
         let slots = self.command_slots.ok_or("The app isn't ready.")?;
-        let (asked, saved, _) = self.passage_typed(typed)?;
-        let passage = asked.title.clone();
-        let rows = self.row_choices()?;
-        let (deck, slides) = crate::bible::page_deck(asked, &rows, &self.options, self.template);
+        let Typed { range, title: passage, saved, rows, .. } = self.typed(typed)?;
         let Some(place) = slots.iter().position(|slot| !in_use.contains(slot)) else { return Ok(None) };
-        let first = SlideRef { presentation: slots[place], slide: slides.start };
+        let mut asking = self.splits.opening();
+        let made = crate::bible::page_deck(range, &rows, &self.options, self.template, true, &mut asking)?;
+        let missed = asking.missed;
+        let deck = made.slides;
+        let first = SlideRef { presentation: slots[place], slide: made.asked.start };
         self.command_held[place] = Held {
             deck: deck.title.clone(),
             passage,
-            slides,
+            slides: made.asked,
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            verses: made.verses,
+            numbers: made.making.numbering(),
+            count: deck.slide_count(),
         };
+        self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
         self.command_saved[place] = Some(saved);
         self.command_from_item[place] = false;
         Ok(Some((first, deck)))
     }
 
     /// A passage of the playlist a command puts on screen, its slides made as opening it makes
-    /// them (`passage_of`), leaving the page as it is: the commands' place it goes in, never one
-    /// in use, and the slides. `None` when it can't be made, or both places are in use.
+    /// them (`passage_of`), and whether their split was missed. `counted` when the command names
+    /// one of them by its number. `None` when it can't be made.
+    pub fn item_made(
+        &mut self,
+        saved: &crate::service::SavedPassage,
+        counted: bool,
+    ) -> Option<(crate::bible::Deck, bool)> {
+        let asking = if counted { Splits::counted } else { Splits::opening };
+        self.saved_deck(saved, asking).ok().filter(|(made, _)| made.slides.slide_count() > 0)
+    }
+
+    /// Takes one of the commands' places for it, never one in use, leaving the page as it is: the
+    /// place, and the slides for it. `None` when both are in use.
     pub fn item_for_a_command(
         &mut self,
         saved: &crate::service::SavedPassage,
+        (made, missed): (crate::bible::Deck, bool),
         in_use: &[usize],
     ) -> Option<(usize, sp_model::Presentation)> {
         let slots = self.command_slots?;
         let place = slots.iter().position(|slot| !in_use.contains(slot))?;
-        let passage = self.passage_of(saved).ok().filter(|passage| passage.slide_count() > 0)?;
+        let passage = made.slides;
         self.command_held[place] = Held {
             deck: passage.title.clone(),
             passage: passage.title.clone(),
             slides: 0..passage.slide_count(),
             kept: saved.lookup.clone(),
             numbering: saved.numbering.as_deref().and_then(sp_bible::Numbering::from_name),
+            verses: made.verses,
+            numbers: made.making.numbering(),
+            count: passage.slide_count(),
         };
+        self.made_of[2 + place] = Some(MadeOf::new(made.making, missed, self.splits.state()));
         self.command_saved[place] = Some(saved.clone());
         self.command_from_item[place] = true;
         Some((slots[place], passage))
@@ -1829,9 +2009,61 @@ impl BiblePage {
         let held = self.held_at(presentation).filter(|held| held.deck == title);
         let Some(shown) = held.map(|held| held.passage.clone()) else { return };
         let typed = self.lookup.clone();
-        if self.passage_typed(&typed).is_ok_and(|(passage, ..)| passage.title == shown) {
+        if self.typed(&typed).is_ok_and(|typed| typed.title == shown) {
             self.begun_at = None;
         }
+    }
+
+    /// The first slide of a verse, as the first translation numbers it, among the slides made for
+    /// the passage shown.
+    pub fn first_slide_of(&self, verse: sp_bible::VerseRef) -> Option<usize> {
+        self.held[self.showing].verses.iter().find(|(is, _)| *is == verse).map(|(_, slide)| *slide)
+    }
+
+    /// Splits the passages in the show's places again, where a split came after they were made or
+    /// the Bible template has changed since. `stay` are the slides (their ids) that must stay as
+    /// they are: on a screen, last on one, picked, or open in an editor. Each new version goes in
+    /// the place of the old one with the same slide found by its id
+    /// (`Show::replace_presentation_following`), so nothing on a screen changes, and Next goes on
+    /// from it. A place whose split isn't known yet is left as it is until it is. Returns the
+    /// places and what goes in them.
+    pub fn split_again(&mut self, show: &Show, stay: &[sp_model::Uuid]) -> Vec<(usize, sp_model::Presentation)> {
+        self.splits.take_in();
+        let state = self.splits.state();
+        // A passage just made goes into its place first.
+        if self.pending.is_some() {
+            return Vec::new();
+        }
+        let mut changed = Vec::new();
+        for (at, slot) in self.places().into_iter().enumerate() {
+            let Some(made) = self.made_of[at].as_ref() else { continue };
+            if made.by == Some(state) && made.stayed.is_empty() {
+                continue;
+            }
+            let held = if at < 2 { &self.held[at] } else { &self.command_held[at - 2] };
+            let Some(old) = show.presentations().get(slot).filter(|old| old.title == held.deck) else { continue };
+            let stayed: Vec<sp_model::Uuid> =
+                stay.iter().copied().filter(|id| old.slides().any(|(_, slide)| slide.id == *id)).collect();
+            if made.by == Some(state) && made.stayed == stayed {
+                continue;
+            }
+            let making = made.making.clone();
+            let mut asking = self.splits.in_passing();
+            let new = making.deck(&mut asking);
+            let missed = asking.missed;
+            if !missed && let Some(slides) = crate::bible::carry_on(old, new.slides, &stayed) {
+                let same = slides.slides().map(|(_, slide)| slide.id).eq(old.slides().map(|(_, slide)| slide.id));
+                if !same {
+                    let new = making.with(slides);
+                    let held = if at < 2 { &mut self.held[at] } else { &mut self.command_held[at - 2] };
+                    (held.slides, held.verses, held.count) = (new.asked, new.verses, new.slides.slide_count());
+                    self.placed[at] = held.clone();
+                    changed.push((slot, new.slides));
+                }
+            }
+            self.made_of[at] = Some(MadeOf { making, by: Some(state), stayed });
+        }
+        changed
     }
 
     /// Whether the presentation at this place is a passage a command put on screen.
@@ -1851,6 +2083,27 @@ impl BiblePage {
     fn held_at(&self, presentation: usize) -> Option<&Held> {
         let place = self.places().iter().position(|place| *place == presentation)?;
         self.held.iter().chain(&self.command_held).nth(place)
+    }
+
+    /// Notes that the passage last made for a place is going into it (`place_passage` in
+    /// `main.rs`), in place of what `show` has there. The slide Next goes on from in it, when it is
+    /// the passage of `cursor`, the slide last on screen, made another way, and `asked`, the slides
+    /// asked for in it, have that slide's verse.
+    pub fn placing(
+        &mut self,
+        show: &Show,
+        presentation: usize,
+        cursor: Option<SlideRef>,
+        asked: Option<&std::ops::Range<usize>>,
+    ) -> Option<usize> {
+        let place = self.places().iter().position(|place| *place == presentation)?;
+        let now = self.held_at(presentation)?.clone();
+        let was = std::mem::replace(&mut self.placed[place], now);
+        let there = show.presentations().get(presentation)?;
+        let cursor = cursor.filter(|cursor| cursor.presentation == presentation)?;
+        (was.deck == there.title && was.count == there.slide_count())
+            .then(|| was.goes_on(cursor.slide, &self.placed[place], asked?))
+            .flatten()
     }
 
     /// The choices a passage is made with, as text, so a change to any of them can be noticed.
@@ -2227,10 +2480,17 @@ impl BiblePage {
     /// no passage is showing. Made again only when a choice changes, so its pictures are drawn
     /// once each time.
     pub fn sample(&mut self) -> Option<&sp_model::Presentation> {
-        let made_with = format!("{} {:?}", self.choices(), self.template);
+        let made_with = format!("{} {:?} {:?}", self.choices(), self.template, self.splits.state_for_pictures());
         if self.sample.as_ref().is_none_or(|(had, _)| *had != made_with) {
             let rows = self.row_choices().ok()?;
-            let passage = crate::bible::build_passage(SAMPLE_PASSAGE, &rows, &self.options, self.template).ok()?;
+            let passage = crate::bible::build_passage(
+                SAMPLE_PASSAGE,
+                &rows,
+                &self.options,
+                self.template,
+                &mut self.splits.for_pictures(),
+            )
+            .ok()?;
             self.sample = Some((made_with, passage));
         }
         self.sample.as_ref().map(|(_, passage)| passage)
@@ -2315,8 +2575,7 @@ impl BiblePage {
         let asked = if let Some(range) = held {
             // Build the converted range directly so a missing verse in the lead Bible
             // cannot fall back to the numbers typed.
-            let range = crate::bible::renumber(range, from, first_numbering, &in_use);
-            crate::bible::build_range(range, &rows, &self.options, self.template)
+            Ok(crate::bible::renumber(range, from, first_numbering, &in_use))
         } else {
             let lookup = match (&typed_in, &keep) {
                 (Some(_), _) => crate::bible::renumbered(&self.lookup, from, &in_use),
@@ -2325,18 +2584,18 @@ impl BiblePage {
                 }
                 _ => self.lookup.clone(),
             };
-            crate::bible::build_passage(&lookup, &rows, &self.options, self.template)
+            crate::bible::range_typed(&lookup, &rows)
         };
+        let mut asking = self.splits.opening();
+        let asked = asked.and_then(|range| {
+            crate::bible::page_deck(range, &rows, &self.options, self.template, around, &mut asking)
+                .map(|made| (crate::bible::title_of(range, &rows).unwrap_or_default(), made))
+        });
+        let missed = asking.missed;
         let keep = typed_in.clone().map_or(keep, Keep::In);
         match asked {
-            Ok(asked) => {
-                let passage_name = asked.title.clone();
-                let (passage, slides) = if around {
-                    crate::bible::page_deck(asked, &rows, &self.options, self.template)
-                } else {
-                    let count = asked.slide_count();
-                    (asked, 0..count)
-                };
+            Ok((passage_name, made)) => {
+                let passage = made.slides;
                 // Leave a passage that is on screen alone: use the other slot.
                 if live == Some(slots[self.showing]) {
                     self.showing = 1 - self.showing;
@@ -2352,10 +2611,14 @@ impl BiblePage {
                 self.held[self.showing] = Held {
                     deck: passage.title.clone(),
                     passage: passage_name.clone(),
-                    slides,
+                    slides: made.asked,
                     kept,
                     numbering: Some(numbering),
+                    verses: made.verses,
+                    numbers: made.making.numbering(),
+                    count: passage.slide_count(),
                 };
+                self.made_of[self.showing] = Some(MadeOf::new(made.making, missed, self.splits.state()));
                 self.keep = keep;
                 self.pending = Some((slots[self.showing], passage));
                 self.search_centre = None;
@@ -2451,18 +2714,29 @@ impl BiblePage {
     pub fn found_slide(&mut self, kept: &str) -> Option<&Slide> {
         /// How many are kept before they are all made afresh.
         const KEPT: usize = 4 * crate::find::PAGE_VERSES;
-        let made_with = format!("{} {:?}", self.choices(), self.template);
+        let made_with = format!("{} {:?} {:?}", self.choices(), self.template, self.splits.look());
         if self.found_slides.0 != made_with || self.found_slides.1.len() >= KEPT {
             self.found_slides = (made_with, Default::default());
         }
-        if !self.found_slides.1.contains_key(kept) {
+        let state = self.splits.state_for_pictures();
+        let there = self.found_slides.1.get(kept);
+        if there.is_none_or(|(_, missed)| missed.is_some_and(|then| then != state)) {
+            let mut missed = false;
             let slide = self.row_choices().ok().and_then(|rows| {
-                let passage = crate::bible::build_passage(kept, &rows, &self.options, self.template).ok()?;
+                let mut asking = self.splits.for_pictures();
+                let passage =
+                    crate::bible::build_passage(kept, &rows, &self.options, self.template, &mut asking).ok()?;
+                missed = asking.missed;
                 passage.slide(0).map(|(_, slide)| slide.clone())
             });
-            self.found_slides.1.insert(kept.to_owned(), slide);
+            // Alike all the same: the slide it had, and its picture, stay.
+            let slide = match (slide, self.found_slides.1.remove(kept)) {
+                (Some(new), Some((Some(had), _))) if new.texts() == had.texts() => Some(had),
+                (new, _) => new,
+            };
+            self.found_slides.1.insert(kept.to_owned(), (slide, missed.then_some(state)));
         }
-        self.found_slides.1.get(kept).and_then(Option::as_ref)
+        self.found_slides.1.get(kept).and_then(|(slide, _)| slide.as_ref())
     }
 
     /// Lists verses Search found (in place of the slides), or says why there are none.
@@ -2513,6 +2787,15 @@ impl BiblePage {
 }
 
 type ThemePicture = (Option<String>, Option<String>);
+
+/// Why a command can't have a passage's slides yet: its split isn't known.
+pub fn slides_still_made(title: &str) -> String {
+    tf(
+        "remote.refused.passage_splitting",
+        "The slides of {title} are still being made; try again in a moment.",
+        &[("title", title)],
+    )
+}
 
 /// Why a command's passage waits for the editor, in words for a page (in the app's language) or
 /// for the command line.
@@ -2754,6 +3037,8 @@ pub enum ThumbOf<'a> {
 
 impl Default for HomeState {
     fn default() -> HomeState {
+        // One copy of the songs' words, for every search of them.
+        let song_words = Arc::<SongWords>::default();
         HomeState {
             slide_view: SlideView::Grid,
             columns: 4,
@@ -2910,7 +3195,9 @@ impl Default for HomeState {
             backdrop_small: None,
             backdrop_texture: None,
             library_search: None,
-            song_finder: SongFinder::default(),
+            song_finder: SongFinder::new("find library songs", SONGS_LISTED, Arc::clone(&song_words)),
+            song_picker: SongPicker::new(Arc::clone(&song_words)),
+            song_lists: ListFinder::new(song_words),
             find_results: FindResults::default(),
             find_return: None,
             search_resting: false,
@@ -3687,9 +3974,11 @@ impl HomeState {
         self.bible_open = true;
         self.bible.open_saved(&saved, leave, SlidesOf::Page);
         self.bible.go_live = None;
-        // The same verse, wherever it is among the slides the page makes.
-        let first = self.bible.command_held[place].slides.start;
-        let slide = (self.bible.passage_slides().start + live.slide).saturating_sub(first);
+        // The same verse, and the same part of it, wherever it is among the slides the page makes.
+        let verse = self.bible.command_held[place].verses.iter().rev().find(|(_, first)| *first <= live.slide);
+        let slide = verse
+            .and_then(|(verse, first)| Some(self.bible.first_slide_of(*verse)? + (live.slide - first)))
+            .unwrap_or(self.bible.passage_slides().start);
         self.bible.centre_search(slide, None);
         true
     }
@@ -4594,7 +4883,9 @@ impl HomeState {
             let list = crate::studio::listed_songs(show, self);
             let at = list.shown.iter().position(|song| *song == chosen)?;
             let (above, below) = (&list.shown[..at], &list.shown[at + 1..]);
-            return below.iter().chain(above.iter().rev()).copied().find(|song| !gone.contains(song));
+            // The list may still have songs deleted a moment ago.
+            let stays = |song: &usize| !gone.contains(song) && !self.removed_songs.contains(song);
+            return below.iter().chain(above.iter().rev()).copied().find(stays);
         }
         let songs = slides::playlist_songs(show, self);
         let open = self.services.chosen.filter(|item| songs.get(*item) == Some(&Some(chosen)));
@@ -4963,11 +5254,16 @@ impl TitleFilter {
 /// Noel", "105"), without zeros in front. Only the title is read: a CCLI number is never a
 /// song's number.
 pub fn song_number(title: &str) -> Option<&str> {
+    number_and_name(title).map(|(digits, _)| without_zeros_in_front(digits))
+}
+
+/// A numbered song's title as its number's digits and what follows them (see [`song_number`]).
+pub fn number_and_name(title: &str) -> Option<(&str, &str)> {
     let title = title.trim_start();
     let end = title.find(|c: char| !c.is_ascii_digit()).unwrap_or(title.len());
     let (digits, rest) = title.split_at(end);
     let ended = rest.chars().next().is_none_or(|c| c.is_whitespace() || matches!(c, '.' | ')' | '-' | ':'));
-    (!digits.is_empty() && ended).then(|| without_zeros_in_front(digits))
+    (!digits.is_empty() && ended).then_some((digits, rest))
 }
 
 /// Digits without the zeros in front of them ("007" is "7"); "0" for zeros alone.
@@ -4977,12 +5273,12 @@ fn without_zeros_in_front(digits: &str) -> &str {
 }
 
 /// A song number typed to find a song by: only digits, with a "." or ")" after them allowed
-/// ("105", "105."). Every place songs are searched (the find box, the library's filter, the
-/// song picker of Fill from the Library, `sp search` and so the assistants' `search_songs`)
-/// lists first the songs whose number is the one typed, then those whose number begins with
-/// it, in number order (typed "10": 10, then 100, 101 … 109, then 1000 …), each number's song
-/// in the library in front before the same number's in other libraries; then the other
-/// matches, as for any words.
+/// ("105", "105."). Every place songs are searched (the find box, the library's filter and the
+/// song pickers, which share `song_search`, and `sp search`, with it the assistants'
+/// `search_songs`, which looks for itself) lists first the songs whose number is the one typed,
+/// then those whose number begins with it, in number order (typed "10": 10, then 100, 101 …
+/// 109, then 1000 …). Of the same number, the find box and `sp search` put the song of the
+/// library in front first. The other matches come after, in each search's own order.
 pub struct NumberTyped {
     digits: String,
 }
@@ -5159,6 +5455,7 @@ fn home_view(
     // The lists made from the songs are made again only once the songs have changed.
     let hidden = state.hidden_slots();
     state.lists.songs.check(show, &state.song_keys, hidden, &state.removed_songs);
+    state.song_lists.window = Some(ui.ctx().clone());
     // Text boxes are dark wells in the lighter side columns.
     ui.visuals_mut().extreme_bg_color = FIELD;
     let settings_id = egui::Id::unique("settings visible");
@@ -7142,7 +7439,9 @@ fn songs_to_edit(show: &Show, state: &mut HomeState, open: usize) -> Vec<usize> 
         let mut seen = std::collections::HashSet::new();
         slides::playlist_songs(show, state).iter().flatten().copied().filter(|song| seen.insert(*song)).collect()
     } else {
-        crate::studio::listed_songs(show, state).shown.clone()
+        let list = crate::studio::listed_songs(show, state);
+        // The list may still have songs deleted a moment ago.
+        list.shown.iter().copied().filter(|song| !state.removed_songs.contains(song)).collect()
     };
     if !songs.contains(&open) {
         songs.push(open);
@@ -7398,7 +7697,7 @@ fn slide_list(
                                 .corner_radius(LIST_PICTURE_CORNER)
                                 .paint_at(ui, places.picture);
                             if overflow {
-                                mark_does_not_fit(ui, places.picture);
+                                mark_does_not_fit(ui, places.picture, false);
                             }
                         }
                         None => ui.ctx().request_repaint(),
@@ -8479,76 +8778,6 @@ fn reflow_editor(ui: &mut egui::Ui, title: &str, state: &mut HomeState) {
     }
 }
 
-/// The songs a library search finds, best first: titles that hold the words, then songs whose
-/// lyrics do, with the line that matched. Songs not listed in the library are left out. Titles
-/// and words are compared folded (`catalog::fold_for_search`: case, ё and е, accents and
-/// punctuation make no difference); what folds to nothing (only punctuation) is looked for as
-/// it was typed. A number typed lists first the songs it finds by their number
-/// ([`NumberTyped`]; `in_front` says which songs are in the library in front), each once.
-fn search_songs(
-    songs: &[Arc<sp_model::Presentation>],
-    listed: impl Fn(usize) -> bool,
-    in_front: impl Fn(usize) -> bool,
-    query: &str,
-) -> SongMatches {
-    let typed = query.trim().to_lowercase();
-    if typed.is_empty() {
-        return Vec::new();
-    }
-    let folded = crate::catalog::fold_for_search(&typed);
-    let holds = |text: &str| {
-        if folded.is_empty() {
-            text.to_lowercase().contains(&typed)
-        } else {
-            crate::catalog::fold_for_search(text).contains(&folded)
-        }
-    };
-    let number = NumberTyped::new(&typed);
-    let mut by_number = Vec::new();
-    let mut by_title = Vec::new();
-    let mut by_words = Vec::new();
-    for (index, song) in songs.iter().enumerate() {
-        #[cfg(test)]
-        SONGS_EXAMINED.with(|examined| examined.set(examined.get() + 1));
-        if !listed(index) {
-            continue;
-        }
-        // Found by its number: the song once, at its first slide.
-        if let Some(place) = number.as_ref().and_then(|number| number.place(&song.title, in_front(index))) {
-            by_number.push((place, index));
-            continue;
-        }
-        // A title found: the song once, at its first slide.
-        if holds(&song.title) {
-            by_title.push((index, 0, None));
-            continue;
-        }
-        // Words found: each slide that has them, with the line.
-        for (slide, (_, one)) in song.slides().enumerate() {
-            let line =
-                one.objects.iter().filter_map(sp_model::Object::as_text).flat_map(str::lines).find(|line| holds(line));
-            if let Some(line) = line {
-                by_words.push((index, slide, Some(line.to_owned())));
-            }
-        }
-    }
-    // By their places; songs with the same place in the order the songs are in.
-    by_number.sort();
-    let mut found: SongMatches = by_number.into_iter().map(|(_, index)| (index, 0, None)).collect();
-    found.extend(by_title);
-    found.extend(by_words);
-    found
-}
-
-#[cfg(test)]
-thread_local! {
-    static SONGS_EXAMINED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// The place of each song and slide found, with the original line when it matched by its words.
-type SongMatch = (usize, usize, Option<String>);
-type SongMatches = Vec<SongMatch>;
-
 /// The rows last shown, which can stay on screen while the next song search runs.
 #[derive(Default)]
 pub struct FindResults {
@@ -8556,6 +8785,20 @@ pub struct FindResults {
     songs: SongMatches,
     bibles: Vec<crate::find::BibleRow>,
     catalog: Vec<crate::catalog_songs::Row>,
+    /// Which of the three were still waiting for their answer when last drawn.
+    waiting: [bool; 3],
+    /// The words typed when ↑ or ↓ last chose a row: the row lit is the operator's own choice
+    /// while they are still the words.
+    chosen_for: Option<String>,
+}
+
+/// A search's answer for this frame: put off to the next (as still waiting) while the operator is
+/// picking from the rows shown before it came.
+fn put_off<T>(
+    answer: Result<Option<T>, crate::find::SearchFailed>,
+    off: bool,
+) -> Result<Option<T>, crate::find::SearchFailed> {
+    if off { answer.map(|_| None) } else { answer }
 }
 
 struct SearchLibrary {
@@ -8578,25 +8821,50 @@ struct Snapshot {
     library: Arc<SearchLibrary>,
 }
 
-/// The library's part of the find box, with a snapshot shared by searches in the same epoch
-/// with the same library in front.
+/// The find box's search of the library, and the song picker's, with a snapshot shared by
+/// searches in the same epoch with the same library in front.
 pub struct SongFinder {
     /// Searches by the snapshot they look in, and the words.
     asker: crate::find::Asker<(u64, String), SongMatches>,
     library: Option<Snapshot>,
     /// How many snapshots have been taken.
     snapshots: u64,
+    /// The songs' words, kept ready from one search to the next.
+    words: Arc<SongWords>,
+    /// The most songs one search lists.
+    limit: usize,
 }
 
-impl Default for SongFinder {
-    fn default() -> Self {
-        Self { asker: crate::find::Asker::new("find library songs"), library: None, snapshots: 0 }
+impl SongFinder {
+    /// One whose thread is named `name`.
+    fn new(name: &'static str, limit: usize, words: Arc<SongWords>) -> Self {
+        Self { asker: crate::find::Asker::new(name), library: None, snapshots: 0, words, limit }
+    }
+}
+
+/// The song picker: its search, and the songs it lists, which stay until the next ones come.
+pub struct SongPicker {
+    pub finder: SongFinder,
+    pub found: SongMatches,
+    /// The songs for what is typed now are still looked for.
+    pub waiting: bool,
+    /// Where its songs were drawn last.
+    pub place: Option<Rect>,
+}
+
+impl SongPicker {
+    /// The most songs it lists.
+    pub const LISTED: usize = 40;
+
+    fn new(words: Arc<SongWords>) -> SongPicker {
+        let finder = SongFinder::new("pick library songs", Self::LISTED, words);
+        SongPicker { finder, found: Vec::new(), waiting: false, place: None }
     }
 }
 
 impl SongFinder {
     #[allow(clippy::too_many_arguments)]
-    fn rows(
+    pub fn rows(
         &mut self,
         typed: &str,
         epoch: u64,
@@ -8609,6 +8877,8 @@ impl SongFinder {
     ) -> Result<Option<&[SongMatch]>, crate::find::SearchFailed> {
         if typed.is_empty() {
             self.asker.clear();
+            let left_out = || hidden.into_iter().chain(removed.iter().copied()).collect();
+            self.words.prepare(show.presentations(), left_out);
             return Ok(Some(&[]));
         }
         let same_front = |taken: &Option<(sp_model::Uuid, Vec<String>)>| match (taken, front) {
@@ -8634,17 +8904,23 @@ impl SongFinder {
         let Snapshot { number, library, .. } = self.library.as_ref().expect("the library snapshot was made");
         let current = |asked: &(u64, String)| asked.0 == *number && asked.1 == typed;
         let ask = || {
-            let library = Arc::clone(library);
-            let query = typed.to_owned();
+            let (library, words) = (Arc::clone(library), Arc::clone(&self.words));
+            let (query, limit) = (typed.to_owned(), self.limit);
             let work = move || {
                 let listed = |index| !library.excluded.contains(&index);
-                let mut found = search_songs(&library.songs, listed, |index| library.front.contains(&index), &query);
-                found.truncate(SONGS_LISTED);
-                found
+                let in_front = |index| library.front.contains(&index);
+                words.search(&library.songs, listed, in_front, &query, limit)
             };
             ((*number, typed.to_owned()), Box::new(work) as crate::find::Work<SongMatches>)
         };
         self.asker.answer(current, ask, wake).map(|rows| rows.map(|rows| rows.as_slice()))
+    }
+
+    /// Its searches wait until the test has them made.
+    #[cfg(test)]
+    pub fn hold_worker(&mut self) -> impl FnMut() + use<> {
+        let mut reply = self.asker.hold_worker();
+        move || reply(None)
     }
 }
 
@@ -8659,7 +8935,7 @@ enum FindAction {
 /// The row highlighted when a key was pressed, even if its place changes.
 #[derive(PartialEq, Eq)]
 enum FindTarget {
-    Song(String, usize),
+    Song(String),
     Bible(String, String, sp_bible::Numbering),
     Catalog(String),
 }
@@ -8670,6 +8946,8 @@ pub struct FindReturn {
     typed: String,
     /// Return can be pressed before the list has shown its first row.
     target: Option<FindTarget>,
+    /// ↑ or ↓ chose that row with these words typed; else it was only lit for the words before.
+    chosen: bool,
     action: FindAction,
 }
 
@@ -8915,8 +9193,8 @@ pub fn pointer_drag(step: u32, from: egui::Pos2, to: egui::Pos2, drop: bool) -> 
 }
 
 /// What the find box in the top bar finds for the words typed in it, listed under it: a Bible
-/// passage first, when the words are a reference; then songs (titles first, then lines of their
-/// words); then songs of the song catalog's songbooks on this computer, as a group of their own
+/// passage first, when the words are a reference; then songs (each once, the best match first:
+/// see `song_search`); then songs of the song catalog's songbooks on this computer, as a group of their own
 /// (see `catalog_songs`); then Bible verses that hold the words. Return, or a click, opens the
 /// one picked: a song in the Service view (a catalog song from a place of its own, not in the
 /// library), a passage or verse in the Bible view. Nothing goes on the screens. With Command
@@ -8948,7 +9226,11 @@ fn library_search(
     let typed = query.trim();
     let removed = &state.removed_songs;
     let front = state.library_shown.and_then(|id| state.libraries.iter().find(|library| library.id == id));
+    // A press or a key acts on the rows it was made on: what comes in that frame waits for the next.
+    let picking = asked.is_some() || crate::song_search::picking(ui.ctx(), state.find_list);
+    let off = state.find_results.waiting.map(|waiting| waiting && picking);
     let songs = state.song_finder.rows(typed, epoch, show, hidden, removed, front, &state.song_keys, ui.ctx());
+    let songs = put_off(songs, off[0]);
     let songs_waiting = matches!(songs, Ok(None));
     let songs_failed = songs.is_err();
     let current_songs = matches!(songs, Ok(Some(_)));
@@ -8962,7 +9244,7 @@ fn library_search(
         let in_use: Vec<String> =
             rows.iter().filter_map(|row| Some(shelf.bibles.get(row.bible?)?.id.clone())).collect();
         let readers = || rows.iter().filter_map(|row| shelf.reader(row.bible?)).collect();
-        state.finder.rows(typed, &in_use, &reading, readers, ui.ctx())
+        put_off(state.finder.rows(typed, &in_use, &reading, readers, ui.ctx()), off[1])
     };
     // The song catalog's part comes the same way, from a thread of its own; the catalog's songs
     // the library has already are left out.
@@ -8973,6 +9255,10 @@ fn library_search(
             .collect()
     };
     let catalog_rows = state.catalog.found(typed, &state.songbooks.known.installed, epoch, skip, ui.ctx());
+    let catalog_rows = put_off(catalog_rows, off[2]);
+    if off.contains(&true) && !ui.input(|input| input.pointer.primary_down()) {
+        ui.ctx().request_repaint();
+    }
     let bibles_waiting = matches!(bible_rows, Ok(None));
     let catalog_waiting = matches!(catalog_rows, Ok(None));
     let bibles_failed = bible_rows.is_err();
@@ -8981,8 +9267,9 @@ fn library_search(
     let current_bibles = matches!(bible_rows, Ok(Some(_)));
     let current_catalog = matches!(catalog_rows, Ok(Some(_)));
     let results = &mut state.find_results;
+    results.waiting = [songs_waiting, bibles_waiting, catalog_waiting];
     // Song places only refer to the library they were found in.
-    if results.epoch != epoch {
+    if results.epoch != epoch && !(songs_waiting && picking) {
         results.epoch = epoch;
         results.songs.clear();
     }
@@ -9043,6 +9330,13 @@ fn library_search(
     if down && *picked + 1 < total {
         *picked += 1;
     }
+    if (up || down) && total > 0 {
+        results.chosen_for = Some(typed.to_owned());
+    } else if results.chosen_for.as_deref() != Some(typed) {
+        // Other words, and the choice is over, also when these are typed again.
+        results.chosen_for = None;
+    }
+    let row_chosen = results.chosen_for.is_some();
     // What a place in the list holds: a song by its place and the slide found (and whether it
     // was found by its title), a song of the song catalog, or a Bible passage or verse.
     #[derive(Clone, Copy)]
@@ -9066,7 +9360,7 @@ fn library_search(
         verses.get(place - catalog_rows.len()).map(Pick::Bible)
     };
     let identity = |pick| match pick {
-        Pick::Song(index, slide, _) => state.song_keys.get(index).map(|key| FindTarget::Song(key.clone(), slide)),
+        Pick::Song(index, ..) => state.song_keys.get(index).map(|key| FindTarget::Song(key.clone())),
         Pick::Bible(row) => Some(FindTarget::Bible(row.lookup.clone(), row.kept.clone(), row.numbering)),
         Pick::Catalog(row) => Some(FindTarget::Catalog(row.hit.key.clone())),
     };
@@ -9101,7 +9395,7 @@ fn library_search(
                 } else {
                     request
                 };
-                pending.target = target;
+                (pending.target, pending.chosen) = (target, row_chosen);
             }
             Some(pending)
         });
@@ -9123,19 +9417,15 @@ fn library_search(
                     current(pick)
                         && pending.target.as_ref().is_none_or(|target| identity(pick).as_ref() == Some(target))
                 });
-                // The same song may now match on a different slide.
-                let place = place.or_else(|| {
-                    let Some(FindTarget::Song(key, _)) = &pending.target else { return None };
-                    songs
-                        .iter()
-                        .position(|(index, _, _)| state.song_keys.get(*index) == Some(key))
-                        .map(|place| passage.len() + place)
-                });
-                action = Some(pending.action);
+                // A row lit for the words before, not chosen, that isn't the best for these: the
+                // list stays open with its first row lit, rather than open what wasn't asked for.
+                let place = place.filter(|place| *place == 0 || pending.chosen || pending.target.is_none());
                 requested_place = place;
                 if place.is_none() {
                     *picked = 0;
                 }
+                // Held back with songs listed, the key does nothing and says nothing.
+                action = (place.is_some() || total == 0).then_some(pending.action);
             }
         } else if let Some(request) = request {
             match highlighted {
@@ -9145,13 +9435,23 @@ fn library_search(
                 }
                 Some(pick) if awaiting(pick) => {
                     if let Some(target) = identity(pick) {
-                        state.find_return =
-                            Some(FindReturn { epoch, typed: typed.to_owned(), target: Some(target), action: request });
+                        state.find_return = Some(FindReturn {
+                            epoch,
+                            typed: typed.to_owned(),
+                            target: Some(target),
+                            chosen: row_chosen,
+                            action: request,
+                        });
                     }
                 }
                 None if waiting && !songs_failed => {
-                    state.find_return =
-                        Some(FindReturn { epoch, typed: typed.to_owned(), target: None, action: request });
+                    state.find_return = Some(FindReturn {
+                        epoch,
+                        typed: typed.to_owned(),
+                        target: None,
+                        chosen: false,
+                        action: request,
+                    });
                 }
                 _ if matches!(request, FindAction::AddKey) => action = Some(request),
                 _ => {}
@@ -9253,8 +9553,8 @@ fn library_search(
                     let faint = faint(Found::Bible(found.lookup.clone()));
                     row(ui, place, FoundKind::Bible, &found.title, &found.tag, Some(&found.line), faint);
                 }
-                // A song found by its title, or each slide found by its words: its group at the
-                // right ("SONG · CHORUS"), the line found under.
+                // A song found by its title, or by its words: then the group of the slide the line
+                // found is on at the right ("SONG · CHORUS"), the line under.
                 for (place, (index, slide, line)) in songs.iter().enumerate() {
                     let Some(song) = show.presentations().get(*index) else { continue };
                     // A song says so; any other presentation (pictures, a PDF's pages) is slides.
@@ -9266,7 +9566,10 @@ fn library_search(
                         _ => t("find.tag.song", "SONG").to_owned(),
                     };
                     let faint = faint(Found::Song(*index, *slide));
-                    row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line.as_deref(), faint);
+                    // One found by its title says its first line, so two of one title read apart.
+                    let line = line.as_deref().unwrap_or_else(|| crate::song_search::first_line(song));
+                    let line = Some(line).filter(|line| !line.is_empty());
+                    row(ui, passage.len() + place, FoundKind::Song, &song.title, &tag, line, faint);
                 }
                 // The catalog's songs, a group of their own under a quiet heading that says where
                 // they are from: each with its songbook's language at the right ("SONG ·
@@ -9409,7 +9712,11 @@ fn library_search(
         .or_else(|| Some((requested_place?, matches!(action?, FindAction::Add | FindAction::AddKey))));
     let chosen = chosen.and_then(|(place, add)| {
         let pick = at(place)?;
-        if !current(pick) {
+        // A row clicked while its search still looks for newer words is what stood there; one of a
+        // search that failed, or a song deleted meanwhile, opens nothing.
+        let opens = if clicked.is_some() { current(pick) || awaiting(pick) } else { current(pick) };
+        let deleted = matches!(pick, Pick::Song(index, ..) if state.removed_songs.contains(&index));
+        if deleted || !opens {
             return None;
         }
         Some((
@@ -13277,6 +13584,7 @@ mod tests {
     use sp_model::parse_song_text;
 
     use super::*;
+    use crate::song_search::{SONGS_EXAMINED, search_songs};
 
     #[test]
     fn removing_a_bible_no_row_shows_keeps_every_translations_boxes() {
@@ -17816,7 +18124,7 @@ mod tests {
                     state.bible.open_saved(&saved, None, SlidesOf::Passage);
                     let (slot, made) = state.bible.pending.take().expect("the passage was looked up");
                     let asked = state.bible.asked_slides(slot);
-                    crate::place_passage(&mut show, slot, made, asked);
+                    crate::place_passage(&mut show, &mut state.bible, slot, made, asked);
                     show.apply(Command::Select(slot));
                     if passage == "on screen" {
                         show.apply(Command::GoTo(SlideRef { presentation: slot, slide: 0 }));
@@ -20671,7 +20979,7 @@ mod tests {
         }
         if let Some((slot, passage)) = state.bible.pending.take() {
             let asked = state.bible.asked_slides(slot);
-            crate::place_passage(show, slot, passage, asked);
+            crate::place_passage(show, &mut state.bible, slot, passage, asked);
             if let Some(slide) = state.bible.go_live.take() {
                 show.apply(Command::GoTo(SlideRef { presentation: slot, slide }));
             }
@@ -25746,6 +26054,44 @@ mod tests {
     }
 
     #[test]
+    fn a_slide_whose_words_dont_fit_is_marked_in_every_view_of_the_slides() {
+        use crate::studio::CARE;
+        fn marks(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Circle(circle) => usize::from(circle.fill == CARE),
+                egui::Shape::Vec(shapes) => shapes.iter().map(marks).sum(),
+                _ => 0,
+            }
+        }
+        let show = show(3);
+        let long = show.presentations()[0].slide(1).unwrap().1.id;
+        for view in [SlideView::Grid, SlideView::Easy, SlideView::Table] {
+            for spills in [false, true] {
+                let mut state = HomeState { slide_view: view, ..HomeState::default() };
+                let ctx = egui::Context::default();
+                let mut marked = 0;
+                for frame in 0..3 {
+                    let raw = RawInput { time: Some(f64::from(frame) * 0.1), ..input(None) };
+                    let output = ctx.run_ui(raw, |ui| {
+                        // The second slide's picture was drawn with words past its box.
+                        let mut thumb = |of: ThumbOf| {
+                            let second = match of {
+                                ThumbOf::Slide(slide) | ThumbOf::SongSlide(_, slide) => slide.id == long,
+                                _ => false,
+                            };
+                            Some((TextureId::default(), spills && second))
+                        };
+                        home_ui(ui, &show, &mut state, &Theme::builtin(), &mut thumb, Preview::default(), None);
+                    });
+                    marked = output.shapes.iter().map(|clipped| marks(&clipped.shape)).sum();
+                    output.drop_without_applying_deltas();
+                }
+                assert_eq!(marked, usize::from(spills), "{view:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_press_on_a_result_that_barely_moves_still_opens_it() {
         let (mut show, mut state) = find_drag_setting();
         let ctx = egui::Context::default();
@@ -25984,16 +26330,13 @@ mod tests {
             found.iter().map(|(at, _, line)| (*at, line.as_deref())).collect::<Vec<_>>(),
             [(1, Some("Всё, что ещё будет"))]
         );
-        // Words found on two slides of a song: each slide, by its place, with its line.
+        // Words found on two slides of a song: the song once, on the first of them, with its line.
         let show = Show::new(vec![std::sync::Arc::new(sp_model::parse_song_text(
             "Lanterns",
             "[Verse 1]\nA lamp in the window\n\n[Chorus]\nThe lamp is lit\n\n[Verse 2]\nNothing here\n",
         ))]);
         let found = search_songs(show.presentations(), |_| true, |_| false, "lamp");
-        assert_eq!(
-            found,
-            vec![(0, 0, Some("A lamp in the window".to_owned())), (0, 1, Some("The lamp is lit".to_owned()))]
-        );
+        assert_eq!(found, [(0, 0, Some("A lamp in the window".to_owned()))]);
     }
 
     #[test]
@@ -26137,7 +26480,7 @@ mod tests {
         };
         let ctx = egui::Context::default();
         let hidden = [usize::MAX; 7];
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         let mut rows = |front: Option<&crate::libraries::Library>| {
             let rows = finder.rows("105", 1, &show, hidden, &[], front, &keys, &ctx).unwrap().unwrap();
             rows.iter().map(|(at, _, _)| *at).collect::<Vec<_>>()
@@ -26168,13 +26511,10 @@ mod tests {
             .to_vec(),
         );
         let ctx = egui::Context::default();
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         let hidden = [4; 7];
         let mut rows = |query| finder.rows(query, 1, &show, hidden, &[5], None, &[], &ctx).unwrap().unwrap().to_vec();
-        assert_eq!(
-            rows("LIGHT"),
-            [(1, 0, None), (0, 0, Some("First light at dawn".to_owned())), (0, 1, Some("Light at dusk".to_owned()))]
-        );
+        assert_eq!(rows("LIGHT"), [(1, 0, None), (0, 0, Some("First light at dawn".to_owned()))]);
         assert_eq!(rows("jesus"), [(2, 0, None)]);
         assert_eq!(rows("cancion de la manana"), [(2, 0, Some("Canción de la mañana!".to_owned()))]);
         assert_eq!(rows("елка"), [(3, 0, None)]);
@@ -26192,7 +26532,7 @@ mod tests {
         assert_eq!(show.presentations()[0].slide_count(), 4);
         let ctx = egui::Context::default();
         let hidden = [usize::MAX; 7];
-        let mut finder = SongFinder::default();
+        let mut finder = SongFinder::new("find library songs", SONGS_LISTED, Arc::default());
         finder.asker.use_worker();
         SONGS_EXAMINED.with(|examined| examined.set(0));
         assert!(search_songs(show.presentations(), |_| true, |_| false, "q").is_empty());
@@ -26250,6 +26590,197 @@ mod tests {
         assert_eq!(state.find_results.songs, [(0, 0, None)]);
     }
 
+    /// What the find box finds comes when it comes: a press on a row, and a Return, are for the
+    /// row that stood there, not for the one that arrives in the same frame or before the button
+    /// is let go.
+    #[test]
+    fn a_late_answer_never_moves_the_rows_under_a_press_or_a_return() {
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Beta", "alp\n")),
+            Arc::new(parse_song_text("Alpha", "Words\n")),
+            Arc::new(parse_song_text("Bell", "Alp\n")),
+        ]);
+        // "b" lists Beta, then Bell; "alp" lists Alpha, Beta, Bell.
+        let waiting = || {
+            let ctx = egui::Context::default();
+            let mut state = HomeState {
+                library_search: Some(("b".to_owned(), 0)),
+                song_keys: ["beta", "alpha", "bell"].map(str::to_owned).to_vec(),
+                ..HomeState::default()
+            };
+            frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+            assert_eq!(state.find_results.songs, [(0, 0, None), (2, 0, None)]);
+            let reply = state.song_finder.asker.hold_worker();
+            state.library_search = Some(("alp".to_owned(), 0));
+            frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+            (ctx, state, reply)
+        };
+        // Pressed on Beta; the answer comes before the button is let go.
+        let (ctx, mut state, mut reply) = waiting();
+        let at = state.find_rows[0].center();
+        let [moved, down, up, _] = crate::studio::tests::click_frames(at, egui::PointerButton::Primary);
+        frame_commands(&ctx, &show, &mut state, moved, 0.2);
+        frame_commands(&ctx, &show, &mut state, down, 0.3);
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(state.find_results.songs, [(0, 0, None), (2, 0, None)], "the rows stay under the press");
+        let commands = frame_commands(&ctx, &show, &mut state, up, 0.5);
+        assert!(commands.contains(&Command::Select(0)), "Beta, not Alpha, which takes its place: {commands:?}");
+        assert!(!commands.contains(&Command::Select(1)));
+        // Return in the frame the answer comes in: for the row lit when it was pressed. Beta, lit
+        // for "b" and never chosen, is second for "alp". Return opened it all the same until
+        // words were found in any order: such a row is now too often a song nobody asked for,
+        // and a quick second Return puts it on the screens. So the list stays, its first lit.
+        let (ctx, mut state, mut reply) = waiting();
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.2);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        assert!(commands.is_empty() && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("alp".to_owned(), 0)));
+        // Bell, chosen with ↓, is opened, though it is third.
+        let (ctx, mut state, mut reply) = waiting();
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowDown, Modifiers::NONE), 0.2);
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert_eq!(commands, [Command::Select(2)]);
+        // With nothing pressed the answer is listed as it comes.
+        let (ctx, mut state, mut reply) = waiting();
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0, 2]);
+    }
+
+    #[test]
+    fn return_before_the_answer_never_opens_a_song_that_was_only_lit_for_the_words_before() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Grace and love\n")),
+            Arc::new(parse_song_text("Amazing Grace", "How sweet the sound\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        // An arrow pressed for the words before is no choice for these.
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowUp, Modifiers::NONE), 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, None), (1, 0, None)]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("amazing grace".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(commands.is_empty() && !state.enter_after && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("amazing grace".to_owned(), 0)));
+        assert_eq!(state.find_results.songs.iter().map(|(at, ..)| *at).collect::<Vec<_>>(), [1, 0]);
+        // Return again: the first row, Amazing Grace, opened and not put on the screens.
+        let mut again = vec![Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }];
+        again.extend(pressed(Key::Enter, Modifiers::NONE));
+        let commands = frame_commands(&ctx, &show, &mut state, again, 0.3);
+        assert_eq!(commands, [Command::Select(1)]);
+        assert!(!state.enter_after);
+    }
+
+    #[test]
+    fn a_row_chosen_with_an_arrow_is_no_choice_once_other_words_were_typed() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Words\n")),
+            Arc::new(parse_song_text("Amazing Grace", "Words\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        frame_commands(&ctx, &show, &mut state, pressed(Key::ArrowDown, Modifiers::NONE), 0.1);
+        assert_eq!(state.library_search, Some(("amazing".to_owned(), 1)));
+        // A letter more, and that letter deleted: Return comes before either answer.
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("amazingx".to_owned(), 1));
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        state.library_search = Some(("amazing".to_owned(), 1));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.3);
+        assert!(commands.is_empty() && state.find_return.is_some());
+        reply(None);
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert!(commands.is_empty() && state.find_return.is_none(), "{commands:?}");
+        assert_eq!(state.library_search, Some(("amazing".to_owned(), 0)));
+    }
+
+    #[test]
+    fn add_to_playlist_held_back_says_nothing_and_with_nothing_listed_says_why() {
+        let ctx = egui::Context::default();
+        let show = Show::new(vec![
+            Arc::new(parse_song_text("Amazing Love", "Grace and love\n")),
+            Arc::new(parse_song_text("Amazing Grace", "How sweet the sound\n")),
+        ]);
+        let mut state = HomeState {
+            library_search: Some(("amazing".to_owned(), 0)),
+            song_keys: ["love", "grace"].map(str::to_owned).to_vec(),
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        let mut reply = state.song_finder.asker.hold_worker();
+        // Amazing Love, lit for the words before, is second for these: it isn't added.
+        state.library_search = Some(("amazing grace".to_owned(), 0));
+        state.typed_key = Some(KeyAction::AddToPlaylist);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.1);
+        assert!(state.find_return.is_some());
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert!(state.find_return.is_none() && state.services.front().items.is_empty());
+        assert_eq!(state.library_search, Some(("amazing grace".to_owned(), 0)));
+        assert_eq!(state.notices.refused(), None);
+        // Nothing has these words: the key says what it needs.
+        state.library_search = Some(("qxzxz".to_owned(), 0));
+        state.typed_key = Some(KeyAction::AddToPlaylist);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.3);
+        reply(None);
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        assert!(state.find_rows.is_empty());
+        assert_eq!(state.notices.refused(), Some(nothing_to_add()));
+    }
+
+    /// The song list through its Filter comes from a thread of its own too: a press on a song is
+    /// for that song, though the list without it arrives before the button is let go.
+    #[test]
+    fn a_late_song_list_never_moves_the_songs_under_a_press() {
+        let show =
+            Show::new(["Alpha", "Beta", "Gamma"].map(|title| Arc::new(parse_song_text(title, "Words\n"))).to_vec());
+        let ctx = egui::Context::default();
+        let mut state =
+            HomeState { song_keys: ["alpha", "beta", "gamma"].map(str::to_owned).to_vec(), ..HomeState::default() };
+        frame_texts(&ctx, &show, &mut state, vec![], 0.0);
+        let texts = frame_texts(&ctx, &show, &mut state, vec![], 0.1);
+        let beta = texts.iter().find(|(words, at)| words == "Beta" && at.max.x < crate::studio::LEFT_WIDTH + 20.0);
+        let beta = beta.expect("Beta is listed").1.center();
+        let mut answer = state.song_lists.hold_worker();
+        state.filter = "gamma".to_owned();
+        let [moved, down, up, after] = crate::studio::tests::click_frames(beta, egui::PointerButton::Primary);
+        frame_commands(&ctx, &show, &mut state, moved, 0.2);
+        frame_commands(&ctx, &show, &mut state, down, 0.3);
+        assert!(state.song_lists.waiting);
+        answer();
+        frame_commands(&ctx, &show, &mut state, vec![], 0.4);
+        let commands = frame_commands(&ctx, &show, &mut state, up, 0.5);
+        assert!(commands.contains(&Command::Select(1)), "{commands:?}");
+        frame_commands(&ctx, &show, &mut state, after, 0.6);
+        assert_eq!(crate::studio::listed_songs(&show, &mut state).shown, [2], "then the new list");
+    }
+
     #[test]
     fn bible_and_catalog_rows_stay_until_their_own_replies() {
         let ctx = egui::Context::default();
@@ -26286,7 +26817,7 @@ mod tests {
     #[test]
     fn parked_return_follows_the_highlighted_song_or_leaves_the_list_open() {
         let show = Show::new(vec![
-            Arc::new(parse_song_text("Beta", "al ax\n")),
+            Arc::new(parse_song_text("Amber", "al ax\n")),
             Arc::new(parse_song_text("Alpha", "Words\n")),
             Arc::new(parse_song_text("Extra", "ax\n")),
         ]);
@@ -26294,7 +26825,7 @@ mod tests {
             let ctx = egui::Context::default();
             let mut state = HomeState {
                 library_search: Some(("a".to_owned(), 0)),
-                song_keys: ["beta", "alpha", "extra"].map(str::to_owned).to_vec(),
+                song_keys: ["amber", "alpha", "extra"].map(str::to_owned).to_vec(),
                 ..HomeState::default()
             };
             frame_commands(&ctx, &show, &mut state, vec![], 0.0);
@@ -26646,31 +27177,29 @@ mod tests {
     }
 
     #[test]
-    fn parked_return_prefers_the_same_slide_then_the_same_song() {
+    fn parked_return_opens_the_same_song_at_the_slide_the_new_words_are_on() {
+        let ctx = egui::Context::default();
         let show = Show::new(vec![Arc::new(parse_song_text(
             "Alpha",
             "A lamp in the window\n\nA steady lamp\n\nAnother steady lamp\n",
         ))]);
-        for (picked, expected) in [(0, 1), (2, 2)] {
-            let ctx = egui::Context::default();
-            let mut state = HomeState {
-                library_search: Some(("lamp".to_owned(), picked)),
-                song_keys: vec!["alpha".to_owned()],
-                ..HomeState::default()
-            };
-            frame_commands(&ctx, &show, &mut state, vec![], 0.0);
-            assert_eq!(state.find_results.songs[picked].1, picked);
-            let mut reply = state.song_finder.asker.hold_worker();
-            state.library_search = Some(("steady lamp".to_owned(), picked));
-            let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
-            assert!(commands.is_empty() && state.find_return.is_some());
+        let mut state = HomeState {
+            library_search: Some(("lamp".to_owned(), 0)),
+            song_keys: vec!["alpha".to_owned()],
+            ..HomeState::default()
+        };
+        frame_commands(&ctx, &show, &mut state, vec![], 0.0);
+        assert_eq!(state.find_results.songs, [(0, 0, Some("A lamp in the window".to_owned()))]);
+        let mut reply = state.song_finder.asker.hold_worker();
+        state.library_search = Some(("steady lamp".to_owned(), 0));
+        let commands = frame_commands(&ctx, &show, &mut state, pressed(Key::Enter, Modifiers::NONE), 0.1);
+        assert!(commands.is_empty() && state.find_return.is_some());
 
-            reply(None);
-            let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
-            assert_eq!(commands, [Command::Select(0)]);
-            assert!(!state.enter_after && state.library_search.is_none());
-            assert_eq!(state.spotlight.map(|(at, _)| at), Some(SlideRef { presentation: 0, slide: expected }));
-        }
+        reply(None);
+        let commands = frame_commands(&ctx, &show, &mut state, vec![], 0.2);
+        assert_eq!(commands, [Command::Select(0)]);
+        assert!(!state.enter_after && state.library_search.is_none());
+        assert_eq!(state.spotlight.map(|(at, _)| at), Some(SlideRef { presentation: 0, slide: 1 }));
     }
 
     #[test]

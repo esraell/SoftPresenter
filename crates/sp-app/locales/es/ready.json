@@ -169,5 +169,11 @@
   "ready.taken_back": "Algo ha cambiado. Vuelve a comprobar.",
   "ready.taken_back.said": "Las pantallas, el sonido o la lista ya no están como en la comprobación.",
   "ready.ask_camera": "Preguntar ahora",
-  "ready.ask_camera.hint": "Hacer que el ordenador te pregunte ahora por la cámara"
+  "ready.ask_camera.hint": "Hacer que el ordenador te pregunte ahora por la cámara",
+  "ready.passage_doesnt_fit": "{name}, diapositiva {slide}: el texto no cabe. Agranda su cuadro en la plantilla del tema para la Biblia.",
+  "ready.passage_doesnt_fit_many": ["{name}: el texto no cabe en {n} diapositiva. Agranda su cuadro en la plantilla del tema para la Biblia.", "{name}: el texto no cabe en {n} diapositivas. Agranda su cuadro en la plantilla del tema para la Biblia."],
+  "ready.passage_doesnt_fit_screen": ["{name}: en {screen}, el texto no cabe en {n} diapositiva. Agranda su cuadro en el tema de esa pantalla.", "{name}: en {screen}, el texto no cabe en {n} diapositivas. Agranda su cuadro en el tema de esa pantalla."],
+  "ready.passage_doesnt_fit_stage": ["{name}: en {screen}, el texto no cabe en {n} diapositiva. Elige un diseño de escenario con más espacio.", "{name}: en {screen}, el texto no cabe en {n} diapositivas. Elige un diseño de escenario con más espacio."],
+  "ready.many.passage_doesnt_fit": ["El texto de {n} pasaje no cabe: {name}.", "El texto de {n} pasajes no cabe, el primero {name}."],
+  "ready.many.passage_doesnt_fit_screen": ["En una pantalla con su propio aspecto, el texto de {n} pasaje no cabe: {name}.", "En las pantallas con su propio aspecto, el texto de {n} pasajes no cabe, el primero {name}."]
 }

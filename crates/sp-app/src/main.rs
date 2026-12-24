@@ -62,6 +62,8 @@ mod i18n;
 mod icons;
 mod images;
 mod import_ahead;
+mod import_report;
+mod import_report_cli;
 mod inspector;
 mod integrations;
 mod interface_size;
@@ -111,11 +113,13 @@ mod outside_changes;
 mod pack;
 mod pack_in;
 mod pack_keep;
+mod passage_split;
 mod picture_reading;
 mod pictures;
 mod placing;
 #[cfg(target_os = "linux")]
 mod planes;
+mod playlists_in;
 mod pptx;
 mod private_folder;
 mod pro_media;
@@ -148,6 +152,7 @@ mod slide_cli;
 mod song_ids;
 mod song_pack;
 mod song_report;
+mod song_search;
 mod songbooks;
 mod sources;
 mod stage;
@@ -186,6 +191,7 @@ mod web_notices;
 mod went_back;
 mod whats_new;
 mod when;
+mod which_library;
 mod whole_file;
 mod window_plan;
 mod writer;
@@ -1138,6 +1144,22 @@ impl ShowHistory {
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
+    }
+
+    /// An import was taken back from its report, not by Undo: no Undo steps to it any more, and Redo
+    /// puts back what went.
+    fn took_back(&mut self, went: import_report::Whole) {
+        use file_import::Added;
+        use removed::Removed;
+        let its = |step: &ShowStep| {
+            matches!(step, ShowStep::Removed(removed) if matches!(&**removed, Removed::Import(added)
+                if matches!(&**added, Added::Whole(whole) if whole.report == went.report)))
+        };
+        self.undo.retain(|(step, _, _)| !its(step));
+        self.redo.clear();
+        let step = ShowStep::Removed(Box::new(Removed::Import(Box::new(Added::Whole(went)))));
+        self.redo.push((step, self.next, self.by.clone()));
+        self.next += 1;
     }
 
     /// Drops what could be redone, after a change the history doesn't keep.
@@ -2198,7 +2220,7 @@ fn turn_away(state: &mut home::HomeState, history: &mut ShowHistory, turned_away
 /// it), or a song bundle's songs (whose pictures and videos are brought in with them).
 enum SongRead {
     Song { song: Result<sp_model::Presentation, String>, path: PathBuf, library: Option<String> },
-    Document { read: load::ImportedFile, path: PathBuf, library: Option<String> },
+    Document { read: Box<load::ImportedFile>, path: PathBuf, library: Option<String> },
     Bundle { opened: bundle::Opened, path: PathBuf, library: Option<String> },
 }
 
@@ -2311,6 +2333,8 @@ struct Imported {
     playlist: Option<String>,
     /// The library a drop on it put them into.
     library: Option<String>,
+    /// Pictures and videos shown from where they were, as they couldn't be copied into the library.
+    not_copied: usize,
     /// Pictures and videos brought into the media bin from bundles.
     pictures: usize,
     videos: usize,
@@ -2788,30 +2812,57 @@ fn input_window_takes(state: &home::HomeState, key: &Pressed) -> bool {
 /// view's two or of the commands', never the one on screen), `asked` the slides of the passage
 /// asked for among those made (`BiblePage::asked_slides`). The slide last on screen there, kept so Next goes on from it
 /// after a clear (the show's cursor), may be a verse of what the place held before:
-/// - the same passage made again, or made longer (the same chapter's slides, the same title and
-///   as many, with the verse cleared among the verses now asked for: a verse longer at either
-///   end, other options or translations, the same passage opened again) keeps it where it was, by
-///   its place, so Next goes on from the verse cleared and its grey outline stays;
+/// - the same passage made again, or made longer (the same chapter's slides, with the verse
+///   cleared among the verses now asked for: a verse longer at either end, other options or
+///   translations, the same passage opened again) keeps it on the same verse and part of it,
+///   however many slides the verses now take, so Next goes on from the verse cleared and its grey
+///   outline stays (`BiblePage::placing`);
 /// - another passage, another verse of the same chapter included, lets go of it: its slides are
 ///   all made anew, so `replace_presentation_following`, which keeps the cursor only on the same
 ///   slide, drops it. Otherwise it would stay at the same place in the new passage, and Space or a
 ///   clicker would go on from there rather than show the verse looked up.
 ///
 /// Either way a cursor in another presentation (a song on its second chorus) keeps its place.
-fn place_passage(show: &mut Show, slot: usize, passage: sp_model::Presentation, asked: Option<std::ops::Range<usize>>) {
-    let same_chapter = show
-        .presentations()
-        .get(slot)
-        .is_some_and(|was| was.title == passage.title && was.slide_count() == passage.slide_count());
-    let cleared_asked = show
-        .cursor()
-        .filter(|cursor| cursor.presentation == slot)
-        .is_some_and(|cursor| asked.as_ref().is_some_and(|asked| asked.contains(&cursor.slide)));
-    if same_chapter && cleared_asked {
-        show.replace_presentation(slot, Arc::new(passage));
-    } else {
+fn place_passage(
+    show: &mut Show,
+    bible: &mut home::BiblePage,
+    slot: usize,
+    passage: sp_model::Presentation,
+    asked: Option<std::ops::Range<usize>>,
+) {
+    match bible.placing(show, slot, show.cursor(), asked.as_ref()) {
+        Some(slide) => show.replace_presentation_going_on(slot, Arc::new(passage), slide),
+        None => show.replace_presentation_following(slot, Arc::new(passage)),
+    };
+}
+
+/// Puts passages split another way than when they were made (a split that came late, or another
+/// Bible template) in the places of the old ones. What is on a screen, last on one, picked or
+/// open in the editor stays the same slide with the same words, found by its id wherever it now
+/// is, so nothing on a screen changes and Next goes on from it. Returns the places changed.
+fn split_passages_again(show: &mut Show, state: &mut HomeState) -> Vec<usize> {
+    let places = state.bible.places();
+    let picked = state.picked.as_ref().map(|picked| picked.at);
+    let edited = state.editing.as_ref().map(|open| open.at);
+    let stay: Vec<sp_model::Uuid> = [show.live(), show.cursor(), picked, state.selected_slide, edited]
+        .into_iter()
+        .flatten()
+        .filter(|at| places.contains(&at.presentation))
+        .filter_map(|at| show.presentations().get(at.presentation)?.slide(at.slide).map(|(_, slide)| slide.id))
+        .collect();
+    let changed = state.bible.split_again(show, &stay);
+    let slots = changed.iter().map(|(slot, _)| *slot).collect();
+    for (slot, passage) in changed {
+        let Some(was) = show.presentations().get(slot).cloned() else { continue };
+        if state.bible.slots.is_some_and(|slots| slots[state.bible.showing] == slot)
+            && let Some(centre) = state.bible.search_centre.as_mut()
+        {
+            centre.slide = bible::same_place(&was, centre.slide, &passage);
+        }
         show.replace_presentation_following(slot, Arc::new(passage));
+        state.slides_follow_song(&was, show, slot);
     }
+    slots
 }
 
 /// The presentations no passage may take the place of: on screen, or open in the editor.
@@ -2821,25 +2872,36 @@ fn in_use_by(show: &Show, state: &HomeState) -> Vec<usize> {
 }
 
 /// Puts a passage of the playlist in one of the commands' places, for a command that puts the item
-/// on screen without opening it (`BiblePage::item_for_a_command`). Returns the place and how many
-/// slides it has.
+/// on screen without opening it. Returns the place and how many slides it has.
 fn item_place_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
     saved: &service::SavedPassage,
 ) -> Option<(usize, usize)> {
-    let (slot, passage) = state.bible.item_for_a_command(saved, &in_use_by(show, state))?;
+    let made = state.bible.item_made(saved, false)?;
+    place_item_for_a_command(show, state, saved, made)
+}
+
+/// The same with its slides made (`BiblePage::item_made`).
+fn place_item_for_a_command(
+    show: &mut Show,
+    state: &mut HomeState,
+    saved: &service::SavedPassage,
+    made: (bible::Deck, bool),
+) -> Option<(usize, usize)> {
+    let (slot, passage) = state.bible.item_for_a_command(saved, made, &in_use_by(show, state))?;
     let count = passage.slide_count();
     state.place_taken(slot);
     // It is the item's now, not what a command showed there by its name before.
     state.shown_by_command = state.shown_by_command.filter(|by| by.presentation != slot);
-    place_passage(show, slot, passage, Some(0..count));
+    place_passage(show, &mut state.bible, slot, passage, Some(0..count));
     Some((slot, count))
 }
 
 /// The slide a command asks for (`number`, from 1) of a passage of the playlist (`title`), in one
 /// of the commands' places. Whether the passage has it is asked before it takes the place: a
-/// command refused changes nothing, not even what Show Again brings back.
+/// command refused changes nothing, not even what Show Again brings back. The slides counted are
+/// the ones shown, and it is refused while a long passage's split isn't known.
 fn item_slide_for_a_command(
     show: &mut Show,
     state: &mut HomeState,
@@ -2848,11 +2910,15 @@ fn item_slide_for_a_command(
     number: usize,
 ) -> Result<sp_engine::SlideRef, String> {
     let could_not = || format!("Could not open {title}.");
-    let count = state.bible.passage_of(saved).map_err(|_| could_not())?.slide_count();
+    let made = state.bible.item_made(saved, true).ok_or_else(could_not)?;
+    if made.1 {
+        return Err(home::slides_still_made(title));
+    }
+    let count = made.0.slides.slide_count();
     if !(1..=count).contains(&number) {
         return Err(control::no_such_slide(title, count, &number.to_string()));
     }
-    let (presentation, _) = item_place_for_a_command(show, state, saved).ok_or_else(could_not)?;
+    let (presentation, _) = place_item_for_a_command(show, state, saved, made).ok_or_else(could_not)?;
     Ok(sp_engine::SlideRef { presentation, slide: number - 1 })
 }
 
@@ -2870,7 +2936,7 @@ fn place_for_a_command(
     let (first, passage) = made.ok_or_else(|| home::a_bible_slide_is_open(remote))?;
     state.place_taken(first.presentation);
     state.show_by_command(first.presentation);
-    place_passage(show, first.presentation, passage, None);
+    place_passage(show, &mut state.bible, first.presentation, passage, None);
     Ok(first)
 }
 
@@ -2892,7 +2958,7 @@ fn page_passage_for_a_command(show: &mut Show, state: &mut HomeState, reference:
     };
     state.place_taken(slot);
     let asked = state.bible.asked_slides(slot);
-    place_passage(show, slot, passage, asked);
+    place_passage(show, &mut state.bible, slot, passage, asked);
     Ok(())
 }
 
@@ -5435,8 +5501,6 @@ impl App {
         reports::drawing::adapters_listed(&context.listed);
         self.media_check.graphics.clone_from(&chosen.name);
         let gpu = Gpu { device: handle.device.clone(), queue: handle.queue.clone() };
-        // By default a graphics error ends the program; in a service it is better to say so and carry on.
-        gpu.device.on_uncaptured_error(Arc::new(|error| graphics_error(&error.to_string())));
         graphics_lost::watch(&gpu.device, self.waker.clone());
         let home_format = match (&home_surface, &home_window) {
             (Some(home_surface), Some(home_window)) => {
@@ -5543,6 +5607,7 @@ impl App {
         applog::event("saving", &format!("playlists read at start: {}", services.for_log()));
         self.unread.extend(unread);
         clock.form(false);
+        let splits = passage_split::Splits::starting(&self.theme_for_bible, &egui_ctx);
         Ok(Some(Running {
             file_drops: home_window.as_ref().map_or_else(file_drop::Listening::default, |window| {
                 file_drop::Listening::start(window, self.waker.clone())
@@ -5649,6 +5714,7 @@ impl App {
                     boxes: home::layout_boxes(&self.theme_for_bible, self.bible_layout),
                     box_labels: home::layout_labels(&self.theme_for_bible, self.bible_layout),
                     template: self.bible_template(),
+                    splits,
                     ..home::BiblePage::default()
                 },
                 // The themes' names, ids and end marks, as every later change to them lists them.
@@ -9534,6 +9600,26 @@ impl App {
         (next, made_with)
     }
 
+    /// Splits the Bible passages in their places again where that has come to be due
+    /// ([`split_passages_again`]), and tells the screens (the slide after the one on screen may be
+    /// another) and the pages.
+    fn split_long_passages(&mut self) {
+        let Some(running) = self.running.as_mut() else { return };
+        let state = &mut running.home_state;
+        if let Some(at) = state.bible.splits.rested(Instant::now()) {
+            repaints::wake_at(&mut running.next_repaint, at, repaints::Timer::Template);
+        }
+        let changed = self.show.beside_songs(|show| split_passages_again(show, state));
+        if changed.is_empty() {
+            return;
+        }
+        running.home_window.request_redraw();
+        self.remote.stir();
+        if self.show.live().is_some_and(|live| changed.contains(&live.presentation)) {
+            self.refresh_output();
+        }
+    }
+
     /// The themes slides are drawn with: the songs', the Bible's, and every one there is.
     fn themes_there(&self) -> impl Iterator<Item = &Arc<Theme>> {
         [&self.theme, &self.theme_for_bible].into_iter().chain(&self.theme_arcs)
@@ -10186,7 +10272,7 @@ impl App {
             return None;
         }
         let asked = state.bible.asked_slides(slot);
-        self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        self.show.beside_songs(|show| place_passage(show, &mut state.bible, slot, passage, asked));
         Some(sp_engine::SlideRef { presentation: slot, slide: if last { count - 1 } else { 0 } })
     }
 
@@ -11916,6 +12002,22 @@ impl App {
             return Some(Err(NotStepped::Waits(why)));
         }
         let removed = self.history.step_removed(redo)?;
+        // A whole import goes back as far as nobody touched it since, and says so.
+        if let removed::Removed::Import(added) = &removed
+            && let file_import::Added::Whole(whole) = &**added
+        {
+            let done = if redo {
+                self.put_import_back(whole);
+                Ok(())
+            } else {
+                self.take_back_import(whole, &std::collections::HashSet::new(), true).map(|went| {
+                    if let Some(running) = self.running.as_mut() {
+                        running.home_state.notices.info(went.words());
+                    }
+                })
+            };
+            return Some(done.map(|()| (removed, Vec::new())).map_err(NotStepped::CouldNot));
+        }
         // An import whose songs a playlist or library lists now can't be undone; the step is
         // taken all the same, as any refused one is, so what came before it can still be undone.
         if let removed::Removed::Import(added) = &removed
@@ -12242,7 +12344,7 @@ impl App {
                 self.ask(dialogs::For::LocateMedia { item: id }, dialogs::Window::Files(window));
             }
             MediaRequest::AddSamples => {
-                if let Err(problem) = self.add_sample_backgrounds(|_, _, _| {})
+                if let Err(problem) = self.add_sample_backgrounds(Self::samples_failed)
                     && let Some(running) = self.running.as_mut()
                 {
                     running.home_state.notices.refuse(problem);
@@ -13194,7 +13296,7 @@ impl App {
             return;
         }
         if let outside::Waiting::Import(id) = what {
-            self.stop_import(id);
+            self.stop_reading(id);
             return;
         }
         // An AI assistant's command waiting on the person's yes: Allow or Don't Allow.
@@ -13970,7 +14072,7 @@ impl App {
     /// songs deleted in the app (or a Bible page) and the app's own presentations. A deleted
     /// song isn't "already here": its file can be imported again.
     fn import_compares_with(&self) -> Vec<(usize, Arc<sp_model::Presentation>)> {
-        let removed = self.running.as_ref().map(|r| r.home_state.removed_songs.clone()).unwrap_or_default();
+        let removed: std::collections::HashSet<usize> = self.removed_songs().iter().copied().collect();
         self.show
             .presentations()
             .iter()
@@ -14271,10 +14373,11 @@ impl App {
                     (copy, true)
                 }
                 None => {
+                    let first = found.there && not_copied_seen.insert(found.name.clone());
                     // Past the import's most: said once for the import, not for each file.
                     if brought.over_the_total {
                         over_the_total = true;
-                    } else if found.there && not_copied_seen.insert(found.name.clone()) {
+                    } else if first {
                         not_copied.push(found.name.clone());
                     }
                     (found.path.clone(), false)
@@ -14341,11 +14444,13 @@ impl App {
         if over_the_total {
             self.say_copy_total(done);
         }
+        done.not_copied += not_copied_seen.len();
         let title = song.title.clone();
+        // The log says how many, never of which song: the notes and the import's report name it.
         if !not_copied.is_empty() {
             applog::event(
                 "songs",
-                &format!("{title}: {} pictures or videos not copied into the library", not_copied.len()),
+                &format!("a song: {} pictures or videos not copied into the library", not_copied.len()),
             );
             done.notes.push(crate::i18n::tf(
                 "notices.pro.not_copied",
@@ -14355,7 +14460,7 @@ impl App {
         }
         let missing = shown.missing();
         if !missing.is_empty() {
-            applog::event("songs", &format!("{title}: {} pictures or videos not on this computer", missing.len()));
+            applog::event("songs", &format!("a song: {} pictures or videos not on this computer", missing.len()));
             done.notes.push(crate::i18n::tf(
                 "notices.pro.missing",
                 "{title}: not on this computer: {list}.",
@@ -14364,36 +14469,31 @@ impl App {
         }
         let left_out = shown.left_out;
         if !left_out.is_empty() {
-            applog::event(
-                "songs",
-                &format!(
-                    "{title}: left out what doesn't come across: {} slides with a live camera, {} with a timer, {} with a web page not https",
-                    left_out.cameras, left_out.timers, left_out.web_pages
-                ),
-            );
+            let list: Vec<String> = left_out.list().map(|(kind, count)| format!("{} {count}", kind.name())).collect();
+            applog::event("songs", &format!("a song: left out what doesn't come across: {}", list.join(", ")));
         }
-        if left_out.cameras > 0 {
+        if left_out.count(sp_model::ProKind::Cameras) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.cameras",
-                left_out.cameras as u64,
+                left_out.count(sp_model::ProKind::Cameras) as u64,
                 "{title}: {n} slide shows a live camera, which doesn't come across.",
                 "{title}: {n} slides show a live camera, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.timers > 0 {
+        if left_out.count(sp_model::ProKind::Timers) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.timers",
-                left_out.timers as u64,
+                left_out.count(sp_model::ProKind::Timers) as u64,
                 "{title}: {n} slide shows a timer, which doesn't come across.",
                 "{title}: {n} slides show a timer, which doesn't come across.",
                 &[("title", &title)],
             ));
         }
-        if left_out.web_pages > 0 {
+        if left_out.count(sp_model::ProKind::WebPages) > 0 {
             done.notes.push(crate::i18n::tn(
                 "notices.pro.web_pages",
-                left_out.web_pages as u64,
+                left_out.count(sp_model::ProKind::WebPages) as u64,
                 "{title}: {n} slide shows a web page that isn't https, which doesn't come across.",
                 "{title}: {n} slides show a web page that isn't https, which doesn't come across.",
                 &[("title", &title)],
@@ -14583,7 +14683,7 @@ impl App {
             } else {
                 notices::Kind::Info
             };
-            running.home_state.notices.imported(kind, text.clone(), &done.as_written);
+            running.home_state.notices.imported(kind, text.clone(), &done.as_written, None);
             running.home_window.request_redraw();
         }
         text
@@ -14814,7 +14914,8 @@ impl App {
     /// Chooses song files for first-start setup.
     fn choose_songs_to_import(&mut self) {
         let kind = crate::i18n::t("notices.dialog.filter.song_files", "Song files");
-        let endings = load::song_file_endings();
+        let mut endings = load::song_file_endings();
+        endings.push(load::SONG_PAIR_ENDING);
         let window = dialogs::Files::new(
             dialogs::Choose::Files,
             crate::i18n::t("notices.dialog.import_song_files", "Import Song Files"),
@@ -15120,6 +15221,7 @@ impl App {
             state.bible.boxes = home::layout_boxes(&self.theme_for_bible, self.bible_layout);
             state.bible.box_labels = home::layout_labels(&self.theme_for_bible, self.bible_layout);
             state.bible.template = pinned;
+            state.bible.splits.theme_changed(&self.theme_for_bible, Instant::now());
             running.home_window.request_redraw();
         }
     }
@@ -17100,8 +17202,9 @@ impl App {
                     // Settings › Song files with Find pressed at once (find-songs), and with Import
                     // pressed too once the search has ended (find-songs-import: see
                     // `find_songs_cli::end_search`), or Stop once it has found two
-                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`).
-                    "find-songs" | "find-songs-import" | "find-songs-stop" => {
+                    // (find-songs-stop: see `find_songs_cli::tick_find_songs`), or the songs of the
+                    // first source to choose from (find-songs-choose: see `end_search`).
+                    "find-songs" | "find-songs-import" | "find-songs-stop" | "find-songs-choose" => {
                         state.preferences_pane = home::Pane::SongFiles;
                         state.find_songs.asks.push(find_songs::Ask::Find);
                     }
@@ -18872,7 +18975,6 @@ impl App {
         let began = Instant::now();
         self.hand_over_all();
         self.say_saving_to_windows();
-        self.finish_saves();
         self.wait_for_saves();
         self.stop_saying_saving_to_windows();
         applog::event(
@@ -19046,8 +19148,12 @@ impl App {
         self.hand_over_choices(Instant::now(), true);
         self.hand_over_lists(true);
         self.paced.flush(&self.writer);
-        self.finish_saves();
         self.wait_for_saves();
+        // (Songs whose files stay after all are in their libraries again: see `quit`.)
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
+            self.wait_for_saves();
+        }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -19217,6 +19323,12 @@ impl App {
             }
             return;
         }
+        // Songs of an import just taken back whose files stay after all: their libraries, saved
+        // without them as the quit began, are saved again, and the writer is waited for once more.
+        if self.take_in_stays() {
+            self.hand_over_lists(true);
+            return;
+        }
         // A song the writer refused as it finished (its file changed outside meanwhile) is held
         // only now: it is kept aside too, so no change is lost on the way out.
         self.keep_held_aside();
@@ -19383,9 +19495,10 @@ impl App {
         self.handle_song_request();
         // A Bible passage just looked up goes into its slot. It is never the slot on
         // screen, so the output is untouched.
-        if let Some((slot, passage)) = self.running.as_mut().and_then(|r| r.home_state.bible.pending.take()) {
-            let asked = self.running.as_ref().and_then(|r| r.home_state.bible.asked_slides(slot));
-            self.show.beside_songs(|show| place_passage(show, slot, passage, asked));
+        let bible = self.running.as_mut().map(|running| &mut running.home_state.bible);
+        if let Some((bible, (slot, passage))) = bible.and_then(|bible| bible.pending.take().map(|made| (bible, made))) {
+            let asked = bible.asked_slides(slot);
+            self.show.beside_songs(|show| place_passage(show, bible, slot, passage, asked));
             // A slide of a playlist's passage clicked goes on screen once the passage is in
             // its place. (A verse double-clicked in the Bible view goes on by Enter, below.)
             let go_live = self.running.as_mut().and_then(|r| r.home_state.bible.go_live.take());
@@ -19396,6 +19509,7 @@ impl App {
                 running.home_window.request_redraw();
             }
         }
+        self.split_long_passages();
         self.edit_undo_bookkeeping();
         self.handle_themes();
         self.handle_versions();
@@ -23672,6 +23786,32 @@ mod tests {
         assert!(history.undo.is_empty());
     }
 
+    /// An import taken back from its report is no step to undo any more, only one to redo.
+    #[test]
+    fn an_import_taken_back_from_its_report_is_the_next_to_redo() {
+        let import = |report| {
+            let whole = import_report::Whole { report, songs: Vec::new(), libraries: Vec::new(), lists: Vec::new() };
+            removed::Removed::Import(Box::new(file_import::Added::Whole(whole)))
+        };
+        let timer = removed::Removed::Timer { at: 0, timer: timers::Timer::new("Countdown".to_owned()) };
+        let (taken, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut history = ShowHistory::default();
+        for step in [import(other), import(taken), timer.clone()] {
+            history.remember_removed(step);
+        }
+        history.took_back(import_report::Whole {
+            report: taken,
+            songs: Vec::new(),
+            libraries: Vec::new(),
+            lists: Vec::new(),
+        });
+        assert_eq!(history.undo.len(), 2);
+        assert_eq!(history.step_removed(true), Some(import(taken)), "Redo puts it back");
+        assert_eq!(history.step_removed(false), Some(import(taken)), "and Undo then takes it away again");
+        assert_eq!(history.step_removed(false), Some(timer));
+        assert_eq!(history.step_removed(false), Some(import(other)));
+    }
+
     #[test]
     fn the_history_knows_a_video_its_steps_can_bring_back() {
         let video = std::env::temp_dir().join("Clip.mp4");
@@ -24563,9 +24703,9 @@ mod tests {
             zip.write_all(&song(title)).unwrap();
         }
         zip.finish().unwrap();
-        let opened = bundle::open(&bundle, &dir.join("staging")).unwrap();
+        let opened = bundle::open(&bundle, &dir.join("staging"), &|| false).unwrap();
         // The library has Evening Lantern already, from another import (so another id).
-        let earlier = bundle::open(&bundle, &dir.join("staging-2")).unwrap();
+        let earlier = bundle::open(&bundle, &dir.join("staging-2"), &|| false).unwrap();
         let mut songs = vec![Arc::new(earlier.songs[1].song.clone())];
         let mut have: HashMap<(String, String), usize> = HashMap::from([(import_key(&songs[0]), 0)]);
         let mut ids = std::collections::HashSet::from([songs[0].id]);
@@ -24716,7 +24856,7 @@ mod tests {
             // A passage just looked up goes into its place.
             if let Some((slot, passage)) = self.state.bible.pending.take() {
                 let asked = self.state.bible.asked_slides(slot);
-                place_passage(&mut self.show, slot, passage, asked);
+                place_passage(&mut self.show, &mut self.state.bible, slot, passage, asked);
             }
             // Show Selected typed in the find box or Scripture Lookup: Enter, once what it opened
             // is in the show, as `window_event` does after the frame.
@@ -28108,7 +28248,7 @@ mod tests {
         let saved = keyboard.state.bible.saved().expect("a passage to keep");
         keyboard.state.bible.open_saved(&saved, Some(0), home::SlidesOf::Passage);
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
-        super::place_passage(&mut keyboard.show, slot, passage, None);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, None);
         keyboard.show.apply(Command::Select(slot));
         keyboard.state.set_pick(&keyboard.show, sp_engine::SlideRef { presentation: slot, slide: 1 }, false);
         let slide = keyboard.show.presentations()[slot].slide(1).expect("a second verse").1.id;
@@ -28148,7 +28288,7 @@ mod tests {
         assert!(keyboard.state.pick_passage(&keyboard.show), "its first verse is picked");
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
     }
 
     /// `bible REFERENCE` alone puts the passage on the Bible page in the place that has no slide
@@ -28226,7 +28366,7 @@ mod tests {
         assert!(keyboard.state.go_to_commands_passage(&keyboard.show));
         let (slot, passage) = keyboard.state.bible.pending.take().expect("made for the page");
         let asked = keyboard.state.bible.asked_slides(slot);
-        super::place_passage(&mut keyboard.show, slot, passage, asked);
+        super::place_passage(&mut keyboard.show, &mut keyboard.state.bible, slot, passage, asked);
         assert!(keyboard.state.bible_open);
         assert!(!keyboard.state.bible.for_commands(slot));
         assert_eq!(keyboard.state.bible.search_centre.map(|centre| centre.slide), Some(up.slide), "the verse up");

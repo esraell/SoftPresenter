@@ -22,7 +22,7 @@
 //! and again (`Graphics::wait_for_loss`), or if what is on screen
 //! seems to be what loses the device (see [`TAKEN_OFF_AT`]).
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -136,10 +136,25 @@ fn next_try(now: Instant, since: Instant, tries: u32, real: bool) -> Instant {
     if real && now < any { next.min(any) } else { next }
 }
 
-/// Says when this device is lost: the graphics library calls this once, on the thread whose
-/// work found out, before that work fails, and keeps the errors that follow to itself. That may be
-/// the screens' thread, so the window is woken by a thread of its own (`output::wake`).
+/// Listens for this device's errors, and says when it is lost: the graphics library calls that once,
+/// on the thread whose work found out, before that work fails, and keeps the errors of the loss
+/// itself to itself. That may be the screens' thread, so the window is woken by a thread of its own
+/// (`output::wake`). Called as soon as the device is made.
 pub(crate) fn watch(device: &wgpu::Device, waker: Option<LoopWaker>) {
+    // By default a graphics error ends the program; in a service it is better to say so and carry on.
+    let (lost_since, said) = (sp_render::lost_from_now_on(), AtomicBool::new(false));
+    device.on_uncaptured_error(Arc::new(move |error| {
+        // What another thread made just as the device went can't be used, and each use of it is an
+        // error of its own, until that thread comes to stop: the loss, which the log has been told.
+        // Said once of a device, so that nothing of it is hidden; an error from before the loss, or
+        // of any other device, is one as ever.
+        if !lost_since() {
+            crate::graphics_error(&error.to_string());
+        } else if !said.swap(true, Ordering::Relaxed) {
+            let error = error.to_string().split_whitespace().collect::<Vec<_>>().join(" ");
+            applog::event("gpu", &format!("Work met the loss of the graphics device, and is done anew: {error}"));
+        }
+    }));
     WINDOW.woken_by(waker.map(|waker| {
         let waker = Mutex::new(waker);
         let post: Waker = Arc::new(move || {
@@ -385,7 +400,6 @@ impl App {
             return Err(format!("only software graphics so far ({})", info.name));
         }
         let device = &context.devices[device_id].device;
-        device.on_uncaptured_error(Arc::new(|error| crate::graphics_error(&error.to_string())));
         watch(device, self.waker.clone());
         // The screens first: the audience is looking at them.
         let (device, queue) = (device.clone(), context.devices[device_id].queue.clone());

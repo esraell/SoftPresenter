@@ -822,8 +822,8 @@ fn catch_panic<T>(open: impl FnOnce() -> Result<T, String>) -> Result<T, String>
         .unwrap_or_else(|_| Err("the sound library gave up on it".to_owned()))
 }
 
-/// The time as an output's keeper and its stream take it: a test may set it.
-fn now() -> Instant {
+/// The time as an output's keeper, its stream and a video's clock take it: a test may set it.
+pub(crate) fn now() -> Instant {
     #[cfg(test)]
     if let Some(at) = tests::OWN_TIME.get() {
         return at;
@@ -944,7 +944,7 @@ const BEGINS_WITHIN: Duration = Duration::from_millis(30);
 
 /// How long sound takes to fade out before it moves to another output, and to come in on one
 /// opened after the first, so that neither clicks.
-const FADE: Duration = Duration::from_millis(10);
+pub(crate) const FADE: Duration = Duration::from_millis(10);
 
 /// How long an output being left has to fade out: one that takes no more sound never does.
 #[cfg(any(not(target_os = "linux"), test))]
@@ -969,7 +969,7 @@ const OFFERED_AHEAD: Duration = Duration::from_millis(15);
 
 /// How long an output opened to take over has to begin taking sound before the one in use leaves,
 /// and before a video that starts meanwhile goes by the clock, unheard.
-const STARTS_WITHIN: Duration = Duration::from_secs(1);
+pub(crate) const STARTS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How long an output that was left stays open, to play what it had already taken.
 #[cfg(any(not(target_os = "linux"), test))]
@@ -2310,11 +2310,11 @@ pub(crate) mod tests {
 
     thread_local! {
         /// The time on this thread, for a test that lets it pass itself ([`InOwnTime`]).
-        pub(super) static OWN_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+        pub(crate) static OWN_TIME: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
     }
 
     /// Lets this much time pass.
-    fn pass(time: Duration) {
+    pub(crate) fn pass(time: Duration) {
         match OWN_TIME.get() {
             Some(now) => OWN_TIME.set(Some(now + time)),
             None => std::thread::sleep(time),

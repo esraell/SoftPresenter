@@ -37,7 +37,7 @@ pub use policy::Switches;
 pub use protocol::serve;
 #[cfg(test)]
 pub(crate) use tools::WINDOW_MOST;
-pub(crate) use tools::{plain_line, quoted_in_window, quoted_name};
+pub(crate) use tools::{formats_text, plain_line, quoted_in_window, quoted_name};
 
 use crate::commands::codes::Code;
 use crate::control::revs::Reader;

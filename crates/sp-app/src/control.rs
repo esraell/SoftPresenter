@@ -2919,8 +2919,17 @@ Presentations (songs among them), libraries and playlists
                                (Documents, Downloads, Desktop, SoftProjector's folder, and
                                each FOLDER), as Settings › Song files does: lists each,
                                numbered, with its songs new and already here. Nothing comes in
-  songs find --import N…|NAME  bring in the new songs of those numbered (or the one named),
-                               each into a library of its name; songs already here stay out
+  songs find --import N…|NAME [--playlists]
+                               bring in the new songs of those numbered (or the one named),
+                               each into a library of its name; songs already here stay out;
+                               --playlists brings all their playlists too, as new playlists
+  songs find --report [N] [--names]
+                               what the last import brought, what to look at in it and what
+                               stayed behind, and why (N: 2 for the one before, 5 at most);
+                               --names lists the songs too
+  songs find --undo [N]        take that import back: its songs nobody changed or used since,
+                               never one on the screens; the others stay and are named, and so
+                               do pictures and videos. sp redo puts them back
   libraries                    the libraries, with how many songs each has
   library NAME                 list a library's songs
   library open NAME | all      show a library's songs, or all songs
@@ -4503,7 +4512,11 @@ impl crate::App {
     fn change_token(&self, status: &serde_json::Value) -> String {
         let said = without_clocks(status);
         let state = self.running.as_ref().map(|r| &r.home_state);
-        let playlists = state.map(|s| serde_json::to_string(&s.services.list).unwrap_or_default()).unwrap_or_default();
+        // With how its passages are split now: their slides are counted by it.
+        let playlists = state.map_or_else(String::new, |s| {
+            let list = serde_json::to_string(&s.services.list).unwrap_or_default();
+            format!("{list} {:?}", s.bible.splits.state())
+        });
         // The songs change only by being added or replaced, which the show counts.
         let media: Vec<String> = self
             .show
@@ -5951,13 +5964,30 @@ impl crate::App {
             }
             Some("samples") => {
                 self.only_at_the_computer(crate::remote::policy::AtComputer::Samples)?;
-                let job = self.add_sample_backgrounds(|app, job, added| {
-                    let reply = app.samples_reply(&added);
-                    app.answer_brought(job, Ok(reply));
-                })?;
-                let late =
-                    Reply::done("The sample backgrounds are still being copied. They go in as soon as they have been.");
-                let at_quit = Reply::failed("SoftPresenter is quitting, so the sample backgrounds didn't go in.");
+                // As `song import`: the reply waits for them (`bringing`), and when that takes long,
+                // `sp` waits for the job.
+                let number = self.start_job();
+                self.last_job = None;
+                let asked = self.add_sample_backgrounds(move |app, job, added| {
+                    let result = added.map(|added| app.samples_reply(&added));
+                    let said = result.as_ref().map(|reply| reply.text.clone()).map_err(Clone::clone);
+                    app.finish_job(Some(number), said);
+                    app.answer_brought(job, result);
+                });
+                let job = match asked {
+                    Ok(job) => job,
+                    Err(why) => {
+                        self.finish_job(Some(number), Err(why.clone()));
+                        return Err(why);
+                    }
+                };
+                let late = Reply::with(
+                    "The sample backgrounds are still being copied. They go in as soon as they have been.",
+                    serde_json::json!({ "job": number, "run": self.run_word, "wait": true }),
+                );
+                let why = "SoftPresenter is quitting, so the sample backgrounds didn't go in.";
+                self.bringing.told_at_quit(job, why);
+                let at_quit = Reply::failed(why);
                 self.bringing.reply_due =
                     Some(crate::bringing::Due { job, page_waits: true, late: late.clone(), at_quit });
                 Ok(late)
