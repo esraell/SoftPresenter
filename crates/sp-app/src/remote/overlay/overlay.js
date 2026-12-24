@@ -154,7 +154,8 @@
         const to = ((timer.kind.hour || 0) * 3600 + (timer.kind.minute || 0) * 60 + (timer.kind.second || 0)) * 1000;
         const day = (((serverNow() + timer.local_offset_seconds * 1000) % 86400000) + 86400000) % 86400000;
         left = to - day;
-        if (left < -43200000) left += 86400000;
+        // One that counts only within its day of the week stands at zero until the day is over.
+        if (left < -43200000 && !timer.by_itself) left += 86400000;
       } else {
         left = (timer.held_seconds || 0) * 1000;
       }

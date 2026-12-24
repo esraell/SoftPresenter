@@ -528,6 +528,18 @@ fn the_pages_script_and_style_keep_to_the_pages_policy() {
     assert!(OVERLAY_CSS.contains("background: transparent"));
 }
 
+/// A countdown that counts by itself on its day of the week counts within that day: its page never
+/// goes on to the next day's, as it does for one somebody started. (Nothing here runs a script:
+/// this holds the condition to the line that adds the day, and what it reads to what is sent.)
+#[test]
+fn a_timers_page_adds_no_day_to_a_countdown_that_counts_by_itself() {
+    let adds: Vec<&str> = OVERLAY_JS.lines().filter(|line| line.contains("left += 86400000")).collect();
+    assert_eq!(adds.len(), 1, "{adds:?}");
+    assert!(adds[0].contains("&& !timer.by_itself)"), "{adds:?}");
+    let kept = overlay_now(r#"{"timers":{"a":{"by_itself":true}}}"#).expect("kept");
+    assert_eq!(kept, r#"{"timers":{"a":{"by_itself":true}}}"#);
+}
+
 #[test]
 fn the_list_names_the_timers_and_values_there_are_with_their_names_made_safe() {
     let now = serde_json::json!({

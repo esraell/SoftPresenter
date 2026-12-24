@@ -50,12 +50,14 @@ pub fn timer_times(timer: &Value, at_ms: u64) -> TimerTimes {
 }
 
 /// Whether a timer in `now` is running, so its times change without a new `now`. One that counts
-/// because it is its day (`by_itself`) isn't followed: nothing is woken for hours for it.
+/// because it is its day (`by_itself`) is followed only while a screen shows it (`on_screen`):
+/// nothing is woken for hours for one nobody sees.
 pub fn timers_running(now: &Value) -> bool {
     now.get("timers").and_then(Value::as_object).is_some_and(|timers| {
+        let is = |timer: &Value, key: &str| timer.get(key).and_then(Value::as_bool) == Some(true);
         timers.values().any(|timer| {
             timer.get("started_at").is_some_and(|at| !at.is_null())
-                && timer.get("by_itself").and_then(Value::as_bool) != Some(true)
+                && (!is(timer, "by_itself") || is(timer, "on_screen"))
         })
     })
 }
@@ -470,6 +472,8 @@ mod tests {
         let mut weekly = running.clone();
         weekly["by_itself"] = json!(true);
         assert!(!timers_running(&json!({"timers": {"a": weekly}})), "one that counts because it is its day");
+        weekly["on_screen"] = json!(true);
+        assert!(timers_running(&json!({"timers": {"a": weekly}})), "a screen shows it");
         assert!(!timers_running(&json!({"song": "x"})));
     }
 

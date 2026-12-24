@@ -1422,7 +1422,7 @@ pub(crate) fn linked_timer(object: &sp_model::Object, timers: &[Timer]) -> Optio
 }
 
 /// Timer references in the current content routed to active outputs.
-fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
+pub(crate) fn timers_on_screen(show: &Show, state: &HomeState) -> HashSet<sp_model::Uuid> {
     use crate::screens::Kind;
     use crate::stage;
 
