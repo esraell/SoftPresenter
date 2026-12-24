@@ -128,6 +128,7 @@
   "remote.refused.room_admin": "Solo el administrador de la sala puede usar {command}: en el ordenador de la sala o desde su página, iniciando sesión con la contraseña.",
   "remote.refused.room": "Un móvil unido a la sala no puede usar {command}; para eso, inicia sesión con la contraseña.",
   "remote.refused.room_at_a_box": "Un móvil unido a la sala solo puede usar {command} en el equipo propio de una sala. Aquí, hazlo en el ordenador o desde una página con la sesión iniciada con la contraseña.",
+  "remote.refused.room_song_words": "Un móvil unido a la sala todavía no puede sustituir la letra de una canción, porque no tiene Deshacer para recuperar la anterior. Cámbiala diapositiva a diapositiva, o sustitúyela desde una página con la sesión iniciada con la contraseña.",
   "remote.room.wrong": "Este código no funciona. Pide el código de la sala a quien lleva las pantallas.",
   "remote.room.in_use": "Las pantallas están en uso; pregunta a quien las lleva.",
   "remote.room.title": "Unirse a la sala",

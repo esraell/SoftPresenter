@@ -601,6 +601,20 @@ mod tests {
         assert!(read(&bench, &resolved(&["macro", "add", "Other", "canva", "sync"]).words).is_ok());
     }
 
+    /// No macro sets which camera opens a microphone, on the sound desk or in the switcher's own
+    /// mixer, whoever makes it: a step is none of their commands.
+    #[test]
+    fn no_step_sets_which_camera_opens_a_microphone() {
+        for assistant in [true, false] {
+            let mut bench = a_bench();
+            bench.assistant = assistant;
+            for step in [&["mixer", "follow", "1", "unmute", "1"][..], &["atem", "audio", "2", "afv"]] {
+                let words = [&["macro", "add", "Other"][..], step].concat();
+                assert!(read(&bench, &resolved(&words).words).is_err(), "{words:?}");
+            }
+        }
+    }
+
     /// What each step does is a command the table has, so who may send it is asked of a row; and
     /// who may change a macro's steps from a page may send each of them there too.
     #[test]
@@ -641,6 +655,7 @@ mod tests {
                     assert!(decide(who, &words).is_ok(), "{role:?} may add {words:?}, not send it");
                 }
             }
+            assert!(!matches!(row.spec.words[0], "mixer" | "atem"), "{words:?} reaches the desk or the switcher");
             let assistant = may_send(step, "it").is_ok();
             assert_eq!(assistant, !matches!(step, ShowAction::CanvaSync), "{words:?}");
         }

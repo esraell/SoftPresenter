@@ -2293,10 +2293,10 @@ for a test on a real desk.
 | `mixer ceiling [DB]` | The highest level ever sent to the desk, whoever asks: read, or set from -89 to 10. 0 dB unless set |
 | `mixer automation on\|off` | Whether rules may mute and unmute by themselves. Kept for the next start on this computer. Off stops them at once |
 | `mixer follow` | The follow rule's rows, and whether anything would be sent |
-| `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row |
+| `mixer follow INPUT unmute CHANNEL… [mute CHANNEL…]` | When the switcher's INPUT goes on program, unmute these channels and mute those. Replaces that input's row. Only a person sets it, at the computer: an assistant is refused, also with Full control, and so is a page |
 | `mixer follow INPUT off`, `mixer follow clear` | Takes one camera's row away, or all of them |
 | `mixer name STRIP [NAME]` | A strip's name, as buttons and pages show it (the desk's own names can't be read). It can't be a number, a strip's own word (`ch3`, `main`), `mute`, `unmute`, `open`, `close` or another strip's name |
-| `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8` |
+| `mixer link`, `mixer link STRIP [off]` | The stereo-linked pairs, set to match the desk (it can't be asked): `mixer link 7` for ch7+8, `mixer link out1` for out1+2. The desk answers and takes steps only for a pair's first, so a step for ch8 is sent to ch7, and status shows the pair as `ch7+8`. An assistant can't link, or part, a pair that a `mixer follow` row names |
 | `atem`, `atem status` | The switcher: its model and video standard, what is on program and preview, its keyers, streaming and recording, and its sound mixer |
 | `atem connect ADDRESS` | Connects to it, now and at each start on this computer. It is only read unless a kind of action is allowed |
 | `atem off`, `atem on` | Connects to nothing, with the address kept; connects again, now and at each start on this computer, to the address kept for it: one typed at another computer with the library changes nothing here |
@@ -2314,7 +2314,7 @@ for a test on a real desk.
 | `atem label INPUT NAME [short ABCD]` | An input's name on the switcher, and its four-letter short name (`label`) |
 | `atem stream start\|stop`, `atem record start\|stop` | Starts or stops its stream or its recording (`stream`, `record`) |
 | `atem audio` | Each input's sound as its mixer (classic or Fairlight) has it: off (muted), on or AFV, and the fader; an input split into mono shows its left and right. JSON: `mixer`, `inputs` (`input`, `name`, `channels` with `source`, `mix`, `offers`, `level` in hundredths of a dB), `fill_sound` |
-| `atem audio INPUT on\|off\|afv` | Sets an input's sound in the switcher's mixer, every channel of it; the input by its number or name. Only with the `audio` switch on (`atem allow audio`). It changes nothing else of the input: not its gain, fader or balance. A microphone input can't be set to AFV |
+| `atem audio INPUT on\|off\|afv` | Sets an input's sound in the switcher's mixer, every channel of it; the input by its number or name. Only with the `audio` switch on (`atem allow audio`). It changes nothing else of the input: not its gain, fader or balance. A microphone input can't be set to AFV. An assistant can't set AFV, which would open the input's sound when its camera goes on air |
 
 An action is sent only while its switch (in brackets) is allowed with `atem allow`, and is
 refused with the reason when the switcher isn't connected or hasn't the input, keyer or macro

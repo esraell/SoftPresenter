@@ -128,6 +128,7 @@
   "remote.refused.room_admin": "Nur der Administrator des Raums kann {command} benutzen: am Computer des Raums oder auf seiner Seite, mit dem Passwort angemeldet.",
   "remote.refused.room": "Ein mit dem Raum verbundenes Handy kann {command} nicht verwenden; melde dich dafür mit dem Passwort an.",
   "remote.refused.room_at_a_box": "Ein mit dem Raum verbundenes Handy kann {command} nur am eigenen Gerät eines Raums verwenden. Hier geht das am Computer oder auf einer Seite, die mit dem Passwort angemeldet ist.",
+  "remote.refused.room_song_words": "Ein mit dem Raum verbundenes Handy kann den Text eines Liedes noch nicht ersetzen, weil es dort kein Rückgängig gibt, das den alten zurückholt. Ändere ihn Folie für Folie oder ersetze ihn auf einer Seite, die mit dem Passwort angemeldet ist.",
   "remote.room.wrong": "Dieser Code funktioniert nicht. Frag die Person, die die Bildschirme steuert, nach dem Code des Raums.",
   "remote.room.in_use": "Die Bildschirme werden gerade verwendet; frag die Person, die sie steuert.",
   "remote.room.title": "Dem Raum beitreten",

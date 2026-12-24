@@ -2065,14 +2065,7 @@ mod tests {
         "message delete Parking",
         "timer delete Sermon",
         "macro delete Opening",
-        "song words Amazing x",
-        "song loop Amazing on",
-        "SONG LOOP Amazing off",
-        "audio track move Prelude to 1",
-        "audio track rename Prelude to Organ",
         "audio track remove Prelude",
-        "audio playlist use Walk-in",
-        "audio playlist rename Walk-in to Prelude",
         "canva stop",
         "theme template delete Classic Lyrics in Offering",
         "stage layout delete Band",
@@ -2124,22 +2117,16 @@ mod tests {
     ];
 
     /// The rows open to Control that a room phone may not send, by id: settings, deleting what
-    /// is kept on the box, the window's own show moves, the sound desk, a Stream Deck, the show
-    /// keys, live values (an object linked to one among them), how each screen goes out, and the
-    /// shapes made after room phones were given what they have. Editing objects, props, a theme's
-    /// templates and stage layouts is a room phone's (the owner, 20 Dec 2026). Pinned, so a row
+    /// is kept on the box, the window's Enter, the sound desk, a Stream Deck, the show keys, live
+    /// values (a prop or a theme linked to one among them), how each screen goes out, and all of a
+    /// song's words replaced. Editing objects, props, a theme's templates and stage layouts is a
+    /// room phone's (the owner, 20 Dec 2026), and at a Room box so are the window's other show
+    /// moves and all it takes to prepare (24 Dec 2026). Pinned, so a row
     /// closed or opened to room phones is a decision made here.
     const ROOM_CLOSED: &[&str] = &[
         "screens",
         "ready",
-        "words.hide",
-        "words.show",
-        "pick",
-        "pick.slide",
-        "pick.step",
         "show-picked",
-        "video.level",
-        "video.level-set",
         "stage.layout-delete",
         "timer.delete",
         "value.list",
@@ -2162,10 +2149,6 @@ mod tests {
         "macro.delete",
         "macro.startup",
         "audio.playlist.delete",
-        "audio.playlist.use",
-        "audio.playlist.rename",
-        "audio.track.move",
-        "audio.track.rename",
         "audio.track.remove",
         "media-playlist.follow-off",
         "media-playlist.delete",
@@ -2188,21 +2171,16 @@ mod tests {
         "bible.language",
         "bible.language-set",
         "bible.remove",
-        "song.new-blank",
-        "song.new-into",
         "song.delete",
         "playlist.delete",
         "library.delete",
         "song.words",
-        "song.loop",
         "song.arrangement.delete",
         "theme.main",
         "theme.delete",
         "theme.template-delete",
         "theme.link",
         "version.remove",
-        "slide.add-blank",
-        "slide.add-media",
         "slide.delete",
         "object.delete",
         "displays",
@@ -2676,8 +2654,7 @@ mod tests {
     }
 
     /// The rows closed to room phones are those [`ROOM_CLOSED`] names, and Room refuses each of
-    /// their examples (and the shapes its rows decide by their words: the Announcements layer's
-    /// video, a transition's direction) as a room phone's.
+    /// their examples as a room phone's.
     #[test]
     fn the_rows_closed_to_room_phones_are_pinned() {
         use crate::commands::catalog::CATALOG;
@@ -2695,15 +2672,12 @@ mod tests {
                 assert!(room(example).is_some(), "{}: “{example}”", spec.id);
             }
         }
-        for line in [
-            "video play --layer announcements",
-            "song transition Hymn push from-left 0.6",
-            "slide transition Hymn 2 push left 1",
-            "song new Hymn --theme Classic",
-            "slide add Amazing Grace --blank",
-        ] {
-            assert!(room(line).is_some(), "{line}");
-            assert_eq!(refusal(Role::Control, &words(line)), None, "{line}");
+        // All of a song's words: why, and what to do instead (the owner, 24 Dec 2026).
+        use crate::i18n::{Language, with_language};
+        let said = with_language(Language::English, || room("song words Amazing x")).unwrap_or_default();
+        assert!(said.contains("no Undo") && said.contains("slide by slide"), "{said}");
+        for language in [Language::Spanish, Language::Russian, Language::Ukrainian, Language::German] {
+            assert_ne!(with_language(language, || room("song words Amazing x")).as_deref(), Some(said.as_str()));
         }
         // What a room phone had stays: a transition with no direction, a song with its words.
         for line in [

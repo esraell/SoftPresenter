@@ -1215,7 +1215,6 @@ mod tests {
         "canva.presentation",
         "canva.divider",
         "timelychurch.use-newer",
-        "mixer.follow-set",
         "mixer.follow-off",
         "mixer.follow-clear",
         "atem.keyer",
@@ -1383,6 +1382,29 @@ mod tests {
         .join();
         assert!(lock.is_poisoned());
         assert!(or_refused(&lock, |held| *held), "poisoned: refused");
+    }
+
+    /// What the owner gave phones at a Room box on 24 Dec 2026 is held back like their other keys
+    /// while the main computer is in control, and theirs again once it is gone.
+    #[test]
+    fn what_a_phone_shows_and_prepares_at_a_box_waits_while_the_main_drives() {
+        for line in [
+            "words hide",
+            "pick 3",
+            "video level 40",
+            "video pause --layer announcements",
+            "song new Hymn --blank",
+            "song loop Hymn on",
+            "slide add Hymn --blank",
+            "slide transition Hymn 2 push left 1",
+            "audio playlist use Walk-in",
+            "audio track move Prelude to 1",
+        ] {
+            let args = words(line);
+            assert!(refused_while_main_drives(Asker::Phone, &args, true), "{line}");
+            assert!(!refused_while_main_drives(Asker::Phone, &args, false), "{line}: the main gone");
+            assert!(!refused_while_main_drives(Asker::Admin, &args, true), "{line}: the admin's page");
+        }
     }
 
     /// A file sent to the media bin from a page: a room phone's is refused while the main is in

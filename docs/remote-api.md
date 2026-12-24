@@ -551,6 +551,14 @@ Room isn't sent (each screen's output, the displays).
   (`media input …`), and items deleted (`media delete`; a file sent from a page goes with its
   item, so the box's disk is freed). A camera or capture card on the box itself is neither listed
   to a room phone nor added by one.
+- **Open at a Room box only** (the owner, 24 December 2026). A phone that has joined an ordinary
+  computer is refused these with "A phone joined to the room can use “WORDS” at a room's own box
+  only…":
+  - `words hide|show`, `pick` (reading it too), `video level`, and any `video … --layer`;
+  - `song new … --theme|--template|--playlist|--blank`, `slide add … --blank|--media`,
+    `song loop`, a transition's direction (`song transition SONG push from-left 0.6`, and a
+    slide's), `audio playlist use|rename` and `audio track move|rename`;
+  - `media delete`.
 - **Refused**, with "A phone joined to the room can't use “WORDS”; sign in with the password for
   that." (in the app's language), the words up to the one that makes it the admin's:
   - **settings:** `settings set` (the language is refused to every page;
@@ -580,19 +588,12 @@ Room isn't sent (each screen's output, the displays).
     and `source list` stay open. For the same reason `prop link` and `theme link` (an object made
     to follow a value) are refused too; `slide link` is open, as editing a slide is;
   - **a Stream Deck plugged into the box:** every `deck` command, which the admin sets up;
-  - **the window's own show moves:** `words hide|show`, `pick` (reading it too), `show-picked`,
-    `video level` and any `video … --layer`. They became commands after room phones were given
-    what they have, and room phones are kept narrow; `video play`, `pause`, `restart`, `seek` and
-    `mute` on the media layer stay open;
+  - **the window's Enter:** `show-picked`. A page puts a slide on by naming it (`go SONG N`);
   - **the show keys:** every `keys` command, reading them too: the keys are the operator's, kept
     with the settings, and became commands after room phones were given what they have;
-  - **the other commands made after room phones were given what they have:** `song words`,
-    `song loop`, `audio track move|rename|remove`, `audio playlist use|rename`, `canva stop`, the
-    options that do in one step what a room phone could in two (`song new … --theme|--template|
-    --playlist|--blank`, `slide add … --blank|--media`) and a transition's
-    direction (`song transition SONG push from-left 0.6`, and a slide's). Making a song (`song new
-    TITLE`, with `--words`), a slide (`slide add`), an audio playlist, `audio pause` (with `on` and `off` too), and a
-    transition with no direction stay open;
+  - **all of a song's words at once:** `song words`, which says why: the phone page has no Undo
+    yet to bring the old words back. Changing them slide by slide (`slide text`) is open;
+  - `audio track remove` and `canva stop`;
   - **how each screen goes out:** `screens`, `displays` and `decklink`;
   - **the outputs:** `output add`, `set`, `remove`, `pause`, `resume` and `test`, which send song
     words and notices off the box. `outputs` and `output list` stay open;
