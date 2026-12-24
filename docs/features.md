@@ -230,7 +230,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   songs into the library (into the library listed or aimed at, if any, never into a playlist),
   their pictures into Images and videos into Media, the themes they need as new themes (a song
   using the main theme takes on this computer's), and the playlist as a new playlist, with its
-  pictures and videos (into the media bin) and its media playlists (with theirs; one this
+  pictures and videos (into the media bin) and its media playlists (with theirs, the time each is
+  shown and which are switched off, but not a folder one follows; one this
   computer has already is used as it is; such a pack is version 2, which an older SoftPresenter
   asks to be updated to open). In the window nothing comes in before **Bring It In**: the window
   says what is new, the same, different and missing here, and shows each song that is different

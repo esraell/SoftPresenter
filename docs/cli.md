@@ -2736,8 +2736,8 @@ SoftPresenter runs on.
   computer's own themes are never changed.
 - A playlist comes in as a new playlist ("Sunday (2)" if the name is taken) unless the same one
   is already there. Its pictures and videos come into the media bin, and its media playlists
-  with theirs (a media playlist the receiving computer has already, the same one, is used as it
-  is there; a placeholder comes as it is). With `--no-videos`, a video in the playlist is left
+  with theirs, the time each is shown and which are switched off (a media playlist the receiving
+  computer has already, the same one, is used as it is there; a placeholder comes as it is). With `--no-videos`, a video in the playlist is left
   out and its item shows as missing. Pictures go into `Images/`, videos into `Media/`; a file
   already there with the same contents is reused.
 - Opened in the window, a pack is asked about first: `sp notices` has the question, and

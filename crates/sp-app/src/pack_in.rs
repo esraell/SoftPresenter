@@ -696,18 +696,18 @@ impl App {
             return Some(into);
         }
         let entry = opened.media_playlists.iter().find(|entry| entry.id == id)?;
-        let mut files = Vec::new();
+        let mut came = Vec::new();
         for member in &entry.items {
             if let Some(here) = self.pack_media_here(*member, opened, dir, brought, seen)
                 && let Some(item) = self.show.media().iter().find(|item| item.id == here)
             {
-                files.push(item.path.clone());
+                came.push((*member, item.path.clone()));
             }
         }
         let base: String = name.unwrap_or(&entry.name).chars().filter(|c| !c.is_control()).collect();
         let mut made = media::Playlist::new(base.clone());
         made.id = into;
-        made.files = files;
+        entry.fill(&mut made, came);
         let state = &mut self.running.as_mut()?.home_state;
         let mut n = 2;
         while state.media_playlists.iter().any(|have| have.name == made.name) {

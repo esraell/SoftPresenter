@@ -21,7 +21,7 @@
 //! readers; anything else is left out and named. The app names every file it writes itself, so a
 //! name in a pack is only ever a label to look things up by. Nothing in a pack is run.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use sp_model::{Object, ObjectKind, Presentation, ShowAction, Theme, Uuid};
 
 use crate::i18n::{t, tf, tn};
+use crate::media;
 use crate::pack_look::Thing;
 use crate::service::Item;
 
@@ -81,6 +82,91 @@ pub struct MediaPlaylistEntry {
     pub id: Uuid,
     pub name: String,
     pub items: Vec<Uuid>,
+    /// How it plays. Always written; missing from a pack made before it was, which says nothing
+    /// of it. (A SoftPresenter from before passes over it.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ListSettings>,
+}
+
+/// How a media playlist of a pack plays: its time for each picture ([`media::PICTURE_SECONDS`]
+/// without), and what it keeps of single items of its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    items: BTreeMap<Uuid, ItemSettings>,
+}
+
+/// One item of it: switched off, and the time it has of its own, in seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct ItemSettings {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    off: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seconds: Option<u32>,
+}
+
+impl ItemSettings {
+    fn of(playlist: &media::Playlist, file: &Path) -> ItemSettings {
+        ItemSettings { off: playlist.is_off(file), seconds: playlist.own_seconds(file).map(in_reach) }
+    }
+}
+
+/// A time as a media playlist can have it, whatever a pack says.
+fn in_reach(seconds: u32) -> u32 {
+    seconds.clamp(1, media::LONGEST_PICTURE)
+}
+
+impl MediaPlaylistEntry {
+    /// A media playlist of this computer, with the `members` of it that are in the media bin (each
+    /// one's id there, and its file). A folder it follows isn't named: that is a path.
+    pub fn of<'a>(
+        playlist: &media::Playlist,
+        members: impl IntoIterator<Item = (Uuid, &'a Path)>,
+    ) -> MediaPlaylistEntry {
+        let mut settings = ListSettings { seconds: playlist.seconds, items: BTreeMap::new() };
+        let mut items = Vec::new();
+        for (id, file) in members {
+            let own = ItemSettings::of(playlist, file);
+            if own != ItemSettings::default() {
+                settings.items.insert(id, own);
+            }
+            items.push(id);
+        }
+        MediaPlaylistEntry { id: playlist.id, name: playlist.name.clone(), items, settings: Some(settings) }
+    }
+
+    fn own(&self, item: Uuid) -> ItemSettings {
+        let own = self.settings.as_ref().and_then(|settings| settings.items.get(&item)).copied().unwrap_or_default();
+        ItemSettings { seconds: own.seconds.map(in_reach), ..own }
+    }
+
+    /// Fills a playlist made here with the items that came, each with the file it is here, to play
+    /// as at home.
+    pub(crate) fn fill(&self, made: &mut media::Playlist, came: Vec<(Uuid, PathBuf)>) {
+        made.seconds = self.settings.as_ref().and_then(|settings| settings.seconds).map(in_reach);
+        for (id, file) in came {
+            let ItemSettings { off, seconds } = self.own(id);
+            if off || seconds.is_some() {
+                let (seconds, video_seconds) = if media::is_video(&file) { (None, seconds) } else { (seconds, None) };
+                made.own.push(media::Own { file: file.clone(), off, seconds, video_seconds });
+            }
+            made.files.push(file);
+        }
+    }
+
+    /// Whether a playlist here has the same time for each picture. (A pack that doesn't say is
+    /// never different by it.)
+    pub(crate) fn same_time(&self, here: &media::Playlist) -> bool {
+        let usual = |seconds: Option<u32>| seconds.map_or(media::PICTURE_SECONDS, in_reach);
+        self.settings.as_ref().is_none_or(|settings| usual(settings.seconds) == usual(here.seconds))
+    }
+
+    /// Whether a playlist here keeps of its `file` what this one keeps of `item`.
+    pub(crate) fn same_own(&self, item: Uuid, here: &media::Playlist, file: &Path) -> bool {
+        self.settings.is_none() || self.own(item) == ItemSettings::of(here, file)
+    }
 }
 
 /// What a media bin item is, for a pack: its name, its file, how it fills the screen and whether
@@ -117,14 +203,14 @@ impl Export {
     /// playlist given, if any. `id_for` turns a song's key (a "go to song" action's, or a
     /// playlist item's) into its id, if it is a song it knows; a key it doesn't know is written as
     /// missing, never as the path it may be. `media_of` says what a media bin item is, and
-    /// `media_playlist_of` a media playlist's name and the bin items in it.
+    /// `media_playlist_of` a media playlist, with the bin items in it.
     pub fn plan(
         songs: Vec<Presentation>,
         themes: &[Theme],
         playlist: Option<PlaylistFile>,
         id_for: impl Fn(&str) -> Option<Uuid>,
         media_of: &MediaOf,
-        media_playlist_of: impl Fn(Uuid) -> Option<(String, Vec<Uuid>)>,
+        media_playlist_of: impl Fn(Uuid) -> Option<MediaPlaylistEntry>,
     ) -> Export {
         let mut export = Export {
             songs: Vec::new(),
@@ -230,17 +316,17 @@ impl Export {
         &mut self,
         id: Uuid,
         media_of: &MediaOf,
-        media_playlist_of: impl Fn(Uuid) -> Option<(String, Vec<Uuid>)>,
+        media_playlist_of: impl Fn(Uuid) -> Option<MediaPlaylistEntry>,
     ) {
         if self.media_playlists.iter().any(|have| have.id == id) {
             return;
         }
-        let Some((name, members)) = media_playlist_of(id) else {
+        let Some(mut entry) = media_playlist_of(id) else {
             self.missing += 1;
             return;
         };
-        let items = members.into_iter().filter(|member| self.carry_media(*member, media_of)).collect();
-        self.media_playlists.push(MediaPlaylistEntry { id, name, items });
+        entry.items.retain(|member| self.carry_media(*member, media_of));
+        self.media_playlists.push(entry);
     }
 
     /// Puts a media bin item in the pack, once: its file (with the pictures, or the videos) and

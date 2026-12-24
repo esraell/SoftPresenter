@@ -674,14 +674,15 @@ impl Comparing<'_> {
         entry.and_then(|entry| pack::media_file(entry, opened)).is_some_and(|file| self.same_file(file, here))
     }
 
-    /// Whether a media playlist of the pack has the same pictures and videos as one here.
+    /// Whether a media playlist of the pack has the same pictures and videos as one here, and plays
+    /// them the same (where the pack says how).
     fn same_list(&mut self, home: Uuid, here: &media::Playlist) -> bool {
         let (opened, church) = (self.opened, self.here);
         let Some(entry) = opened.media_playlists.iter().find(|entry| entry.id == home) else { return false };
-        let same = entry.items.len() == here.files.len();
+        let same = entry.items.len() == here.files.len() && entry.same_time(here);
         same && entry.items.iter().zip(&here.files).all(|(item, file)| {
             let known = church.media.iter().any(|(id, path)| id == item && path == file);
-            known || self.same_media(*item, file)
+            entry.same_own(*item, here, file) && (known || self.same_media(*item, file))
         })
     }
 
@@ -1346,14 +1347,17 @@ mod tests {
         let bin = |id: Uuid| {
             (id == member).then(|| ("Bay".to_owned(), picture.clone(), sp_model::ImageFit::default(), false))
         };
-        let lists = |id: Uuid| (id == list).then(|| ("Welcome".to_owned(), vec![member]));
+        let mut at_home = media::Playlist::new("Welcome".to_owned());
+        (at_home.id, at_home.files) = (list, vec![picture.clone()]);
+        let lists =
+            |id: Uuid| (id == list).then(|| pack::MediaPlaylistEntry::of(&at_home, [(member, picture.as_path())]));
         let opened = reopened(&dir.0, &Export::plan(vec![home.clone()], &[], None, |_| None, &bin, lists));
         assert_eq!(opened.media_playlists.len(), 1);
         assert!(pack::media_file(&opened.media_items[0], &opened).is_some());
         // The same pictures here are the same playlist, whatever their ids; others are another.
         let mut here = church(vec![home], Vec::new());
         let mut have = media::Playlist::new("Welcome".to_owned());
-        (have.id, have.files) = (list, vec![picture]);
+        (have.id, have.files) = (list, vec![picture.clone()]);
         here.lists = vec![have];
         let look = in_english(|| here.look(&opened));
         assert!(look.lists.is_empty() && matches!(look.songs[0].found, Found::Same(_)));
@@ -1361,5 +1365,81 @@ mod tests {
         let look = in_english(|| here.look(&opened));
         let how = How::Each(look.choices(&HashMap::new()));
         assert!(how.list(list).0 != list && how.list(list).1 == Some("Welcome (from home)"));
+    }
+
+    #[test]
+    fn a_media_playlist_plays_as_it_did_at_home() {
+        let dir = TestDir::new("look-list-times");
+        let ids = [Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3)];
+        let files = ["Bay.png", "Hill.png", "River.mp4"].map(|name| dir.0.join(name));
+        for (at, file) in files.iter().enumerate() {
+            std::fs::write(file, vec![at as u8; 100 + at]).unwrap();
+        }
+        // Twelve seconds a picture; the first for twenty, the second off, the video for thirty.
+        let mut at_home = media::Playlist::new("Welcome".to_owned());
+        (at_home.files, at_home.seconds, at_home.folder) = (files.to_vec(), Some(12), Some(dir.0.clone()));
+        assert!(at_home.set_own_seconds(&files[0], Some(20)) && at_home.set_off(&files[1], true));
+        assert!(at_home.set_own_seconds(&files[2], Some(30)));
+        let bin = |id: Uuid| {
+            let at = ids.iter().position(|have| *have == id)?;
+            Some(("Item".to_owned(), files[at].clone(), sp_model::ImageFit::default(), false))
+        };
+        let members = || ids.into_iter().zip(files.iter().map(|file| file.as_path()));
+        let lists = |id: Uuid| (id == at_home.id).then(|| pack::MediaPlaylistEntry::of(&at_home, members()));
+        let items = vec![Item::MediaPlaylist { id: at_home.id, name: "Welcome".to_owned() }];
+        let list = PlaylistFile { name: "Sunday".to_owned(), items };
+        let export = Export::plan(Vec::new(), &[], Some(list), |_| None, &bin, lists);
+        let mut opened = reopened(&dir.0, &export);
+        let came = || ids.into_iter().zip(files.iter().cloned()).collect::<Vec<_>>();
+        let filled = |entry: &pack::MediaPlaylistEntry| {
+            let mut made = media::Playlist::new("Welcome".to_owned());
+            entry.fill(&mut made, came());
+            made
+        };
+        let made = filled(&opened.media_playlists[0]);
+        assert_eq!((&made.files, made.seconds, &made.own), (&at_home.files, Some(12), &at_home.own));
+
+        // The folder it follows at home isn't named, and a SoftPresenter from before reads the rest.
+        #[derive(serde::Deserialize)]
+        struct Before {
+            id: Uuid,
+            items: Vec<Uuid>,
+        }
+        let written = serde_json::to_value(&opened.media_playlists[0]).unwrap();
+        assert!(written.get("folder").is_none());
+        let before: Before = serde_json::from_value(written.clone()).unwrap();
+        assert_eq!((before.id, before.items), (at_home.id, ids.to_vec()));
+
+        // One here that plays them otherwise is different, by any of the three.
+        let mut here = church(Vec::new(), Vec::new());
+        let mut differs = |opened: &Opened, change: &dyn Fn(&mut media::Playlist)| {
+            let mut have = at_home.clone();
+            change(&mut have);
+            here.lists = vec![have];
+            !in_english(|| here.look(opened)).lists.is_empty()
+        };
+        assert!(!differs(&opened, &|_| {}));
+        assert!(differs(&opened, &|have| have.seconds = None));
+        assert!(differs(&opened, &|have| {
+            have.set_off(&files[1], false);
+        }));
+        assert!(differs(&opened, &|have| {
+            have.set_own_seconds(&files[2], None);
+        }));
+
+        // A pack from before says nothing of it: the usual time, all on, and never different by it.
+        let mut old = written.clone();
+        old.as_object_mut().unwrap().remove("settings").unwrap();
+        opened.media_playlists = vec![serde_json::from_value(old).unwrap()];
+        let made = filled(&opened.media_playlists[0]);
+        assert!(made.files == files && made.seconds.is_none() && made.own.is_empty());
+        assert!(!differs(&opened, &|have| have.seconds = Some(5)));
+
+        // Times no playlist can have are brought within reach.
+        let mut wild = written;
+        wild["settings"]["seconds"] = serde_json::json!(0);
+        wild["settings"]["items"][ids[0].to_string()]["seconds"] = serde_json::json!(u32::MAX);
+        let made = filled(&serde_json::from_value(wild).unwrap());
+        assert_eq!((made.seconds, made.own_seconds(&files[0])), (Some(1), Some(media::LONGEST_PICTURE)));
     }
 }

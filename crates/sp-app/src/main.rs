@@ -13222,21 +13222,14 @@ impl App {
                 .find(|item| item.id == id && item.ndi.is_none())
                 .map(|item| (item.name.clone(), item.path.clone(), item.fit, item.looping))
         };
-        // A media playlist's name and the bin items in it, in its order.
+        // A media playlist, with the bin items in it, in its order.
         let media_playlist_of = |id: Uuid| {
             state.media_playlists.iter().find(|playlist| playlist.id == id).map(|playlist| {
-                let members = playlist
-                    .files
-                    .iter()
-                    .filter_map(|file| {
-                        self.show
-                            .media()
-                            .iter()
-                            .find(|item| &item.path == file && item.ndi.is_none())
-                            .map(|item| item.id)
-                    })
-                    .collect();
-                (playlist.name.clone(), members)
+                let members = playlist.files.iter().filter_map(|file| {
+                    let item = self.show.media().iter().find(|item| &item.path == file && item.ndi.is_none());
+                    item.map(|item| (item.id, file.as_path()))
+                });
+                pack::MediaPlaylistEntry::of(playlist, members)
             })
         };
         let items = playlist_file.as_ref().map_or(&[][..], |list| list.items.as_slice());
