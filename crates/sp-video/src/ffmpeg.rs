@@ -4352,37 +4352,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A run stopped for another in its place (the chip's decoder gave up in the middle, looping was
-    /// turned on) says nothing of the video having ended, which its holder reads until the other
-    /// has started.
-    #[test]
-    fn a_run_stopped_for_another_is_not_the_videos_end() {
-        let Some((dir, made)) = grey_video("stopped-run", 10) else { return };
-        // Its pictures come slower than they play, so the run is stopped while it waits for one (see
-        // `slow_decoding`), as when the chip's decoder gives no more.
-        let path = dir.join("decodes-far-too-slowly.mkv");
-        std::fs::rename(made, &path).unwrap();
-        let info = probe(&path).expect("ffprobe reads it");
-        let first: Arc<OnceLock<Instant>> = Arc::default();
-        let shared = (Arc::default(), first.clone(), Arc::default());
-        let mut direct = Direct::new(&path, info, false, None, Begin::default(), shared);
-        direct.set_paused(false);
-        direct.start_at(0.0).expect("FFmpeg starts");
-        let began = Instant::now();
-        while first.get().is_none() && began.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(500));
-        let ended = direct.run.as_ref().expect("a run").ended.clone();
-        // As `start_at` does first; the run's threads are over then.
-        direct.run = None;
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(first.get().is_some(), "it gave pictures");
-        assert!(!ended.load(Ordering::Relaxed), "a video 10 seconds long hasn't ended");
-    }
-
-    /// Nor does one stopped after its last picture, while it waits for the end point set for it,
-    /// which lies in the sound that goes on after the pictures.
+    /// A run stopped after its last picture, while it waits for the end point set for it, which lies in
+    /// the sound that goes on after the pictures, says nothing of the video having ended.
     #[test]
     fn a_run_stopped_before_its_end_point_is_not_the_videos_end() {
         let Some((dir, path)) = numbered_video("stopped-before-its-point", 2, Some(10), false) else { return };

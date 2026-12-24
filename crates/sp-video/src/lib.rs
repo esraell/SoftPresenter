@@ -50,7 +50,7 @@ pub use ffmpeg::{
 pub use ffmpeg::NO_AV1;
 
 mod pace;
-pub use pace::{PaceMinute, fps_words, take_pace_totals};
+pub use pace::{Behind, PaceMinute, fps_words, take_pace_totals};
 
 #[cfg(any(target_os = "macos", test))]
 mod gate;
@@ -1220,9 +1220,9 @@ impl Player {
         self.pace.take(now_anyway)
     }
 
-    /// The pictures a second the screens show of it, and its own, once it has steadily fallen
-    /// behind (for twenty seconds of play): said once each time it does.
-    pub fn take_behind(&mut self) -> Option<(f64, f64)> {
+    /// How it has steadily fallen behind on this computer (see [`Behind`]): said once each time it
+    /// does.
+    pub fn take_behind(&mut self) -> Option<Behind> {
         self.pace.take_behind()
     }
 

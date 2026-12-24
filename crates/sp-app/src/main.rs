@@ -7420,18 +7420,21 @@ impl App {
 
     /// Tells the operator, once for each file while the app runs, that this computer doesn't keep up
     /// with a video on the screens.
-    fn say_video_behind(&mut self, path: &std::path::Path, (shown, fps): (f64, f64), easier: sp_video::Easier) {
+    fn say_video_behind(&mut self, path: &std::path::Path, how: sp_video::Behind, easier: sp_video::Easier) {
         self.media_check.played(path, true);
         if !self.videos_behind.insert(path.to_owned()) {
             return;
         }
         let name = file_name(path);
-        applog::event(
-            "video",
-            &format!(
-                "{name}: the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected"
-            ),
-        );
+        let how = match how {
+            sp_video::Behind::FewPictures { shown, fps } => {
+                format!("the screens fell behind it for 20 s: {shown:.1} pictures shown a second, {fps:.1} expected")
+            }
+            sp_video::Behind::ItsTime(by) => {
+                format!("its pictures came more than 3 s after their times for 10 s, {by:.1} s at the end")
+            }
+        };
+        applog::event("video", &format!("{name}: {how}"));
         let text = video_wait::behind(&name, easier);
         if let Some(running) = self.running.as_mut() {
             running.home_state.notices.trouble(text);
@@ -7471,14 +7474,14 @@ impl App {
         while let Some(note) = player.take_note() {
             applog::event("video", &note);
         }
-        let behind = player.take_behind().map(|pace| (player.path().to_owned(), pace, player.easier_copy()));
+        let behind = player.take_behind().map(|how| (player.path().to_owned(), how, player.easier_copy()));
         if player.take_kept_up() {
             self.media_check.played(player.path(), false);
         }
         let handed = player.take_handed_over();
         let id = *id;
-        if let Some((path, pace, easier)) = behind {
-            self.say_video_behind(&path, pace, easier);
+        if let Some((path, how, easier)) = behind {
+            self.say_video_behind(&path, how, easier);
         }
         match handed {
             Some(Ok(path)) => {
