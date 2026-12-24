@@ -108,6 +108,8 @@ pub(super) struct ChipRun {
     pub(super) heard_after: Option<Duration>,
     pub(super) sound_drives: bool,
     pub(super) from: f64,
+    /// It begins later than the video's start (its start point).
+    pub(super) later: bool,
     /// The file's own time of its start (ffprobe's `start_time`).
     pub(super) start: f64,
     pub(super) limit: Option<f64>,
@@ -320,6 +322,8 @@ struct Pictures {
 enum End {
     /// The stream ended: after `shown` pictures.
     Stream(u64),
+    /// The stream ended, and every picture of it was before the place asked for.
+    Past,
     /// The decoder couldn't go on, after `shown` pictures.
     Failed(u64, String),
     /// The decoder had no place for the video.
@@ -333,7 +337,7 @@ impl Pictures {
         let end = self.pictures(&units, &mut decoder);
         // The decoder is left for the video's next run (a seek, or its going round), unless
         // it failed or the pictures changed their layout on the way (`pictures`).
-        if matches!(end, End::Stream(_) | End::Stopped)
+        if matches!(end, End::Stream(_) | End::Past | End::Stopped)
             && let Ok(mut kept) = self.run.kept.lock()
         {
             *kept = decoder.take();
@@ -341,12 +345,27 @@ impl Pictures {
         drop(decoder);
         // The reader stops at its next unit, and FFmpeg once its pipe is closed.
         drop(units);
-        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, .. } = self.run;
+        let ChipRun { hardware_failed, refused, stop, ended, ran_out, clock, limit, looping, own, later, .. } =
+            self.run;
         if stop.load(Ordering::Relaxed) {
             return;
         }
         let shown = match end {
             End::Stopped => return,
+            // Begun past its last picture, it is at its end, as if it had played there: the picture
+            // on the screens is its last, and what is left of its sound, and its time, go on.
+            End::Past if later && !looping => {
+                self.run.picture_out.store(true, Ordering::Release);
+                if !self.run.sound_drives {
+                    clock.start();
+                }
+                1
+            }
+            End::Past if later => {
+                ran_out.store(true, Ordering::Relaxed);
+                return;
+            }
+            End::Past => 0,
             End::Stream(shown) => shown,
             End::Refused(why) => {
                 if tracing() {
@@ -369,21 +388,26 @@ impl Pictures {
             }
         };
         if shown == 0 {
-            // Not one picture to show (FFmpeg stopped at once, or the place asked for is past
-            // the last): FFmpeg's own decoder is asked, and says what's wrong, if anything is.
+            // Not one picture to show (FFmpeg stopped at once): FFmpeg's own decoder is asked, and
+            // says what's wrong, if anything is.
             hardware_failed.store(true, Ordering::Relaxed);
             return;
         }
-        if let Some(limit) = limit {
-            // The clock (and the sound) can still have part of the last picture left.
-            while !stop.load(Ordering::Relaxed) && clock.elapsed().is_none_or(|elapsed| elapsed < limit) {
-                let ms = if clock.paused() { 30 } else { 2 };
-                std::thread::sleep(Duration::from_millis(ms));
-            }
+        // The clock (and the sound) can still have part of the last picture left. And a video
+        // paused on its last picture, or moved there paused, has ended only once it plays on.
+        while !stop.load(Ordering::Relaxed)
+            && (clock.paused() || limit.is_some_and(|limit| clock.elapsed().is_none_or(|elapsed| elapsed < limit)))
+        {
+            let ms = if clock.paused() { 30 } else { 2 };
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        // (Stopped to start it elsewhere or decoded otherwise: that is no end of the video.)
+        if stop.load(Ordering::Relaxed) {
+            return;
         }
         if !looping {
             ended.store(true, Ordering::Relaxed);
-        } else if !stop.load(Ordering::Relaxed) {
+        } else {
             ran_out.store(true, Ordering::Relaxed);
         }
     }
@@ -424,7 +448,7 @@ impl Pictures {
         let decoder = holder.insert(opened);
         let mut changed = false;
         let end = self.decode(units, decoder, &mut changed);
-        if changed || !matches!(end, End::Stream(_) | End::Stopped) {
+        if changed || !matches!(end, End::Stream(_) | End::Past | End::Stopped) {
             *holder = None;
         }
         end
@@ -484,8 +508,9 @@ impl Pictures {
                 }
                 Ok(None) if decoder.ended() => {
                     return match feeder.stopped_short(last) {
-                        Some(why) if shown > 0 => End::Failed(shown, why),
-                        _ => End::Stream(shown),
+                        Some(why) => End::Failed(shown, why),
+                        None if shown == 0 && last.is_some() => End::Past,
+                        None => End::Stream(shown),
                     };
                 }
                 Ok(None) if !decoded && feeder.first_fed.is_some_and(|fed| fed.elapsed() > FIRST_PICTURE_WITHIN) => {

@@ -1274,6 +1274,35 @@ fn stopped_in_the_middle(at: f64, end: Option<f64>) -> bool {
     end.is_some_and(|end| at < end - 1.0)
 }
 
+/// How long before their end a video's pictures are sure to have one still to give: its last two
+/// pictures' time. (FFmpeg gives one picture from there, or none from part way into the last.)
+fn last_pictures(fps: f64) -> f64 {
+    (2.0 / fps.max(1.0)).max(0.05)
+}
+
+/// Where a video that doesn't loop is started when it is asked to go to `from`: there, or at the
+/// last pictures before its `end` point or its `pictures`' own end, whichever comes first, so that
+/// one sought past them stands on its last picture and has played to its end. A file is often a
+/// little longer than its pictures, as its sound is.
+fn within_its_pictures(from: f64, start_point: f64, end: Option<f64>, pictures: Option<f64>, fps: f64) -> f64 {
+    let end = end.into_iter().chain(pictures).reduce(f64::min);
+    end.map_or(from, |end| from.min((end - last_pictures(fps)).max(start_point)))
+}
+
+/// Whether a run from `from` that gave no picture, FFmpeg having said nothing, began past the
+/// video's last one: at the end of its pictures, or, in a file that doesn't say how long they are,
+/// anywhere, once the video has given pictures (`gave_before`). A run from the video's start (its
+/// start point) that gives none is a video that can't play.
+fn began_past_its_pictures(from: f64, start_point: f64, pictures: Option<f64>, fps: f64, gave_before: bool) -> bool {
+    from > start_point && pictures.map_or(gave_before, |length| from > length - 2.0 * last_pictures(fps))
+}
+
+/// Whether FFmpeg, in a run that gave no picture, named nothing wrong (`said`, its first line): that
+/// nothing was there to write is no fault of the video's.
+fn named_nothing_wrong(said: &str) -> bool {
+    said.is_empty() || said.contains("Nothing was written into output file")
+}
+
 /// Linux's chip decoder a run asked for (`hardware`) that FFmpeg went on without, and why
 /// (`fallback`, see [`fell_back_to_processor`]): the runs after ask for none (see
 /// `Direct::leave_declined_chip`). Other systems' decoders are kept.
@@ -3591,7 +3620,11 @@ impl Direct {
         let drm_first = (self.hardware == Some(DRM)).then(|| Arc::new(OnceLock::new()));
         let (start_point, end_point) = self.range.bounds(self.info.duration);
         let from = if self.range.starts_at == Some(from) { start_point } else { from.max(start_point) };
-        let from = end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)));
+        let from = if self.looping {
+            end_point.map_or(from, |end| from.min((end - 0.05).max(start_point)))
+        } else {
+            within_its_pictures(from, start_point, end_point, self.info.pictures, self.info.fps)
+        };
         // A looping video asked to go to within its last two pictures goes round from its start
         // now: FFmpeg gives one picture from there, or none from part way into the last.
         let last_two = |length: f64| from > length - 2.0 / self.info.fps.max(1.0);
@@ -3798,6 +3831,9 @@ impl Direct {
         let end = limit.map(|limit| from + limit).or(self.info.pictures).filter(|_| !goes_round && !joined);
         let began = Instant::now();
         let picture_out_v = picture_out.clone();
+        let later = from > start_point;
+        let gave_before = self.first.get().is_some();
+        let past = began_past_its_pictures(from, start_point, self.info.pictures, fps, gave_before);
         if let Some((colours, own)) = decoded_here {
             let run_of = chip::ChipRun {
                 hardware_failed,
@@ -3813,6 +3849,7 @@ impl Direct {
                 heard_after,
                 sound_drives,
                 from,
+                later,
                 start: self.info.start,
                 limit,
                 looping,
@@ -4085,7 +4122,11 @@ impl Direct {
                             hardware_failed.store(true, Ordering::Relaxed);
                             return;
                         }
-                        if shown == 0 && !stop_v.load(Ordering::Relaxed) {
+                        // Begun past its last picture, it is at its end, as if it had played there:
+                        // that says nothing of the chip's decoder or scaler.
+                        let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
+                        let mut at_its_end = shown == 0 && past && named_nothing_wrong(&said);
+                        if shown == 0 && !at_its_end && !stop_v.load(Ordering::Relaxed) {
                             if let Some(start) = &scale_start {
                                 if !stop_v.load(Ordering::Relaxed) {
                                     start.lock().unwrap_or_else(PoisonError::into_inner).failed(None);
@@ -4097,7 +4138,6 @@ impl Direct {
                                 hardware_failed.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            let said = first_error.lock().map(|first| first.clone()).unwrap_or_default();
                             if on_hardware && !said.is_empty() {
                                 // Most likely the graphics chip's decoder couldn't be set up: neither
                                 // ended nor a problem yet, as the player asks again without it.
@@ -4116,23 +4156,55 @@ impl Direct {
                                 ran_out.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            let first = if said.is_empty() { "it could not decode the video".to_owned() } else { said };
-                            if let Ok(mut problem) = problem.lock() {
-                                *problem = Some(unplayable(&name, &first));
+                            if !(later && gave_before && named_nothing_wrong(&said)) {
+                                let first =
+                                    if said.is_empty() { "it could not decode the video".to_owned() } else { said };
+                                if let Ok(mut problem) = problem.lock() {
+                                    *problem = Some(unplayable(&name, &first));
+                                }
+                                ended_v.store(!looping, Ordering::Relaxed);
+                                return;
+                            }
+                            // No chip in it now, and it has played before: its last picture stands
+                            // for the rest of the video, as in a screen recording.
+                            at_its_end = true;
+                        }
+                        if at_its_end && !stop_v.load(Ordering::Relaxed) {
+                            // (No picture is waited for any more: see `drm_retry_needed`.)
+                            #[cfg(target_os = "linux")]
+                            if drm_first.as_ref().is_some_and(|first| first.set(true).is_err()) {
+                                return;
+                            }
+                            if looping {
+                                ran_out.store(true, Ordering::Relaxed);
+                                return;
+                            }
+                            // The picture on the screens is its last: what is left of its sound, and
+                            // its time, go on from here.
+                            picture_out_v.store(true, Ordering::Release);
+                            if !sound_drives {
+                                clock_v.start();
                             }
                         }
-                        if let Some(limit) = limit.filter(|_| shown > 0) {
-                            // The clock (and the sound) can still have part of the last frame left.
-                            while !stop_v.load(Ordering::Relaxed)
-                                && clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)
-                            {
-                                let ms = if clock_v.paused() { 30 } else { 2 };
-                                std::thread::sleep(Duration::from_millis(ms));
-                            }
+                        // The clock (and the sound) can still have part of the last frame left. And a
+                        // video paused on its last picture, or moved there paused, has not played to
+                        // its end: it has once it plays on.
+                        while !stop_v.load(Ordering::Relaxed)
+                            && (clock_v.paused()
+                                || limit.is_some_and(|limit| clock_v.elapsed().is_none_or(|elapsed| elapsed < limit)))
+                        {
+                            let ms = if clock_v.paused() { 30 } else { 2 };
+                            std::thread::sleep(Duration::from_millis(ms));
+                        }
+                        // Stopped by the player, to start it elsewhere or decoded otherwise: that is no
+                        // end of the video. The player's holder still reads this run until the next
+                        // has started, and would take the video off the screens, or go on to the next.
+                        if stop_v.load(Ordering::Relaxed) {
+                            return;
                         }
                         if !looping {
                             ended_v.store(true, Ordering::Relaxed);
-                        } else if shown > 0 && !stop_v.load(Ordering::Relaxed) {
+                        } else {
                             // Meant to go round, and it has stopped after showing pictures: at its
                             // end, or where FFmpeg couldn't take it round by itself.
                             ran_out.store(true, Ordering::Relaxed);
@@ -7004,8 +7076,14 @@ mod tests {
 
     /// Three seconds of video played with a decoder of the computer's own that `does` so: how
     /// many pictures came, and what was said. `None`, said, where FFmpeg can't make the video.
-    /// `spoil` changes the file first.
-    fn played_on_a_stand_in(test: &str, does: Does, spoil: impl Fn(&mut Vec<u8>)) -> Option<(usize, String)> {
+    /// `spoil` changes the file first. With `moved_to`, the file says no length, and the video is
+    /// moved there once it plays.
+    fn played_on_a_stand_in(
+        test: &str,
+        does: Does,
+        moved_to: Option<f64>,
+        spoil: impl Fn(&mut Vec<u8>),
+    ) -> Option<(usize, String)> {
         // One at a time: what the stand-in does is one for the process.
         static ONE: Mutex<()> = Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -7015,12 +7093,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.mkv");
         let made = tool("ffmpeg").is_some_and(|ffmpeg| {
-            Command::new(ffmpeg)
-                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-pix_fmt", "yuv420p"])
-                .args(["-c:v", "libx264", "-bf", "0", "-g", "15"])
-                .arg(&path)
-                .status()
-                .is_ok_and(|status| status.success())
+            let mut make = Command::new(ffmpeg);
+            make.args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=64x36:r=30:d=3", "-pix_fmt", "yuv420p"])
+                .args(["-c:v", "libx264", "-bf", "0", "-g", "15"]);
+            // (Written to a pipe, a Matroska file has no lengths in it.)
+            match moved_to {
+                Some(_) => make.args(["-f", "matroska", "pipe:1"]).stdout(std::fs::File::create(&path).unwrap()),
+                None => make.arg(&path),
+            };
+            make.status().is_ok_and(|status| status.success())
         });
         if !made {
             crate::skipped(&format!("FFmpeg isn't here, or can't make H.264: {test} wasn't checked"));
@@ -7033,8 +7114,13 @@ mod tests {
         let mut player =
             Player::open_with(&path, true, Arc::default(), begin, Some(CHIP), Duration::ZERO).expect("it opens");
         player.play();
-        let (began, mut pictures) = (Instant::now(), 0);
+        let (began, mut pictures, mut to_come) = (Instant::now(), 0, moved_to);
         while began.elapsed() < Duration::from_secs(30) && !player.ended() && player.problem().is_none() {
+            if player.position() >= 0.3
+                && let Some(to) = to_come.take()
+            {
+                player.seek(to);
+            }
             std::thread::sleep(player.tick().min(Duration::from_millis(5)));
             pictures += usize::from(player.frames().next().is_some());
         }
@@ -7056,7 +7142,7 @@ mod tests {
             ("own-ends", Does::EndsAfter(45)),
         ];
         for (test, does) in gives_up {
-            let Some((pictures, said)) = played_on_a_stand_in(test, does, |_| {}) else { return };
+            let Some((pictures, said)) = played_on_a_stand_in(test, does, None, |_| {}) else { return };
             let from =
                 said.split("in the app from ").nth(1).and_then(|rest| rest.split(' ').next()?.parse::<f64>().ok());
             assert!(from.is_some_and(|from| (1.0..2.9).contains(&from)), "{test}: it went on from {from:?}: {said}");
@@ -7070,17 +7156,24 @@ mod tests {
     #[test]
     fn a_damaged_file_stays_with_the_computers_own_decoder() {
         assert!(Fruitless::of_a_run(true).is_none() && Fruitless::of_a_run(false).is_some());
-        let whole = played_on_a_stand_in("own-whole", Does::All, |_| {});
-        let damaged = played_on_a_stand_in("own-damaged", Does::All, |bytes| {
+        let whole = played_on_a_stand_in("own-whole", Does::All, None, |_| {});
+        let damaged = played_on_a_stand_in("own-damaged", Does::All, None, |bytes| {
             let middle = bytes.len() / 2;
             bytes[middle..middle + 300].fill(0x5a);
         });
-        let short = played_on_a_stand_in("own-short", Does::All, |bytes| bytes.truncate(bytes.len() / 2));
+        let short = played_on_a_stand_in("own-short", Does::All, None, |bytes| bytes.truncate(bytes.len() / 2));
         for (what, played) in [("whole", whole), ("damaged", damaged), ("cut short", short)] {
             let Some((pictures, said)) = played else { return };
             println!("{what}: {pictures} pictures");
             assert!(pictures > 10 && !said.contains("couldn't decode"), "{what}: {pictures} pictures: {said}");
         }
+    }
+
+    /// Moved past its last picture, such a video has ended too, with nothing said to be wrong.
+    #[test]
+    fn a_video_on_the_computers_own_decoder_moved_past_its_last_picture_is_at_its_end() {
+        let Some((_, said)) = played_on_a_stand_in("own-past", Does::All, Some(10.0), |_| {}) else { return };
+        assert!(said.contains("a seek to 10.000 s"), "it was moved: {said}");
     }
 
     /// A still retries on the processor without recording a playback failure.
@@ -7924,6 +8017,117 @@ mod tests {
             let passes = seen.passes();
             assert!(passes.len() >= 2 && passes[1][0].1 <= 1, "{test}: it went round from the start: {passes:?}");
             assert!(passes[1].len() > 30, "{test}: and played on: {passes:?}");
+        }
+    }
+
+    /// Where a video that doesn't loop is started when it is moved to its end: on its last two
+    /// pictures, before its end point or its pictures' end, however few it has a second; and which
+    /// runs that give no picture began past the last.
+    #[test]
+    fn a_place_past_the_last_picture_is_the_last_picture() {
+        let near = |at: f64, wanted: f64| assert!((at - wanted).abs() < 1e-9, "{at}, not {wanted}");
+        near(within_its_pictures(12.0, 0.0, Some(12.0), Some(10.0), 25.0), 9.92);
+        near(within_its_pictures(10.0, 0.0, Some(10.0), Some(10.0), 10.0), 9.8);
+        near(within_its_pictures(10.0, 0.0, Some(10.0), Some(10.0), 60.0), 9.95);
+        near(within_its_pictures(9.0, 0.0, Some(5.0), Some(10.0), 10.0), 4.8);
+        near(within_its_pictures(7.0, 0.0, Some(12.0), Some(10.0), 25.0), 7.0);
+        near(within_its_pictures(40.0, 0.0, None, None, 25.0), 40.0);
+        near(within_its_pictures(9.99, 9.99, Some(12.0), Some(10.0), 25.0), 9.99);
+        for fps in [1.0, 10.0, 25.0, 60.0] {
+            let end = within_its_pictures(100.0, 0.0, Some(100.0), Some(90.0), fps);
+            assert!(began_past_its_pictures(end, 0.0, Some(90.0), fps, false), "at {end}, {fps} a second");
+            assert!(!began_past_its_pictures(45.0, 0.0, Some(90.0), fps, true), "in the middle");
+        }
+        assert!(began_past_its_pictures(40.0, 0.0, None, 25.0, true), "no length said, pictures given before");
+        assert!(!began_past_its_pictures(40.0, 0.0, None, 25.0, false), "no length said, and none given");
+        assert!(!began_past_its_pictures(0.0, 0.0, None, 25.0, true), "from its start");
+        assert!(!began_past_its_pictures(9.99, 9.99, Some(10.0), 25.0, true), "from its start point");
+        let nothing = "[out#0/rawvideo @ 0x1] Nothing was written into output file, because at least one of its \
+                       streams received no packets.";
+        assert!(named_nothing_wrong("") && named_nothing_wrong(nothing));
+        assert!(!named_nothing_wrong("clip.mkv: Invalid data found when processing input"));
+    }
+
+    /// Looks at a player until `done` says so, or for 20 s; returns the number of the newest
+    /// picture that came, of a numbered video.
+    fn look_until(player: &mut Player, mut done: impl FnMut(&Player, Option<u32>) -> bool) -> Option<u32> {
+        let (frames, began, mut newest) = (player.frames(), Instant::now(), None);
+        loop {
+            // (Asked first: a picture put out before the end is then taken below.)
+            let over = done(player, newest) || began.elapsed() > Duration::from_secs(20);
+            newest = frames.next().map(|frame| number(&frame)).or(newest);
+            if over {
+                return newest;
+            }
+            std::thread::sleep(player.tick().min(Duration::from_millis(5)));
+        }
+    }
+
+    /// A video that doesn't loop, moved to the end of its file, whose sound goes on after its
+    /// pictures (or that says no length, moved far on), has played to its end: nothing is said to
+    /// be wrong, its last picture stands, and it can be moved back and played.
+    #[test]
+    fn a_video_moved_past_its_last_picture_is_at_its_end() {
+        for (test, sound, piped, to) in
+            [("end-past-sound", Some(5), false, None), ("end-past-piped", None, true, Some(10.0))]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, sound, piped) else { return };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.set_volume(0.0);
+            player.play();
+            look_until(&mut player, |player, newest| newest.is_some() && player.position() >= 0.3);
+            player.seek(to.or(player.duration()).expect("a length to seek to"));
+            let last = look_until(&mut player, |player, _| player.ended() || player.problem().is_some());
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(player.ended() && !player.playing(), "{test}: it is at its end");
+            if !piped {
+                assert_eq!(last, Some(89), "{test}: its last picture stands");
+                assert!((2.9..=5.0).contains(&player.position()), "{test}: at {}", player.position());
+            }
+            player.seek(1.0);
+            let back = look_until(&mut player, |player, newest| {
+                newest.is_some_and(|number| (30..89).contains(&number)) || player.problem().is_some()
+            });
+            assert_eq!(player.problem(), None, "{test}: moved back");
+            assert!(back.is_some_and(|number| (30..89).contains(&number)), "{test}: it plays from there: {back:?}");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Moved to its end while paused, a video hasn't ended, whether it stands on its last picture
+    /// or was moved past it in a file that says no length: what is to happen at its end waits until
+    /// it plays on.
+    #[test]
+    fn a_paused_video_moved_to_its_end_ends_once_it_plays() {
+        for (test, sound, piped, to) in
+            [("end-paused", Some(5), false, None), ("end-paused-piped", None, true, Some(10.0))]
+        {
+            let Some((dir, path)) = numbered_video(test, 3, sound, piped) else { return };
+            let mut player =
+                Player::open_with(&path, false, Arc::default(), Begin::default(), None, Duration::ZERO).expect("opens");
+            player.set_volume(0.0);
+            look_until(&mut player, |player, _| player.ready());
+            player.seek(to.or(player.duration()).expect("a length to seek to"));
+            let last = look_until(&mut player, |player, newest| {
+                let there = if piped { player.told(|told| told.seeks) == 1 } else { newest >= Some(88) };
+                there || player.problem().is_some()
+            });
+            assert!(piped || last >= Some(88), "{test}: one of its last pictures is shown: {last:?}");
+            // Time for FFmpeg to stop with no picture: no end, and no problem.
+            let looked = Instant::now();
+            look_until(&mut player, |player, _| {
+                player.ended() || player.problem().is_some() || looked.elapsed() > Duration::from_secs(2)
+            });
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(!player.ended(), "{test}: paused, it hasn't ended");
+            player.play();
+            look_until(&mut player, |player, _| player.ended() || player.problem().is_some());
+            assert_eq!(player.problem(), None, "{test}");
+            assert!(player.ended(), "{test}: played on, it has");
+            drop(player);
+            let _ = std::fs::remove_dir_all(&dir);
         }
     }
 
