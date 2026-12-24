@@ -1146,8 +1146,8 @@ mouse wheel (with Shift for sideways) or the keys, and the whole width is the co
   notices name it. A file on a disk built into the computer stays where it is, unless you choose
   **Copy into the Library** in the item's menu (`sp media copy ITEM`); on Windows only the disk Windows is on
   and the library's count as built in. The original is never changed, and no item leaves the bin: two with
-  the same file have a copy each. A file added again from the same place is in the bin already, by its copy; one
-  saved again there since comes in as a new item. Copies made by themselves leave 10 GB of the disk free, or a tenth of it if
+  the same file have a copy each. A file added again from the same place is in the bin already, by its copy (or
+  gives the item its picture back, if the copy is gone); one saved again there since comes in as a new item. Copies made by themselves leave 10 GB of the disk free, or a tenth of it if
   that is less (never under 2 GB); with less, a notice says so and the file is shown from its drive. More than 20
   GB at once is asked about first, in the notices: Copy or Leave Them There. If the drive is taken out part way,
   or stops answering, the notices say it, nothing half copied is left, and the copying goes on once the drive is

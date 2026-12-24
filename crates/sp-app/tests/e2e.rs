@@ -28009,6 +28009,55 @@ fn a_file_added_again_from_the_stick_is_in_the_bin_already_until_it_changes() {
     copy.quit().assert_clean(&run);
 }
 
+/// An item whose copy in the library is gone shows again when its file is added once more, or named as the app
+/// starts: the same item, by its name and in its media playlist, and it is copied anew.
+#[test]
+fn a_file_added_again_after_its_copy_is_gone_gives_the_picture_back() {
+    let name = "a_file_added_again_after_its_copy_is_gone_gives_the_picture_back";
+    let Some(run) = Run::new(name) else { return };
+    let stick = run.file("Stick");
+    std::fs::create_dir_all(&stick).expect("the stick");
+    let red = stick.join("Red.png");
+    write_png(&red, [220, 20, 20]);
+    // (By its real name, as `sp` sends it.)
+    let real = std::fs::canonicalize(&red).expect("its name");
+    let (file, drive) = (real.to_string_lossy().into_owned(), stick.to_string_lossy().into_owned());
+    let kept = run.data.join("Media").join("Red.png");
+    let bin = |copy: &Copy<'_>| copy.ok(&["media", "--ids"]).data["media"].as_array().cloned().unwrap_or_default();
+    let env = [("SOFTPRESENTER_OTHER_DRIVE", drive.as_str())];
+    let copy = run.start(&env);
+    copy.ok(&["media", "add", &file]);
+    copy.ok(&["media-playlist", "new", "Loop"]);
+    copy.ok(&["media-playlist", "add", "Red.png", "to", "Loop"]);
+    wait_for(&run, "the picture copied into the library", &|| bin_item(&copy, 0)["in_library"] == true);
+    let id = bin_item(&copy, 0)["id"].clone();
+    assert!(id.is_string(), "{id}");
+    copy.quit().assert_clean(&run);
+
+    let shows = |copy: &Copy<'_>| {
+        wait_for(&run, "it copied anew", &|| kept.is_file() && bin_item(copy, 0)["in_library"] == true);
+        let items = bin(copy);
+        assert!(items.len() == 1 && items[0]["id"] == id && items[0]["name"] == "Red.png", "{items:?}");
+        copy.ok(&["media-playlist", "play", "Loop"]);
+        copy.wait_for("the picture", Duration::from_secs(10), |status| status["media"] == "Red.png");
+        copy.ok(&["clear", "media"]);
+    };
+    std::fs::remove_file(&kept).expect("the copy deleted");
+    let copy = run.start(&env);
+    copy.ok(&["media", "add", &file]);
+    shows(&copy);
+    copy.quit().assert_clean(&run);
+
+    // Named as the app starts: with its copy there it is no second item, and without it the same as above.
+    let copy = run.start_with(&[&file], &env);
+    assert_eq!(bin(&copy).len(), 1);
+    copy.quit().assert_clean(&run);
+    std::fs::remove_file(&kept).expect("the copy deleted");
+    let copy = run.start_with(&[&file], &env);
+    shows(&copy);
+    copy.quit().assert_clean(&run);
+}
+
 /// A large picture that is up while it is copied into the library stays sharp: its copy is the same file, so
 /// it isn't read for the screens again.
 #[test]

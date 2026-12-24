@@ -2560,7 +2560,7 @@ impl crate::App {
         }
         // Never into the media playlist open in this computer's window, which may be playing: what
         // a phone sends comes up only once somebody shows it.
-        match self.add_media_file_to(file, None) {
+        match self.add_media_file_to(file, None, &Default::default()) {
             Ok(fresh) => {
                 let said = if fresh { "added to the media bin" } else { "in the media bin already" };
                 crate::applog::event("remote", &format!("{from} sent {name}: {said}"));

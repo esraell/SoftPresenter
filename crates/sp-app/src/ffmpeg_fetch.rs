@@ -932,9 +932,10 @@ impl crate::App {
                 self.read_unreadable_media_again();
                 let mut added = Vec::new();
                 let shown = self.running.as_ref().and_then(|running| running.home_state.media_playlist_shown);
+                let originals = self.originals_among(&waiting);
                 for path in waiting {
                     let playlist = playlist_to_join(crate::media::sent_here(&path), shown);
-                    if self.add_media_file_to(&path, playlist) == Ok(true) {
+                    if self.add_media_file_to(&path, playlist, &originals) == Ok(true) {
                         added.push(path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()));
                     }
                 }

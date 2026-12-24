@@ -604,8 +604,10 @@ impl crate::App {
                 }
             }
             For::AddMedia { playlist } => {
-                for path in answer.paths() {
-                    self.add_chosen_file_to(path, playlist);
+                let paths = answer.paths();
+                let originals = self.originals_among(&paths);
+                for path in paths {
+                    self.add_chosen_file_to(path, playlist, &originals);
                 }
             }
             // The file becomes the backdrop, and the window that asked closes; with none

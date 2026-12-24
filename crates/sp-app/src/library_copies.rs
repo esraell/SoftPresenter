@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use sp_model::Uuid;
 
 use crate::App;
+use crate::added_again::{Drives, MadeOf, Originals};
 use crate::bundle::{FileMark, NotCopied, Watch};
 use crate::i18n::{quoted, t, tf, tn};
 use crate::images::Made;
@@ -215,6 +216,8 @@ pub(crate) struct LibraryCopies {
     /// The copies made, by their items, each with what it was made of. It counts for as long as the item's
     /// file is that copy.
     made: HashMap<Uuid, (PathBuf, CopiedFrom)>,
+    /// The drives asked whether they have the original of one.
+    pub(crate) drives: Drives,
     under_way: Option<UnderWay>,
     /// Since when a video or a live input has held the copies up, and the notice that says so.
     held: Option<Instant>,
@@ -306,19 +309,6 @@ impl LibraryCopies {
     /// What this item's file, now at `path`, was made of, if it is a copy.
     pub(crate) fn copied_from(&self, id: Uuid, path: &Path) -> Option<&CopiedFrom> {
         self.made.get(&id).filter(|(copy, _)| copy == path).map(|(_, from)| from)
-    }
-
-    /// The one of these items whose copy was made of `file`, as that is now. (The file is looked at only when
-    /// a copy was made of one there: somebody has just chosen it, so its drive answers.)
-    fn made_of<'a>(&self, media: &'a [sp_model::MediaItem], file: &Path) -> Option<&'a sp_model::MediaItem> {
-        let from_there = |item: &'a sp_model::MediaItem| {
-            let from = self.copied_from(item.id, &item.path).filter(|from| from.path == file)?;
-            Some((item, from.file))
-        };
-        let mut from_there = media.iter().filter_map(from_there).peekable();
-        from_there.peek()?;
-        let now = FileMark::of(&std::fs::symlink_metadata(file).ok()?);
-        from_there.find(|(_, was)| now.same(*was)).map(|(item, _)| item)
     }
 
     /// The command whose job this is hears what comes of the item's copy.
@@ -456,7 +446,7 @@ impl LibraryCopies {
 
 /// The drive a file is on, going by its path alone, as a drive that doesn't answer can't be asked: the letter
 /// or the share on Windows, else the folder drives are put in and the next one (or two, under /media).
-fn drive_of(file: &Path) -> PathBuf {
+pub(crate) fn drive_of(file: &Path) -> PathBuf {
     let folders = match file.components().nth(1) {
         _ if cfg!(windows) => 1,
         Some(Component::Normal(first)) if first == "run" => 5,
@@ -546,10 +536,39 @@ pub(crate) enum Asked {
 }
 
 impl App {
+    /// Which of `files`, about to be added, copies in the library were made of: asked once for them all.
+    pub(crate) fn originals_among(&mut self, files: &[PathBuf]) -> Originals {
+        let mut made = MadeOf::default();
+        for item in self.show.media() {
+            if let Some(from) = self.library_copies.copied_from(item.id, &item.path) {
+                made.note(item.id, &item.path, from);
+            }
+        }
+        self.library_copies.drives.originals(files, made)
+    }
+
     /// The bin's item of this file: the one that shows it, or whose copy in the library was made of it.
-    pub(crate) fn item_of_file(&self, file: &Path) -> Option<&sp_model::MediaItem> {
+    pub(crate) fn item_of_file(&self, file: &Path, originals: &Originals) -> Option<&sp_model::MediaItem> {
         let media = self.show.media();
-        media.iter().find(|item| item.path == file).or_else(|| self.library_copies.made_of(media, file))
+        let by_copy = || originals.of(file).and_then(|original| media.iter().find(|item| item.id == original.id));
+        media.iter().find(|item| item.path == file).or_else(by_copy)
+    }
+
+    /// The copy of the item this file is the original of is gone: the item shows the file itself again, with
+    /// its name and everything else as it was, and is copied anew if the file goes away with its drive.
+    /// Whether there was such an item.
+    pub(crate) fn bring_back_from(&mut self, file: &Path, originals: &Originals) -> bool {
+        let Some(original) = originals.of(file).filter(|original| original.copy_gone) else { return false };
+        let media = self.show.media();
+        let Some(index) = media.iter().position(|item| item.id == original.id) else { return false };
+        if media.iter().any(|item| item.path == file) {
+            return false;
+        }
+        let name = media[index].name.clone();
+        crate::applog::event("media", &format!("{name}: its copy is gone, and it shows {} again", file.display()));
+        self.library_copies.added(original.id);
+        self.media_file_is(index, file, name);
+        true
     }
 
     /// Copy into the Library, or `media copy`: refused with why.
@@ -1228,30 +1247,14 @@ mod tests {
         assert!(!is_in(Path::new("/home/anna/SoftPresenter 2/Sky.mp4"), library));
     }
 
-    /// The file an item's copy was made of is that item's when it is added again. One of its name that has
-    /// changed is another, and so is it for an item that has another file now.
+    /// What a copy was made of counts only while the item's file is that copy.
     #[test]
-    fn a_file_added_again_is_found_by_its_copy_unless_it_has_changed() {
-        let dir = crate::bundle::tests::TempDir::new("again");
-        let (stick, copy) = (dir.0.join("Sky.png"), dir.0.join("Media").join("Sky.png"));
-        std::fs::write(&stick, "sky").unwrap();
-        let mut item = sp_model::MediaItem::new("Sky.png".to_owned(), copy.clone());
-        let mut copies = LibraryCopies::default();
-        let from = CopiedFrom { path: stick.clone(), file: FileMark::of(&std::fs::metadata(&stick).unwrap()) };
-        copies.was_copied(item.id, copy.clone(), from.clone());
-        assert_eq!(copies.copied_from(item.id, &copy), Some(&from));
-        let found = |copies: &LibraryCopies, item: &sp_model::MediaItem, file: &Path| {
-            copies.made_of(std::slice::from_ref(item), file).map(|item| item.id)
-        };
-        assert_eq!(found(&copies, &item, &stick), Some(item.id));
-        assert_eq!(found(&copies, &item, &dir.0.join("Sea.png")), None);
-        std::fs::write(&stick, "another sky").unwrap();
-        assert_eq!(found(&copies, &item, &stick), None, "saved again");
-        std::fs::write(&stick, "sky").unwrap();
-        let file = FileMark::of(&std::fs::metadata(&stick).unwrap());
-        copies.was_copied(item.id, copy, CopiedFrom { path: stick.clone(), file });
-        item.path = dir.0.join("Located.png");
-        assert_eq!(found(&copies, &item, &stick), None, "it was located somewhere else");
+    fn an_item_located_somewhere_else_is_no_copy_any_more() {
+        let (copy, mut copies) = (Path::new("/library/Media/Sky.png"), LibraryCopies::default());
+        let from = CopiedFrom { path: "/Volumes/Stick/Sky.png".into(), file: FileMark { size: 3, changed: 1 } };
+        copies.was_copied(id(1), copy.to_owned(), from.clone());
+        assert_eq!(copies.copied_from(id(1), copy), Some(&from));
+        assert_eq!(copies.copied_from(id(1), Path::new("/home/anna/Sky.png")), None);
     }
 
     /// That a drive is gone is said once; that it has another file now is said also after that.

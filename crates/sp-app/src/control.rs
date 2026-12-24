@@ -6147,6 +6147,7 @@ impl crate::App {
                 // added says why. A picture is read while the window goes on, and the reply waits
                 // for it (`hold_media_add`): only then is it known that it could be.
                 let mut done = adding::Added::default();
+                let originals = self.originals_among(&files);
                 for file in &files {
                     let name = file
                         .file_name()
@@ -6159,7 +6160,7 @@ impl crate::App {
                         });
                         continue;
                     }
-                    match self.add_media_file(file) {
+                    match self.add_media_file(file, &originals) {
                         Ok(true) => done.file(name, self.picture_being_added(file)),
                         Ok(false) => done.problem(format!("{name} is already in the media bin.")),
                         Err(problem) => done.problem(adding::named(&name, &problem)),

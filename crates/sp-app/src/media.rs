@@ -104,6 +104,19 @@ pub struct Entry {
     pub copied_from: Option<crate::library_copies::CopiedFrom>,
 }
 
+impl Entry {
+    /// Its copy in the library is gone, and its original is at `file`: it shows that again, by the name it has.
+    /// Whether it is copied anew is seen as for one just added.
+    pub fn shows_again(&mut self, file: &Path, playlists: &mut [Playlist]) {
+        let old = std::mem::replace(&mut self.path, file.to_owned());
+        self.name.get_or_insert_with(|| name_of(&old));
+        relocated_in_playlists(playlists, &old, file);
+        self.copied_from = None;
+        self.to_library =
+            Some(crate::library_copies::ToCome { wish: crate::library_copies::Wish::DriveNotKnown, file: None });
+    }
+}
+
 /// What an item is called by its file.
 pub fn name_of(path: &Path) -> String {
     path.file_name().map_or_else(|| "Picture".to_owned(), |name| name.to_string_lossy().into_owned())
@@ -2170,6 +2183,23 @@ mod tests {
         // 2 taken out of [2, 0, 3]: the one that took its place, 0, is next.
         assert_eq!(next_in_cycle(&[0, 3], 0, 2), 0);
         assert_eq!(next_in_cycle(&[], 0, 2), 0);
+    }
+
+    /// An item whose copy is gone shows its original again: it keeps its id, its name and its place in the
+    /// media playlists, and is looked at for copying as one just added.
+    #[test]
+    fn an_entry_whose_copy_is_gone_shows_its_original_again() {
+        let text = r#"{"id":"6f9619ff-8b86-d011-b42d-00c04fc964ff","path":"/library/Media/Sky 2.png","looping":true,
+            "copied_from":{"path":"/stick/Sky.png","file":{"size":7,"changed":8}}}"#;
+        let mut entry: Entry = serde_json::from_str(text).unwrap();
+        let mut playlist = Playlist::new("Loop".to_owned());
+        playlist.files = vec!["/library/Media/Sky 2.png".into(), "/a/sea.png".into()];
+        let (id, file) = (entry.id, Path::new("/stick/Sky.png"));
+        entry.shows_again(file, std::slice::from_mut(&mut playlist));
+        assert_eq!((entry.id, entry.path.as_path(), entry.name.as_deref()), (id, file, Some("Sky 2.png")));
+        assert_eq!(playlist.files, [file, Path::new("/a/sea.png")]);
+        assert!(entry.copied_from.is_none());
+        assert_eq!(entry.to_library.map(|to_come| to_come.wish), Some(crate::library_copies::Wish::DriveNotKnown));
     }
 
     #[test]
