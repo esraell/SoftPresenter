@@ -545,8 +545,9 @@ impl crate::App {
     }
 
     /// The scaling of a picture or video the layer may show was chosen, by a new video's shape
-    /// (`App::fit_new_video`) or a person (`App::choose_media_look`): its slide there follows. A video
-    /// plays on, and its time there is as it was.
+    /// (`App::fit_new_video`) or a person (`App::choose_media_look`), or its video took over there from
+    /// another's (`App::followed_took_over`): the slide there follows. A video plays on, and its time
+    /// there is as it was.
     pub(crate) fn refit_on_layer(&mut self, id: Uuid) {
         let Some(fit) = self.show.media().iter().find(|item| item.id == id).map(|item| item.fit) else { return };
         let Some(on) = self.announcing.as_mut().filter(|on| on.item == Some(id)) else { return };

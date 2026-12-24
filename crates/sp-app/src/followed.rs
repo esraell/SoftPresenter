@@ -488,10 +488,10 @@ impl crate::App {
                     running.home_state.announcement_live = Some((what, title));
                     running.home_window.request_redraw();
                 }
+                // Shown as this item is set to be, not as the one before it was.
+                self.refit_on_layer(id);
+                self.sync_announcement_video_settings();
             }
-        }
-        if matches!(layer, OnLayer::Announcements) {
-            self.sync_announcement_video_settings();
         }
     }
 

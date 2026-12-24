@@ -5336,6 +5336,58 @@ fn a_video_whose_first_picture_comes_after_the_limit_still_plays_and_the_notice_
     quitted.assert_clean(&run);
 }
 
+/// An upright video that takes over from a wide one on the Announcements layer, as its followed folder
+/// has it now, is shown whole there: it doesn't keep the wide one's scaling. (Not on Windows, where a file
+/// that is playing isn't deleted.)
+#[cfg(not(windows))]
+#[test]
+fn an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole() {
+    let name = "an_upright_video_that_takes_over_from_a_wide_one_on_the_layer_is_whole";
+    let Some(run) = Run::new(name) else { return };
+    let Some(wide) = video_of_shape(&run, name, "A wide.mp4", "null", "0") else { return };
+    let Some(tall) = video_of_shape(&run, name, "B tall.mp4", "scale=180:320", "0") else { return };
+    let folder = run.file("Lobby");
+    std::fs::create_dir_all(&folder).expect("the followed folder");
+    let first = folder.join("A wide.mp4");
+    std::fs::copy(&wide, &first).expect("the first video");
+    let on_screen = run.file("on-screen.png");
+    // Testing aid: SOFTPRESENTER_CAPTURE_OUTPUT saves the first screen's picture 40 s after the screens
+    // first drew.
+    let copy = run.start(&[
+        ("SOFTPRESENTER_CAPTURE_OUTPUT", &on_screen.to_string_lossy()),
+        ("SOFTPRESENTER_CAPTURE_OUTPUT_AFTER", "40"),
+    ]);
+    copy.ok(&["media-playlist", "new", "Lobby"]);
+    copy.ok(&["media-playlist", "follow", "Lobby", &folder.to_string_lossy()]);
+    wait_until(&run, "the first to play", Duration::from_secs(40), || {
+        copy.sp(&["announce", "media-playlist", "Lobby"]).ok
+    });
+    std::fs::copy(&tall, folder.join("B tall.mp4")).expect("the new video");
+    wait_for_log(&run, 0, "B tall.mp4 takes over at the end of the pass", Duration::from_secs(40));
+    std::fs::remove_file(&first).expect("the first one goes");
+    wait_for_log(&run, 0, "B tall.mp4 took over at the end of the pass", Duration::from_secs(40));
+    // (Time for the screens to go over to it.)
+    std::thread::sleep(Duration::from_secs(2));
+    let taken_too_soon = on_screen.exists();
+    wait_until(&run, "the picture of the screen", Duration::from_secs(60), || on_screen.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    if taken_too_soon {
+        say_skipped(name, "this computer was too slow for the screen's picture to be taken at the right moment");
+    } else {
+        let picture = image::open(&on_screen).expect("the picture of the screen").to_rgb8();
+        let red = |x: u32| picture.get_pixel(x, picture.height() / 2).0[0];
+        assert!(
+            red(picture.width() / 2) > 150 && red(picture.width() / 8) < 40 && red(picture.width() * 7 / 8) < 40,
+            "the middle red, the sides black{}",
+            run.context()
+        );
+    }
+    let started = run.log().matches("playing the video B tall.mp4").count();
+    assert_eq!(started, 0, "it took over, and wasn't started anew{}", run.context());
+    copy.ok(&["clear", "announcements"]);
+    copy.quit().assert_clean(&run);
+}
+
 /// A new file in a followed folder that never gives a picture (FFmpeg held back for it alone)
 /// never leaves the screens on a still picture: the video playing, which now plays to its end
 /// as the playlist has two files, goes round again once the wait for the new one is over; the
