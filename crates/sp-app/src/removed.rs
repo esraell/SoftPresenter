@@ -1058,6 +1058,38 @@ impl Removed {
         !files.is_empty()
     }
 
+    /// Whether Undo or Redo of the step can bring back an object that shows this file.
+    pub fn shows_file(&self, path: &std::path::Path) -> bool {
+        let on = |slide: &sp_model::Slide| crate::images::on_slide(slide, path);
+        let of = |template: &ThemeTemplate| template.objects.iter().any(|o| crate::images::shows_file(o, path));
+        match self {
+            Removed::Prop { prop, .. } => on(&prop.slide),
+            Removed::PropDesign { was, now, .. } | Removed::PropLinks { was, now, .. } => on(was) || on(now),
+            Removed::StageLayout { layout, .. } => of(layout),
+            Removed::Template { template, version, .. } => {
+                of(template) || version.as_ref().is_some_and(|(_, version)| version.templates.iter().any(of))
+            }
+            Removed::Version { version, .. } => version.templates.iter().any(of),
+            Removed::Objects { of: changed, .. } => match &**changed {
+                ObjectsOf::Prop { was, now, .. } => on(was) || on(now),
+                ObjectsOf::StageLayout { was, now, .. } | ObjectsOf::Template { was, now, .. } => of(was) || of(now),
+            },
+            // (An import's songs stay among the show's. The Backdrop has a copy of its own.)
+            Removed::Items(_)
+            | Removed::Playlist { .. }
+            | Removed::Library { .. }
+            | Removed::AudioPlaylist { .. }
+            | Removed::Timer { .. }
+            | Removed::LiveValue { .. }
+            | Removed::Message { .. }
+            | Removed::Macro { .. }
+            | Removed::MediaPlaylistFiles { .. }
+            | Removed::Samples(_)
+            | Removed::Import(_)
+            | Removed::Backdrop { .. } => false,
+        }
+    }
+
     /// Whether a command may put this back as it was (`back`), or do it again: refused when that
     /// would delete the prop, stage layout or template open in the editor, or the box held there.
     pub fn leaves_open(&self, state: &HomeState, themes: &[sp_model::Theme], back: bool) -> Result<(), String> {
@@ -1874,6 +1906,45 @@ mod tests {
         }
         // Nothing is left of a step that held only the file deleted.
         assert!(!steps[0].forget_media(std::path::Path::new("d.png"), &mut HashMap::new(), false));
+    }
+
+    /// A video is placed by its path, so a step that can bring its object back says that it shows it.
+    #[test]
+    fn a_step_that_can_bring_a_video_back_says_so() {
+        use sp_model::{Object, Slide};
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let (with, without) = (Slide::new(vec![object.clone()]), Slide::new(Vec::new()));
+        let bare = crate::stage::new_layout("Band".to_owned());
+        let mut layout = bare.clone();
+        layout.objects.push(object);
+        let id = Uuid::new_v4();
+        let version = ThemeVersion { id, name: "Easter".to_owned(), templates: vec![bare.clone(), layout.clone()] };
+        let prop = crate::props::Prop { slide: with.clone(), ..crate::props::Prop::new("Logo".to_owned()) };
+        let changed = |was: &Slide, now: &Slide| Removed::Objects {
+            name: "Logo".to_owned(),
+            of: Box::new(ObjectsOf::Prop { prop: id, was: Box::new(was.clone()), now: Box::new(now.clone()) }),
+        };
+        let template = |template: &ThemeTemplate, version: Option<(usize, ThemeVersion)>| Removed::Template {
+            theme: id,
+            set: None,
+            at: 0,
+            template: template.clone(),
+            version,
+        };
+        for step in [
+            Removed::Prop { at: 0, prop },
+            changed(&with, &without),
+            changed(&without, &with),
+            Removed::StageLayout { at: 0, layout: layout.clone() },
+            template(&layout, None),
+            template(&bare, Some((0, version.clone()))),
+            Removed::Version { theme: id, at: 0, version },
+        ] {
+            assert!(step.shows_file(&video), "{step:?}");
+            assert!(!step.shows_file(&video.with_file_name("Other.mp4")), "{step:?}");
+        }
+        assert!(!changed(&without, &without).shows_file(&video) && !template(&bare, None).shows_file(&video));
     }
 
     #[test]

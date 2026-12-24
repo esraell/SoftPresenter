@@ -1028,6 +1028,14 @@ impl ShowHistory {
         }
     }
 
+    /// Whether Undo or Redo can bring back an object that shows this file: a hundred steps of each at most.
+    fn shows_file(&self, path: &std::path::Path) -> bool {
+        self.undo.iter().chain(&self.redo).any(|(step, ..)| match step {
+            ShowStep::Song(_, song) => song.slides().any(|(_, slide)| images::on_slide(slide, path)),
+            ShowStep::Removed(removed) => removed.shows_file(path),
+        })
+    }
+
     /// Where the history is now, for [`forget_before`](Self::forget_before).
     fn mark(&self) -> u64 {
         self.next
@@ -10724,9 +10732,10 @@ impl App {
     }
 
     /// Whether a slide of the library, the slide being edited, a theme, a prop or a stage layout
-    /// shows this file as an object of its own.
+    /// shows this file as an object of its own, or Undo, Redo or Paste can bring back one that does. (These
+    /// go with the app: a file kept for them alone is named by the next start's log, `say_left_uploads`.)
     pub(crate) fn placed_somewhere(&self, path: &std::path::Path) -> bool {
-        let on = |slide: &Slide| slide.objects.iter().any(|object| images::shows_file(object, path));
+        let on = |slide: &Slide| images::on_slide(slide, path);
         // Themes, layouts and props are few: looked for in all they keep, a theme's versions too.
         // Compared as they are written, with the path as it is in JSON.
         let written = serde_json::to_string(&path.to_string_lossy()).unwrap_or_default();
@@ -10735,10 +10744,13 @@ impl App {
             || kept(serde_json::to_string(&self.themes))
             || self.running.as_ref().is_some_and(|running| {
                 let state = &running.home_state;
-                state.editing.as_ref().is_some_and(|draft| on(&draft.slide))
+                state.editing.as_ref().is_some_and(|draft| on(&draft.slide) || draft.steps_show_file(path))
                     || state.props.iter().any(|prop| on(&prop.slide))
                     || kept(serde_json::to_string(&state.stage_layouts))
+                    || state.copied_shows_file(path)
             })
+            || self.history.shows_file(path)
+            || self.pending_removed().iter().any(|step| step.shows_file(path))
     }
 
     /// Deletes items of the media bin by their places, and keeps the bin's list. A picture or
@@ -23495,6 +23507,31 @@ mod tests {
         assert_eq!(history.undo.len(), 1, "the step taken in the editor stays");
         history.forget(0);
         assert!(history.undo.is_empty());
+    }
+
+    #[test]
+    fn the_history_knows_a_video_its_steps_can_bring_back() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let bare = Arc::new(sp_model::parse_song_text("A", "One\n"));
+        let mut with = (*bare).clone();
+        with.groups[0].slides[0].objects.push(object);
+        let with = Arc::new(with);
+        let mut history = ShowHistory::default();
+        history.remember(0, bare.clone());
+        assert!(!history.shows_file(&video));
+        // The video taken off the slide: Undo has it, and once undone, only the slide itself.
+        history.remember(0, with.clone());
+        assert!(history.shows_file(&video) && !history.shows_file(&video.with_file_name("Other.mp4")));
+        history.step(false, bare.clone());
+        assert!(!history.shows_file(&video));
+        // Its placing undone: Redo has it.
+        history.step(false, with);
+        assert!(history.shows_file(&video));
+        history.clear_redo();
+        let prop = props::Prop { slide: bare.slide(0).unwrap().1.clone(), ..props::Prop::new("Logo".to_owned()) };
+        history.remember_removed(removed::Removed::Prop { at: 0, prop });
+        assert!(!history.shows_file(&video));
     }
 
     #[test]

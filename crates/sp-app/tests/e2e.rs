@@ -17754,6 +17754,25 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
         let kept = run.data.join("Media").join("Uploads").join("Clip.mp4");
         assert!(kept.is_file(), "a slide still shows it");
     }
+    // Nor does the file go while Undo can bring back a slide that shows it.
+    let undone = mp4_of_length(&run, name, "Undone.mp4", 3);
+    if let Some(clip) = &undone {
+        let mut headers = headers;
+        headers[3] = ("X-SP-Name", "Undone.mp4");
+        let bytes = std::fs::read(clip).expect("the video");
+        let added = page.post_bytes("/api/media/upload", &headers, &bytes);
+        assert_eq!(added.status, 200, "{}", added.body);
+        copy.ok(&["song", "new", "Clips", "--words", "One\n\nTwo"]);
+        copy.ok(&["object", "add", "slide", "Clips", "1", "media", "Undone.mp4"]);
+        copy.ok(&["slide", "delete", "Clips", "1"]);
+        let deleted = copy.ok(&["media", "delete", "Undone.mp4", "--yes"]);
+        assert_eq!(deleted.text, "Deleted Undone.mp4 from the media bin (the file stays where it is).");
+        let kept = run.data.join("Media").join("Uploads").join("Undone.mp4");
+        assert!(kept.is_file(), "Undo can bring its slide back");
+        copy.ok(&["undo"]);
+        assert_eq!(std::fs::read(&kept).expect("the slide's video"), bytes);
+        copy.ok(&["redo"]);
+    }
     // A right beginning with a broken body: the page is told that it couldn't be added, by its name
     // and with why, and neither a tile nor its file stays.
     let uploads = run.data.join("Media").join("Uploads");
@@ -17805,7 +17824,12 @@ fn remote_pictures_sent_from_a_page_are_added_and_deleted_with_their_files() {
     // With a media playlist open in the window, a file added at the computer joins it; one sent from
     // a page goes in the bin alone, so it can't come up by itself in a list that is playing.
     copy.quit().assert_clean(&run);
+    let from = run.log().len();
     let copy = run.start(&[("SOFTPRESENTER_CAPTURE_MEDIA_PLAYLIST", "1")]);
+    if undone.is_some() {
+        // Its slide was deleted again, and Undo went with the app: the log names the file.
+        wait_for_log(&run, from, "Undone.mp4 was sent from a page and nothing uses it", Duration::from_secs(20));
+    }
     wait_until(&run, "the page's server on again", Duration::from_secs(20), || {
         std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
     });

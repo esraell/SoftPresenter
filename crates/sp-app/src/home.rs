@@ -4455,6 +4455,13 @@ impl HomeState {
         self.media_places_changed(|at: &usize| crate::media::place_after_removal(*at, index));
     }
 
+    /// Whether a copied slide or object, to be pasted, shows this file.
+    pub fn copied_shows_file(&self, path: &std::path::Path) -> bool {
+        self.slide_clip.iter().any(|slide| crate::images::on_slide(slide, path))
+            || (self.object_clip.as_ref())
+                .is_some_and(|clip| clip.objects.iter().any(|object| crate::images::shows_file(object, path)))
+    }
+
     /// The bin's places changed: `now` says where the item at a place is now, if it is still
     /// there. What is picked out and what Delete asks about follow. A drag under way in the
     /// strip is let go, and a tile being carried to a slide is dropped from the pointer at the
@@ -14865,6 +14872,21 @@ mod tests {
         });
         output.drop_without_applying_deltas();
         copied
+    }
+
+    #[test]
+    fn a_video_is_known_while_a_copied_slide_or_object_shows_it() {
+        let video = std::env::temp_dir().join("Clip.mp4");
+        let object = sp_model::Object::image(video.to_string_lossy().into_owned(), "Clip".to_owned(), 16, 9);
+        let mut state = HomeState::default();
+        assert!(!state.copied_shows_file(&video));
+        state.slide_clip = vec![Slide::new(Vec::new()), Slide::new(vec![object.clone()])];
+        assert!(state.copied_shows_file(&video));
+        assert!(!state.copied_shows_file(&video.with_file_name("Other.mp4")));
+        state.slide_clip.clear();
+        state.object_clip =
+            Some(ObjectClipboard { objects: vec![object], text: "Clip".to_owned(), last_draft: 0, offset: 0.0 });
+        assert!(state.copied_shows_file(&video));
     }
 
     #[test]
