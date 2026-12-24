@@ -5,7 +5,12 @@ Version 1.0.0 is the first release. The 0.x builds before it were for testing.
 
 ## Unreleased
 
-Nothing yet.
+On a Mac, some MP4 and MOV videos that stayed black now play.
+
+### Fixed
+
+- **Videos that stayed black on a Mac.** The Mac's own player can't decode some MP4 and MOV videos. The screens stayed black, and nothing said why. SoftPresenter now plays these videos with the FFmpeg it comes with. On an Intel iMac with macOS 12, they were VP9 and 4:2:2 H.264 in an MP4, HEVC in an MP4 marked "hev1", and DNxHR and FFV1 in a MOV.
+- **Green 10-bit H.264 on an Intel Mac.** On the same iMac, which has an AMD graphics chip, 10-bit H.264 videos came out mostly green. They now show in their right colours.
 
 ## 1.0.1 — 23 December 2026
 
