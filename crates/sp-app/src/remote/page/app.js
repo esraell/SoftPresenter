@@ -6455,6 +6455,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "NDI installieren…",
    "Already in the strip": "Schon in der Leiste",
    "It has a picture now": "Hat gerade ein Bild",
+   "Video input": "Videoeingang",
+   "Waiting for a picture": "Wartet auf ein Bild",
+   "No picture": "Kein Bild",
+   "Waiting": "Wartet",
    "No picture now": "Hat gerade kein Bild",
    "iPhone, iPad or Mac screen": "Bildschirm von iPhone, iPad oder Mac",
    "AirPlay is off": "AirPlay ist aus",
@@ -6617,6 +6621,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Wähle links ein Lied, um seine Folien zu sehen."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Wartet auf ein Bild von {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Kein Bild von {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS hat SoftPresenter diese gespeicherten Anmeldungen nicht lesen lassen: {1}. Es ist nichts verloren. Auf „Erneut versuchen“ drücken und, wenn macOS fragt, „Immer erlauben“ wählen und das Passwort dieses Mac eingeben. Es fragt für jede einmal.",
@@ -7481,6 +7495,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Instalar NDI…",
    "Already in the strip": "Ya está en la tira",
    "It has a picture now": "Ahora tiene imagen",
+   "Video input": "Entrada de vídeo",
+   "Waiting for a picture": "Esperando una imagen",
+   "No picture": "Sin imagen",
+   "Waiting": "Esperando",
    "No picture now": "Ahora no tiene imagen",
    "iPhone, iPad or Mac screen": "Pantalla de iPhone, iPad o Mac",
    "AirPlay is off": "AirPlay desactivado",
@@ -7643,6 +7661,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Elige una canción a la izquierda para ver sus diapositivas."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Esperando una imagen de {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Sin imagen de {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS no dejó que SoftPresenter leyera estos inicios de sesión guardados: {1}. No se ha perdido nada. Pulsa Reintentar y, cuando macOS pregunte, elige «Permitir siempre» y escribe la contraseña de este Mac. Pregunta una vez por cada uno.",
@@ -8507,6 +8535,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Установить NDI…",
    "Already in the strip": "Уже в ленте медиа",
    "It has a picture now": "Сейчас изображение есть",
+   "Video input": "Видеовход",
+   "Waiting for a picture": "Ожидание изображения",
+   "No picture": "Нет изображения",
+   "Waiting": "Ожидание",
    "No picture now": "Сейчас изображения нет",
    "iPhone, iPad or Mac screen": "Экран iPhone, iPad или Mac",
    "AirPlay is off": "AirPlay выключен",
@@ -8669,6 +8701,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Выберите песню слева, чтобы увидеть её слайды."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Ожидание изображения от {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Нет изображения от {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS не дала SoftPresenter прочитать сохранённые входы: {1}. Ничего не потеряно. Нажмите «Повторить» и, когда macOS спросит, выберите «Разрешать всегда» и введите пароль этого Mac. Она спросит по одному разу для каждого.",
@@ -9533,6 +9575,10 @@ const REMOTE_WORDS = {
    "Install NDI…": "Встановити NDI…",
    "Already in the strip": "Уже у стрічці медіа",
    "It has a picture now": "Зараз зображення є",
+   "Video input": "Відеовхід",
+   "Waiting for a picture": "Очікування зображення",
+   "No picture": "Немає зображення",
+   "Waiting": "Очікування",
    "No picture now": "Зараз зображення немає",
    "iPhone, iPad or Mac screen": "Екран iPhone, iPad чи Mac",
    "AirPlay is off": "AirPlay вимкнено",
@@ -9695,6 +9741,16 @@ const REMOTE_WORDS = {
    "Pick a song on the left to see its slides.": "Виберіть пісню ліворуч, щоб побачити її слайди."
   },
   "patterns": [
+   {
+    "re": "^Waiting for a picture from (.+)$",
+    "to": "Очікування зображення від {1}",
+    "key": "page.input_waiting"
+   },
+   {
+    "re": "^No picture from (.+)$",
+    "to": "Немає зображення від {1}",
+    "key": "page.input_none"
+   },
    {
     "re": "^macOS kept SoftPresenter from reading these saved sign-ins: (.+?)\\. Nothing is lost\\. Press Try Again, and when macOS asks, choose Always Allow and type this Mac’s password\\. It asks once for each\\.$",
     "to": "macOS не дала SoftPresenter прочитати збережені входи: {1}. Нічого не втрачено. Натисніть «Повторити» і, коли macOS запитає, виберіть «Дозволяти завжди» та введіть пароль цього Mac. Вона запитає по одному разу для кожного.",
