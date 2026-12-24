@@ -13,7 +13,7 @@
 //! 4. a large PNG is shrunk row by row as it is unpacked, so it is never held whole.
 //!
 //! What is refused is therefore what a picture costs, not how many pixels it has: a PNG of 800
-//! million takes a hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
+//! million takes some hundred megabytes, a JPEG that has to be held whole takes gigabytes. A Mac's
 //! own reader shrinks both as it unpacks them ([`system_need`]).
 //!
 //! Animated pictures are shown as their first picture alone, so their other pictures cost
@@ -69,15 +69,18 @@ pub struct Bounds {
 impl Default for Bounds {
     fn default() -> Bounds {
         static MEMORY: OnceLock<u64> = OnceLock::new();
-        let memory = *MEMORY.get_or_init(|| memory_in_all().map_or(MOST_MEMORY, share));
+        let memory = *MEMORY
+            .get_or_init(|| memory_in_all().map_or(MOST_MEMORY, |memory| share(memory, !cfg!(target_os = "linux"))));
         Bounds { pixels: MOST_PIXELS, side: u32::MAX, memory, free: memory_free }
     }
 }
 
-/// What one picture may take of a computer's memory: a third, so that a phone's 200 megapixels
-/// are read with 2 GB, and the rest of the computer keeps going.
-fn share(memory: u64) -> u64 {
-    (memory / 3).clamp(768 * 1024 * 1024, 4 * 1024 * 1024 * 1024)
+/// What one picture may take of a computer's memory. A Mac and Windows make room by writing
+/// memory out, and only get slow: half, which one read without that needs at most. Linux ends a
+/// program instead, so there the memory free now is looked at too ([`turn`]), and says no first.
+fn share(memory: u64, makes_room: bool) -> u64 {
+    let share = if makes_room { memory / 2 } else { memory / 4 * 3 };
+    share.max(768 * 1024 * 1024)
 }
 
 /// The memory this computer has, where it says.
@@ -170,12 +173,15 @@ fn smaller(width: u32, height: u32, opens: impl Fn(u32, u32) -> bool) -> (u32, u
 }
 
 /// What a Mac's own reader takes at most for a picture of a size it says itself (one not read
-/// here: a photo of an iPhone, a TIFF), which it holds whole; or why it may not be asked.
+/// here: a photo of an iPhone, a TIFF), or why it may not be asked. It shrinks most of them as it
+/// reads them (a TIFF of 420 megapixels took it no more than a small picture), but doesn't say
+/// which: so one may take as much as the Mac has, twice what one known to be held whole may.
 pub fn system_need_for(width: u32, height: u32, bounds: &Bounds) -> Result<u64, Refused> {
     check_size(width, height, bounds)?;
     let need = |width: u32, height: u32| u64::from(width) * u64::from(height) * 4;
-    if need(width, height) > bounds.memory {
-        let fits = smaller(width, height, |width, height| need(width, height) <= bounds.memory);
+    let room = bounds.memory.saturating_mul(2);
+    if need(width, height) > room {
+        let fits = smaller(width, height, |width, height| need(width, height) <= room);
         return Err(Refused::TooLarge { width, height, fits });
     }
     Ok(need(width, height))
@@ -288,7 +294,12 @@ impl Header {
     /// it reads it, and holds the rest whole.
     fn system_need(&self) -> u64 {
         let pixels = u64::from(self.width) * u64::from(self.height);
-        if self.in_rows { u64::from(self.width) * 16 + pixels / 8 } else { self.unpacked.max(pixels * 4) }
+        if self.in_rows {
+            return u64::from(self.width) * 16 + pixels / 8;
+        }
+        // (A JPEG in passes of 200 megapixels took it 1.1 GB, an interlaced PNG 0.7 GB.)
+        let beside = if self.format == ImageFormat::Jpeg { self.beside } else { 0 };
+        (self.unpacked + beside).max(pixels * 4)
     }
 
     /// What it takes by `need`, if that is within `room`; refused with a size that is, if not.

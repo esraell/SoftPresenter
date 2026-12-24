@@ -107,16 +107,15 @@ fn a_file_that_says_it_is_huge_is_refused_for_its_size() {
 }
 
 /// What is refused is what a picture costs. A PNG of 800 megapixels is shrunk as it comes and
-/// is read on any computer; a JPEG as large, which is held whole here, only where a third of the
-/// memory is enough; a Mac's own reader shrinks both, and holds one sent in passes whole.
+/// is read on any computer; a JPEG as large, which is held whole here, only where the memory is
+/// enough; a Mac's own reader shrinks both, and holds an interlaced PNG whole.
 #[test]
 fn a_picture_is_refused_for_what_it_costs() {
     let gb = 1024 * MB;
-    assert_eq!(share(4 * gb) / MB, 1365);
-    assert_eq!((share(2 * gb), share(64 * gb)), (768 * MB, 4 * gb));
+    assert_eq!((share(4 * gb, false), share(4 * gb, true), share(gb / 2, true)), (3 * gb, 2 * gb, 768 * MB));
     let png = png_start(32_000, 25_000, 8, 2, 0);
     let jpeg = jpeg_start(0xC0, 32_000, 25_000, &[0x22, 0x11, 0x11], 3);
-    let passes = jpeg_start(0xC2, 32_000, 25_000, &[0x22, 0x11, 0x11], 3);
+    let interlaced = png_start(32_000, 25_000, 8, 2, 1);
     let asked = |bytes: &[u8], need: fn(&Header) -> u64, memory: u64| {
         let header = header(&mut Cursor::new(bytes)).unwrap();
         check_size(header.width, header.height, &bounds(MOST_PIXELS, memory)).unwrap();
@@ -127,18 +126,19 @@ fn a_picture_is_refused_for_what_it_costs() {
         let need = header(&mut Cursor::new(&png)).unwrap().need(side);
         assert!(need < 768 * MB, "{} MB at {side}", need / MB);
     }
-    asked(&png, here, share(2 * gb)).unwrap();
-    asked(&jpeg, here, share(16 * gb)).unwrap();
-    let refused = asked(&jpeg, here, share(4 * gb)).unwrap_err();
+    asked(&png, here, share(gb, false)).unwrap();
+    asked(&jpeg, here, share(4 * gb, false)).unwrap();
+    let refused = asked(&jpeg, here, share(2 * gb, false)).unwrap_err();
     assert_eq!(
         refused.said("Banner.jpg"),
         "Banner.jpg: too large to open on this computer (32000 × 25000 pixels). Save a copy of at most 8000 × 6250 \
          pixels and add that."
     );
     for bytes in [&png, &jpeg] {
-        assert!(asked(bytes, Header::system_need, share(2 * gb)).unwrap() < 128 * MB);
+        assert!(asked(bytes, Header::system_need, share(4 * gb, true)).unwrap() < 128 * MB);
     }
-    assert!(asked(&passes, Header::system_need, share(4 * gb)).is_err());
+    assert!(asked(&interlaced, Header::system_need, share(8 * gb, true)).is_ok());
+    assert!(asked(&interlaced, Header::system_need, share(4 * gb, true)).is_err());
 }
 
 /// The size a refusal names is one that opens, whatever the picture and however little room.
@@ -164,8 +164,8 @@ fn the_size_a_refusal_names_opens() {
             }
         }
     }
-    let Err(Refused::TooLarge { fits, .. }) = system_need_for(40_000, 40_000, &bounds(MOST_PIXELS, 700 * MB)) else {
-        panic!("a Mac's reader would hold it whole");
+    let Err(Refused::TooLarge { fits, .. }) = system_need_for(40_000, 40_000, &bounds(MOST_PIXELS, 768 * MB)) else {
+        panic!("a Mac's reader might hold it whole");
     };
     assert_eq!(fits, (8000, 8000));
 }
